@@ -159,7 +159,7 @@ impl ChatSurface {
     fn fit(&self, closing: bool) -> HorizontalPanelFit {
         if !matches!(self.chrome.route, Route::Chat) {
             return HorizontalPanelFit {
-                sidebar: !self.chrome.settings.sidebar_collapsed,
+                sidebar: !self.chrome.settings.sidebar_collapsed && self.chrome.route.shows_list(),
                 right: false,
                 files: false,
                 sidebar_limit: self.chrome.settings.sidebar_width,
@@ -674,7 +674,7 @@ impl ChatSurface {
 }
 
 impl Shell {
-    /// Record this frame's window width. A change is direct manipulation:
+    /// Record this frame's width beside the rail. A change is direct manipulation:
     /// it drops width tweens so nothing lags the window edge. Preferred
     /// widths remain intact and are constrained by the available space.
     pub(super) fn observe_viewport_width(&mut self, viewport: f32, cx: &mut App) {

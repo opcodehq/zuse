@@ -67,9 +67,9 @@ pub(super) struct ZapperUi {
     /// Right-click menu of a sidebar Zapper row: its id and where it opened.
     /// The Zapper row menu: (computer key, Zapper id, window position).
     pub(super) menu: popover::Popup<(String, String, Point<Pixels>)>,
-    /// The menu's Slack submenu (linking the coordinator chat) is open.
-    pub(super) slack_open: bool,
-    pub(super) submenu: super::slack_link::Submenu,
+    /// The menu row (Slack or Discord) whose submenu is open.
+    pub(super) open_submenu: Option<u8>,
+    pub(super) submenu: super::submenu::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
     pub(super) automations: super::automations::zapper::ZapperAutomations,
@@ -390,81 +390,6 @@ fn working_loader(key: String, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Keep the conversation list single-line even for a multi-paragraph reply.
-fn conversation_preview(message: Option<&str>, purpose: &str, activity: &str) -> String {
-    // The workspace can briefly persist the coordinator prompt before a reply.
-    // Keep the board and brief out of the conversation list.
-    let message = message.map(str::trim);
-    if let Some(text) = message
-        && (text.starts_with("## Board (revision ")
-            || text.starts_with("## Since your last turn")
-            || text.starts_with("Your brief changed; your system prompt")
-            || (text.starts_with("You are ") && text.contains(", a Zapper:")))
-    {
-        return activity.to_owned();
-    }
-    let text = message
-        .filter(|text| !text.is_empty())
-        .or_else(|| (!purpose.trim().is_empty()).then_some(purpose))
-        .unwrap_or("Start a conversation");
-    // The workspace can truncate a preview inside a formatted span.
-    // Repair only this display copy, including markers after plain text.
-    let mended = zuse_markdown::mend::close_hanging(text);
-    let preview = crate::transcript::zapper_message_excerpt(mended.as_deref().unwrap_or(text));
-    if preview.is_empty() {
-        return activity.to_owned();
-    }
-    preview
-        .split_whitespace()
-        .take(30)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[test]
-fn zapper_conversation_preview_prefers_the_latest_message() {
-    for (message, expected) in [
-        ("Yep—**ZAP-2** is underway", "Yep—ZAP-2 is underway"),
-        ("Yep—**ZAP-2", "Yep—ZAP-2"),
-        ("Check [PR #877](https://example", "Check PR #877"),
-        ("Use `**` for bold", "Use ** for bold"),
-    ] {
-        assert_eq!(conversation_preview(Some(message), "", "Idle"), expected);
-    }
-    assert_eq!(
-        conversation_preview(
-            Some("**ZAP-2** is in [review](https://example.com)"),
-            "",
-            "Idle"
-        ),
-        "ZAP-2 is in review"
-    );
-    assert_eq!(
-        conversation_preview(Some("**ZAP-2 is in review"), "", "Idle"),
-        "ZAP-2 is in review"
-    );
-    assert_eq!(
-        conversation_preview(Some("  Ready\n\n for  review "), "Ship it", "Idle"),
-        "Ready for review"
-    );
-    assert_eq!(
-        conversation_preview(Some(" \n"), "Ship it", "Idle"),
-        "Ship it"
-    );
-    assert_eq!(
-        conversation_preview(None, "", "Idle"),
-        "Start a conversation"
-    );
-    assert_eq!(
-        conversation_preview(
-            Some("## Since your last turn (revision 2, was 1)"),
-            "Ship it",
-            "Working"
-        ),
-        "Working"
-    );
-}
-
 impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
@@ -578,6 +503,16 @@ impl Shell {
         // Zapper's computer included), whose state knows its Zapper.
         selected_zapper(self.conversation_state(cx).read(cx))
     }
+}
+
+/// Open decisions plus issues the Zapper handed to the user.
+pub(super) fn waiting_items(zapper: &Zapper) -> usize {
+    let decisions = zapper.decisions.iter().filter(|d| d.answer.is_none());
+    let issues = zapper
+        .issues
+        .iter()
+        .filter(|i| i.details.status == ZapperIssueStatus::NeedsYou);
+    decisions.count() + issues.count()
 }
 
 /// The Zapper whose coordinator chat is selected, if any.
@@ -712,21 +647,31 @@ impl Shell {
             .unwrap_or_else(|| self.state.clone())
     }
 
-    pub(super) fn zapper_sidebar_heading(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        spaces::sidebar_section_heading(theme, "Zappers", "sidebar-zappers-label")
-            .child(
-                spaces::sidebar_header_button("new-zapper", icons::PLUS, theme)
-                    .debug_selector(|| "new-zapper".into())
-                    .aria_label("New Zapper")
-                    .when(self.new_zapper_selected(cx), |d| d.bg(theme.bg_selected))
-                    .tip("New Zapper")
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_new_zapper_computer(cx))),
-            )
+    /// The New Zapper button in the list's heading.
+    pub(super) fn new_zapper_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        spaces::sidebar_header_button("new-zapper", icons::PLUS, theme)
+            .debug_selector(|| "new-zapper".into())
+            .aria_label("New Zapper")
+            .when(self.new_zapper_selected(cx), |d| d.bg(theme.bg_selected))
+            .tip("New Zapper")
+            .on_click(cx.listener(|this, _, _, cx| this.pick_new_zapper_computer(cx)))
             .into_any_element()
+    }
+
+    /// The Zappers `state`'s computer lists, archived ones left out.
+    pub(super) fn listed_zappers<'a>(
+        &self,
+        state: &'a AppState,
+    ) -> impl Iterator<Item = &'a Zapper> {
+        let supported = state
+            .engine()
+            .is_some_and(|e| e.engine_info().supports(zuse_protocol::zappers::CAPABILITY));
+        state.zappers.iter().filter(move |zapper| {
+            supported
+                && zapper.status != ZapperStatus::Archived
+                && (self.sidebar_owns_device(state, &zapper.config.home_device_id)
+                    || state.cloud_zapper_workspaces.contains_key(&zapper.id))
+        })
     }
 
     /// `on`'s Zapper rows: drawn from its state, and every listener acts on
@@ -739,39 +684,20 @@ impl Shell {
     ) -> AnyElement {
         let state_entity = on.source.client(cx);
         let state = state_entity.read(cx);
-        if !state
-            .engine()
-            .is_some_and(|e| e.engine_info().supports(zuse_protocol::zappers::CAPABILITY))
-        {
+        let zappers: Vec<_> = self.listed_zappers(state).cloned().collect();
+        if zappers.is_empty() {
             return Empty.into_any_element();
         }
-        let zappers: Vec<_> = state
-            .zappers
-            .iter()
-            .filter(|z| {
-                self.sidebar_owns_device(state, &z.config.home_device_id)
-                    || state.cloud_zapper_workspaces.contains_key(&z.id)
-            })
-            .cloned()
-            .collect();
         // A Zapper page owns the main area, so no conversation reads as current.
         let creating = self.creating_zapper();
         let front = self.front_chat(cx).filter(|_| !creating);
-        let chats: std::collections::HashMap<_, _> = state
-            .chats
-            .iter()
-            .map(|chat| (chat.id.as_str(), chat))
-            .collect();
         let mut list = div()
             .flex()
             .flex_col()
             .px(px(8.0))
             .pb(px(8.0))
             .gap(px(SIDEBAR_LIST_GAP));
-        for zapper in zappers
-            .into_iter()
-            .filter(|z| z.status != ZapperStatus::Archived)
-        {
+        for zapper in zappers {
             let id = zapper.coordinator_chat_id.clone();
             // A cloud Zapper's conversation is on its own computer, read
             // there like any other computer's chat.
@@ -798,17 +724,7 @@ impl Shell {
                     .workers
                     .iter()
                     .any(|worker| Some(&worker.chat_id) == selected.as_ref());
-            // Open decisions plus issues the Zapper handed to the user.
-            let needs = zapper
-                .decisions
-                .iter()
-                .filter(|d| d.answer.is_none())
-                .count()
-                + zapper
-                    .issues
-                    .iter()
-                    .filter(|i| i.details.status == ZapperIssueStatus::NeedsYou)
-                    .count();
+            let needs = waiting_items(&zapper);
             let waiting = if needs == 1 {
                 "1 thing waiting for you".to_owned()
             } else {
@@ -823,46 +739,29 @@ impl Shell {
                     computer == &on.key && menu_zapper == &zapper.id
                 });
             let face = super::zapper_avatar::zapper_face_in(home, &zapper);
-            // Workers live in the details pane. The single sidebar row
-            // reflects both coordinator and delegated work, even for photos.
+            // The row reflects both the coordinator and delegated work. A
+            // quiet Zapper is just its face and name.
             use zuse_protocol::presentation::zapper_mascots::Mood;
             let working = matches!(face.mood, Mood::Working | Mood::Delegating);
-            let preview = conversation_preview(
-                chats
-                    .get(id.as_str())
-                    .copied()
-                    .or_else(|| home.chats.iter().find(|chat| chat.id == id))
-                    .and_then(|chat| chat.last_message_preview.as_deref()),
-                &zapper.config.purpose,
-                face.mood.label(),
-            );
-            // A stopped Zapper says so here, where it costs the name no room.
-            let preview = if zapper.status == ZapperStatus::Active {
-                preview
+            let news: Option<SharedString> = if zapper.status != ZapperStatus::Active {
+                Some(format!("{:?}", zapper.status).into())
+            } else if needs > 0 {
+                Some(waiting.clone().into())
+            } else if working || matches!(face.mood, Mood::Blocked | Mood::Offline) {
+                Some(face.mood.label().into())
             } else {
-                format!("{:?}", zapper.status)
+                None
             };
-            let preview =
-                if let Some(&(emoji, _)) = REACTIONS.iter().find(|(emoji, _)| *emoji == preview) {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(crate::icons::reaction(emoji, 14.))
-                        .child("Reacted")
-                } else {
-                    div().truncate().child(preview)
-                };
             let hover = format!("sidebar-zapper-{}-{}", on.key, zapper.id);
             let background = if active {
-                theme.bg_selected
+                crate::theme::glass_selected_bg()
             } else if menu_open {
-                theme.element_hover
+                theme.glass_hover()
             } else {
                 crate::motion::hover_blend(
                     &hover,
-                    theme.element_hover.opacity(0.),
-                    theme.element_hover,
+                    theme.glass_hover().opacity(0.),
+                    theme.glass_hover(),
                 )
             };
             list = list.child(
@@ -878,14 +777,13 @@ impl Shell {
                         zapper.config.name,
                         face.mood.label()
                     )))
-                    .min_h(px(56.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .h(px(52.0))
+                    .px(px(8.0))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .rounded(px(11.0))
+                    .gap(px(12.0))
+                    .rounded(px(10.0))
                     .cursor_pointer()
                     .bg(background)
                     .on_hover(crate::motion::hover_listener(hover))
@@ -896,22 +794,27 @@ impl Shell {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(1.))
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(crate::typography::ui_rems(14.0))
                                     .line_height(crate::typography::ui_rems(20.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme.text_strong)
+                                    .text_color(if active {
+                                        theme.text_strong
+                                    } else {
+                                        theme.text
+                                    })
                                     .child(zapper.config.name.clone()),
                             )
-                            .child(
-                                preview
-                                    .text_size(crate::typography::ui_rems(12.5))
-                                    .line_height(crate::typography::ui_rems(18.0))
-                                    .text_color(theme.text_muted),
-                            ),
+                            .children(news.map(|news| {
+                                div()
+                                    .truncate()
+                                    .text_size(crate::typography::text_xs())
+                                    .line_height(crate::typography::ui_rems(16.0))
+                                    .text_color(theme.text_muted)
+                                    .child(news)
+                            })),
                     )
                     // A custom picture can't show the mascot's working animation.
                     .when(working && face.image.is_some(), |d| {
@@ -955,11 +858,12 @@ impl Shell {
                     .on_mouse_down(MouseButton::Right, {
                         let zapper_id = zapper.id.clone();
                         let computer = on.key.clone();
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if this.zapper_ui.menu.is_open() {
                                 this.slack_links.menu_closed();
                             }
-                            this.zapper_ui.slack_open = false;
+                            this.discord_links.menu_opened(window, cx);
+                            this.zapper_ui.open_submenu = None;
                             this.zapper_ui.submenu.reset();
                             this.zapper_ui.menu.open((
                                 computer.clone(),
@@ -1008,6 +912,7 @@ impl Shell {
         self.zapper_ui.submenu.reset();
         if self.zapper_ui.menu.is_open() {
             self.slack_links.menu_closed();
+            self.discord_links.menu_closed();
         }
         if self.zapper_ui.menu.begin_close() {
             popover::reap_popup(cx, |shell: &mut Self| &mut shell.zapper_ui.menu);
@@ -1145,12 +1050,14 @@ impl Shell {
                                 cx.notify();
                             });
                         }));
-                    use super::slack_link::{SubmenuHost, ZAPPER_MENU_ROW_SLACK};
+                    use super::submenu::{
+                        SubmenuHost, ZAPPER_MENU_ROW_DISCORD, ZAPPER_MENU_ROW_SLACK,
+                    };
                     self.slack_links.set_computer(&computer);
                     let slack = self.render_slack_trigger(
                         SubmenuHost::Zapper,
                         &zapper.coordinator_chat_id,
-                        self.zapper_ui.slack_open,
+                        self.zapper_ui.open_submenu == Some(ZAPPER_MENU_ROW_SLACK),
                         &theme,
                         cx,
                     );
@@ -1159,13 +1066,25 @@ impl Shell {
                     let settings = self.submenu_hover_row(host, 1, settings, cx);
                     let archive = self.submenu_hover_row(host, 2, archive, cx);
                     let slack = self.submenu_hover_row(host, ZAPPER_MENU_ROW_SLACK, slack, cx);
+                    // A bot answers through the cloud, so only a Zapper on a
+                    // cloud computer can have one.
+                    let discord = self
+                        .state
+                        .read(cx)
+                        .cloud_zapper_workspaces
+                        .contains_key(&zapper.id)
+                        .then(|| {
+                            let open = self.zapper_ui.open_submenu == Some(ZAPPER_MENU_ROW_DISCORD);
+                            let row = self.render_discord_trigger(&zapper.id, open, &theme, cx);
+                            self.submenu_hover_row(host, ZAPPER_MENU_ROW_DISCORD, row, cx)
+                        });
                     let delete = self.submenu_hover_row(host, 4, delete, cx);
                     let menu = popover::popover_card(&theme)
                         .w(px(216.0))
                         .flex()
                         .flex_col()
                         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            // The Slack submenu floats outside this card.
+                            // The open submenu floats outside this card.
                             if this
                                 .zapper_ui
                                 .submenu
@@ -1183,6 +1102,7 @@ impl Shell {
                                     menu.child(archive)
                                 })
                                 .child(slack)
+                                .children(discord)
                                 .child(popover::menu_separator())
                                 .child(delete)
                         })

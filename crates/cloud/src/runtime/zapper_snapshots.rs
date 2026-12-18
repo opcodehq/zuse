@@ -56,6 +56,35 @@ fn bounded_snapshots(snapshots: Vec<ZapperSnapshot>) -> Result<Vec<ZapperSnapsho
 }
 
 impl RuntimeControl {
+    /// The picture a cloud Zapper's last published copy carries, for chat
+    /// bridges to show. Anyone with its address may fetch it, like any avatar.
+    pub async fn zapper_picture(
+        &self,
+        workspace: &str,
+        zapper: &str,
+    ) -> Result<Option<String>, ApiError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT w.account_id,s.sealed FROM zuse_rust_zapper_snapshots s JOIN api_cloud_workspaces w USING(workspace_id) WHERE s.workspace_id=$1 AND s.zapper_id=$2 AND w.state NOT IN ('deleted','deleting')",
+        )
+        .bind(workspace)
+        .bind(zapper)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((owner, sealed)) = row else {
+            return Ok(None);
+        };
+        let plain = self
+            .master
+            .open_api(&context(&owner, workspace, zapper), &sealed)
+            .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
+        let snapshot: ZapperSnapshot = serde_json::from_slice(&plain)
+            .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
+        Ok(snapshot
+            .zapper
+            .config
+            .avatar_image
+            .filter(|image| zuse_protocol::zappers::avatar_image_ok(image)))
+    }
     /// Replace the computer's published Zappers with `snapshots`. A Zapper
     /// missing from the list was deleted and its copy goes too.
     pub async fn runtime_publish_zappers(

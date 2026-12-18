@@ -363,6 +363,17 @@ fn hermes_install_paths() -> Vec<PathBuf> {
     dirs
 }
 
+fn gemini_install_paths() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = crate::executable::home_dir() {
+        dirs.push(home.join(".local").join("bin").join("gemini"));
+        dirs.push(home.join(".npm-global").join("bin").join("gemini"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin/gemini"));
+    dirs.push(PathBuf::from("/usr/local/bin/gemini"));
+    dirs
+}
+
 fn gemini_spec() -> AcpAgentSpec {
     AcpAgentSpec {
         id: HarnessId::Gemini,
@@ -371,8 +382,8 @@ fn gemini_spec() -> AcpAgentSpec {
         env_override: "GEMINI_EXECUTABLE",
         args: &["--experimental-acp", "--allowed-mcp-server-names=zuse"],
         cli_executable: "gemini",
-        extra_paths: Vec::new,
-        cli_extra_paths: Vec::new,
+        extra_paths: gemini_install_paths,
+        cli_extra_paths: gemini_install_paths,
         install_hint: "Install Gemini CLI and sign in with `gemini`; GEMINI_EXECUTABLE can select a custom installation.",
         models: Vec::new,
         skill_dirs: Vec::new,

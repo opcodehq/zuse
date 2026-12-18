@@ -220,7 +220,6 @@ impl Shell {
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
             || self.space_menu.get().is_some()
-            || self.user_menu.get().is_some()
             || self.spaces_menu.get().is_some()
             || self.chat(cx).right_plus.get().is_some()
             || self.chat(cx).open_in.menu.get().is_some()

@@ -686,7 +686,7 @@ fn local_environment() -> BTreeMap<String, String> {
         .map(|path| std::env::split_paths(path).collect())
         .unwrap_or_default();
     if let Some(shell) = zuse_providers::shell_env::login_shell_path() {
-        paths.extend(std::env::split_paths(shell));
+        paths.extend(std::env::split_paths(&shell));
     }
     let mut seen = std::collections::HashSet::new();
     paths.retain(|path| !path.as_os_str().is_empty() && seen.insert(path.clone()));

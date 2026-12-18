@@ -178,12 +178,15 @@ fn find_npm_with(
 pub(crate) fn find_npm() -> Option<PathBuf> {
     find_npm_with(
         &|key| std::env::var_os(key),
-        crate::shell_env::login_shell_path().map(OsString::from),
+        crate::shell_env::login_shell_path(),
         crate::executable::Platform::current(),
     )
 }
 
-fn node_sibling_for_npm(npm: &Path, platform: crate::executable::Platform) -> Option<PathBuf> {
+pub(crate) fn node_sibling_for_npm(
+    npm: &Path,
+    platform: crate::executable::Platform,
+) -> Option<PathBuf> {
     if platform == crate::executable::Platform::Windows {
         // <node-root>/node_modules/npm/bin/npm-cli.js -> <node-root>/node.exe
         npm.parent()?
@@ -283,7 +286,7 @@ fn launch_for_entry_with_node(
 
 /// npm encodes fatal fs errors as `256 - errno` (npm/cli#4838 — often with no
 /// stderr at all); name the ones users actually hit.
-fn describe_npm_exit(status: Option<std::process::ExitStatus>) -> String {
+pub(crate) fn describe_npm_exit(status: Option<std::process::ExitStatus>) -> String {
     let base = crate::describe_exit(status);
     let hint = match status.and_then(|s| s.code()) {
         Some(254) => Some("ENOENT — a file or directory npm needed is missing"),

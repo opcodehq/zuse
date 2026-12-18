@@ -421,28 +421,6 @@ impl Shell {
         })
     }
 
-    /// Keep every computer's Zappers reachable regardless of the selected conversation.
-    pub(super) fn render_computer_zappers(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let choices = self.zapper_computer_choices(cx);
-        if choices.is_empty() {
-            return Empty.into_any_element();
-        }
-        let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
-        // Every computer's Zapper rows, each drawn from its own state.
-        for on in self.row_computers(cx) {
-            sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .children(sections)
-            .into_any_element()
-    }
-
     pub(super) fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
         if !self.state.read(cx).zappers_enabled(cx) {
             return Vec::new();
@@ -1016,7 +994,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let header = self.render_computer_sidebar_header(theme, cx);
+        let status = self.render_cloud_sidebar_status(theme, cx);
         div()
             .w(px((self.sidebar_content_width(cx)
                 - self.workspace_gutter())
@@ -1024,7 +1002,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
+            .children(status)
             .child(
                 div()
                     .id("multi-computer-sidebar-list")
@@ -1033,21 +1011,12 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
-                    .child(self.render_computer_zappers(theme, cx))
+                    .px(px(Theme::SPACE_SM))
                     .child(self.render_sidebar_list_heading(theme, cx))
                     .children(elements)
                     // The source slot stays in its project; paint the carried
                     // row once above the list, including its return animation.
                     .children(moving_rows),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
             )
             .into_any_element()
     }
@@ -1503,7 +1472,7 @@ impl Shell {
         } else {
             self.render_computer_groups(theme, cx)
         };
-        let header = self.render_computer_sidebar_header(theme, cx);
+        let status = self.render_cloud_sidebar_status(theme, cx);
         let list = div()
             .id("multi-computer-sidebar-list")
             .debug_selector(|| "multi-computer-sidebar-list".into())
@@ -1512,7 +1481,6 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
             .px(px(Theme::SPACE_SM))
-            .child(self.render_computer_zappers(theme, cx))
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
@@ -1522,19 +1490,10 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
+            .children(status)
             .child(
                 crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
                     .fade_overflow_y(&self.sidebar_scroll),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
             )
             .into_any_element()
     }

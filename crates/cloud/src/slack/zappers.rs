@@ -131,8 +131,9 @@ mod routing_tests {
 }
 
 /// Who a Zapper's messages are posted as.
-pub(super) fn persona(zapper: &Zapper) -> Persona {
+pub(super) fn persona(workspace: &str, zapper: &Zapper) -> Persona {
     Persona {
+        picture: crate::zapper_chat::avatars::picture_path(workspace, zapper),
         name: zapper.config.name.chars().take(80).collect(),
         avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
             zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
@@ -146,16 +147,7 @@ impl Slack {
         workspace: &str,
         zapper: &str,
     ) -> Result<Zapper, ApiError> {
-        self.app
-            .runtime
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .workspace_zappers(workspace, access)
-            .await?
-            .into_iter()
-            .find(|s| s.zapper.id == zapper)
-            .map(|s| s.zapper)
-            .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
+        crate::zapper_chat::cloud_zapper(&self.app, access, workspace, zapper).await
     }
     /// Linking a Zapper's channel changes what runs under its owner's
     /// accounts: only someone who may manage the Zapper does it.
@@ -410,7 +402,7 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
-        e.persona = Some(persona(&zapper));
+        e.persona = Some(persona(&workspace, &zapper));
         if phase == "queued" {
             self.note_zapper_mention(e).await?;
             self.acknowledge(e, token).await;
@@ -500,6 +492,7 @@ impl Slack {
             let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4")
                 .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).fetch_optional(&self.pool).await?;
             e.text = zuse_protocol::slack::ZapperRequest {
+                service: zuse_protocol::slack::Service::Slack,
                 author: &author,
                 team: &e.team,
                 channel: &e.channel,
@@ -671,10 +664,7 @@ pub(super) async fn change(
 pub(crate) async fn queue_worker_reply(
     pool: &PgPool,
     master: &MasterKey,
-    child: &str,
-    report: &str,
-    message: &str,
-    now: i64,
+    origin: &crate::runtime::zapper_threads::WorkerReportOrigin,
 ) -> Result<(), ApiError> {
     let ready: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL")
@@ -683,8 +673,12 @@ pub(crate) async fn queue_worker_reply(
     if !ready {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,e.message_id AS origin_message,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat AND message_id IS NOT NULL AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) e ON true JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 128) j ON true WHERE t.child_workspace=$1")
-        .bind(child).fetch_all(pool).await?;
+    let rows = sqlx::query("SELECT b.team_id,j.event_id,j.payload FROM zuse_rust_slack_zappers b JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=$3 ORDER BY created_at DESC LIMIT 128) j ON true WHERE b.workspace_id=$1 AND b.zapper_id=$2")
+        .bind(&origin.parent_workspace)
+        .bind(&origin.zapper_id)
+        .bind(origin.thread_created_at)
+        .fetch_all(pool)
+        .await?;
     for row in rows {
         let team: String = row.get("team_id");
         let original: String = row.get("event_id");
@@ -695,30 +689,30 @@ pub(crate) async fn queue_worker_reply(
             )
             .map_err(|_| unavailable())?;
         let mut event: Event = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        let origin: Option<String> = row.get("origin_message");
         let expected = event.result_message.clone().unwrap_or_else(|| {
             format!(
                 "cloud-slack-{}-message",
                 hash(&format!("{}:{}", event.team, event.id))
             )
         });
-        if origin.as_deref() != Some(&expected) {
+        if origin.origin_message != expected {
             continue;
         }
-        let workspace: String = row.get("parent_workspace");
-        let zapper: String = row.get("zapper_id");
-        if event.workspace.as_deref() != Some(&workspace)
-            || event.zapper.as_deref() != Some(&zapper)
+        if event.workspace.as_deref() != Some(&origin.parent_workspace)
+            || event.zapper.as_deref() != Some(&origin.zapper_id)
         {
             continue;
         }
-        event.id = format!("zapper-update-{}", hash(&format!("{child}:{report}")));
+        event.id = format!(
+            "zapper-update-{}",
+            hash(&format!("{}:{}", origin.child_workspace, origin.report_id))
+        );
         event.ts = event.id.clone();
-        event.session = Some(row.get("coordinator_chat"));
+        event.session = Some(origin.coordinator_chat.clone());
         event.progress_ts = None;
         event.replacement_for = None;
         event.result = None;
-        event.result_message = Some(message.to_owned());
+        event.result_message = Some(origin.reply_message.clone());
         // A worker update has no Slack message of its own to react to.
         event.acknowledged = false;
         event.status_at = None;
@@ -731,7 +725,7 @@ pub(crate) async fn queue_worker_reply(
             )
             .map_err(|_| unavailable())?;
         sqlx::query("INSERT INTO zuse_rust_slack_jobs(team_id,event_id,payload,next_at,created_at,channel_id,message_ts,thread_ts,phase) VALUES($1,$2,$3,$4,$4,$5,$6,$7,'poll') ON CONFLICT DO NOTHING")
-            .bind(&team).bind(&event.id).bind(payload).bind(now).bind(&event.channel).bind(&event.ts).bind(&event.thread).execute(pool).await?;
+            .bind(&team).bind(&event.id).bind(payload).bind(origin.now).bind(&event.channel).bind(&event.ts).bind(&event.thread).execute(pool).await?;
     }
     Ok(())
 }

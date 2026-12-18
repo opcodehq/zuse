@@ -488,14 +488,6 @@ pub(super) fn pinned_drag_snapshot_is_valid(
     snapshot_ids.iter().any(|id| id == dragged_id) && snapshot_ids == current_ids
 }
 
-pub(super) struct ActiveChatRow {
-    status: ChatIndicator,
-    chat: zuse_protocol::Chat,
-    pub(super) folder: String,
-    pub(super) branch: Option<String>,
-    pub(super) change_request: Option<zuse_protocol::ChangeRequestSummary>,
-}
-
 /// Threads the single list shows before its first measure; after that it
 /// shows as many as fit above the sidebar footer ([`super::sidebar_fit`]).
 const ALL_THREAD_PREVIEW: usize = 7;
@@ -564,29 +556,19 @@ enum SidebarViewRow {
     LayoutActivity,
     ShowWorking,
     ByProject,
-    Compact,
     ShowProjectIcon,
-    ShowProjectLabel,
     ByDevice,
     InOneList,
     LastUpdated,
     Created,
-    ShowBranch,
-    ShowPullRequest,
-    ShowHarness,
     ShowProjectFilter,
-    DensityCompact,
-    DensityDetailed,
 }
 
 impl SidebarViewRow {
     /// Radio choices dismiss their submenu after selection. Show toggles
     /// stay open for batch changes.
     fn closes_submenu(self) -> bool {
-        matches!(
-            self,
-            Self::LastUpdated | Self::Created | Self::DensityCompact | Self::DensityDetailed
-        )
+        matches!(self, Self::LastUpdated | Self::Created)
     }
 }
 
@@ -600,7 +582,7 @@ enum SidebarViewItem {
     CreateSection,
 }
 
-const SIDEBAR_VIEW_ITEMS: [SidebarViewItem; 9] = [
+const SIDEBAR_VIEW_ITEMS: [SidebarViewItem; 8] = [
     SidebarViewItem::Row(SidebarViewRow::ByProject),
     SidebarViewItem::Row(SidebarViewRow::InOneList),
     SidebarViewItem::Row(SidebarViewRow::LayoutStandard),
@@ -608,28 +590,16 @@ const SIDEBAR_VIEW_ITEMS: [SidebarViewItem; 9] = [
     SidebarViewItem::Group(0),
     SidebarViewItem::Group(1),
     SidebarViewItem::Row(SidebarViewRow::ByDevice),
-    SidebarViewItem::Row(SidebarViewRow::Compact),
     SidebarViewItem::CreateSection,
 ];
 
-const SIDEBAR_VIEW_GROUPS: [(&str, std::ops::Range<usize>); 3] =
-    [("Sort", 0..2), ("Show", 2..8), ("Density", 8..10)];
+const SIDEBAR_VIEW_GROUPS: [(&str, std::ops::Range<usize>); 2] = [("Sort", 0..2), ("Show", 2..4)];
 
-/// The Density submenu, which takes the Compact toggle's place in the
-/// Projects and Devices views.
-const SIDEBAR_VIEW_DENSITY_GROUP: usize = 2;
-
-const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 10] = [
+const SIDEBAR_VIEW_ROWS: [SidebarViewRow; 4] = [
     SidebarViewRow::LastUpdated,
     SidebarViewRow::Created,
-    SidebarViewRow::ShowBranch,
-    SidebarViewRow::ShowPullRequest,
-    SidebarViewRow::ShowHarness,
     SidebarViewRow::ShowProjectIcon,
-    SidebarViewRow::ShowProjectLabel,
     SidebarViewRow::ShowProjectFilter,
-    SidebarViewRow::DensityCompact,
-    SidebarViewRow::DensityDetailed,
 ];
 
 fn sidebar_view_item_count(layout: zuse_protocol::activity::SidebarLayout) -> usize {
@@ -642,7 +612,6 @@ fn sidebar_view_item_count(layout: zuse_protocol::activity::SidebarLayout) -> us
 
 fn sidebar_view_item(
     item: usize,
-    organization: SidebarOrganization,
     layout: zuse_protocol::activity::SidebarLayout,
 ) -> Option<SidebarViewItem> {
     if layout == zuse_protocol::activity::SidebarLayout::Activity && item == 2 {
@@ -653,23 +622,15 @@ fn sidebar_view_item(
     } else {
         item
     };
-    match SIDEBAR_VIEW_ITEMS.get(index)? {
-        SidebarViewItem::Row(SidebarViewRow::Compact)
-            if organization != SidebarOrganization::InOneList =>
-        {
-            Some(SidebarViewItem::Group(SIDEBAR_VIEW_DENSITY_GROUP))
-        }
-        entry => Some(*entry),
-    }
+    SIDEBAR_VIEW_ITEMS.get(index).copied()
 }
 
 /// The submenu a top-level view options row opens, if it is a trigger.
 fn sidebar_view_group(
     item: usize,
-    organization: SidebarOrganization,
     layout: zuse_protocol::activity::SidebarLayout,
 ) -> Option<&'static (&'static str, std::ops::Range<usize>)> {
-    match sidebar_view_item(item, organization, layout) {
+    match sidebar_view_item(item, layout) {
         Some(SidebarViewItem::Group(group)) => SIDEBAR_VIEW_GROUPS.get(group),
         _ => None,
     }
@@ -680,14 +641,11 @@ fn sidebar_view_group(
 // handoff from its header without leaving dead space while collapsed.
 const SIDEBAR_SECTION_GAP: f32 = 12.0;
 pub(super) const SIDEBAR_DISCLOSURE_HEADER_HEIGHT: f32 = 28.0;
-/// Gap above each project group: projects read as one compact list.
-pub(super) const SIDEBAR_PROJECT_GAP: f32 = 2.0;
-/// Repository avatars on project headings and one-list session rows.
-pub(super) const SIDEBAR_PROJECT_AVATAR_SIZE: f32 = 20.0;
-/// Horizontal inset of a project heading's avatar and actions; session
-/// washes under the heading start and end on these same edges.
+/// Gap above each project group: space, not rules, tells projects apart.
+pub(super) const SIDEBAR_PROJECT_GAP: f32 = 12.0;
+/// Horizontal inset of a project heading, which its rows' titles share.
 pub(super) const SIDEBAR_HEADER_PAD_X: f32 = Theme::SPACE_SM;
-pub(super) const SIDEBAR_DISCLOSURE_BODY_INSET: f32 = 4.0;
+pub(super) const SIDEBAR_DISCLOSURE_BODY_INSET: f32 = 2.0;
 
 /// The organization a View choice selects.
 fn organization_for(row: SidebarViewRow) -> SidebarOrganization {
@@ -731,138 +689,53 @@ pub(super) fn sidebar_separator(theme: &Theme) -> gpui::Div {
     div().h(px(1.0)).bg(theme.border.opacity(0.6))
 }
 
-/// `icon` leads the label — a project group's icon, which its rows then omit.
-/// Every sidebar section's header (Pinned, Sessions, Archived, project
-/// groups and custom sections): a muted label, `count` as a muted badge
-/// beside it while the section is collapsed, then any action and the
-/// disclosure chevron.
+/// The hover group of one list heading.
+const SIDEBAR_HEADING_GROUP: &str = "sidebar-heading";
+
+/// Every list heading (Pinned, projects, devices, the user's sections and
+/// Activity shelves): a quiet name over its threads, then `count` while it is
+/// folded. Hover shows the disclosure chevron beside the name; `action` sits
+/// at the right.
 pub(super) fn sidebar_disclosure_header(
     theme: &Theme,
-    icon: Option<AnyElement>,
     label: SharedString,
     count: Option<usize>,
     action: Option<AnyElement>,
     chevron: AnyElement,
 ) -> gpui::Div {
+    let hover_text = theme.text;
     div()
+        .group(SIDEBAR_HEADING_GROUP)
+        .w_full()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .h(px(SIDEBAR_DISCLOSURE_HEADER_HEIGHT))
-        .px(px(Theme::SPACE_SM))
+        .px(px(SIDEBAR_HEADER_PAD_X))
         .cursor_pointer()
-        .children(icon)
+        .text_color(theme.text_muted.opacity(0.75))
+        .hover(move |el| el.text_color(hover_text))
         .child(super::sidebar_faded_label(
             "sidebar-disclosure-label".into(),
             false,
             div()
                 .text_size(crate::typography::text_xs())
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_muted.opacity(0.5))
                 .child(label),
         ))
         .children(count.map(|count| sidebar_count_badge(theme, count)))
-        .child(div().flex_1())
-        .children(action)
-        .child(chevron)
-}
-
-/// A project group's heading: the repository avatar and name read as a
-/// list row (12px, near-foreground). On hover the avatar gives way to the
-/// disclosure chevron and the row's actions (project settings, new chat)
-/// appear at the right.
-/// The glyph leading a Devices heading: the cloud, a remote Linux server
-/// (usually reached over SSH), or a computer.
-fn sidebar_device_glyph(key: &str, state: &AppState) -> &'static str {
-    if key == "cloud-computers" {
-        return icons::CLOUD;
-    }
-    if state.local_device_id.as_deref() == Some(key) {
-        return icons::MONITOR;
-    }
-    match state
-        .devices
-        .iter()
-        .find(|device| device.id == key)
-        .map(|device| device.platform.as_str())
-    {
-        Some("linux") => icons::REMOTE_SERVER,
-        _ => icons::MONITOR,
-    }
-}
-
-pub(super) fn sidebar_project_header(
-    theme: &Theme,
-    icon: Option<AnyElement>,
-    label: SharedString,
-    count: Option<usize>,
-    actions: Vec<AnyElement>,
-    chevron: AnyElement,
-    group: SharedString,
-) -> gpui::Div {
-    // The avatar stays put; the chevron follows the name on hover. Without
-    // an avatar the chevron leads instead, always visible.
-    let (lead, trailing_chevron) = match icon {
-        Some(icon) => (
-            div()
-                .size(px(SIDEBAR_PROJECT_AVATAR_SIZE))
-                .flex_none()
-                .child(icon),
-            Some(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .opacity(0.0)
-                    .group_hover(group.clone(), |style| style.opacity(1.0))
-                    .child(chevron),
-            ),
-        ),
-        None => (
-            div()
-                .size(px(SIDEBAR_PROJECT_AVATAR_SIZE))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(chevron),
-            None,
-        ),
-    };
-    div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .h(px(SIDEBAR_DISCLOSURE_HEADER_HEIGHT))
-        .px(px(SIDEBAR_HEADER_PAD_X))
-        .rounded(px(7.0))
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.glass_hover()))
-        .child(lead)
-        .child(super::sidebar_faded_label(
-            "sidebar-disclosure-label".into(),
-            false,
-            div()
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text)
-                .child(label),
-        ))
-        .children(count.map(|count| sidebar_count_badge(theme, count)))
-        .children(trailing_chevron)
-        .child(div().flex_1())
         .child(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(1.0))
                 .opacity(0.0)
-                .group_hover(group, |style| style.opacity(1.0))
-                .children(actions),
+                .group_hover(SIDEBAR_HEADING_GROUP, |style| style.opacity(1.0))
+                .child(chevron),
         )
+        .child(div().flex_1())
+        .children(action)
 }
 
 /// An 18px hover action on a project heading (12px glyph).
@@ -893,36 +766,6 @@ fn sidebar_project_action(
 /// Section header glyphs (chevron, `+`, `…`) share the label's muted tone.
 pub(super) fn sidebar_header_glyph(theme: &Theme) -> gpui::Hsla {
     theme.text_muted.opacity(0.5)
-}
-
-pub(super) fn sidebar_section_heading(
-    theme: &Theme,
-    label: &'static str,
-    id: &'static str,
-) -> gpui::Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(SIDEBAR_HEADING_GAP))
-        // Every sidebar heading (Zappers, and Projects, Threads or Devices)
-        // shares one inset and size.
-        .pl(px(Theme::SPACE_SM))
-        .pr(px(Theme::SPACE_SM))
-        .pt(px(10.))
-        .pb(px(4.))
-        .child(
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex_1()
-                .min_w_0()
-                .text_size(crate::typography::text_sm())
-                .line_height(crate::typography::ui_rems(16.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(label),
-        )
 }
 
 /// The sidebar heading's icon buttons and the space between them.
@@ -968,6 +811,24 @@ pub(super) fn sidebar_header_button_tinted(
                 .text_color(color)
                 .group_hover("sidebar-header-button", move |el| el.text_color(hover_text)),
         )
+}
+
+/// The hover group of the list's title row.
+pub(super) const LIST_HEADER_GROUP: &str = "list-header";
+
+/// A title-row action that shows while the pointer is on the row, while it
+/// has keyboard focus, or while `shown`.
+pub(super) fn revealed_with_header(
+    button: gpui::Stateful<gpui::Div>,
+    shown: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.border_strong;
+    button.when(!shown, |el| {
+        el.opacity(0.0)
+            .group_hover(LIST_HEADER_GROUP, |el| el.opacity(1.0))
+            .focus_visible(move |el| el.opacity(1.0).border_1().border_color(ring))
+    })
 }
 
 /// A collapsed section's session count, cut like the sidebar's pull-request
@@ -2650,12 +2511,6 @@ impl Shell {
             SidebarViewRow::ByProject => {
                 self.settings.sidebar_organization = SidebarOrganization::ByProject
             }
-            SidebarViewRow::ShowProjectLabel => {
-                self.settings.sidebar_show_project_label = !self.settings.sidebar_show_project_label
-            }
-            SidebarViewRow::Compact => {
-                self.settings.sidebar_compact = !self.settings.sidebar_compact
-            }
             SidebarViewRow::ShowProjectIcon => {
                 self.settings.sidebar_show_project_icon = !self.settings.sidebar_show_project_icon
             }
@@ -2673,21 +2528,6 @@ impl Shell {
             }
             SidebarViewRow::LastUpdated => self.settings.sidebar_sort = SidebarSort::LastUpdated,
             SidebarViewRow::Created => self.settings.sidebar_sort = SidebarSort::Created,
-            SidebarViewRow::ShowBranch => {
-                self.settings.sidebar_show_branch = !self.settings.sidebar_show_branch
-            }
-            SidebarViewRow::ShowPullRequest => {
-                self.settings.sidebar_show_pull_request = !self.settings.sidebar_show_pull_request
-            }
-            SidebarViewRow::ShowHarness => {
-                self.settings.sidebar_show_harness = !self.settings.sidebar_show_harness
-            }
-            SidebarViewRow::DensityCompact => {
-                self.settings.sidebar_project_density = SidebarDensity::Compact
-            }
-            SidebarViewRow::DensityDetailed => {
-                self.settings.sidebar_project_density = SidebarDensity::Detailed
-            }
             SidebarViewRow::ShowProjectFilter => {
                 self.settings.sidebar_show_project_filter =
                     !self.settings.sidebar_show_project_filter;
@@ -2710,14 +2550,11 @@ impl Shell {
     }
 
     fn open_sidebar_view_submenu(&mut self, item: usize, keyboard: bool, cx: &mut Context<Self>) {
-        let organization = self.settings.sidebar_organization;
         let layout = self.settings.sidebar_layout;
         if let Some(menu) = self.sidebar_view_menu.open_mut() {
             menu.hover_intent.reset();
             menu.active = Some(item);
-            menu.submenu = sidebar_view_group(item, organization, layout)
-                .is_some()
-                .then_some(item);
+            menu.submenu = sidebar_view_group(item, layout).is_some().then_some(item);
             menu.submenu_active = keyboard.then_some(0);
             menu.submenu_bounds = None;
             cx.notify();
@@ -2776,7 +2613,6 @@ impl Shell {
     }
 
     fn sidebar_view_menu_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let organization = self.settings.sidebar_organization;
         let layout = self.settings.sidebar_layout;
         let item_count = sidebar_view_item_count(layout);
         let Some(menu) = self.sidebar_view_menu.open_mut() else {
@@ -2806,7 +2642,7 @@ impl Shell {
                 let delta = if key == "up" { -1 } else { 1 };
                 if let Some((_, range)) = menu
                     .submenu
-                    .and_then(|item| sidebar_view_group(item, organization, layout))
+                    .and_then(|item| sidebar_view_group(item, layout))
                 {
                     menu.submenu_active =
                         popover::menu_step(menu.submenu_active, range.len(), delta);
@@ -2818,7 +2654,7 @@ impl Shell {
             "right" | "enter" | "space" => {
                 if let Some((_, range)) = menu
                     .submenu
-                    .and_then(|item| sidebar_view_group(item, organization, layout))
+                    .and_then(|item| sidebar_view_group(item, layout))
                 {
                     if key == "enter"
                         && let Some(choice) = menu.submenu_active
@@ -2829,8 +2665,7 @@ impl Shell {
                 } else {
                     let item = menu.active.unwrap_or(0);
                     let pressed = key != "right" && !event.is_held;
-                    match sidebar_view_item(item, organization, layout)
-                        .unwrap_or(SidebarViewItem::CreateSection)
+                    match sidebar_view_item(item, layout).unwrap_or(SidebarViewItem::CreateSection)
                     {
                         SidebarViewItem::Group(_) => {
                             if key != "space" {
@@ -2856,8 +2691,8 @@ impl Shell {
     }
 
     /// The view options card: the View choice (Projects / Threads) leads,
-    /// then the Sort and Show submenus, the device grouping and Compact
-    /// toggles, and Create Section.
+    /// then the Sort and Show submenus, the device grouping toggle, and
+    /// Create Section.
     fn render_sidebar_view_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = &theme.for_popup();
         let Some(menu_state) = self.sidebar_view_menu.get() else {
@@ -2872,45 +2707,20 @@ impl Shell {
         let sort = self.settings.sidebar_sort;
 
         // Indexed like `SIDEBAR_VIEW_ROWS`.
-        let labels = [
-            "Last updated",
-            "Created",
-            "Branch",
-            "Pull request",
-            "Harness",
-            "Project icon",
-            "Location",
-            "Project filter",
-            "Compact",
-            "Detailed",
-        ];
+        let labels = ["Last updated", "Created", "Project icon", "Project filter"];
         let icons = [
             icons::CLOCK_CIRCLE,
             icons::CALENDAR,
-            icons::GIT_BRANCH,
-            icons::PULL_REQUEST,
-            icons::AGENT,
             icons::PROJECT_DEFAULT,
-            // Location names the host: the remote glyph sidebar rows wear.
-            icons::REMOTE_SERVER,
             icons::FOLDER,
-            icons::LIST,
-            icons::CHECKLIST,
         ];
         let selected = [
             sort == SidebarSort::LastUpdated,
             sort == SidebarSort::Created,
-            self.settings.sidebar_show_branch,
-            self.settings.sidebar_show_pull_request,
-            self.settings.sidebar_show_harness,
             self.settings.sidebar_show_project_icon,
-            self.settings.sidebar_show_project_label,
             self.settings.sidebar_show_project_filter,
-            self.settings.sidebar_project_density == SidebarDensity::Compact,
-            self.settings.sidebar_project_density == SidebarDensity::Detailed,
         ];
         let sort_value = labels[selected[..2].iter().position(|v| *v).unwrap_or(0)];
-        let density_value = labels[8 + selected[8..].iter().position(|v| *v).unwrap_or(1)];
 
         let layout = self.settings.sidebar_layout;
         let mut items: Vec<AnyElement> = Vec::new();
@@ -2926,7 +2736,7 @@ impl Shell {
             .into_any_element(),
         );
         for item in 0..sidebar_view_item_count(layout) {
-            let Some(entry) = sidebar_view_item(item, organization, layout) else {
+            let Some(entry) = sidebar_view_item(item, layout) else {
                 continue;
             };
             if matches!(entry, SidebarViewItem::Row(SidebarViewRow::LayoutStandard))
@@ -3041,23 +2851,19 @@ impl Shell {
                     .into_any_element()
                 }
                 SidebarViewItem::Row(row) => {
-                    // The secondary switches: device grouping and Compact.
-                    let (label, on) = if matches!(row, SidebarViewRow::ByDevice) {
+                    // The secondary switches.
+                    let (toggle_id, label, on) = if matches!(row, SidebarViewRow::ByDevice) {
                         (
+                            "sidebar-view-by-device",
                             "Group by device",
                             organization == SidebarOrganization::ByDevice,
                         )
-                    } else if matches!(row, SidebarViewRow::ShowWorking) {
-                        ("Working section", self.settings.sidebar_show_working)
                     } else {
-                        ("Compact", self.settings.sidebar_compact)
-                    };
-                    let toggle_id = if matches!(row, SidebarViewRow::ByDevice) {
-                        "sidebar-view-by-device"
-                    } else if matches!(row, SidebarViewRow::ShowWorking) {
-                        "sidebar-view-working"
-                    } else {
-                        "sidebar-view-compact"
+                        (
+                            "sidebar-view-working",
+                            "Working section",
+                            self.settings.sidebar_show_working,
+                        )
                     };
                     popover::menu_row_nav(theme, false, highlighted, toggle_id)
                         .id(toggle_id)
@@ -3122,9 +2928,6 @@ impl Shell {
                     .child(div().flex_1().child(*label))
                     .when(group == 0, |el| {
                         el.child(div().text_color(theme.text_muted).child(sort_value))
-                    })
-                    .when(group == SIDEBAR_VIEW_DENSITY_GROUP, |el| {
-                        el.child(div().text_color(theme.text_muted).child(density_value))
                     })
                     .child(
                         icon(icons::ALT_ARROW_RIGHT)
@@ -3462,40 +3265,37 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The list's section heading: the current view's name, then the
-    /// list's quiet controls — the project filter (Threads), view options
-    /// (where the View choice lives), New project (Projects) and New chat.
-    pub(super) fn render_sidebar_modes(
+    /// The thread list's quiet controls, at the end of its title: view
+    /// options, the project filter (Threads), New project and New chat.
+    pub(super) fn render_thread_list_actions(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let organization = self.settings.sidebar_organization;
         let activity = self.sidebar_activity();
-        let projects = !activity && organization == SidebarOrganization::ByProject;
-        let label = match organization {
-            _ if activity => "Activity",
-            SidebarOrganization::ByProject => "Projects",
-            SidebarOrganization::InOneList => "Threads",
-            SidebarOrganization::ByDevice => "Devices",
-        };
         let filter_button = ((activity || organization == SidebarOrganization::InOneList)
             && self.settings.sidebar_show_project_filter)
             .then(|| self.render_spaces_filter_button(theme, cx));
         let view_trigger = self.render_sidebar_view_trigger(theme, cx);
-        // "…" leads, then the project filter, then new: the filter sits in
-        // the middle of the heading's actions.
-        sidebar_section_heading(theme, label, "sidebar-view-label")
-            .child(view_trigger)
+        // View options and New chat always show; the rest wait for the pointer.
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_HEADING_GAP))
             .children(filter_button)
-            .when(projects, |el| {
-                el.child(
-                    sidebar_header_button("sidebar-new-project", icons::FOLDER_WITH_FILES, theme)
-                        .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
-                        .tip("New project")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
+            .child(
+                revealed_with_header(
+                    sidebar_header_button("sidebar-new-project", icons::FOLDER_WITH_FILES, theme),
+                    false,
+                    theme,
                 )
-            })
+                .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
+                .tip("New project")
+                .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
+            )
+            .child(view_trigger)
             .child(
                 sidebar_header_button("sidebar-new-chat", icons::PLUS, theme)
                     .relative()
@@ -3512,10 +3312,14 @@ impl Shell {
     fn render_spaces_filter_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let active = self.settings.space_filter.is_some();
         let open = self.spaces_menu.is_open();
-        let trigger = sidebar_header_button_tinted(
-            "spaces-filter-button",
-            icons::FOLDER,
-            if active { theme.text } else { theme.text_muted },
+        let trigger = revealed_with_header(
+            sidebar_header_button_tinted(
+                "spaces-filter-button",
+                icons::FOLDER,
+                if active { theme.text } else { theme.text_muted },
+                theme,
+            ),
+            active || open,
             theme,
         )
         .debug_selector(|| "spaces-filter-button".into())
@@ -4184,61 +3988,6 @@ impl Shell {
         }
     }
 
-    /// Shared metadata and visibility settings for active and archived sessions.
-    pub(super) fn sidebar_chat_data(
-        &self,
-        on: &RowComputer,
-        status: ChatIndicator,
-        chat: zuse_protocol::Chat,
-        state: &AppState,
-    ) -> ActiveChatRow {
-        // Line 1 is "project @ device"; project-less
-        // sessions name only their device — no project, no folder.
-        let space = state.space_for_chat(&chat);
-        let project = match (space, chat.space_id.as_deref()) {
-            (Some(space), _) => Some(space.display_name().to_string()),
-            (None, None) => None,
-            (None, Some(_)) => Some("?".to_string()),
-        };
-        let device = state
-            .device_name(&chat.device_id)
-            .unwrap_or("Unknown device")
-            .to_string();
-        // Unknown device → no fragment, same as the archived list. This
-        // device's sessions name only their project.
-        let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());
-        let folder = match (project, state.device_name(&chat.device_id)) {
-            // Its computer's own chat, in a list holding several computers.
-            (Some(project), _) if local && on.name.is_some() => {
-                format!("{project} @ {}", on.name.as_deref().unwrap_or(""))
-            }
-            (None, _) if local && on.name.is_some() => on.name.clone().unwrap_or_default(),
-            (Some(project), Some(_)) if local => project,
-            (Some(project), Some(_)) => format!("{project} @ {device}"),
-            (Some(project), None) => project,
-            (None, Some(_)) => device.clone(),
-            (None, None) => String::new(),
-        };
-        // The branch shows whenever the engine has stamped one —
-        // main-checkout sessions included, not just worktrees.
-        let branch = crate::change_requests::conversation_branch(&chat, &state.spaces)
-            .map(str::trim)
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .filter(|_| self.settings.sidebar_show_branch);
-        let change_request = state
-            .change_request_for_chat(&chat)
-            .cloned()
-            .filter(|_| self.settings.sidebar_show_pull_request);
-        ActiveChatRow {
-            status,
-            chat,
-            folder,
-            branch,
-            change_request,
-        }
-    }
-
     pub(super) fn render_active_rows(
         &mut self,
         on: &RowComputer,
@@ -4290,17 +4039,8 @@ impl Shell {
         let filter = self.settings.space_filter.clone();
         let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         let pinned_count = model.pinned.len();
-        self.rows_of(&on.key).pinned_heights = model
-            .pinned
-            .iter()
-            .map(|_| {
-                sidebar_row_height(
-                    self.sidebar_compact_rows(),
-                    self.sidebar_project_labels(),
-                    false,
-                )
-            })
-            .collect();
+        self.rows_of(&on.key).pinned_heights =
+            model.pinned.iter().map(|_| SIDEBAR_ROW_HEIGHT).collect();
         let visible_pinned_ids = std::sync::Arc::new(
             model
                 .pinned
@@ -4351,11 +4091,6 @@ impl Shell {
         }
 
         let returning = self.sidebar_session_transfer.is_none();
-        let (flat_compact, nested_compact) = (
-            self.sidebar_row_compact(false),
-            self.sidebar_row_compact(true),
-        );
-        let project_labels = self.sidebar_project_labels();
         let transfer = self.sidebar_session_transfer.as_mut().or_else(|| {
             self.sidebar_session_return
                 .as_mut()
@@ -4375,10 +4110,7 @@ impl Shell {
                 };
                 drag.source_group = part.drag_group.clone();
                 drag.source_index = index;
-                let nested = part.group.is_some_and(|group| group.key.is_some())
-                    && organization != SidebarOrganization::InOneList;
-                let compact = if nested { nested_compact } else { flat_compact };
-                drag.row_height = sidebar_row_height(compact, project_labels, nested);
+                drag.row_height = SIDEBAR_ROW_HEIGHT;
                 // Move the vacant slot to the destination instead of keeping two
                 // holes. Sample layout and paint with the same reversible easing.
                 let collapse = !returning
@@ -4483,13 +4215,6 @@ impl Shell {
             let nested_rows = part.group.is_some()
                 && key.is_some()
                 && (project_group || organization == SidebarOrganization::ByDevice);
-            let header_icon_chat = (project_group && self.settings.sidebar_show_project_icon)
-                .then(|| {
-                    part.rows
-                        .iter()
-                        .find_map(|row| row.id.chat().map(str::to_owned))
-                })
-                .flatten();
             let total_rows = part.group.map_or(part.rows.len(), |group| group.total);
             let mut rendered_rows: Vec<SidebarKeyedRow> = Vec::with_capacity(part.rows.len());
             let mut row_ids: Vec<RowId> = Vec::with_capacity(part.rows.len());
@@ -4500,15 +4225,15 @@ impl Shell {
                         continue;
                     };
                     let label = jump_label(visible_slots.get(&model_row.id).copied());
-                    if let Some(row) = self.render_cloud_sidebar_row(
+                    if let Some((id, row)) = self.render_cloud_sidebar_row(
                         cloud,
                         model_row.status,
                         label,
-                        None,
+                        false,
                         theme,
                         cx,
                     ) {
-                        rendered_rows.push(row);
+                        rendered_rows.push((id, SIDEBAR_ROW_HEIGHT, row));
                         row_ids.push(model_row.id.clone());
                     }
                     continue;
@@ -4516,41 +4241,10 @@ impl Shell {
                 let Some((status, chat)) = chats.remove(chat_id) else {
                     continue;
                 };
-                let ActiveChatRow {
-                    status,
-                    chat,
-                    folder,
-                    branch,
-                    change_request,
-                } = {
-                    let state = on.source.read(cx);
-                    self.sidebar_chat_data(on, status, chat, state)
-                };
                 let time_ago: SharedString =
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), now).into();
                 let is_selected = selected.as_deref() == Some(chat.id.as_str());
-                // Under a project heading, the card names its branch instead
-                // of repeating the project.
-                let folder = if project_group {
-                    let state = on.source.read(cx);
-                    crate::change_requests::conversation_branch(&chat, &state.spaces)
-                        .map(str::trim)
-                        .filter(|_| self.settings.sidebar_show_branch)
-                        .unwrap_or_default()
-                        .to_owned()
-                } else {
-                    folder
-                };
-                let harness = self
-                    .settings
-                    .sidebar_show_harness
-                    .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
-                    .flatten();
-                let height = sidebar_row_height(
-                    self.sidebar_row_compact(nested_rows),
-                    self.sidebar_project_labels(),
-                    nested_rows,
-                );
+                let height = SIDEBAR_ROW_HEIGHT;
                 // Only rows a jump slot can reach wear a chip; row 10 onward
                 // keeps its time-ago.
                 let jump_label = jump_label(visible_slots.get(&model_row.id).copied());
@@ -4597,10 +4291,6 @@ impl Shell {
                     )
                     .into(),
                     time_ago,
-                    folder.into(),
-                    branch.map(SharedString::from),
-                    change_request,
-                    harness,
                     status,
                     on.source.read(cx).background_work_for(&chat.id, now),
                     is_selected,
@@ -4608,10 +4298,9 @@ impl Shell {
                     is_moving,
                     if is_moving { None } else { drag },
                     jump_label,
-                    self.settings.sidebar_show_project_icon && !nested_rows,
-                    nested_rows,
-                    None,
-                    None,
+                    self.settings.sidebar_show_project_icon
+                        && organization == SidebarOrganization::InOneList,
+                    false,
                     None,
                     theme,
                     cx,
@@ -4790,49 +4479,12 @@ impl Shell {
             let chevron = self.sidebar_disclosure_chevron(&motion_key, !header_collapsed, theme);
             let toggle_key = collapse_key.clone();
             let toggle_motion_key = motion_key.clone();
-            // Project groups lead with the repository's 20px avatar; device
-            // groups keep the plain disclosure heading.
-            let group_icon =
-                (project_group && self.settings.sidebar_show_project_icon).then(|| {
-                    let space = {
-                        let state = on.source.read(cx);
-                        header_icon_chat
-                            .as_ref()
-                            .and_then(|chat_id| state.chats.iter().find(|chat| &chat.id == chat_id))
-                            .and_then(|chat| state.space_for_chat(chat))
-                            .or_else(|| {
-                                state
-                                    .spaces
-                                    .iter()
-                                    .find(|space| zuse_protocol::view::project_key(space) == key)
-                            })
-                            .cloned()
-                    };
-                    // Cloud-only projects have no checkout here: their own
-                    // repository's artwork, not the project-less tile.
-                    let cloud = cloud_groups
-                        .iter()
-                        .find(|cloud| cloud.group.as_ref().is_some_and(|(id, _)| id == &key))
-                        .map(|cloud| cloud.project.clone());
-                    let art = match (space, cloud) {
-                        (space, Some(project)) if space.is_none() || header_icon_chat.is_none() => {
-                            self.cloud_project_artwork(&project, false, cx).1
-                        }
-                        (space, _) => self.project_artwork_on(on, space.as_ref(), false, cx),
-                    };
-                    div()
-                        .size(px(SIDEBAR_PROJECT_AVATAR_SIZE))
-                        .flex_none()
-                        .child(art)
-                        .into_any_element()
-                });
             // A real project's heading reveals its actions on hover: the
             // gear opens the project menu (rename, remove) and the pen opens
             // a new chat homed on it — on this device's checkout when it has
             // one (the project picker's local-first order), never silently on
             // a possibly offline machine just because it cloned first. The
             // device chip still switches among the repository's checkouts.
-            let group_name = SharedString::from(format!("sidebar-group-hover-{collapse_key}"));
             let group_space = (self.settings.sidebar_organization
                 == SidebarOrganization::ByProject)
                 .then(|| {
@@ -4912,56 +4564,25 @@ impl Shell {
                     .into_any_element(),
                 );
             }
-            // Device groups take the project heading's shape, led by the
-            // kind of machine: the cloud, a remote server, or a computer.
             let device_group = nested_rows && !project_group;
-            let header = if project_group {
-                sidebar_project_header(
-                    theme,
-                    group_icon,
-                    visible_label,
-                    collapsed.then_some(total_rows),
-                    actions,
-                    chevron,
-                    group_name.clone(),
-                )
-            } else if device_group {
-                let glyph = {
-                    let state = on.source.read(cx);
-                    sidebar_device_glyph(&key, state)
-                };
-                sidebar_project_header(
-                    theme,
-                    Some(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .debug_selector({
-                                let key = key.clone();
-                                move || format!("sidebar-device-icon-{key}")
-                            })
-                            .child(icon(glyph).size(px(16.0)).text_color(theme.text_muted))
-                            .into_any_element(),
-                    ),
-                    visible_label,
-                    collapsed.then_some(total_rows),
-                    Vec::new(),
-                    chevron,
-                    group_name.clone(),
-                )
-            } else {
-                sidebar_disclosure_header(
-                    theme,
-                    group_icon,
-                    visible_label,
-                    collapsed.then_some(total_rows),
-                    None,
-                    chevron,
-                )
-            }
-            .group(group_name)
+            let actions = (!actions.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.0))
+                    .opacity(0.0)
+                    .group_hover(SIDEBAR_HEADING_GROUP, |style| style.opacity(1.0))
+                    .children(actions)
+                    .into_any_element()
+            });
+            let header = sidebar_disclosure_header(
+                theme,
+                visible_label,
+                collapsed.then_some(total_rows),
+                actions,
+                chevron,
+            )
             .id(SharedString::from(format!("sidebar-group-{collapse_key}")))
             .when(shared_projects.is_none(), |header| {
                 header.on_click(cx.listener(move |this, _, _, cx| {
@@ -5046,7 +4667,7 @@ impl Shell {
         self.begin_queued_sidebar_reveal("pinned", open, body_height);
         let count = (!open).then_some(row_count);
         let chevron = self.sidebar_disclosure_chevron("pinned", open, theme);
-        let header = sidebar_disclosure_header(theme, None, "Pinned".into(), count, None, chevron)
+        let header = sidebar_disclosure_header(theme, "Pinned".into(), count, None, chevron)
             .id("pinned-toggle")
             .debug_selector(|| "pinned-toggle".into())
             .on_drag_move::<SidebarSessionDrag>(cx.listener(

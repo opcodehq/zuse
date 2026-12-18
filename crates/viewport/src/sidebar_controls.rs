@@ -25,6 +25,9 @@ pub enum Event {
     CloudSettings,
     FullUsage,
 }
+/// A control's side in the stacked layout.
+pub const STACKED_SIZE: f32 = 36.;
+
 type Owner = (String, Option<String>);
 pub struct SidebarControls {
     properties: Properties,
@@ -49,6 +52,8 @@ pub struct SidebarControls {
     detail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Workspace switcher shown in the account slot once signed in.
     workspace: Option<(Entity<crate::workspace_team::TeamCard>, Subscription)>,
+    /// Lay the controls out as a column of square icons.
+    stacked: bool,
 }
 impl EventEmitter<Event> for SidebarControls {}
 impl SidebarControls {
@@ -80,7 +85,14 @@ impl SidebarControls {
             menu_bounds: Default::default(),
             detail_bounds: Default::default(),
             workspace: None,
+            stacked: false,
         }
+    }
+    /// The controls as a column of square icons, for a narrow icon column.
+    /// It has no room for text, so the working-agents count is left out.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
     }
     /// Lend the host's workspace card to the footer. The account slot then
     /// shows the workspace switcher, and plan actions move into its menu.
@@ -155,6 +167,7 @@ impl SidebarControls {
                 (SharedString::from(label), action)
             }),
             upgrade,
+            stacked: self.stacked,
         }
     }
     pub fn set_properties(&mut self, properties: Properties, cx: &mut Context<Self>) {

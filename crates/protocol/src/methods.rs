@@ -565,6 +565,13 @@ pub const SLACK_CHAT_LINK_CREATE: &str = "SlackChatLinkCreate";
 pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
+/// A cloud Zapper's Discord bot and the caller's linked Discord account
+/// (`{cloudWorkspaceId, zapperId}`).
+pub const DISCORD_ZAPPER: &str = "DiscordZapper";
+/// Connect Discord, choose the servers where people can tag the Zapper, or
+/// manage its own bot (`{cloudWorkspaceId, zapperId, action}` plus the
+/// action's fields: `install`, `pendingId`, `accept`, `guildId`, `on`, `token`).
+pub const DISCORD_ZAPPER_CHANGE: &str = "DiscordZapperChange";
 
 pub const PUBLISH_OUTPUT: &str = "PublishOutput";
 pub const LIST_PUBLICATIONS: &str = "ListPublications";

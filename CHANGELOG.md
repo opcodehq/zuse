@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.28.1 - 2026-12-18
+
+### Added
+
+- A Zapper's chat shows a "Created automation" row when it sets one up. Click it to open the automation on the Zapper's page.
+- Pinned chats have their own section at the top of the sidebar when you use more than one computer.
+
+### Changed
+
+- Automations a Zapper creates are on right away.
+- In Slack, a Zapper answers only thread replies meant for it, and shows mentions as names.
+- Slack chats start faster, get a title, and show the Zapper's own name and picture while it works.
+- Onboarding shows every plan in one row, with Back and "Keep using this computer" right under them. Repositories you pick during onboarding show up straight away.
+- The Slack plugin is out of the plugin catalog for now. Zappers in Slack work as before.
+
+### Fixed
+
+- A new cloud Zapper no longer opens to an empty chat with a model picker that never loads. If its computer can't be reached at first, it shows offline with Retry and tries again on its own.
+- Create on Cloud no longer says "Connect Claude or Codex" when your models are set up.
+- Scheduled and event automations run on Cloud.
+
 ## 0.28.0 - 2026-12-17
 
 The first stable release since 0.27.19. It includes every change from the 0.28.0 previews.

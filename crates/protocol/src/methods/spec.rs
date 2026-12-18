@@ -1038,6 +1038,8 @@ pub const METHODS: &[Method] = &[
     m(SLACK_CHAT_LINK_CREATE),
     m(SLACK_CHAT_LINK_UPDATE),
     m(SLACK_CHAT_LINK_REMOVE),
+    m(DISCORD_ZAPPER).read(),
+    m(DISCORD_ZAPPER_CHANGE),
     // The public control surface and Zappers.
     m(control::API_INFO).device(),
     m(control::CALL),

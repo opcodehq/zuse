@@ -34,6 +34,7 @@ jobs:
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   mac-runner:
     if: inputs.intel_only == true && inputs.verify_intel_run_id == ''

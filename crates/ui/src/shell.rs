@@ -27,8 +27,8 @@ use gpui::{
 
 use gpui_tokio::Tokio;
 use zuse_engine::InstanceLock;
+use zuse_protocol::WorkspaceScope;
 use zuse_protocol::presentation::zapper_panel;
-use zuse_protocol::{AuthState, WorkspaceScope};
 use zuse_rpc::methods;
 
 use crate::changes::{Changes, ChangesEvent, DiscardWorkingTreeRequest};
@@ -55,7 +55,7 @@ use crate::settings::shortcuts::{ShortcutsEvent, ShortcutsPage};
 use crate::settings::{
     self, CHAT_PANEL_MIN, ComposerSendBehavior, FILES_PANEL_MIN, JUMP_SLOTS, KeymapConfig,
     RIGHT_PANE_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SavePolicy, ShortcutId,
-    SidebarDensity, SidebarOrganization, SidebarSort, TERMINAL_DEFAULT_HEIGHT, TERMINAL_MAX_VH,
+    SidebarOrganization, SidebarSort, TERMINAL_DEFAULT_HEIGHT, TERMINAL_MAX_VH,
     TERMINAL_MIN_HEIGHT, UiSettings, badge_combo, jump_hints_visible, modifier_send_hint_visible,
     platform_combo, sidebar_pin_profile_key,
 };
@@ -87,6 +87,7 @@ mod keyboard_commands;
 mod main_tabs;
 mod missing_folder;
 mod navigation_focus;
+mod navigation_rail;
 #[cfg(debug_assertions)]
 pub(crate) mod one_shell_per_window;
 pub(crate) mod open_in;
@@ -114,9 +115,11 @@ mod session_info;
 mod settings_cloud;
 mod settings_computers;
 use computer_rows::{RowComputer, offline_dot};
+pub(crate) use navigation_rail::RAIL_WIDTH;
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
+mod discord_link;
 mod side_chats;
 mod sidebar_controls;
 mod sidebar_fit;
@@ -125,6 +128,7 @@ mod sidebar_pins;
 mod sidebar_sections;
 mod slack_link;
 pub(crate) mod spaces;
+mod submenu;
 mod summary_pull_request;
 mod thread_search;
 mod usage_dashboard;
@@ -396,12 +400,16 @@ pub struct SelectPaletteTab(pub usize);
 // Traffic-light-aware titlebar layout (feature-inventory §1.1)
 // ---------------------------------------------------------------------------
 
-/// Where the top-left window-control cluster starts, in px from the window's
-/// left edge (zuse window-controls.tsx: `left: fullscreen ? 12 : 88`). The
+/// Where the top-left window-control cluster starts, in px from the rail's
+/// right edge (zuse window-controls.tsx: `left: fullscreen ? 12 : 88`). The
 /// frameless hiddenInset chrome puts the macOS traffic lights at {14,15};
 /// fullscreen hides them and the cluster reclaims the inset.
 pub fn titlebar_cluster_start(fullscreen: bool) -> f32 {
-    if fullscreen { 12.0 } else { 88.0 }
+    if fullscreen {
+        12.0
+    } else {
+        88.0 - navigation_rail::RAIL_WIDTH
+    }
 }
 
 /// Width of the spacer ahead of the control cluster for a strip that already
@@ -445,7 +453,16 @@ pub fn caption_buttons_width(count: usize) -> f32 {
     count as f32 * 24.0 + (count as f32 - 1.0) * 2.0
 }
 
-/// Where the cluster's first button starts, from the window's left edge.
+/// How far the Linux captions at the window's top-left reach past the rail,
+/// with the shared 2px rhythm after them.
+pub(crate) fn captions_past_rail(count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    (caption_buttons_width(count) + 12.0 - navigation_rail::RAIL_WIDTH).max(0.0)
+}
+
+/// Where the cluster's first button starts, from the rail's right edge.
 /// `linux_left_captions` is the number of caption buttons zuse draws at the
 /// top-left on Linux (GNOME `close:…` layouts) — the app cluster follows them
 /// at the shared 2px rhythm.
@@ -453,7 +470,7 @@ pub fn cluster_buttons_start(is_macos: bool, fullscreen: bool, linux_left_captio
     if is_macos {
         titlebar_cluster_start(fullscreen)
     } else if linux_left_captions > 0 {
-        10.0 + caption_buttons_width(linux_left_captions) + 2.0
+        10.0 + captions_past_rail(linux_left_captions)
     } else {
         10.0
     }
@@ -1247,69 +1264,27 @@ pub(super) fn chat_row_height(shows_branch: bool, shows_pull_request: bool) -> f
         47.0 + metadata_height
     }
 }
-/// Exact sidebar session row height. Rows nested under a project heading,
-/// compact rows and rows without the project line are one line; one-list
-/// rows add the project line beneath the title.
-impl Shell {
-    /// The Threads view's second line (project, PR, diff) is the point of the
-    /// flat list, so Compact and a hidden project label only shape Projects.
-    pub(crate) fn sidebar_compact_rows(&self) -> bool {
-        self.settings.sidebar_compact
-            && self.settings.sidebar_organization != SidebarOrganization::InOneList
-    }
-
-    /// Whether a row takes one line. Rows under a project or device heading
-    /// follow Density; Compact shapes the rest.
-    pub(crate) fn sidebar_row_compact(&self, nested: bool) -> bool {
-        if nested {
-            self.settings.sidebar_project_density == SidebarDensity::Compact
-        } else {
-            self.sidebar_compact_rows()
-        }
-    }
-
-    pub(crate) fn sidebar_project_labels(&self) -> bool {
-        self.settings.sidebar_show_project_label
-            || self.settings.sidebar_organization == SidebarOrganization::InOneList
-    }
-}
-
 /// The engine's stable code for a rejected attention precondition.
 pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
-/// Cards (Threads, and rows under a Projects heading) take two lines. Rows
-/// take one when Compact (or, under a heading, Density) says so, or when
-/// they have no second line.
-fn sidebar_row_height(compact: bool, show_label: bool, nested: bool) -> f32 {
-    if !compact && (nested || show_label) {
-        SIDEBAR_ROW_DOUBLE_HEIGHT
-    } else {
-        SIDEBAR_ROW_SINGLE_HEIGHT
-    }
+/// Every sidebar thread is one line: its title, and a mark when it needs a
+/// look. Where it runs, its branch and its agent are on the details card.
+const SIDEBAR_ROW_HEIGHT: f32 = 30.0;
+/// The project's icon on a row no project heading names.
+const SIDEBAR_ROW_ICON: f32 = 16.0;
+/// The status dot at the end of a sidebar row.
+const SIDEBAR_ROW_DOT: f32 = 6.0;
+
+/// What a search result shows around a thread's title.
+#[derive(Default)]
+struct SearchResultRow<'a> {
+    query: &'a str,
+    space_name: SharedString,
+    branch: Option<SharedString>,
+    change_request: Option<zuse_protocol::ChangeRequestSummary>,
+    harness: Option<zuse_protocol::HarnessId>,
 }
-/// The circled mark a thread card shows in its corner for `label`
-/// (the row's status word), all drawn alike so states read as one set.
-fn card_status_glyph(
-    label: &str,
-    awaiting: Option<zuse_protocol::AwaitingInputKind>,
-    theme: &Theme,
-) -> (&'static str, gpui::Hsla) {
-    use zuse_protocol::AwaitingInputKind as Kind;
-    match label {
-        "Done" => (icons::CHECK_CIRCLE, theme.success),
-        "Failed" => (icons::STATUS_FAILED, theme.danger),
-        "Queued" => (icons::STATUS_QUEUED, theme.text_muted),
-        _ => match awaiting {
-            Some(Kind::Plan) => (icons::INFO_CIRCLE, theme.success),
-            Some(Kind::Permission) => (icons::ALERT_CIRCLE, theme.warning),
-            Some(Kind::Question) | None => (icons::STATUS_QUESTION, theme.warning),
-        },
-    }
-}
-const SIDEBAR_ROW_SINGLE_HEIGHT: f32 = 28.0;
-const SIDEBAR_ROW_DOUBLE_HEIGHT: f32 = 50.0;
-/// Horizontal inset of Threads cards; headings above them share it.
-const SIDEBAR_CARD_PAD_X: f32 = Theme::SPACE_SM;
+
 /// Sidebar session rows round like the reference list rows.
 const SIDEBAR_ROW_RADIUS: f32 = 7.0;
 
@@ -1369,26 +1344,16 @@ const SIDEBAR_DRAG_SCROLL_MAX: f32 = 12.0;
 const SIDEBAR_DRAG_SCROLL_FRAME_MS: u64 = 16;
 const SIDEBAR_LIST_PAD_TOP: f32 = 4.0;
 
-/// Active and archived sessions share harness/title geometry.
+/// A search result's harness icon.
 const SIDEBAR_ACTIVE_HARNESS_ICON_SIZE: f32 = 13.0;
-/// The cloud glyph on a sidebar row that runs on a cloud computer.
-const SIDEBAR_CLOUD_MARK_SIZE: f32 = 16.0;
 /// Hover actions (Archive, More) on a sidebar row, and the space between them.
 const SIDEBAR_ROW_ACTION_SIZE: f32 = 18.0;
 const SIDEBAR_ROW_ACTION_GAP: f32 = 2.0;
-/// The cloud and agent marks on a card's metadata line.
-const SIDEBAR_CARD_MARK_SIZE: f32 = 12.0;
 /// The working chat's pixel loader in a sidebar row: smaller than the
 /// 13px status slot so the motion stays a quiet accent beside the label.
 const SIDEBAR_WORKING_LOADER: f32 = 10.0;
-/// Compact-row time slot while a text jump hint ("Ctrl+9") stands in for the
-/// time: wide enough for the widest of them at 11px on one line. In
-/// default-size pixels; scaled with the UI font via `ui_rems`.
-const COMPACT_JUMP_HINT_WIDTH: f32 = 42.0;
-const SIDEBAR_ACTIVE_HARNESS_TITLE_GAP: f32 = Theme::SPACE_SM;
-/// The sidebar footer's profile and settings buttons share one hit target.
-const SIDEBAR_FOOTER_BUTTON_SIZE: f32 = 28.0;
-const SIDEBAR_FOOTER_AVATAR_SIZE: f32 = 18.0;
+/// The buttons at the foot of the navigation rail share one hit target.
+const RAIL_FOOTER_BUTTON_SIZE: f32 = zuse_viewport::sidebar_controls::STACKED_SIZE;
 
 /// Keep the fade short so only the last few glyphs recede. Tracking clipped
 /// content lets the shared paint-time overflow gate leave fitting labels intact.
@@ -1431,8 +1396,6 @@ fn sidebar_label(
     .fade_right(true)
     .fade_label_overflow(&overflow)
 }
-/// Breathing room between the account trigger and its adjacent action.
-const SIDEBAR_FOOTER_ACTION_GAP: f32 = 4.0;
 
 /// A chat row's inline title editor, swapped in for its faded title while
 /// the chat is renamed in place: the title's 13/17 type in an accent-ringed
@@ -2557,6 +2520,8 @@ pub struct Shell {
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
+    rail_pane: Entity<navigation_rail::RailPane>,
+    last_conversations: navigation_rail::LastConversations,
     tab_row_pane: Entity<TabRowPane>,
     sidebar_controls: Entity<zuse_viewport::sidebar_controls::SidebarControls>,
     workspace_sidebar_focus: FocusHandle,
@@ -2699,9 +2664,10 @@ pub struct Shell {
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
-    chat_submenu: slack_link::Submenu,
+    chat_submenu: submenu::Submenu,
     /// Slack links of chats and Zappers, fetched as their menus open.
     slack_links: slack_link::SlackLinks,
+    discord_links: discord_link::DiscordLinks,
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
@@ -2794,7 +2760,6 @@ pub struct Shell {
     /// the agent-updates card when one shows. `None` off the main layout.
     toast_anchor: Option<(f32, f32)>,
     harness_update_scroll: settings::widgets::PageScroll,
-    user_menu: popover::Popup<()>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
@@ -2927,9 +2892,6 @@ pub(crate) mod selected_rows {
         rows
     }
 }
-
-/// The tooltip of a setup chat's sidebar mark.
-pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine image";
 
 impl ChatArea {
     /// The window's chat area, built on this computer's `state`: its own
@@ -3437,6 +3399,10 @@ impl Shell {
             shell: shell.downgrade(),
             _observation: cx.observe(&shell, |_, _, cx| cx.notify()),
         });
+        let rail_pane = cx.new(|cx| navigation_rail::RailPane {
+            shell: shell.downgrade(),
+            _observation: cx.observe(&shell, |_, _, cx| cx.notify()),
+        });
         let tab_row_pane = cx.new(|_| TabRowPane {
             shell: shell.downgrade(),
         });
@@ -3454,6 +3420,8 @@ impl Shell {
             pending_open_chat: None,
             zapper_ui: zappers::ZapperUi::default(),
             sidebar_pane,
+            rail_pane,
+            last_conversations: Default::default(),
             tab_row_pane,
             sidebar_controls,
             workspace_sidebar_focus: cx.focus_handle().tab_stop(true),
@@ -3556,6 +3524,7 @@ impl Shell {
             activity_list_inset: 0.0,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
+            discord_links: Default::default(),
             chat_rename: None,
             delete_confirm: None,
             whats_new: None,
@@ -3608,7 +3577,6 @@ impl Shell {
             harness_update_geometry: [None; 2],
             toast_anchor: None,
             harness_update_scroll: settings::widgets::PageScroll::default(),
-            user_menu: popover::Popup::default(),
             sidebar_notice: None,
             update_restart: None,
             update_restart_task: None,
@@ -4569,6 +4537,10 @@ impl ChatSurface {
 
 impl Shell {
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        // A page without a list has nothing to show or hide.
+        if !self.route.shows_list() {
+            return;
+        }
         if !self.settings.sidebar_collapsed
             && self.promote_hidden_panel(AuxiliaryPanel::Sidebar, cx)
         {
@@ -6751,7 +6723,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let x = f32::from(event.event.position.x);
+        let x = f32::from(event.event.position.x) - navigation_rail::RAIL_WIDTH;
         let sample = sidebar_drag_sample(x, self.sidebar_resize_edge, self.reduced_motion);
         let was_collapsed = self.settings.sidebar_collapsed;
         self.settings.sidebar_width = sample.width;
@@ -7030,14 +7002,6 @@ impl Shell {
             && let Some(view) = self.chat(cx).front.cloud().cloned()
         {
             self.mark_cloud_conversation_seen(&view, cx);
-        }
-    }
-
-    /// Close the user menu through the exit animation (no-op when closed).
-    fn close_user_menu(&mut self, cx: &mut Context<Self>) {
-        if self.user_menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.user_menu);
-            cx.notify();
         }
     }
 
@@ -7380,7 +7344,6 @@ impl Shell {
         }
         self.set_route(Route::Settings(section), cx);
         self.remember_settings_section(section, cx);
-        self.close_user_menu(cx);
         self.close_chat_menu(cx);
         cx.notify();
     }
@@ -7410,16 +7373,9 @@ impl Shell {
     /// Escape bubbling out of the settings page. Focused controls — open
     /// dropdowns, the shortcut recorder, a dialog's own input — consume it
     /// before it gets here. What remains open without holding focus closes
-    /// first: the account menu, a sync prompt, then the routed page's dialog
+    /// first: a sync prompt, then the routed page's dialog
     /// or login flow. Returns whether one did; only then does Settings stay.
     fn dismiss_settings_escape_surface(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.user_menu.is_open() {
-            self.close_user_menu(cx);
-            return true;
-        }
-        if self.user_menu.get().is_some() {
-            return true;
-        }
         let Route::Settings(section) = self.route else {
             return false;
         };
@@ -7487,7 +7443,6 @@ impl Shell {
         self.command_palette = None;
         self.set_voice_stage_open(false, cx);
         self.set_route(Route::Plugins, cx);
-        self.close_user_menu(cx);
         self.close_chat_menu(cx);
         if self.nav.current() != &entry {
             self.nav.push(entry);
@@ -7501,7 +7456,6 @@ impl Shell {
             return;
         }
         self.set_route(Route::PullRequests, cx);
-        self.close_user_menu(cx);
         self.close_chat_menu(cx);
         // Through `close_add_space`, so the host's home index is released.
         self.close_add_space(cx);
@@ -7625,7 +7579,6 @@ impl Shell {
                 self.remember_settings_section(section, cx);
             }
         }
-        self.close_user_menu(cx);
         self.close_chat_menu(cx);
         cx.notify();
     }
@@ -9064,7 +9017,16 @@ impl Shell {
             self.titlebar_tween,
             cluster_buttons_start(is_macos, fullscreen, self.linux_left_caption_count()),
         );
-        cluster + CLUSTER_BUTTONS_WIDTH + TITLEBAR_IDENTITY_GAP
+        cluster + self.cluster_buttons_width() + TITLEBAR_IDENTITY_GAP
+    }
+
+    /// The cluster without its list toggle on a page that has no list.
+    fn cluster_buttons_width(&self) -> f32 {
+        if self.route.shows_list() {
+            CLUSTER_BUTTONS_WIDTH
+        } else {
+            CLUSTER_BUTTONS_WIDTH - 24.0 - TITLEBAR_GROUP_GAP
+        }
     }
 
     /// The session titlebar, or on the Pull requests route the bar carrying
@@ -9247,30 +9209,33 @@ impl Shell {
                 div()
                     .flex_none()
                     .h_full()
-                    .w(px(caption_buttons_width(self.linux_left_caption_count())))
+                    .w(px(captions_past_rail(self.linux_left_caption_count())))
             }))
-            .child(window_control_button_with(
-                "toggle-sidebar",
-                icons::sidebar_glyph(
-                    motion::state_t(
-                        "toggle-sidebar",
-                        !self.settings.sidebar_collapsed,
-                        motion::GLYPH_STATE,
-                        self.reduced_motion,
+            // A page without a list has nothing to toggle.
+            .children(self.route.shows_list().then(|| {
+                window_control_button_with(
+                    "toggle-sidebar",
+                    icons::sidebar_glyph(
+                        motion::state_t(
+                            "toggle-sidebar",
+                            !self.settings.sidebar_collapsed,
+                            motion::GLYPH_STATE,
+                            self.reduced_motion,
+                        ),
+                        false,
+                        16.0,
+                        theme.text_muted,
                     ),
-                    false,
-                    16.0,
-                    theme.text_muted,
-                ),
-                ShortcutId::ToggleSidebar.label(),
-                &theme,
-                cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
-            ))
-            .child({
+                    ShortcutId::ToggleSidebar.label(),
+                    &theme,
+                    cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
+                )
+            }))
+            .child(
                 div()
-                    .ml(px(TITLEBAR_GROUP_GAP))
-                    .child(self.render_titlebar_navigation(&theme, cx))
-            })
+                    .when(self.route.shows_list(), |el| el.ml(px(TITLEBAR_GROUP_GAP)))
+                    .child(self.render_titlebar_navigation(&theme, cx)),
+            )
             .children(show_plus.then(|| {
                 div()
                     .flex_none()
@@ -10061,9 +10026,10 @@ impl Shell {
         .into_any_element()
     }
 
-    /// One session row: context + status on line one, harness + title on line
-    /// two, and source metadata below. Working uses the live thread glyph in
-    /// the status corner. Click selects; right-click opens the context menu.
+    /// One session row. In the sidebar it is one line: the title, and at the
+    /// right a mark while the thread runs or needs a look, its actions on
+    /// hover. A search result is a card with the project, title and branch.
+    /// Click selects; right-click opens the context menu.
     #[allow(clippy::too_many_arguments)]
     fn render_chat_row(
         &self,
@@ -10071,10 +10037,6 @@ impl Shell {
         id: String,
         title: SharedString,
         time_ago: SharedString,
-        space_name: SharedString,
-        branch: Option<SharedString>,
-        change_request: Option<zuse_protocol::ChangeRequestSummary>,
-        harness: Option<zuse_protocol::HarnessId>,
         status: zuse_protocol::ChatIndicator,
         // Background work the chat's agent left running beside its turn
         // (subagents, shells, dev servers): a quieter mark than Working.
@@ -10091,27 +10053,23 @@ impl Shell {
         // Whether the row wears its project icon. Rows inside a project
         // group leave it to the group header.
         project_icon: bool,
-        // A one-line row under a project heading: branch glyph, title, size.
-        nested: bool,
-        search_query: Option<&str>,
-        // Activity shelves set the shape themselves: `Some(true)` for a
-        // compact parked row, `Some(false)` for a card.
-        compact_override: Option<bool>,
-        // The row's model when it isn't one of `on`'s listed chats (a cloud
-        // chat's, from its own choice).
-        model: Option<String>,
+        // Whether a resting sidebar row shows `time_ago` (a snoozed thread's
+        // return time).
+        show_time: bool,
+        // A search result's card; `None` in the sidebar.
+        search: Option<SearchResultRow<'_>>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // The Zuse agent's chats wear their model's maker.
-        let model = on
-            .source
-            .read(cx)
-            .chats
-            .iter()
-            .find(|chat| chat.id == id)
-            .and_then(|chat| chat.config.as_ref()?.model.clone())
-            .or(model);
+        let sidebar = search.is_none();
+        let SearchResultRow {
+            query,
+            space_name,
+            branch,
+            change_request,
+            harness,
+        } = search.unwrap_or_default();
+        let search_query = (!sidebar).then_some(query);
         // The Plugins page owns the main area, so no chat reads as current.
         let selected = selected
             && !matches!(
@@ -10126,9 +10084,6 @@ impl Shell {
         if selected && search_query.is_none() {
             selected_rows::note(&on.key, &id);
         }
-        // Cards show an activity mark or the elapsed time in the top-right
-        // corner. Row hover offers Archive and More in that same corner.
-        // Compact rows keep their leading status and trailing controls.
         // A chat can appear on both surfaces at once. Namespace every hover
         // key and child id so the palette never animates the sidebar copy.
         let row_id = if search_query.is_some() {
@@ -10136,35 +10091,14 @@ impl Shell {
         } else {
             format!("chat-{id}")
         };
-        // The sidebar's own row layout; the palette keeps its three-line card.
-        let sidebar = search_query.is_none();
-        // Rows under a Projects heading follow Density; Compact shapes the rest.
-        let compact =
-            sidebar && compact_override.unwrap_or_else(|| self.sidebar_row_compact(nested));
-        // Under a machine heading the heading already says where a row runs.
-        let device_row = sidebar
-            && nested
-            && self.settings.sidebar_organization == crate::settings::SidebarOrganization::ByDevice;
-        let show_label =
-            search_query.is_some() || compact_override.is_some() || self.sidebar_project_labels();
-        let two_line = sidebar && !compact && (nested || show_label);
-        let avatar_size = if two_line {
-            14.0
-        } else {
-            spaces::SIDEBAR_PROJECT_AVATAR_SIZE
-        };
         let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == id);
         let pr_error = chat
             .and_then(|chat| state.change_request_error_for_chat(chat))
             .map(str::to_owned);
+        // The Zuse agent's chats wear their model's maker.
+        let model = chat.and_then(|chat| chat.config.as_ref()?.model.clone());
         let pr_device = chat.map(|chat| chat.device_id.clone());
-        let diff_stat = sidebar.then(|| self.linked_pr_diff_stat(&id, cx)).flatten();
-        // The sidebar describes location relative to this computer: every
-        // chat of another computer runs elsewhere.
-        let remote = chat.is_some_and(|chat| {
-            !on.is_local() || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
-        });
         // In a list naming several computers, an offline one's rows say so.
         let computer_offline = on.name.is_some()
             && matches!(
@@ -10179,18 +10113,6 @@ impl Shell {
         let cloud = row.is_cloud();
         let pending_cloud = matches!(row, RowId::Launch(_));
         let cloud_locked = pending_cloud;
-        // The cloud mark is green only while the computer is up. Prefer
-        // an open conversation's live state, then the state in the account list.
-        // A setup chat can change the account's machine image: a quiet mark.
-        let cloud_row = row
-            .workspace()
-            .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx));
-        let setup_chat =
-            sidebar && cloud_row.is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
-        let sharing = cloud_row.and_then(zuse_viewport::chat_sharing::row_sharing);
-        let cloud_online = row
-            .workspace()
-            .is_some_and(|workspace| self.cloud_row_online(workspace, cx));
         let reading_thread = selected
             && matches!(self.route, Route::Chat)
             && (cloud
@@ -10226,8 +10148,8 @@ impl Shell {
         } else {
             spaces::status_dot_color(status, theme)
         };
-        let project_icon = (project_icon && search_query.is_none() && !nested)
-            .then(|| self.render_project_icon(&id, avatar_size, selected, cx));
+        let project_icon = (project_icon && sidebar)
+            .then(|| self.render_project_icon(&id, SIDEBAR_ROW_ICON, selected, cx));
         let project_icon = project_icon.map(|icon| {
             div()
                 .flex_none()
@@ -10283,41 +10205,7 @@ impl Shell {
                 )
             })
         };
-        let compact_status = (sidebar && !two_line).then(|| {
-            let glyph = if working {
-                loaders::retro_loader(
-                    format!("{row_id}-working"),
-                    SIDEBAR_WORKING_LOADER,
-                    theme.loader_glyph(),
-                )
-                .into_any_element()
-            } else if let Some(mark) = background_mark(cx) {
-                mark
-            } else if status == zuse_protocol::ChatIndicator::Completed && !queued && !undelivered {
-                icon(icons::CHECK)
-                    .size(px(11.0))
-                    .text_color(status_color)
-                    .into_any_element()
-            } else {
-                attention_mark(13.0)
-            };
-            div()
-                .id(SharedString::from(format!("{row_id}-status")))
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("chat-status-{id}")
-                })
-                .size(px(13.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .aria_label(status_label.unwrap_or("Idle"))
-                .child(glyph)
-                .into_any_element()
-        });
-        let compact_jump_label = sidebar.then(|| jump_label.clone()).flatten();
-        let corner_body: AnyElement = if let Some(label) = jump_label.filter(|_| !compact) {
+        let corner_body: AnyElement = if let Some(label) = jump_label.clone() {
             // The jump hint replaces the status/time corner while the modifier
             // is held, in the shared legend voice (the compact rows' plain
             // muted text, `popover::kbd_hint`).
@@ -10336,49 +10224,28 @@ impl Shell {
                 .items_center()
                 .gap(px(4.0))
                 .h(px(18.0))
-                .when(!compact, |el| {
-                    el.px(px(4.0))
-                        .mr(px(-4.0))
-                        .rounded(px(5.0))
-                        .bg(crate::theme::wash(0.10))
-                        .hover(|s| s.bg(crate::theme::wash(0.18)))
-                })
+                .px(px(4.0))
+                .mr(px(-4.0))
+                .rounded(px(5.0))
+                .bg(crate::theme::wash(0.10))
+                .hover(|s| s.bg(crate::theme::wash(0.18)))
                 .child(
                     icon(if archived {
                         icons::ARCHIVE_UP_MINIMALISTIC
                     } else {
                         icons::ARCHIVE_MINIMALISTIC
                     })
-                    .size(px(if compact {
-                        SIDEBAR_ACTIVE_HARNESS_ICON_SIZE
-                    } else {
-                        11.0
-                    }))
+                    .size(px(11.0))
                     .flex_none()
                     .text_color(theme.text_muted),
                 )
-                .when(!compact, |el| {
-                    el.child(
-                        div()
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(if archived {
-                                "Unarchive"
-                            } else {
-                                "Archive"
-                            })),
-                    )
-                })
+                .child(
+                    div()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(if archived { "Unarchive" } else { "Archive" }),
+                )
                 .into_any_element()
-        } else if compact {
-            if remote {
-                icon(icons::REMOTE_SERVER)
-                    .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                    .text_color(theme.text_muted.opacity(0.5))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            }
         } else if let Some(mark) = background_mark(cx) {
             // Background work keeps the row's age and leads it with the
             // quiet mark: activity, without claiming the turn still runs.
@@ -10464,17 +10331,8 @@ impl Shell {
                 .aria_label(if corner_hovered {
                     if archived { "Unarchive" } else { "Archive" }
                 } else {
-                    if compact {
-                        if remote {
-                            "Remote session"
-                        } else {
-                            "Session actions"
-                        }
-                    } else {
-                        status_label.unwrap_or("Idle")
-                    }
+                    status_label.unwrap_or("Idle")
                 })
-                .when(compact, |el| el.w(px(18.0)).justify_center())
                 .flex_none()
                 // Pin the corner to line 1's text height so the archive pill
                 // (taller, padded) overflows vertically instead of growing the
@@ -10508,7 +10366,6 @@ impl Shell {
                 .child(corner_body)
                 .into_any_element()
         };
-        let mut corner = Some(corner);
         let hover = theme.glass_hover();
         let selected_wash = crate::theme::glass_selected_bg();
         // Metadata reads in the subtle text role, as do read titles;
@@ -10557,7 +10414,7 @@ impl Shell {
                 move || row_id.clone()
             })
             .h(px(if sidebar {
-                sidebar_row_height(compact, show_label, nested)
+                SIDEBAR_ROW_HEIGHT
             } else {
                 chat_row_height(branch.is_some(), change_request.is_some())
             }))
@@ -10569,11 +10426,7 @@ impl Shell {
             } else {
                 SIDEBAR_ROW_RADIUS
             }))
-            .px(px(if sidebar && !compact {
-                SIDEBAR_CARD_PAD_X
-            } else {
-                Theme::SPACE_SM
-            }))
+            .px(px(Theme::SPACE_SM))
             .when(sidebar, |el| el.justify_center())
             .when(!sidebar, |el| el.py(px(6.0)))
             .text_color(if menu_target {
@@ -10709,541 +10562,154 @@ impl Shell {
             row
         };
         let row = if sidebar {
-            // Sidebar rows: one line under a project heading (branch glyph,
-            // title, size or age), or a card with title and age above its
-            // metadata. The trailing slot swaps to the archive control on
-            // hover and to the jump legend while the modifier is held.
-            let avatar_badge = !two_line && !nested && working && project_icon.is_some();
-            let unread = two_line && finished_unseen;
-            let faint = theme.text_muted.opacity(0.6);
-            let show_legend = compact_jump_label.is_some();
-            let hover_actions =
-                !show_legend && (corner_hovered || row_hovered || menu_target) && !pending_cloud;
-            let row_actions = hover_actions.then(|| {
-                self.render_sidebar_row_actions(on, &id, archived, menu_target, theme, cx)
-            });
-            let text_hint = compact_jump_label
-                .as_ref()
-                .is_some_and(|label| label.chars().count() > 3);
-            // Card metadata marks stay small and monochrome.
-            let cloud_mark_size = if two_line {
-                SIDEBAR_CARD_MARK_SIZE
-            } else {
-                SIDEBAR_CLOUD_MARK_SIZE
-            };
-            let cloud_mark =
-                (cloud && !device_row).then(|| {
-                    div()
-                        .id(SharedString::from(format!("{row_id}-cloud")))
-                        .debug_selector({
-                            let id = id.clone();
-                            move || format!("chat-cloud-mark-{id}")
-                        })
-                        .size(px(cloud_mark_size))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .aria_label("Runs on a cloud computer")
-                        .child(icon(icons::CLOUD).size(px(cloud_mark_size)).text_color(
-                            cloud_conversation::header_status_color(cloud_online, theme),
-                        ))
+            let show_legend = jump_label.is_some();
+            let actions =
+                (!show_legend && (row_hovered || menu_target) && !pending_cloud).then(|| {
+                    self.render_sidebar_row_actions(on, &id, archived, menu_target, theme, cx)
                 });
-            // At rest a one-line row keeps its cloud beside the age; on hover
-            // it steps left of the row actions.
-            let mut corner_cloud = None;
-            let mut cloud_mark = cloud_mark;
-            if !two_line && !hover_actions {
-                corner_cloud = cloud_mark.take();
-                // Compact rows under a project heading name where they run
-                // beside the age: cloud, this computer, or another computer.
-                if nested && !cloud && !device_row {
-                    corner_cloud = Some(
-                        div()
-                            .id(SharedString::from(format!("{row_id}-computer")))
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("chat-computer-mark-{id}")
-                            })
-                            .size(px(SIDEBAR_CLOUD_MARK_SIZE))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .aria_label(if remote {
-                                "Runs on another computer"
-                            } else {
-                                "Runs on this computer"
-                            })
-                            .child(
-                                icon(if remote {
-                                    icons::REMOTE_SERVER
-                                } else {
-                                    icons::MONITOR
-                                })
-                                .size(px(SIDEBAR_CLOUD_MARK_SIZE))
-                                .text_color(faint),
-                            ),
-                    );
-                }
-            }
-            let trailing_info: AnyElement = if let Some(actions) = row_actions {
-                actions.into_any_element()
-            } else if let (false, false, Some((additions, deletions))) =
-                (show_legend, two_line, diff_stat)
-            {
-                sidebar_diff_stat(additions, deletions, 1.0, theme).into_any_element()
-            } else if let (false, true, Some(mark)) = (show_legend, two_line, background_mark(cx)) {
-                // Background work wears its quiet mark in the card's corner.
-                mark
-            } else if let (false, true, Some(label)) = (show_legend, two_line, status_label) {
-                let mark: AnyElement = match label {
-                    "Working" => loaders::retro_loader(
-                        format!("{row_id}-working-corner"),
+            let faint = theme.text_muted.opacity(0.6);
+            let trailing_text = |text: SharedString| {
+                div()
+                    .whitespace_nowrap()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(faint)
+                    .child(text)
+                    .into_any_element()
+            };
+            let mark: Option<AnyElement> = if working {
+                Some(
+                    loaders::retro_loader(
+                        format!("{row_id}-working"),
                         SIDEBAR_WORKING_LOADER,
                         theme.loader_glyph(),
                     )
                     .into_any_element(),
-                    // Every settled state wears a circled glyph, like Done.
-                    _ => {
-                        let (glyph, tone) = card_status_glyph(label, awaiting, theme);
-                        icon(glyph)
-                            .size(px(14.0))
-                            .text_color(tone)
-                            .into_any_element()
-                    }
-                };
-                div()
-                    .id(SharedString::from(format!("{row_id}-status")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-status-{id}")
-                    })
-                    .aria_label(label)
-                    .tip_above(label)
-                    .flex_none()
-                    .child(mark)
-                    .into_any_element()
+                )
+            } else if background.is_some() {
+                background_mark(cx)
             } else {
-                let label: SharedString = compact_jump_label
-                    .clone()
-                    .unwrap_or_else(|| time_ago.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
-                    .children(corner_cloud.take())
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_right()
-                            .text_size(crate::typography::text_xs())
-                            .text_color(faint)
-                            .child(label),
-                    )
-                    .into_any_element()
+                status_label.map(|_| {
+                    let tone = if undelivered {
+                        theme.danger
+                    } else if queued {
+                        faint
+                    } else {
+                        match status {
+                            zuse_protocol::ChatIndicator::Errored => theme.danger,
+                            zuse_protocol::ChatIndicator::Completed => theme.success,
+                            _ => theme.warning,
+                        }
+                    };
+                    div()
+                        .size(px(SIDEBAR_ROW_DOT))
+                        .rounded_full()
+                        .bg(tone)
+                        .into_any_element()
+                })
             };
-            // Only the time slot can hold the cloud; anywhere else it stays
-            // beside the title. A computer mark appears only beside the age.
-            let cloud_mark = cloud_mark.or(corner_cloud.filter(|_| cloud));
+            let status_text = match (status_label, awaiting) {
+                (Some("Input"), Some(zuse_protocol::AwaitingInputKind::Plan)) => "Plan to review",
+                (Some("Input"), Some(zuse_protocol::AwaitingInputKind::Permission)) => {
+                    "Needs permission"
+                }
+                (Some("Input"), _) => "Waiting for your answer",
+                (Some(label), _) => label,
+                (None, _) => "Idle",
+            };
+            let pinned = self.sidebar_activity()
+                && self.active_sidebar_pins(on, cx).contains(&id)
+                && !show_legend
+                && actions.is_none();
             let trailing = div()
                 .id(SharedString::from(format!("{row_id}-corner")))
                 .debug_selector({
                     let id = id.clone();
-                    move || format!("chat-time-{id}")
-                })
-                .when(text_hint, |el| {
-                    el.min_w(crate::typography::ui_rems(COMPACT_JUMP_HINT_WIDTH))
-                })
-                .when(!text_hint, |el| {
-                    el.min_w(px(if sidebar && !cloud_locked {
-                        SIDEBAR_ROW_ACTION_SIZE * 2.0 + SIDEBAR_ROW_ACTION_GAP
-                    } else {
-                        30.0
-                    }))
+                    move || format!("chat-status-{id}")
                 })
                 .h(px(14.0))
+                .min_w(px(14.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_end()
-                .aria_label(if hover_actions {
-                    "Thread actions"
-                } else {
-                    "Thread status or age"
-                })
-                .when(
-                    self.sidebar_activity()
-                        && self.active_sidebar_pins(on, cx).contains(&id)
-                        && !hover_actions
-                        && !show_legend,
-                    |el| {
-                        el.gap(px(4.0)).child(
-                            div()
-                                .id(SharedString::from(format!("chat-pin-{id}")))
-                                .role(gpui::Role::Image)
-                                .aria_label("Pinned")
-                                .child(icon(icons::PIN).size(px(11.0)).text_color(faint)),
-                        )
-                    },
-                )
-                .child(trailing_info);
-            // Activity (working, input, done, failed) takes the lead glyph's
-            // place; idle rows under a project wear their branch, tinted by
-            // the pull request's state.
-            // Two-line cards show their only activity mark in the corner.
-            // Background work takes the same place, quieter.
-            let status_mark = if background.is_some() {
-                compact_status
-            } else {
-                status_label.and(compact_status)
-            };
-            let (status_glyph, title_glyph) = if two_line || avatar_badge {
-                (None, None)
-            } else if nested {
-                (status_mark, None)
-            } else {
-                (None, status_mark)
-            };
-            let lead: Option<AnyElement> = if nested && !two_line {
-                Some(
-                    div()
-                        .size(px(spaces::SIDEBAR_PROJECT_AVATAR_SIZE))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(match status_glyph {
-                            Some(glyph) => glyph,
-                            None => {
-                                let (glyph, tone) = crate::change_requests::branch_state_glyph(
-                                    change_request.as_ref(),
-                                    theme,
-                                );
-                                icon(glyph)
-                                    .size(px(12.0))
-                                    .text_color(tone.opacity(if archived_muted {
-                                        0.4
-                                    } else {
-                                        0.85
-                                    }))
-                                    .into_any_element()
-                            }
-                        })
-                        .into_any_element(),
-                )
-            } else {
-                None
-            };
-            let project_icon = project_icon.map(|icon| {
-                if !avatar_badge {
-                    return icon;
-                }
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(icon)
-                    .child(
+                .gap(px(6.0))
+                .when(pinned, |el| {
+                    el.child(
                         div()
-                            .id(SharedString::from(format!("{row_id}-working-badge")))
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("chat-status-{id}")
-                            })
-                            .aria_label(tr(cx, msg::projects::masters_working))
-                            .absolute()
-                            .right(px(-4.0))
-                            .bottom(px(-4.0))
-                            .size(px(13.0))
-                            .rounded_full()
-                            .bg(theme.bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(loaders::retro_loader(
-                                format!("{row_id}-working"),
-                                10.0,
-                                theme.loader_glyph(),
-                            )),
+                            .id(SharedString::from(format!("chat-pin-{id}")))
+                            .role(gpui::Role::Image)
+                            .aria_label("Pinned")
+                            .child(icon(icons::PIN).size(px(11.0)).text_color(faint)),
                     )
-                    .into_any_element()
-            });
-            let avatar = (!nested)
-                .then(|| {
-                    project_icon.or_else(|| {
-                        harness
-                            .clone()
-                            .filter(|_| !cloud && !two_line)
-                            .map(|harness| {
-                                crate::pickers::agent_brand_icon(harness, model.as_deref())
-                            })
-                            .map(|(path, tint)| {
+                })
+                .map(|el| {
+                    if let Some(label) = jump_label {
+                        el.child(trailing_text(label))
+                    } else if let Some(actions) = actions {
+                        el.aria_label("Thread actions").child(actions)
+                    } else {
+                        el.aria_label(status_text)
+                            .when(show_time, |el| el.child(trailing_text(time_ago)))
+                            .children(mark.map(|mark| {
                                 div()
-                                    .size(px(avatar_size))
-                                    .flex_none()
+                                    .size(px(14.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icons::brand_icon(
-                                        path,
-                                        14.0,
-                                        tint.unwrap_or(subline).opacity(0.8),
-                                    ))
-                                    .into_any_element()
-                            })
-                    })
-                })
-                .flatten();
+                                    .child(mark)
+                            }))
+                    }
+                });
             let title_el = match rename_input {
                 Some(input) => chat_title_editor(
                     format!("chat-title-editor-{content_id}").into(),
                     input,
                     theme,
                 ),
-                None => sidebar_label(
+                None => sidebar_faded_label(
                     format!("chat-title-{content_id}").into(),
                     true,
                     div()
                         .text_size(crate::typography::text_sm())
                         .line_height(crate::typography::ui_rems(18.0))
-                        .when(unread, |el| {
-                            el.font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_strong)
-                        })
+                        .when(computer_offline, |el| el.opacity(0.6))
                         .child(title),
-                    // Keep the title anchored when hover reveals row actions.
-                    None,
                 )
                 .into_any_element(),
-            };
-            let (title_avatar, repo_avatar) = if two_line {
-                (None, avatar)
-            } else {
-                (avatar, None)
-            };
-            // A card names where it runs: cloud, this computer, or another computer.
-            let computer_mark = (two_line && !cloud && !device_row).then(|| {
-                div()
-                    .id(SharedString::from(format!("{row_id}-computer")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-computer-mark-{id}")
-                    })
-                    .size(px(SIDEBAR_CARD_MARK_SIZE))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label(if remote {
-                        "Runs on another computer"
-                    } else {
-                        "Runs on this computer"
-                    })
-                    .tip_above(if remote {
-                        "Other computer"
-                    } else {
-                        "This computer"
-                    })
-                    .child(
-                        icon(if remote {
-                            icons::REMOTE_SERVER
-                        } else {
-                            icons::MONITOR
-                        })
-                        .size(px(SIDEBAR_CARD_MARK_SIZE))
-                        .text_color(faint),
-                    )
-            });
-            let (title_cloud, meta_cloud) = if two_line {
-                (None, cloud_mark.or(computer_mark))
-            } else {
-                (cloud_mark, None)
-            };
-            let setup_mark = setup_chat.then(|| {
-                let size = if two_line {
-                    SIDEBAR_CARD_MARK_SIZE
-                } else {
-                    SIDEBAR_CLOUD_MARK_SIZE
-                };
-                div()
-                    .id(SharedString::from(format!("{row_id}-setup")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-setup-mark-{id}")
-                    })
-                    .size(px(size))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label(SETUP_CHAT_TIP)
-                    .tip_above(SETUP_CHAT_TIP)
-                    .child(icon(icons::SETTINGS).size(px(size)).text_color(faint))
-            });
-            // A cloud chat shared inside the workspace wears a small people mark.
-            let shared_mark = sharing.map(|sharing| {
-                div()
-                    .id(SharedString::from(format!("{row_id}-shared")))
-                    .aria_label(sharing.tooltip.clone())
-                    .flex_none()
-                    .child(icon(icons::TOOL_AGENT).size(px(12.0)).text_color(faint))
-                    .tip(sharing.tooltip)
-            });
-            let title_line = div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .children(title_glyph)
-                .child(title_el)
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.0))
-                        .children(setup_mark)
-                        .children(title_cloud)
-                        .children(shared_mark)
-                        .child(trailing),
-                );
-            let body = if two_line {
-                // Keep the PR and its diff counts together, with the
-                // computer and agent marks right-aligned.
-                let meta = div()
-                    .w_full()
-                    .min_w_0()
-                    .h(px(16.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(crate::typography::text_xs())
-                    .line_height(px(14.0))
-                    .text_color(faint)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .children(repo_avatar)
-                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
-                            .child(sidebar_faded_label(
-                                format!("chat-device-{content_id}").into(),
-                                true,
-                                div()
-                                    .when(computer_offline, |label| label.opacity(0.6))
-                                    .child(space_name),
-                            )),
-                    )
-                    .children(change_request.clone().map(|summary| {
-                        crate::change_requests::pull_request_state_inline(
-                            format!("{row_id}-pr").into(),
-                            summary,
-                            !preview,
-                            pr_device.clone(),
-                            faint,
-                            theme,
-                        )
-                    }))
-                    .children(diff_stat.map(|(additions, deletions)| {
-                        sidebar_diff_stat(additions, deletions, 0.75, theme)
-                    }))
-                    // Keep the icon columns reserved when hover reveals row actions.
-                    .when(harness.is_some() || meta_cloud.is_some(), |el| {
-                        el.child(
-                            div()
-                                .ml_auto()
-                                .w(px(SIDEBAR_CARD_MARK_SIZE * 2.0 + 6.0))
-                                .when(row_hovered, |el| el.opacity(0.0))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_start()
-                                .gap(px(6.0))
-                                .children(meta_cloud)
-                                .children(harness.map(|harness| {
-                                    let name = crate::pickers::harness_display_name(harness);
-                                    let (path, _) =
-                                        crate::pickers::agent_brand_icon(harness, model.as_deref());
-                                    div()
-                                        .id(SharedString::from(format!("{row_id}-agent")))
-                                        .debug_selector({
-                                            let id = id.clone();
-                                            move || format!("chat-agent-{id}-{name}")
-                                        })
-                                        .aria_label(name)
-                                        .tip_above(name)
-                                        .flex_none()
-                                        .child(
-                                            icon(path)
-                                                .size(px(SIDEBAR_CARD_MARK_SIZE))
-                                                .text_color(faint),
-                                        )
-                                })),
-                        )
-                    });
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(title_line)
-                    .child(meta)
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(title_line)
-                    .into_any_element()
             };
             row.child(
                 div()
                     .w_full()
                     .flex()
-                    .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .children(lead)
-                    .children(title_avatar)
-                    .child(body),
+                    .children(project_icon)
+                    .child(title_el)
+                    .child(trailing),
             )
         } else {
             row
                 // Line 1: "project @ device", status word / time-ago right.
-                .when(!compact && show_label, |el| {
-                    el.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(Theme::SPACE_SM))
-                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
-                            .child(sidebar_faded_label(
-                                format!("chat-device-{content_id}").into(),
-                                true,
-                                div()
-                                    .when(computer_offline, |label| label.opacity(0.6))
-                                    .text_size(crate::typography::text_xs())
-                                    .line_height(px(14.0))
-                                    .text_color(subline)
-                                    .child(popover::search_highlight(
-                                        space_name,
-                                        search_query,
-                                        theme,
-                                    )),
-                            ))
-                            .child(div().text_color(subline).children(corner.take())),
-                    )
-                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(Theme::SPACE_SM))
+                        .children(computer_offline.then(|| offline_dot(&row_id, theme)))
+                        .child(sidebar_faded_label(
+                            format!("chat-device-{content_id}").into(),
+                            true,
+                            div()
+                                .when(computer_offline, |label| label.opacity(0.6))
+                                .text_size(crate::typography::text_xs())
+                                .line_height(px(14.0))
+                                .text_color(subline)
+                                .child(popover::search_highlight(space_name, search_query, theme)),
+                        ))
+                        .child(div().text_color(subline).child(corner)),
+                )
                 // Line 2: harness identity belongs directly with the title,
                 // instead of floating as unrelated metadata below it.
                 .child(
@@ -11252,12 +10718,7 @@ impl Shell {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(if compact {
-                            4.0
-                        } else {
-                            SIDEBAR_ACTIVE_HARNESS_TITLE_GAP
-                        }))
-                        .children(compact_status)
+                        .gap(px(Theme::SPACE_SM))
                         .when_some(
                             harness.map(|harness| {
                                 crate::pickers::agent_brand_icon(harness, model.as_deref())
@@ -11274,7 +10735,6 @@ impl Shell {
                                 ))
                             },
                         )
-                        .children(project_icon)
                         .child(match rename_input {
                             Some(input) => chat_title_editor(
                                 format!("chat-title-editor-{content_id}").into(),
@@ -11290,143 +10750,11 @@ impl Shell {
                                     .child(popover::search_highlight(title, search_query, theme)),
                             )
                             .into_any_element(),
-                        })
-                        .when(!compact && !show_label && remote, |el| {
-                            el.child(
-                                icon(icons::REMOTE_SERVER)
-                                    .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                                    .flex_none()
-                                    .text_color(subline),
-                            )
-                        })
-                        .when(!compact && !show_label, |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_color(subline)
-                                    .children(corner.take()),
-                            )
-                        })
-                        // Compact trailing cluster, right-packed: the PR badge sits
-                        // LEFT of one fixed slot that shows the relative time, swaps
-                        // to the archive affordance while the row is hovered, and
-                        // shows the Cmd+N jump legend while the modifier is held.
-                        // The legend wins over the hover archive (user request).
-                        // There is no remote globe — the slot's fixed width keeps
-                        // the column aligned across rows regardless of a PR badge.
-                        .when(compact, |el| {
-                            // Cmd-held legend beats the hover archive; preview rows
-                            // (the palette) never archive.
-                            let show_legend = compact_jump_label.is_some();
-                            let show_archive = corner_hovered && !show_legend && !preview;
-                            // The slot is 30px (holds "17m"); a text-length jump
-                            // hint widens it to a floor so "Ctrl+1" vs "Ctrl+2"
-                            // never nudges the column.
-                            let text_hint = compact_jump_label
-                                .as_ref()
-                                .is_some_and(|label| label.chars().count() > 3);
-                            let archive_id = id.clone();
-                            let archive_computer = on.key.clone();
-                            el.children(change_request.clone().map(|summary| {
-                                if preview {
-                                    crate::change_requests::pull_request_badge_preview(
-                                        format!("{row_id}-compact-pr").into(),
-                                        summary,
-                                        crate::change_requests::ChangeRequestBadgeSurface::Sidebar,
-                                        theme,
-                                    )
-                                } else {
-                                    crate::change_requests::pull_request_badge(
-                                        format!("{row_id}-compact-pr").into(),
-                                        summary,
-                                        crate::change_requests::ChangeRequestBadgeSurface::Sidebar,
-                                        pr_device.clone(),
-                                        theme,
-                                    )
-                                }
-                            }))
-                            .children(pr_error.clone().filter(|_| !preview).map(|error| {
-                                crate::change_requests::unavailable_badge(
-                                    format!("{row_id}-pr-error").into(),
-                                    error,
-                                    theme,
-                                )
-                            }))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("{row_id}-corner")))
-                                    .debug_selector({
-                                        let id = id.clone();
-                                        move || format!("chat-time-{id}")
-                                    })
-                                    .when(text_hint, |el| {
-                                        el.min_w(crate::typography::ui_rems(
-                                            COMPACT_JUMP_HINT_WIDTH,
-                                        ))
-                                    })
-                                    .when(!text_hint, |el| el.min_w(px(30.0)))
-                                    // Fixed height so swapping the time text for the
-                                    // archive glyph never resizes the slot.
-                                    .h(px(14.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .aria_label(if show_archive {
-                                        if archived { "Unarchive" } else { "Archive" }
-                                    } else {
-                                        "Session time"
-                                    })
-                                    .when(show_archive, |el| {
-                                        el.cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.chat_hover_resync = true;
-                                                let id = archive_id.clone();
-                                                this.on_row_computer(
-                                                    &archive_computer,
-                                                    cx,
-                                                    |this, on, cx| {
-                                                        this.set_chat_archived(
-                                                            on, id, !archived, cx,
-                                                        )
-                                                    },
-                                                );
-                                            }))
-                                            .tip_above(if archived {
-                                                "Unarchive session"
-                                            } else {
-                                                ShortcutId::ArchiveSession.label()
-                                            })
-                                    })
-                                    .child(if show_archive {
-                                        icon(if archived {
-                                            icons::ARCHIVE_UP_MINIMALISTIC
-                                        } else {
-                                            icons::ARCHIVE_MINIMALISTIC
-                                        })
-                                        .size(px(SIDEBAR_ACTIVE_HARNESS_ICON_SIZE))
-                                        .flex_none()
-                                        .text_color(theme.text_muted)
-                                        .into_any_element()
-                                    } else {
-                                        div()
-                                            .whitespace_nowrap()
-                                            .text_right()
-                                            .text_size(crate::typography::text_xs())
-                                            .text_color(subline)
-                                            .child(compact_jump_label.unwrap_or(time_ago))
-                                            .into_any_element()
-                                    }),
-                            )
                         }),
                 )
                 // Line 3 is structural, not reserved whitespace: compact states
                 // omit it completely when both Branch and Pull request are hidden.
-                .when(!compact && shows_metadata, |row| {
+                .when(shows_metadata, |row| {
                     row.child(
                         div()
                             .w_full()
@@ -11970,32 +11298,14 @@ impl Shell {
         }
     }
 
-    /// Keep navigation, automations and view controls in every computer layout.
-    fn render_computer_sidebar_header(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let nav = self.render_sidebar_nav(theme, cx);
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(nav)
-            .children(self.render_cloud_sidebar_status(theme, cx))
-            .into_any_element()
-    }
-
     fn render_sidebar_list_heading(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .child(self.render_sidebar_modes(theme, cx))
-            .child(self.render_spaces_filter(theme, cx))
-            .into_any_element()
+        self.render_spaces_filter(theme, cx)
     }
 
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.list_section(cx) == navigation_rail::ListSection::Zappers {
+            return self.render_zappers_column(theme, cx);
+        }
         if !self.computers.remote().is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
         }
@@ -12010,11 +11320,7 @@ impl Shell {
         .then(|| {
             let fit = self.sidebar_fit.clone();
             let scroll = self.sidebar_scroll.clone();
-            let row_pitch = sidebar_row_height(
-                self.sidebar_row_compact(false),
-                self.sidebar_project_labels(),
-                false,
-            ) + SIDEBAR_LIST_GAP;
+            let row_pitch = SIDEBAR_ROW_HEIGHT + SIDEBAR_LIST_GAP;
             let toggle_pitch = spaces::SHOW_MORE_THREADS_HEIGHT + SIDEBAR_LIST_GAP;
             gpui::canvas(
                 move |bounds, window, _| {
@@ -12086,7 +11392,6 @@ impl Shell {
                         // No "Sessions" header (user request) — the list
                         // is the whole column; a little air stands in.
                         .pt(px(SIDEBAR_LIST_PAD_TOP))
-                        .child(self.render_computer_zappers(theme, cx))
                         .child(self.render_sidebar_list_heading(theme, cx))
                         .child(active_list)
                         .children(fit_probe)
@@ -12114,7 +11419,7 @@ impl Shell {
             .flex_col()
             // (No titlebar strip: the unified window titlebar spans the whole
             // window above this column.)
-            .child(self.render_computer_sidebar_header(theme, cx))
+            .children(self.render_cloud_sidebar_status(theme, cx))
             .child(sidebar_lists)
             // Global connection pill (durable-by-design UI truth): appears
             // whenever the edge posture is degraded; hidden while healthy —
@@ -12128,160 +11433,6 @@ impl Shell {
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
             .children(setup_checklist)
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
-            .into_any_element()
-    }
-
-    /// Compact global navigation and creation actions.
-    fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        // Workspace routes expose account controls in Remote access.
-        let workspace =
-            (self.workspace_gutter() == 0.).then(|| self.render_workspace_switcher(theme, cx));
-        let new_chat_hint: SharedString =
-            crate::settings::badge_combo(self.settings.keymap.get(ShortcutId::NewSession)).into();
-        let plugins_open = matches!(self.route, Route::Plugins);
-        let pull_requests_open = matches!(self.route, Route::PullRequests);
-        let automations_open = matches!(self.route, Route::Automations);
-        let row = |id: &'static str, glyph: &'static str, label: &'static str, active: bool| {
-            let fade = format!("{id}-hover");
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(gpui::Role::Button)
-                .tab_index(0)
-                .min_h(px(28.0))
-                .py(px(2.0))
-                .line_height(crate::typography::ui_rems(18.0))
-                .px(px(Theme::SPACE_SM))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .rounded(px(SIDEBAR_ROW_RADIUS))
-                .cursor_pointer()
-                .text_size(crate::typography::text_sm())
-                .bg(if active {
-                    crate::theme::glass_selected_bg()
-                } else {
-                    motion::hover_blend(
-                        &fade,
-                        theme.glass_hover().opacity(0.0),
-                        theme.glass_hover(),
-                    )
-                })
-                .text_color(if active {
-                    theme.text_strong
-                } else {
-                    motion::hover_blend(&fade, theme.text_muted, theme.text)
-                })
-                .on_hover(motion::hover_listener(fade.clone()))
-                .focus_visible(|el| el.border_1().border_color(theme.border_strong))
-                .child(
-                    icon(glyph)
-                        .size(px(14.0))
-                        .flex_none()
-                        .text_color(if active {
-                            theme.text
-                        } else {
-                            motion::hover_blend(&fade, theme.text_muted, theme.text)
-                        }),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(label))
-        };
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .px(px(6.0))
-            .pt(px(4.0))
-            .pb(px(4.0))
-            .when_some(workspace, |view, workspace| {
-                view.child(div().px(px(2.0)).pb(px(6.0)).child(workspace))
-            })
-            .child(
-                row(
-                    "sidebar-new-chat-row",
-                    icons::CHAT_ROUND_LINE,
-                    "New thread",
-                    false,
-                )
-                .aria_label("New thread")
-                .on_click(cx.listener(|this, _, _, cx| this.open_new_session(None, cx)))
-                .when(!new_chat_hint.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .font_family(crate::popover::KEY_GLYPH_FONT)
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text_muted.opacity(0.7))
-                            .child(new_chat_hint),
-                    )
-                }),
-            )
-            .child(
-                row(
-                    "sidebar-new-project-row",
-                    icons::FOLDER,
-                    "New project",
-                    false,
-                )
-                .aria_label(tr(cx, msg::projects::projects_sidebar_new_project))
-                .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
-            )
-            .child(
-                row(
-                    "sidebar-automations-row",
-                    icons::FAST_TIER,
-                    "Automations",
-                    automations_open,
-                )
-                .aria_label("Automations")
-                .on_click(cx.listener(|this, _, _, cx| this.open_automations_page(None, cx))),
-            )
-            // Plugins need the Zuse account, which local-only builds hide.
-            .when(zuse_viewport::cloud_gate::enabled(), |view| {
-                view.child(
-                    row(
-                        "sidebar-plugins-row",
-                        icons::SETTINGS_PLUGINS,
-                        "Plugins",
-                        plugins_open,
-                    )
-                    .aria_label(tr(cx, msg::plugins::plugins_back))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_plugins_page(cx))),
-                )
-            })
-            .when(!zuse_viewport::cloud_gate::enabled(), |view| {
-                view.child(
-                    row("sidebar-skills-row", icons::SKILL, "Skills", plugins_open)
-                        .aria_label("Skills")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_skills_page(cx))),
-                )
-            })
-            // Pull requests span every chat, so the entry lives with the
-            // other global destinations rather than in a chat's top bar.
-            .child(
-                row(
-                    "sidebar-pull-requests-row",
-                    icons::PULL_REQUEST,
-                    "Pull requests",
-                    pull_requests_open,
-                )
-                .aria_label(tr(cx, msg::native::pull_requests))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings_focus_pending = false;
-                    this.open_pull_requests(cx);
-                })),
-            )
             .into_any_element()
     }
 
@@ -12296,9 +11447,9 @@ impl Shell {
         if self.settings.github_star_banner_dismissed {
             return None;
         }
-        let tone = theme.accent;
-        let chip_bg_hover = theme.accent.opacity(0.16);
-        let close_bg_hover = theme.accent.opacity(0.22);
+        let tone = theme.text_muted;
+        let chip_bg_hover = theme.glass_hover();
+        let close_bg_hover = theme.glass_hover();
         Some(
             div()
                 .id("github-star-banner")
@@ -12307,13 +11458,11 @@ impl Shell {
                 .pr(px(Theme::SPACE_XS))
                 .py(px(4.0))
                 .rounded(px(Theme::CONTROL_RADIUS))
-                .bg(theme.accent_wash)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
                 .text_size(crate::typography::text_xs())
-                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(tone)
                 .cursor_pointer()
                 .hover(move |s| s.bg(chip_bg_hover))
@@ -12383,7 +11532,7 @@ impl Shell {
                     .debug_selector(|| "control-update-retry".into())
                     .role(gpui::Role::Button)
                     .aria_label(SharedString::from("Control tools update failed · Retry"))
-                    .size(px(SIDEBAR_FOOTER_BUTTON_SIZE))
+                    .size(px(RAIL_FOOTER_BUTTON_SIZE))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -12396,10 +11545,10 @@ impl Shell {
                     })
                     .cursor_pointer()
                     .tab_index(0)
-                    .tip_above(SharedString::from(format!(
+                    .tip_beside(SharedString::from(format!(
                         "Control tools update failed · Retry. {problem}"
                     )))
-                    .child(icon(icons::RESTART).size(px(14.0)).text_color(theme.danger))
+                    .child(icon(icons::RESTART).size(px(18.0)).text_color(theme.danger))
                     .on_click(cx.listener(|_, _, _, cx| {
                         if let Some(update) = crate::app_update::AppUpdate::global(cx) {
                             update.update(cx, |update, cx| update.retry_control(cx));
@@ -12550,7 +11699,7 @@ impl Shell {
             }
         } else {
             icon(glyph)
-                .size(px(14.0))
+                .size(px(18.0))
                 .flex_none()
                 .text_color(fg)
                 .into_any_element()
@@ -12565,7 +11714,7 @@ impl Shell {
                     gpui::Role::Status
                 })
                 .aria_label(tip.clone())
-                .size(px(SIDEBAR_FOOTER_BUTTON_SIZE))
+                .size(px(RAIL_FOOTER_BUTTON_SIZE))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -12590,7 +11739,7 @@ impl Shell {
                         })
                         .into()
                     }),
-                    None => el.tip_above(tip),
+                    None => el.tip_beside(tip),
                 })
                 .when(interactive, |el| {
                     el.tab_index(0)
@@ -12904,228 +12053,6 @@ impl Shell {
         Some(popover::modal("update-prompt-dialog", viewport, card))
     }
 
-    /// The sidebar's bottom row: account menu on the left, settings toggle on
-    /// the right. Shared by the chat sidebar and the settings page so both
-    /// sit in one position. Local runtimes advertise their storage boundary
-    /// and offer sync; synced runtimes offer sign-out.
-    /// Account, settings, and the Pull requests entry. Chat and Settings both
-    /// render this exact row so the footer holds still across the swap.
-    fn render_sidebar_footer_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("sidebar-footer-row")
-            .debug_selector(|| "sidebar-footer-row".into())
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(SIDEBAR_FOOTER_ACTION_GAP))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_sidebar_footer(theme, cx)),
-            )
-            .into_any_element()
-    }
-
-    /// Update status is an icon button beside settings, so it never adds a row
-    /// or squeezes the account and usage controls.
-    fn render_sidebar_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.update_sidebar_controls(cx);
-        let update = self.render_update_pill(theme, cx);
-        let settings = self.render_settings_trigger(theme, cx);
-        self.sidebar_footer_layout(update, settings)
-    }
-
-    fn sidebar_footer_layout(
-        &self,
-        update: Option<AnyElement>,
-        settings: AnyElement,
-    ) -> AnyElement {
-        // Workspace switcher, usage and agents (inside the controls), then
-        // update status and settings, all on one row.
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.sidebar_controls.clone())
-                    .child(crate::tour::anchor(crate::tour::Anchor::Workspace)),
-            )
-            .when_some(update, |el, update| el.child(update))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(settings)
-                    .child(crate::tour::anchor(crate::tour::Anchor::Settings)),
-            )
-            .into_any_element()
-    }
-
-    /// The workspace switcher at the top of the sidebar: a colored square
-    /// with the workspace's initial and its name. It opens the account menu
-    /// (sync, sign out, updates) below it.
-    fn render_workspace_switcher(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        // Every workspace on this computer is the user's own: "Personal"
-        // names it, while the menu shows who is signed in.
-        let user_line = SharedString::from("Personal");
-        let menu_identity: SharedString = match self.state.read(cx).auth_user() {
-            Some(user) => user.email.clone().into(),
-            None => "Not signed in".into(),
-        };
-        self.render_user_menu(user_line, menu_identity, theme, cx)
-    }
-
-    fn render_user_menu(
-        &mut self,
-        user_line: SharedString,
-        menu_identity: SharedString,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = &theme.for_popup();
-        let open = self.user_menu.is_open();
-        // The profile pill hugs avatar + name (shrinking so long names fade
-        // out); the gap between it and the settings button is not interactive.
-        let initial: SharedString = user_line
-            .trim()
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "?".into())
-            .into();
-        let mut trigger = div()
-            .id("user-menu")
-            .debug_selector(|| "user-menu".into())
-            .role(gpui::Role::Button)
-            .aria_label(format!("Account menu: {user_line}"))
-            .aria_expanded(open)
-            .tab_index(0)
-            .focus_visible(|s| s.border_2().border_color(theme.accent))
-            .relative()
-            .h(px(SIDEBAR_FOOTER_BUTTON_SIZE))
-            .min_w_0()
-            .w_full()
-            .rounded(px(7.0))
-            .px(px(6.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(Theme::SPACE_SM))
-            .text_size(crate::typography::text_sm())
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(if open {
-                theme.text
-            } else {
-                motion::hover_blend("user-menu-trigger", theme.text, theme.text_strong)
-            })
-            .cursor_pointer()
-            // user-menu.tsx trigger: hover `bg-white/[0.04]`, open state
-            // (`data-[state=open]`) the slightly stronger `bg-white/[0.06]`;
-            // the hover wash fades over `transition-colors`.
-            .bg(if open {
-                theme.glass_hover()
-            } else {
-                motion::hover_blend(
-                    "user-menu-trigger",
-                    theme.glass_hover().opacity(0.0),
-                    theme.glass_hover().opacity(0.8),
-                )
-            })
-            .on_hover(motion::hover_listener("user-menu-trigger"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.user_menu.note_trigger_press()),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                // A press that found the menu open closes it (the card's
-                // mouse-down-out already began the close) — never reopen.
-                if this.user_menu.take_press_was_open() {
-                    this.close_user_menu(cx);
-                } else {
-                    this.user_menu.open(());
-                }
-                cx.notify();
-            }))
-            .child({
-                // Avatar: a colored square with the workspace's initial.
-                let mut tone = project_icon::monogram_tone(&user_line, theme);
-                tone.l = tone.l.min(0.5);
-                div()
-                    .size(px(SIDEBAR_FOOTER_AVATAR_SIZE))
-                    .flex_none()
-                    .rounded(px(4.0))
-                    .bg(tone)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(10.0))
-                    .line_height(px(SIDEBAR_FOOTER_AVATAR_SIZE))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(gpui::white())
-                    .child(div().w_full().text_center().child(initial))
-            })
-            .child(sidebar_faded_label(
-                "user-menu-label".into(),
-                false,
-                div().line_height(px(17.0)).child(user_line),
-            ));
-        if self.user_menu.get().is_some() {
-            let closing = self.user_menu.closing_since();
-
-            let menu = popover::popover_card(theme)
-                .w(px(self.sidebar_content_width(cx) - 2.0 * Theme::SPACE_SM))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.close_user_menu(cx);
-                }))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .px(px(8.0))
-                        .pt(px(6.0))
-                        .pb(px(4.0))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(menu_identity),
-                )
-                // macOS keeps "Check for Updates…" in the app menu under
-                // About; elsewhere there is no app menu, so it lives here.
-                .when(!cfg!(target_os = "macos"), |menu| {
-                    menu.child(
-                        popover::menu_row(theme, false, "user-menu-check-updates")
-                            .id("user-menu-check-updates")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_user_menu(cx);
-                                crate::app_update::check_for_updates(cx);
-                            }))
-                            .child(
-                                icon(icons::REFRESH)
-                                    .size(px(16.0))
-                                    .text_color(theme.text_muted),
-                            )
-                            .child(SharedString::from("Check for updates")),
-                    )
-                })
-                .into_any_element();
-            // Opens downward, as wide as the sidebar's content column.
-            trigger = trigger.child(popover::anchored_menu_below(
-                "user-menu-popover",
-                menu,
-                closing,
-            ));
-        }
-        trigger.into_any_element()
-    }
-
     /// Settings is a toggle: while its page is up the button keeps the
     /// hover wash + full-strength glyph, and a click returns to chat.
     fn render_settings_trigger(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -13150,14 +12077,14 @@ impl Shell {
             } else {
                 gpui::Toggled::False
             })
-            .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
+            .anchored_tooltip(crate::tooltip::Placement::Beside, move |_, cx| {
                 let text = settings_tooltip.clone();
                 cx.new(|_| SurfaceTabTooltip { text }).into()
             })
             .tab_index(0)
-            .size(px(SIDEBAR_FOOTER_BUTTON_SIZE))
+            .size(px(RAIL_FOOTER_BUTTON_SIZE))
             .flex_none()
-            .rounded(px(8.0))
+            .rounded(px(9.0))
             .flex()
             .items_center()
             .justify_center()
@@ -13176,7 +12103,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
             .child(
                 icon(icons::SETTINGS)
-                    .size(px(14.0))
+                    .size(px(18.0))
                     .text_color(if settings_open {
                         theme.text
                     } else {
@@ -13229,7 +12156,6 @@ impl Shell {
         if self.delete_space_confirm.is_some()
             || self.chat_menu.get().is_some()
             || self.space_menu.get().is_some()
-            || self.user_menu.get().is_some()
         {
             return true;
         }
@@ -13658,7 +12584,7 @@ impl Shell {
                     let copy = self.render_chat_copy_trigger(on, &chat_id, copy_open, &theme, cx);
                     self.slack_links.set_computer(&on.key);
                     let slack = self.render_slack_trigger(
-                        slack_link::SubmenuHost::Chat,
+                        submenu::SubmenuHost::Chat,
                         &chat_id,
                         slack_open,
                         &theme,
@@ -14161,7 +13087,7 @@ impl ChatSurface {
         // as the painter): white over a dark backdrop, near-black over a light one.
         let hero_ink = artwork_frame
             .backdrop_is_dark(
-                hero.bounds(self.sidebar_now()),
+                hero.bounds(navigation_rail::RAIL_WIDTH + self.sidebar_now()),
                 self.chat.composer().read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
@@ -14339,69 +13265,24 @@ impl ChatSurface {
             div().size_full().into_any_element()
         } else if !has_spaces && !no_project {
             // Onboarding (first boot / after the destructive wipe): no folders
-            // to work in yet — one clear affordance.
+            // to work in yet — guide the user to set up an agent, add a
+            // project, or start a chat right away.
             let _ = faint;
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(motion::fade_in(
-                    "no-spaces-canvas",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            icon(icons::ZUSE_LOGO)
-                                .w(px(41.9))
-                                .h(px(48.0))
-                                .text_color(theme.text.opacity(0.09)),
-                        )
-                        .child(
-                            div()
-                                .mt(px(24.0))
-                                .text_size(crate::typography::text_lg())
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(ink_strong)
-                                .child(SharedString::from("Where should agents work?")),
-                        )
-                        .child(
-                            div()
-                                .mt(px(6.0))
-                                .max_w(px(360.))
-                                .text_center()
-                                .text_size(crate::typography::text_sm())
-                                .text_color(ink_muted)
-                                .child(SharedString::from("Add a project to get started.")),
-                        )
-                        .child(
-                            div().mt(px(20.0)).flex().items_center().gap(px(8.)).child(
-                                popover::btn_primary(&theme_owned, "Add a project")
-                                    .id("onboarding-add-space")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_add_space(cx)),
-                                    ),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("onboarding-without-project")
-                                .mt(px(12.))
-                                .cursor_pointer()
-                                .text_size(crate::typography::text_sm())
-                                .text_color(ink_muted)
-                                .hover(move |view| view.text_color(ink_hover))
-                                .child(tr(cx, msg::chat::start_without_project))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.source()
-                                        .update(cx, |state, cx| state.select_space(None, cx));
-                                    this.focus_composer(cx);
-                                })),
-                        ),
-                ))
-                .into_any_element()
+            let no_agents = self
+                .chat
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .no_agents_available(cx);
+            self.render_no_spaces_canvas(
+                &theme_owned,
+                no_agents,
+                ink_strong,
+                ink_muted,
+                ink_hover,
+                cx,
+            )
         } else {
             let state = self.source().read(cx);
             let setup_chat = state
@@ -14418,6 +13299,13 @@ impl ChatSurface {
                         .selected_space_row()
                         .map(|space| space.display_name().to_owned())
                 });
+            let no_agents = self
+                .chat
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .no_agents_available(cx);
             div()
                 .size_full()
                 .flex()
@@ -14458,6 +13346,14 @@ impl ChatSurface {
                                 }),
                         )
                         .children(self.first_cloud_chat_guide(&theme, cx))
+                        .children(self.first_local_chat_guide(
+                            &theme,
+                            project.is_some(),
+                            no_agents,
+                            ink_strong,
+                            ink_muted,
+                            cx,
+                        ))
                         // A setup chat is always about its repositories.
                         .when(project.is_some() && !setup_chat, |view| {
                             view.child(
@@ -14478,6 +13374,22 @@ impl ChatSurface {
                                             pickers.start_without_project(cx)
                                         });
                                         this.focus_composer(cx);
+                                    })),
+                            )
+                        })
+                        .when(!has_spaces && no_project && !setup_chat, |view| {
+                            view.child(
+                                div()
+                                    .id("landing-add-project")
+                                    .role(gpui::Role::Button)
+                                    .mt(px(-4.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(ink_muted)
+                                    .hover(move |d| d.text_color(ink_hover))
+                                    .child("Add a project")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_add_space(cx);
                                     })),
                             )
                         }),
@@ -16748,7 +15660,11 @@ impl Render for Shell {
             });
         }
         crate::transcript::record_view_frame("shell");
-        self.observe_viewport_width(f32::from(window.viewport_size().width), cx);
+        // Everything beside the rail lays out in the room left of it.
+        let content_width =
+            (f32::from(window.viewport_size().width) - navigation_rail::RAIL_WIDTH).max(0.0);
+        self.observe_viewport_width(content_width, cx);
+        self.note_front_conversation(cx);
         // Appearance actions persist independently of the shell. Mirror the
         // globals before any later debounced settings save can overwrite them.
         self.settings.appearance = crate::appearance::mode(cx);
@@ -17351,11 +16267,7 @@ impl Render for Shell {
                         .update(cx, |c, cx| c.open_model_menu(window, cx));
                 }
                 // MessageRail width gate: hide below 48rem of main-panel width.
-                let viewport = f32::from(window.viewport_size().width);
                 self.viewport_height = f32::from(window.viewport_size().height);
-                // Stamped for `right_target` — the expanded changes panel
-                // sizes itself to the viewport.
-                self.viewport_width = viewport;
                 // Settings replaces the whole workspace, sidebar included. The
                 // chat layout stays unmounted; its entities keep their state
                 // for the return trip.
@@ -17393,9 +16305,8 @@ impl Render for Shell {
                     self.show_pull_request_detail(url, device, window, cx);
                 }
                 // The Zapper panel replaces the right pane but takes the same room.
-                if !on_chat
-                    || self.zapper_ui.panel_chat.as_ref() != self.front_zapper_chat(cx).as_ref()
-                {
+                // It stays open for the way back from another page.
+                if self.zapper_ui.panel_chat.as_ref() != self.front_zapper_chat(cx).as_ref() {
                     self.zapper_ui.panel_chat = None;
                 }
                 let on_zapper_panel = on_chat && self.zapper_panel_on_right(cx);
@@ -17435,6 +16346,7 @@ impl Render for Shell {
                 // The chat area lays out against this frame's chrome.
                 self.sync_chat_chrome(cx);
 
+                let rail = self.render_rail(cx);
                 let sidebar = self.render_sidebar(cx);
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
@@ -17558,8 +16470,11 @@ impl Render for Shell {
                         },
                     UPDATE_CARD_RIGHT + update_inset,
                 ));
-                let page = div()
-                    .size_full()
+                // Everything beside the rail measures from its edge.
+                let beside_rail = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .relative()
                     .child(
                         div()
@@ -17607,7 +16522,14 @@ impl Render for Shell {
                                 .children(self.render_sidebar_options_titlebar(cx))
                         },
                     )
-                    .child(self.workspace_sidebar_header(cx))
+                    .child(self.workspace_sidebar_header(cx));
+                // Menus and dialogs place themselves in window coordinates.
+                let page = div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .child(rail)
+                    .child(beside_rail)
                     .children(overlays);
                 root.when(self.workspace_gutter() == 0., |view| {
                     view.child(sidebar_tone)
@@ -17719,10 +16641,12 @@ impl Render for Shell {
         // the whole window, including its first-task modal's scrim; never
         // constrain its root (and caption controls) beside another sidebar.
         if !onboarding && !self.computers.remote().is_empty() && !matches!(gate, GatePhase::Ready) {
+            let rail = self.render_rail(cx);
             let sidebar = self.render_sidebar(cx);
             div()
                 .size_full()
                 .flex()
+                .child(rail)
                 .child(sidebar)
                 .child(div().flex_1().min_w_0().h_full().child(root))
                 .into_any_element()

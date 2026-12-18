@@ -2018,6 +2018,9 @@ pub enum ComposerInputEvent {
     Submitted,
     ModifiedSubmitted,
     Edited,
+    /// The user typed (keyboard or IME commit), unlike a programmatic
+    /// [`Self::Edited`] such as a restored draft.
+    Typed,
     CursorMoved,
     ViewportChanged,
     MentionNavigate(isize),
@@ -5192,6 +5195,7 @@ impl EntityInputHandler for ComposerInput {
             _ => None,
         }
         .filter(|_| self.marked_range.is_none());
+        cx.emit(ComposerInputEvent::Typed);
         self.cancel_dictation();
         let single_line_text;
         let new_text = if self.single_line {
@@ -7730,6 +7734,11 @@ impl Composer {
                 this.on_input_edited(cx)
             }
             ComposerInputEvent::CursorMoved => this.on_input_edited(cx),
+            // Typing to a sleeping cloud computer wakes it, so it is up (or
+            // nearly) by the time the message is sent. Never a restored draft.
+            ComposerInputEvent::Typed => {
+                crate::state::AppState::wake_computer(this.state.clone(), cx)
+            }
             ComposerInputEvent::ViewportChanged => cx.notify(),
             // The slash popup and the mention popup share the input's
             // completion key routing; they are mutually exclusive by token

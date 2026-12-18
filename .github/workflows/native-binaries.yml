@@ -17,6 +17,8 @@ on:
         required: false
       MAC_RUNNER_TOKEN:
         required: false
+      ZUSE_REVIEW_TOKEN:
+        required: false
 
 jobs:
   mac-runner:
@@ -68,3 +70,4 @@ jobs:
       retention_days: ${{ inputs.retention_days }}
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
