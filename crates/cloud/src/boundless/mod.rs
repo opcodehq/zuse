@@ -73,6 +73,13 @@ pub(crate) fn validate_origin_url(raw: &str, name: &str) -> anyhow::Result<Strin
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PingStatus {
+    pub enabled: bool,
+    #[serde(default)]
+    pub cap: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VirtualUser {
     pub id: String,
     pub external_id: String,
@@ -155,20 +162,22 @@ pub struct UsageReport {
 
 #[derive(Debug)]
 pub enum BoundlessError {
-    /// 401: Missing or revoked provisioning key.
+    /// 401: Missing or revoked provisioning key, or wrong environment.
     Unauthorized,
     /// 402 (`payment_failed`): Zuse's card was declined or needs auth.
     PaymentRequired,
+    /// 403 (`virtual_users_disabled`): Provisioning API not enabled for this team.
+    Disabled,
     /// 404: User or key not in team.
     NotFound,
     /// 409: `virtual_user_limit_reached`, `key_limit_reached`, `plan_required`,
-    /// or `external_id` conflict.
+    /// `plan_change_pending`, `idempotency_key_in_use`, or `external_id_conflict`.
     Conflict(Option<String>),
-    /// 422: Unknown plan, `plan_not_allowed`, or bad parameter.
+    /// 422: Unknown plan, `plan_not_allowed`, `idempotency_key_reused`, `invalid_cursor`, or bad param.
     Unprocessable(Option<String>),
-    /// 429: Over 60 provisioning requests/min; retry after `Retry-After` seconds.
+    /// 429: Over 60 provisioning requests/min (or 1 user create/sec); retry after `Retry-After` seconds.
     RateLimited { retry_after_secs: Option<u64> },
-    /// Network or 5xx error.
+    /// Network or 5xx error (e.g. `503 usage_unavailable`).
     Unavailable(String),
 }
 
@@ -180,6 +189,10 @@ impl BoundlessError {
                 tracing::error!("Boundless provisioning key rejected (401)");
                 ApiError::unavailable("boundless_provisioning_unavailable")
             }
+            Self::Disabled => {
+                tracing::error!("Boundless virtual_users_disabled for team (403)");
+                ApiError::unavailable("boundless_provisioning_disabled")
+            }
             Self::PaymentRequired => {
                 tracing::error!("Boundless team billing payment_failed (402)");
                 ApiError::unavailable("boundless_provider_unavailable")
@@ -190,8 +203,11 @@ impl BoundlessError {
                     tracing::warn!(detail = %code, "Boundless provisioning conflict (409)");
                 }
                 match detail.as_deref() {
-                    Some("virtual_user_limit_reached") => {
+                    Some("virtual_user_limit_reached" | "plan_change_pending") => {
                         ApiError::unavailable("boundless_capacity_reached")
+                    }
+                    Some("idempotency_key_in_use") => {
+                        ApiError::unavailable("boundless_provisioning_in_progress")
                     }
                     _ => ApiError::conflict("boundless_account_conflict"),
                 }
@@ -219,6 +235,7 @@ impl BoundlessError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unauthorized => "boundless_unauthorized",
+            Self::Disabled => "boundless_disabled",
             Self::PaymentRequired => "boundless_payment_required",
             Self::NotFound => "boundless_not_found",
             Self::Conflict(_) => "boundless_conflict",
@@ -243,6 +260,7 @@ fn extract_error_code(body: &str) -> Option<String> {
 /// Internal provisioning seam: `BoundlessClient` in production, in-memory fake in tests.
 #[async_trait::async_trait]
 pub trait ProvisioningBackend: Send + Sync {
+    async fn ping(&self) -> Result<PingStatus, BoundlessError>;
     async fn create_or_get_user(
         &self,
         external_id: &str,
@@ -292,11 +310,17 @@ pub trait ProvisioningBackend: Send + Sync {
         &self,
         from: Option<&str>,
         to: Option<&str>,
+        group_by: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Value, BoundlessError>;
 }
 
 #[async_trait::async_trait]
 impl ProvisioningBackend for BoundlessClient {
+    async fn ping(&self) -> Result<PingStatus, BoundlessError> {
+        BoundlessClient::ping(self).await
+    }
     async fn create_or_get_user(
         &self,
         external_id: &str,
@@ -368,8 +392,11 @@ impl ProvisioningBackend for BoundlessClient {
         &self,
         from: Option<&str>,
         to: Option<&str>,
+        group_by: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Value, BoundlessError> {
-        BoundlessClient::get_team_usage(self, from, to).await
+        BoundlessClient::get_team_usage(self, from, to, group_by, limit, cursor).await
     }
 }
 
@@ -460,16 +487,33 @@ impl BoundlessClient {
         let body = response.text().await.unwrap_or_default();
         let detail = extract_error_code(&body);
         Err(match status.as_u16() {
-            401 | 403 => BoundlessError::Unauthorized,
+            401 => BoundlessError::Unauthorized,
             402 => BoundlessError::PaymentRequired,
+            403 => BoundlessError::Disabled,
             404 => BoundlessError::NotFound,
             409 => BoundlessError::Conflict(detail),
             422 | 400 => BoundlessError::Unprocessable(detail),
             429 => BoundlessError::RateLimited {
                 retry_after_secs: retry_after,
             },
-            code => BoundlessError::Unavailable(format!("http_{code}")),
+            code => BoundlessError::Unavailable(detail.unwrap_or_else(|| format!("http_{code}"))),
         })
+    }
+
+    /// `GET /v1/provisioning/ping` — check key validity, enabled flag, and virtual-user cap.
+    pub async fn ping(&self) -> Result<PingStatus, BoundlessError> {
+        let response = self
+            .http
+            .get(self.url("/v1/provisioning/ping"))
+            .bearer_auth(self.provisioning_key.as_str())
+            .send()
+            .await
+            .map_err(|_| BoundlessError::Unavailable("network_error".into()))?;
+        let response = Self::check_response(response).await?;
+        response
+            .json::<PingStatus>()
+            .await
+            .map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
     }
 
     /// `POST /v1/provisioning/users` — idempotent on `external_id` and `Idempotency-Key`.
@@ -764,22 +808,34 @@ impl BoundlessClient {
             .map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
     }
 
-    /// `GET /v1/provisioning/usage` — team-wide daily usage across all virtual users.
+    /// `GET /v1/provisioning/usage` — paginated team-wide usage across all virtual users.
     pub async fn get_team_usage(
         &self,
         from: Option<&str>,
         to: Option<&str>,
+        group_by: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Value, BoundlessError> {
         let mut req = self
             .http
             .get(self.url("/v1/provisioning/usage"))
             .bearer_auth(self.provisioning_key.as_str());
-        let mut params = Vec::new();
+        let mut params: Vec<(&str, String)> = Vec::new();
         if let Some(from) = from {
-            params.push(("from", from));
+            params.push(("from", from.to_owned()));
         }
         if let Some(to) = to {
-            params.push(("to", to));
+            params.push(("to", to.to_owned()));
+        }
+        if let Some(group_by) = group_by {
+            params.push(("group_by", group_by.to_owned()));
+        }
+        if let Some(limit) = limit {
+            params.push(("limit", limit.to_string()));
+        }
+        if let Some(cursor) = cursor {
+            params.push(("cursor", cursor.to_owned()));
         }
         if !params.is_empty() {
             req = req.query(&params);

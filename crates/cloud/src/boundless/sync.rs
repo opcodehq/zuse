@@ -65,10 +65,13 @@ pub(crate) async fn record_addon_change(
             .await?;
         }
         "ended" => {
+            // Boundless quickstart: delete the virtual user instead of calling
+            // DELETE .../subscription so we avoid `409 plan_change_pending` and
+            // allow the next workspace to reuse the already-paid seat.
             sqlx::query(
                 "INSERT INTO zuse_boundless_sync_jobs
                    (account_id, action, target_plan, idempotency_key, next_attempt_at, created_at)
-                 VALUES ($1, 'cancel_plan', NULL, $2, $3, $3)
+                 VALUES ($1, 'delete_user', NULL, $2, $3, $3)
                  ON CONFLICT (idempotency_key) DO NOTHING",
             )
             .bind(change.account_id)
@@ -215,19 +218,9 @@ impl BoundlessControl {
                     return Ok(());
                 };
                 let Some(boundless_plan) = self.mapped_plan(offer) else {
-                    self.backend
-                        .cancel_subscription(&user_id, Some(idempotency_key))
-                        .await
-                        .map_err(BoundlessError::into_api_error)?;
-                    sqlx::query(
-                        "UPDATE zuse_boundless_accounts
-                         SET status = 'canceling', updated_at = $2, last_synced_at = $2
-                         WHERE account_id = $1 AND status <> 'deleted'",
-                    )
-                    .bind(account_id)
-                    .bind(now)
-                    .execute(&self.pool)
-                    .await?;
+                    // Offer no longer maps to a Boundless plan: delete the virtual user
+                    // so the seat is freed for reuse without `409 plan_change_pending`.
+                    self.delete_account(account_id).await?;
                     return Ok(());
                 };
                 let sub = self

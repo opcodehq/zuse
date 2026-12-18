@@ -2,8 +2,8 @@
 //! and the upstream credential adapter for managed inference.
 use super::{
     API_URL_ENV, BoundlessClient, BoundlessError, DEFAULT_API_URL, INFERENCE_URL_ENV, PLAN_MAP_ENV,
-    PROVISIONING_KEY_ENV, ProvisioningBackend, UsageReport, default_plan_map, parse_plan_map,
-    schema_present, validate_origin_url,
+    PROVISIONING_KEY_ENV, PingStatus, ProvisioningBackend, UsageReport, default_plan_map,
+    parse_plan_map, schema_present, validate_origin_url,
 };
 use crate::{crypto::MasterKey, error::ApiError};
 use sqlx::PgPool;
@@ -107,6 +107,14 @@ impl BoundlessControl {
         self.plan_map.get(offer_id).map(String::as_str)
     }
 
+    /// Check Provisioning API reachability, key validity, and virtual-user cap.
+    pub async fn ping(&self) -> Result<PingStatus, ApiError> {
+        self.backend
+            .ping()
+            .await
+            .map_err(BoundlessError::into_api_error)
+    }
+
     /// Build the upstream credential adapter for managed inference, with an
     /// optional Stage 1 team key fallback for workspaces without a Boundless add-on.
     pub fn credentials_adapter(
@@ -179,7 +187,9 @@ impl BoundlessControl {
     /// Resolve a per-workspace Boundless key for an active Boundless add-on
     /// subscription. Returns `Ok(None)` when the workspace has no mapped
     /// Boundless add-on (allowing Stage 1 team-key fallback when configured).
-    /// Suspended or deleted workspaces always return `Err(403)`.
+    /// Suspended workspaces always return `Err(403)`. If a previously deleted
+    /// workspace re-subscribes to an active add-on, a fresh virtual user is
+    /// provisioned cleanly.
     pub async fn resolve_active_key(
         &self,
         account_id: &str,
@@ -193,7 +203,6 @@ impl BoundlessControl {
                     }
                 }
                 "suspended" => return Err(ApiError::forbidden("boundless_account_suspended")),
-                "deleted" => return Err(ApiError::forbidden("account_deleted")),
                 _ => {}
             }
         }
@@ -211,7 +220,6 @@ impl BoundlessControl {
                     }
                 }
                 "suspended" => return Err(ApiError::forbidden("boundless_account_suspended")),
-                "deleted" => return Err(ApiError::forbidden("account_deleted")),
                 _ => {}
             }
         }
@@ -231,16 +239,23 @@ impl BoundlessControl {
         };
 
         // 1. Create or fetch idempotent virtual user on Boundless.
-        let user_id = match existing {
-            Some((id, _, _, _)) => id,
-            None => {
+        // If the previous virtual user was deleted (e.g. customer left and later
+        // re-subscribed), create a fresh virtual user with a new idempotency key.
+        let (user_id, generation) = match existing {
+            Some((id, _, _, status)) if status != "deleted" => (id, "init".to_owned()),
+            existing_deleted => {
+                let tag = if existing_deleted.is_some() {
+                    format!("reinit-{now}")
+                } else {
+                    "init".to_owned()
+                };
                 let user = self
                     .backend
                     .create_or_get_user(
                         account_id,
                         Some(account_id),
                         None,
-                        Some(&format!("user:{account_id}")),
+                        Some(&format!("user:{account_id}:{tag}")),
                     )
                     .await
                     .map_err(BoundlessError::into_api_error)?;
@@ -248,14 +263,19 @@ impl BoundlessControl {
                     "INSERT INTO zuse_boundless_accounts
                        (account_id, boundless_user_id, status, created_at, updated_at)
                      VALUES ($1, $2, 'provisioning', $3, $3)
-                     ON CONFLICT (account_id) DO NOTHING",
+                     ON CONFLICT (account_id) DO UPDATE
+                     SET boundless_user_id = EXCLUDED.boundless_user_id,
+                         boundless_key_id = NULL,
+                         encrypted_api_key = NULL,
+                         status = 'provisioning',
+                         updated_at = EXCLUDED.updated_at",
                 )
                 .bind(account_id)
                 .bind(&user.id)
                 .bind(now)
                 .execute(&self.pool)
                 .await?;
-                user.id
+                (user.id, tag)
             }
         };
 
@@ -266,7 +286,7 @@ impl BoundlessControl {
                 &user_id,
                 &boundless_plan,
                 false,
-                Some(&format!("init-sub:{account_id}:{boundless_plan}")),
+                Some(&format!("{generation}-sub:{account_id}:{boundless_plan}")),
             )
             .await
             .map_err(BoundlessError::into_api_error)?;
@@ -279,7 +299,7 @@ impl BoundlessControl {
                 Some("zuse-relay"),
                 None,
                 None,
-                Some(&format!("init-key:{account_id}")),
+                Some(&format!("{generation}-key:{account_id}")),
             )
             .await
             .map_err(BoundlessError::into_api_error)?;
@@ -449,14 +469,17 @@ impl BoundlessControl {
             .map_err(BoundlessError::into_api_error)
     }
 
-    /// Fetch team-wide daily usage across all virtual users (`GET /v1/provisioning/usage`).
+    /// Fetch paginated team-wide usage across all virtual users (`GET /v1/provisioning/usage`).
     pub async fn team_usage(
         &self,
         from: Option<&str>,
         to: Option<&str>,
+        group_by: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<serde_json::Value, ApiError> {
         self.backend
-            .get_team_usage(from, to)
+            .get_team_usage(from, to, group_by, limit, cursor)
             .await
             .map_err(BoundlessError::into_api_error)
     }
