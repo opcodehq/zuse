@@ -1324,7 +1324,7 @@ impl Shell {
                 Some(freshness) => format!("{reason}. {freshness}."),
                 None => reason.clone(),
             }),
-            Health::Connected | Health::Connecting => None,
+            Health::Connected | Health::Connecting | Health::Starting => None,
             Health::Offline | Health::Asleep => freshness.map(|freshness| format!("{freshness}.")),
         };
         (health.label(), note)

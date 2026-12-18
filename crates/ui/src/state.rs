@@ -74,6 +74,73 @@ struct BootAttempt {
     /// What this offline cloud computer shows from its saved history
     /// ([`AppState::read_saved_history`]).
     saved: cloud_computer_changes::SavedHistory,
+    /// Whether this cloud computer is still coming up
+    /// ([`AppState::computer_starting`]).
+    startup: Startup,
+}
+
+/// A cloud computer coming up, as this window saw it: from the moment it
+/// is opened (a new Zapper's computer allocating, booting and joining) or
+/// woken, until a connection to it has lasted [`UP_AFTER`]. Until then a
+/// connection that fails or drops is the computer starting, never
+/// "offline": the gateway ends the first connection when the runtime
+/// becomes available, and the runtime joins a while after the computer is
+/// allocated. Prod 0.28.2/0.28.3 (2026-12-18): a new cloud Zapper read
+/// "GTM is offline" with Retry for ~30 s before its hello arrived.
+#[derive(Default)]
+struct Startup {
+    /// When it began starting here: opened, or woken.
+    since: Option<std::time::Instant>,
+    /// When its current connection opened, while it has one.
+    connected_at: Option<std::time::Instant>,
+    /// A connection to it lasted [`UP_AFTER`]: it has been up, and a
+    /// connection lost from now on is offline.
+    up: bool,
+}
+
+/// A connection to a cloud computer that lasts this long means the
+/// computer is up (the controller's own `STABLE_AFTER`). A shorter one that
+/// drops is its runtime still joining.
+pub(crate) const UP_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a cloud computer may take to come up before a connection that
+/// still fails reads as offline, with Retry. A new computer is up in well
+/// under a minute; one that cannot start says why (a typed stop) long before.
+pub(crate) const STARTING_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+impl Startup {
+    /// It is starting (opened, or woken when `restart`), unless it already
+    /// was.
+    fn begin(&mut self, now: std::time::Instant, restart: bool) {
+        if restart || self.since.is_none() {
+            *self = Self {
+                since: Some(now),
+                ..Self::default()
+            };
+        }
+    }
+    fn connected(&mut self, now: std::time::Instant) {
+        self.connected_at.get_or_insert(now);
+    }
+    /// Its connection ended: it was up if the connection lasted.
+    fn lost(&mut self, now: std::time::Instant) {
+        if let Some(at) = self.connected_at.take()
+            && now.saturating_duration_since(at) >= UP_AFTER
+        {
+            self.up = true;
+        }
+    }
+    /// Still coming up at `now`: never up yet (or connected only briefly),
+    /// and within [`STARTING_LIMIT`] of when it began.
+    fn starting(&self, now: std::time::Instant) -> bool {
+        let lasted = self
+            .connected_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= UP_AFTER);
+        !self.up
+            && !lasted
+            && self
+                .since
+                .is_some_and(|since| now.saturating_duration_since(since) < STARTING_LIMIT)
+    }
 }
 
 /// A cloud computer's connection ended because the computer is asleep or
@@ -5043,6 +5110,34 @@ impl AppState {
         self.engine = Some(handle);
     }
 
+    /// Open cloud computer `target` here as a bootstrap does, without
+    /// connecting: it is starting from now, not connected yet.
+    #[cfg(test)]
+    pub(crate) fn open_test_cloud_computer(&mut self, target: CloudTarget) {
+        let config = EngineBootConfig {
+            target: Some(RemoteTarget::Cloud(target)),
+            data_dir: std::env::temp_dir(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: HarnessId::Mock,
+        };
+        self.boot_attempt.remote = Some(config.clone());
+        self.boot_attempt.cloud = Some(config);
+        self.boot_attempt
+            .startup
+            .begin(std::time::Instant::now(), false);
+        self.connection = ConnectionStatus::Connecting;
+    }
+
+    /// A connection to this cloud computer lasted: it has been up.
+    #[cfg(test)]
+    pub(crate) fn test_cloud_computer_was_up(&mut self) {
+        self.boot_attempt.startup.up = true;
+    }
+
     pub fn apply_workspace_content_access(&mut self, value: serde_json::Value) -> bool {
         match value["state"].as_str() {
             Some("available") => {
@@ -5334,6 +5429,7 @@ impl AppState {
             }
             if matches!(config.target, Some(RemoteTarget::Cloud(_))) {
                 s.boot_attempt.cloud = Some(config.clone());
+                s.begin_startup(false, cx);
             }
             // A computer already shown offline stays that way while the next
             // attempt runs, rather than blanking to a loading state.
@@ -5530,6 +5626,8 @@ impl AppState {
         state.update(cx, |s, cx| {
             s.boot_attempt.waking = Some(attempt);
             s.boot_attempt.wake_error = None;
+            // Woken, it starts again: starting, not offline, until it is up.
+            s.begin_startup(true, cx);
             cx.notify();
         });
         let state = state.downgrade();
@@ -5582,6 +5680,47 @@ impl AppState {
             || self.remote_reconnecting
             || (self.boot_attempt.remote.is_some()
                 && matches!(self.connection, ConnectionStatus::Failed(_)))
+    }
+
+    /// A cloud computer still coming up ([`Startup`]): opened (a new
+    /// Zapper's computer allocating, booting, its runtime joining) or woken,
+    /// and not up yet. It is not connected, asleep or refused, and it reads
+    /// as starting, as a local Zapper does while it starts: the Zapper's
+    /// "Starting your Zapper…" line, never an offline row. Sends wait for
+    /// it. It reads offline only once it has been up (a connection lasted
+    /// [`UP_AFTER`]), or after [`STARTING_LIMIT`]. Presentation only: it is
+    /// still [`Self::computer_offline`] for what is shown from cache, what
+    /// is held and what is retried.
+    pub(crate) fn computer_starting(&self) -> bool {
+        self.boot_attempt.cloud.is_some()
+            && (self.connection != ConnectionStatus::Ready || self.remote_reconnecting)
+            && !self.computer_asleep()
+            && self.computer_refusal().is_none()
+            && self.boot_attempt.wake_error.is_none()
+            && self
+                .boot_attempt
+                .startup
+                .starting(std::time::Instant::now())
+    }
+
+    /// This cloud computer starts (opened, or woken when `restart`), unless
+    /// it already is. Repaints when its starting time is up, so a computer
+    /// that never came up then reads offline.
+    fn begin_startup(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let before = self.boot_attempt.startup.since;
+        self.boot_attempt
+            .startup
+            .begin(std::time::Instant::now(), restart);
+        if self.boot_attempt.startup.since == before {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STARTING_LIMIT).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 
     /// Why an offline computer refused this window, when retrying alone
@@ -5665,6 +5804,11 @@ impl AppState {
         };
         if ready {
             self.engine = Some(current);
+            self.boot_attempt
+                .startup
+                .connected(std::time::Instant::now());
+        } else {
+            self.boot_attempt.startup.lost(std::time::Instant::now());
         }
         true
     }
@@ -5772,6 +5916,9 @@ impl AppState {
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
+        let now = std::time::Instant::now();
+        self.boot_attempt.startup.lost(now);
+        self.boot_attempt.startup.connected(now);
         self.boot_attempt.unreachable = false;
         self.boot_attempt.failures = 0;
         self.boot_attempt.retry_scheduled = None;
@@ -7990,6 +8137,98 @@ mod tests {
         local.boot_attempt.unreachable = true;
         local.connection = ConnectionStatus::Failed("connection closed".into());
         assert!(!local.boot_retries_on_its_own());
+    }
+
+    /// Prod 0.28.2/0.28.3 (2026-12-18): right after "GTM" was created on
+    /// Cloud, its chat read "GTM is offline" with Retry for ~30 s, then its
+    /// hello arrived. A cloud computer coming up (new, or woken) is
+    /// starting, never offline, as a local Zapper starts: through its first
+    /// connection opening, a first connection that failed on the network
+    /// (still retried on its own), and one the gateway ended as its runtime
+    /// joined. It reads offline once a connection to it lasted, past the
+    /// starting limit, and never while asleep or refused. (ZAP-26)
+    #[tokio::test]
+    async fn a_cloud_computer_coming_up_is_starting_and_offline_only_once_it_was_up() {
+        use crate::computers::Health;
+        let Some(RemoteTarget::Cloud(target)) = cloud_boot_config().target else {
+            unreachable!()
+        };
+        let opened = || {
+            let mut state = AppState::new();
+            state.open_test_cloud_computer(target.clone());
+            state
+        };
+
+        // Its first connection is opening.
+        let state = opened();
+        assert!(state.computer_starting());
+        assert_eq!(Health::of(&state), Health::Starting);
+
+        // Its first connection failed on the network: still starting, and
+        // still retried on its own.
+        let mut state = opened();
+        state.boot_attempt.unreachable = true;
+        state.connection = ConnectionStatus::Failed("Computer identity timed out".into());
+        assert!(state.computer_starting(), "starting, not offline");
+        assert_eq!(Health::of(&state), Health::Starting);
+        assert_eq!(state.computer_refusal(), None);
+        assert!(state.boot_retries_on_its_own(), "it keeps trying");
+
+        // Connected, then the gateway ended that first connection as the
+        // runtime joined: still starting.
+        let now = std::time::Instant::now();
+        let mut state = opened();
+        state.boot_attempt.startup.connected(now);
+        state.connection = ConnectionStatus::Ready;
+        assert!(!state.computer_starting(), "connected");
+        state
+            .boot_attempt
+            .startup
+            .lost(now + std::time::Duration::from_secs(3));
+        state.remote_reconnecting = true;
+        // (Its engine stays attached and reconnecting: unreachable.)
+        state.boot_attempt.unreachable = true;
+        state.connection = ConnectionStatus::Failed("Reconnecting…".into());
+        assert!(state.computer_starting());
+        assert_eq!(Health::of(&state), Health::Starting);
+
+        // A connection that lasted means it was up: a drop now is offline.
+        state.boot_attempt.startup.connected(now);
+        state.boot_attempt.startup.lost(now + UP_AFTER);
+        assert!(!state.computer_starting());
+        assert_eq!(Health::of(&state), Health::Offline);
+
+        // One that never came up reads offline after the starting limit.
+        let mut startup = Startup::default();
+        startup.begin(now, false);
+        assert!(startup.starting(now + STARTING_LIMIT - std::time::Duration::from_secs(1)));
+        assert!(!startup.starting(now + STARTING_LIMIT));
+        // Opening it again never restarts the clock; a wake does.
+        startup.begin(now + STARTING_LIMIT, false);
+        assert!(!startup.starting(now + STARTING_LIMIT));
+        startup.begin(now + STARTING_LIMIT, true);
+        assert!(startup.starting(now + STARTING_LIMIT));
+
+        // Asleep, or refused: never starting.
+        let mut asleep = opened();
+        asleep.connection =
+            ConnectionStatus::Failed(zuse_engine::cloud::environment::PAUSED_MESSAGE.into());
+        assert!(!asleep.computer_starting());
+        assert_eq!(Health::of(&asleep), Health::Asleep);
+        let mut refused = opened();
+        refused.connection = ConnectionStatus::Failed(
+            "Select this cloud workspace from its original account.".into(),
+        );
+        assert!(!refused.computer_starting());
+        assert!(matches!(Health::of(&refused), Health::Blocked(_)));
+
+        // Another computer (paired, account) is never "starting".
+        let mut paired = AppState::new();
+        paired.boot_attempt.remote = Some(boot_config(None));
+        paired.boot_attempt.unreachable = true;
+        paired.connection = ConnectionStatus::Failed("connection closed".into());
+        assert!(!paired.computer_starting());
+        assert_eq!(Health::of(&paired), Health::Offline);
     }
 
     /// Retries after a failed start back off and never stop.

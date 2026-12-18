@@ -242,8 +242,13 @@ impl Composer {
     /// Show (and log) why a send didn't go, under the draft it refused.
     pub(crate) fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
         // An offline computer's tray row already says so: the draft stays
-        // put without a second notice, held to send once it is back.
-        if refusal == Refusal::EngineOffline && self.state.read(cx).computer_offline() {
+        // put without a second notice, held to send once it is back. A
+        // cloud computer still starting holds it the same way, until it is
+        // up.
+        let state = self.state.read(cx);
+        if refusal == Refusal::EngineOffline
+            && (state.computer_offline() || state.computer_starting())
+        {
             if self.hold_in_source(cx) {
                 cx.notify();
                 return;
