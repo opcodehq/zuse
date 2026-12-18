@@ -1,4 +1,10 @@
 -- Per-account Boundless virtual user provisioning and durable sync outbox.
+
+-- The add-on is an entitlement of its own kind (Stripe or manual comp).
+ALTER TABLE api_entitlements DROP CONSTRAINT IF EXISTS api_entitlements_kind_check;
+ALTER TABLE api_entitlements ADD CONSTRAINT api_entitlements_kind_check
+ CHECK (kind IN ('persistent-machine','cloud-workspace','usage-credits','boundless-inference'));
+
 CREATE TABLE IF NOT EXISTS zuse_boundless_accounts (
  account_id text PRIMARY KEY,
  boundless_user_id text NOT NULL UNIQUE,
