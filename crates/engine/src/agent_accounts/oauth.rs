@@ -180,7 +180,12 @@ impl AgentAccounts {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .map_err(|e| EngineError::Other(format!("token exchange failed: {e}")))?;
+            .map_err(|e| {
+                EngineError::Other(format!(
+                    "token exchange failed: {}",
+                    super::request_error(&e)
+                ))
+            })?;
         if !response.status().is_success() {
             let status = response.status();
             // Never echo the body: it can carry token material on odd errors.

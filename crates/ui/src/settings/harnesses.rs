@@ -239,6 +239,8 @@ pub struct HarnessesPage {
     pending_toggle: Option<(HarnessId, bool)>,
     installing: Option<HarnessId>,
     install_task: Option<Task<()>>,
+    /// "Install all": the providers still waiting their turn, installed one at a time.
+    install_queue: std::collections::VecDeque<HarnessId>,
 
     expanded_harness: Option<HarnessId>,
     open_options: std::collections::HashSet<HarnessId>,
@@ -288,6 +290,7 @@ impl HarnessesPage {
             pending_toggle: None,
             installing: None,
             install_task: None,
+            install_queue: Default::default(),
 
             expanded_harness: None,
             open_options: Default::default(),
@@ -584,6 +587,7 @@ impl HarnessesPage {
         }
         self.installing = None;
         self.install_task = None;
+        self.install_queue.clear();
         self.policy_selects.clear();
         self.open_options.clear();
         self.target_device = target;
@@ -709,6 +713,8 @@ impl HarnessesPage {
         let Some(harness) = self.installing else {
             return;
         };
+        // Cancelling one install also stops "Install all".
+        self.install_queue.clear();
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
@@ -758,14 +764,91 @@ impl HarnessesPage {
                     Ok(list) => {
                         page.harnesses = Loadable::Ready(list);
                         crate::pickers::bump_harness_catalog(cx);
+                        page.install_next(cx);
                     }
-                    Err(error) => page.error = Some(format!("Installation failed — {error}")),
+                    Err(error) => {
+                        // One failure stops "Install all"; the rest keep their Install buttons.
+                        page.install_queue.clear();
+                        page.error = Some(format!("Installation failed — {error}"));
+                    }
                 }
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The providers this computer can install but has not: what "Install all" installs.
+    fn missing(&self) -> Vec<(HarnessId, String)> {
+        match &self.harnesses {
+            Loadable::Ready(list) => list
+                .iter()
+                .filter(|d| offers_install(d.id, d.installed, d.can_install))
+                .map(|d| (d.id, d.name.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Install every missing provider on the shown computer, one after another.
+    fn install_all(&mut self, cx: &mut Context<Self>) {
+        if self.installing.is_some() {
+            return;
+        }
+        self.install_queue = self.missing().into_iter().map(|(id, _)| id).collect();
+        self.install_next(cx);
+    }
+
+    /// Start the next queued install, skipping any that got installed meanwhile.
+    fn install_next(&mut self, cx: &mut Context<Self>) {
+        let missing = self.missing();
+        while let Some(harness) = self.install_queue.pop_front() {
+            if missing.iter().any(|(id, _)| *id == harness) {
+                self.install(harness, cx);
+                return;
+            }
+        }
+    }
+
+    /// "Install all", shown while the computer lacks a provider it can install; it names the
+    /// one installing while the queue runs.
+    fn install_all_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let missing = self.missing();
+        let queued = !self.install_queue.is_empty();
+        let caption = match self.installing {
+            Some(harness) if queued || missing.len() > 1 => missing
+                .iter()
+                .find(|(id, _)| *id == harness)
+                .map(|(_, name)| install_label(name))?,
+            Some(_) => return None,
+            None if missing.len() > 1 => "Install all".to_owned(),
+            None => return None,
+        };
+        let busy = self.installing.is_some();
+        Some(
+            super::pairing::row_button(theme, widgets::ActionTone::Solid, "providers-install-all")
+                .aria_label(SharedString::from(caption.clone()))
+                .when(busy, |v| {
+                    v.cursor_default().child(crate::loaders::retro_loader(
+                        "providers-install-all-working",
+                        12.,
+                        theme.loader_glyph(),
+                    ))
+                })
+                .when(!busy, |v| {
+                    v.child(
+                        crate::icons::icon(crate::icons::ARROW_DOWN)
+                            .size(px(13.))
+                            .text_color(crate::popover::action_text(theme)),
+                    )
+                })
+                .child(SharedString::from(caption))
+                .when(!busy, |v| {
+                    v.on_click(cx.listener(|page, _, _, cx| page.install_all(cx)))
+                })
+                .into_any_element(),
+        )
     }
 
     fn set_enabled(&mut self, harness: HarnessId, enabled: bool, cx: &mut Context<Self>) {
@@ -1150,6 +1233,7 @@ impl Render for HarnessesPage {
                     ),
             );
 
+        let install_all = self.install_all_button(&theme, cx);
         let scrollbar = popover::rail(self, "harnesses-page-scrollbar", &theme, cx);
 
         div()
@@ -1170,7 +1254,7 @@ impl Render for HarnessesPage {
                         .child(
                             widgets::settings_page_column(window)
                                 .max_w(px(1040. + 2. * widgets::page_padding(window)))
-                                .child(widgets::section_title_full(&theme, &tr(cx, msg::settings::settings_page_providers), None, if self.also.is_empty() { "The coding agents on this computer, the accounts they sign in with, and the models they offer." } else { "The coding agents on all connected computers, the accounts they sign in with, and the models they offer." }, Some(div().flex().items_center().gap(px(6.)).child(check).into_any_element()), widgets::title_trailing(cx)))
+                                .child(widgets::section_title_full(&theme, &tr(cx, msg::settings::settings_page_providers), None, if self.also.is_empty() { "The coding agents on this computer, the accounts they sign in with, and the models they offer." } else { "The coding agents on all connected computers, the accounts they sign in with, and the models they offer." }, Some(div().flex().items_center().gap(px(6.)).child(check).children(install_all).into_any_element()), widgets::title_trailing(cx)))
                                 .child(div().mt(px(20.)).flex().flex_col().gap(px(16.))
                                     .children(update_error)
                                     .child(body)

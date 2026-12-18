@@ -1357,11 +1357,27 @@ impl PluginsCard {
     }
 
     /// The signed-out explanation shared by both views.
-    fn render_sign_in_card(&self, _theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        zuse_viewport::plugin_catalog::signed_out(
-            self.busy || !self.account_loaded || self.account.login.is_some(),
-            |this, _, cx| this.sign_in(cx),
-            cx,
+    /// One row in the section's card, aligned with every other settings row: why to sign in
+    /// on the left, the button on the right.
+    fn render_sign_in_card(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let busy = self.busy || !self.account_loaded || self.account.login.is_some();
+        widgets::section_card(theme).mt_0().child(
+            widgets::card_row(theme, true)
+                .child(widgets::row_copy(
+                    theme,
+                    "Sign in to use plugins",
+                    "Connect your tools and use them across your agents.",
+                ))
+                .child(
+                    super::pairing::row_button(theme, widgets::ActionTone::Solid, "plugin-sign-in")
+                        .child("Sign in")
+                        .when(busy, |v| v.opacity(0.5).cursor_default())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !busy {
+                                this.sign_in(cx)
+                            }
+                        })),
+                ),
         )
     }
 

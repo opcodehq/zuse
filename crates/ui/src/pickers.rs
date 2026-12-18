@@ -614,6 +614,9 @@ struct DeviceRow {
     space: Option<Space>,
     /// A separate engine connection, selected by the owning shell.
     computer: Option<String>,
+    /// A connected computer without the selected project: picking it carries the project's
+    /// repository there to clone.
+    missing_project: bool,
 }
 
 /// Which pane the harness/model picker's icon rail is showing (a harness
@@ -3512,6 +3515,9 @@ impl Pickers {
         let mut candidates = self
             .device_rows(cx)
             .into_iter()
+            // A computer without the project is offered only when picked by hand (it clones
+            // then); an automatic destination must already hold the checkout.
+            .filter(|row| !row.missing_project)
             .map(|row| {
                 let computer = self.computers.iter().find(|c| c.device_id == row.device_id);
                 Candidate {
@@ -3593,14 +3599,11 @@ impl Pickers {
         let local = self.state.read(cx).local_device_id.as_deref();
         let project = self.selected_project_key(cx);
         for computer in &self.computers {
-            // For a project, only the computers holding it can take the chat.
-            if local != Some(computer.device_id.as_str())
+            // Every computer is offered; one without the project says so and clones it on pick.
+            let missing_project = local != Some(computer.device_id.as_str())
                 && project
                     .as_ref()
-                    .is_some_and(|project| !computer.projects.contains(project))
-            {
-                continue;
-            }
+                    .is_some_and(|project| !computer.projects.contains(project));
             if local == Some(computer.device_id.as_str()) {
                 if !rows.iter().any(|row| row.device_id == computer.device_id) {
                     rows.push(DeviceRow {
@@ -3608,6 +3611,7 @@ impl Pickers {
                         name: computer.label.clone(),
                         space: None,
                         computer: None,
+                        missing_project: false,
                     });
                 }
                 continue;
@@ -3620,6 +3624,7 @@ impl Pickers {
                 name: computer.label.clone(),
                 space: None,
                 computer: Some(computer.key.clone()),
+                missing_project,
             });
         }
         rows
@@ -3651,6 +3656,7 @@ impl Pickers {
                     name: device_name(&member.device_id),
                     space: Some(member.clone()),
                     computer: None,
+                    missing_project: false,
                 });
             }
             rows
@@ -3674,6 +3680,7 @@ impl Pickers {
                 name: device.name.clone(),
                 space: None,
                 computer: None,
+                missing_project: false,
             });
         }
         rows
@@ -3717,8 +3724,15 @@ impl Pickers {
     fn pick_device_row(&mut self, row: DeviceRow, cx: &mut Context<Self>) {
         self.remember_project_computer(row.device_id.clone(), cx);
         if let Some(computer) = row.computer {
+            let project = if row.missing_project {
+                self.target_repository(cx)
+                    .map(ComputerProject::Repository)
+                    .unwrap_or(ComputerProject::None)
+            } else {
+                self.computer_project(cx)
+            };
             self.dismiss(cx);
-            cx.emit(ComputerPicked(computer, self.computer_project(cx)));
+            cx.emit(ComputerPicked(computer, project));
             return;
         }
         // Cloud may still have a different local project underneath it.
@@ -3757,23 +3771,39 @@ impl Pickers {
                     |c| c.online,
                 );
             let label = self.computer_label(&row.device_id, &row.name, cx);
+            // Why a listed computer is not ready for this project yet.
+            let note = if !online {
+                Some("Offline")
+            } else if row.missing_project && self.target_repository(cx).is_some() {
+                Some("Not cloned")
+            } else if row.missing_project {
+                Some("No project")
+            } else {
+                None
+            };
+            let glyph = if self
+                .computers
+                .iter()
+                .any(|c| c.device_id == row.device_id && c.ssh)
+            {
+                "terminal"
+            } else {
+                "monitor"
+            };
             body = body.child(
-                zuse_viewport::creation_style::option(
-                    ("device-row", i),
-                    label,
-                    "monitor",
-                    selected,
-                )
-                .debug_selector({
-                    let id = row.device_id.clone();
-                    move || format!("creation-computer-{id}")
-                })
-                .when(self.active == i, |v| v.bg(theme.element_hover))
-                .when(!online, |v| {
-                    v.child(zuse_viewport::creation_style::meta("Offline"))
-                })
-                .child(zuse_viewport::creation_style::selection(selected))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_device_row(row.clone(), cx))),
+                zuse_viewport::creation_style::option(("device-row", i), label, glyph, selected)
+                    .debug_selector({
+                        let id = row.device_id.clone();
+                        move || format!("creation-computer-{id}")
+                    })
+                    .when(self.active == i, |v| v.bg(theme.element_hover))
+                    .when_some(note, |v, note| {
+                        v.child(zuse_viewport::creation_style::meta(note))
+                    })
+                    .child(zuse_viewport::creation_style::selection(selected))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.pick_device_row(row.clone(), cx)),
+                    ),
             );
         }
         body.child(self.cloud_rows(computer_count, cx))
@@ -7874,6 +7904,7 @@ mod tests {
                         label: "Build server".into(),
                         online: true,
                         often_offline: false,
+                        ssh: false,
                         projects: vec!["github.com/acme/api".into()],
                         project_names: vec![("github.com/acme/api".into(), "api".into())],
                     }],
@@ -7896,6 +7927,85 @@ mod tests {
             )],
             "Run on moves to the computer holding it"
         );
+    }
+
+    /// A connected computer without the selected project (a fresh SSH box) is still offered;
+    /// picking it carries the project's repository there to clone.
+    #[gpui::test]
+    fn a_computer_without_the_project_is_listed_and_gets_its_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.data_dir = Some(dir.path().into());
+                state.local_device_id = Some("desk".into());
+                state.spaces.push(zuse_protocol::Space {
+                    id: "api".into(),
+                    device_id: "desk".into(),
+                    path: "/code/api".into(),
+                    name: None,
+                    git_detected: true,
+                    git_checked_at: None,
+                    checkout_id: None,
+                    repository_id: Some("commit:abc".into()),
+                    remote_repository: Some("github.com/acme/api".into()),
+                    created_at: chrono::Utc::now(),
+                });
+                state.selected_space = Some("api".into());
+            });
+            Pickers::new(state, cx)
+        });
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let entity = picker.entity(cx).unwrap();
+            let picked = picked.clone();
+            cx.subscribe(&entity, move |_, event: &ComputerPicked, _| {
+                picked.borrow_mut().push((event.0.clone(), event.1.clone()))
+            })
+            .detach();
+        });
+        picker
+            .update(cx, |p, _, cx| {
+                p.set_computers(
+                    vec![ComputerChoice {
+                        key: "box".into(),
+                        device_id: "box".into(),
+                        label: "sbx".into(),
+                        online: true,
+                        often_offline: false,
+                        ssh: true,
+                        projects: Vec::new(),
+                        project_names: Vec::new(),
+                    }],
+                    cx,
+                );
+                let row = p
+                    .device_rows(cx)
+                    .into_iter()
+                    .find(|row| row.device_id == "box")
+                    .expect("a computer without the project is listed");
+                assert!(row.missing_project);
+                // Listed for a hand pick, never chosen automatically.
+                assert!(
+                    !p.run_on_candidates(cx)
+                        .iter()
+                        .any(|candidate| candidate.device.as_deref() == Some("box"))
+                );
+                p.pick_device_row(row, cx);
+            })
+            .unwrap();
+        let picked = picked.borrow();
+        let [(key, ComputerProject::Repository(repository))] = picked.as_slice() else {
+            panic!("expected the repository to go to the box: {picked:?}");
+        };
+        assert_eq!(key, "box");
+        assert_eq!(repository.key, "github.com/acme/api");
     }
 
     #[cfg(unix)]

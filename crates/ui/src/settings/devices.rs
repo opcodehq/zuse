@@ -66,8 +66,16 @@ struct RenameDialog {
     _events: Subscription,
 }
 
+/// How Remote access shows the machines: a map of connections, or rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DevicesView {
+    Map,
+    List,
+}
+
 pub struct DevicesPage {
     state: Entity<AppState>,
+    view: DevicesView,
     scroll: widgets::PageScroll,
     pairing: Entity<crate::settings::pairing::PairingCard>,
     managed: Entity<crate::settings::managed_access::ManagedAccessCard>,
@@ -148,6 +156,7 @@ impl DevicesPage {
             copy_task: None,
             _observe: observe,
             storage_focus: cx.focus_handle().tab_stop(true),
+            view: DevicesView::Map,
         }
     }
 
@@ -340,6 +349,53 @@ pub fn short_id(id: &str) -> String {
     }
 }
 
+impl DevicesPage {
+    /// Map | List, as one segmented control.
+    fn view_toggle(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let segment = |view: DevicesView, label: &'static str, cx: &mut Context<Self>| {
+            let active = self.view == view;
+            let id = match view {
+                DevicesView::Map => "devices-view-map",
+                DevicesView::List => "devices-view-list",
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .tab_index(0)
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .text_color(if active { theme.text } else { theme.text_muted })
+                .when(active, |v| {
+                    v.bg(crate::theme::wash(0.1))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .when(!active, |v| v.hover(|v| v.text_color(theme.text)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.view = view;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(crate::theme::wash(0.04))
+            .child(segment(DevicesView::Map, "Map", cx))
+            .child(segment(DevicesView::List, "List", cx))
+            .into_any_element()
+    }
+}
+
 impl Render for DevicesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::toast::take_error(&mut self.error, cx);
@@ -361,6 +417,83 @@ impl Render for DevicesPage {
             .managed
             .update(cx, |card, cx| card.computer_rows(paired, cx));
         let account_dialog = self.managed.update(cx, |card, cx| card.dialog(cx));
+        let ssh_routes = crate::ssh_routes::statuses(cx);
+        // Every machine, for the Map view: computers this one opens, then the account's, then
+        // devices paired to this one.
+        let mut machines: Vec<super::machine_map::Machine> =
+            match window.root::<crate::shell::Shell>().flatten() {
+                None => Vec::new(),
+                Some(shell) => {
+                    let shell = shell.read(cx);
+                    shell
+                        .saved_computers(cx)
+                        .into_iter()
+                        .map(|computer| {
+                            let route = shell.route_label(&computer.key);
+                            let ssh = shell.ssh_port(&computer.key).and_then(|port| {
+                                ssh_routes.iter().find(|status| status.port == port)
+                            });
+                            // A short status on the node; the address and any error on hover.
+                            let detail = if computer.online {
+                                "Connected"
+                            } else {
+                                "Offline"
+                            };
+                            let about = ssh.map(|ssh| {
+                                let address = ssh.forward.target.display();
+                                match ssh.bind_error.clone().or(ssh.health.error.clone()) {
+                                    Some(error) if !computer.online => {
+                                        format!("SSH · {address}\n{error}")
+                                    }
+                                    _ => format!("SSH · {address}"),
+                                }
+                            });
+                            super::machine_map::Machine {
+                                label: computer.label,
+                                detail: detail.to_owned(),
+                                about,
+                                route: route.to_owned(),
+                                link: if computer.online {
+                                    super::machine_map::Link::InUse
+                                } else {
+                                    super::machine_map::Link::Offline
+                                },
+                                glyph: if route == "SSH" {
+                                    "terminal"
+                                } else {
+                                    "monitor"
+                                },
+                            }
+                        })
+                        .collect()
+                }
+            };
+        let this_computer = local_id
+            .as_deref()
+            .and_then(|id| devices.iter().find(|device| device.id == id))
+            .map(|device| device.name.clone())
+            .unwrap_or_else(|| "This computer".to_owned());
+        // The account's computers are listed by identity, never folded by name: two computers
+        // can share one. Its records carry no machine identity to match this one against.
+        machines.extend(self.managed.read(cx).machines());
+        machines.extend(self.pairing.read(cx).machines());
+        // This computer heads the map: the app always uses it, directly.
+        let this_machine = super::machine_map::Machine {
+            label: this_computer.clone(),
+            detail: "Connected".to_owned(),
+            about: None,
+            route: super::machine_map::THIS_DEVICE.to_owned(),
+            link: super::machine_map::Link::InUse,
+            glyph: "laptop",
+        };
+        let view = if machines.is_empty() {
+            DevicesView::List
+        } else {
+            self.view
+        };
+        let toggle = (!machines.is_empty()).then(|| self.view_toggle(&theme, cx));
+        // Saved computers list in the Devices card after the paired and account ones.
+        let saved_offset = paired + computer_rows.len();
         let saved_rows: Vec<AnyElement> = match window.root::<crate::shell::Shell>().flatten() {
             None => Vec::new(),
             Some(shell) => shell
@@ -372,30 +505,61 @@ impl Render for DevicesPage {
                     let crate::pickers::ComputerChoice {
                         key, label, online, ..
                     } = computer;
+                    let ssh = shell
+                        .read(cx)
+                        .ssh_port(&key)
+                        .and_then(|port| ssh_routes.iter().find(|route| route.port == port));
+                    let ssh_line =
+                        ssh.map(|route| format!("SSH · {}", route.forward.target.display()));
+                    // Why an SSH computer is offline, in its own words.
+                    let ssh_error = ssh
+                        .filter(|_| !online)
+                        .and_then(|route| route.bind_error.clone().or(route.health.error.clone()));
                     let shell = shell.clone();
                     let selector = format!("saved-computer-remove-{label}");
                     let remove = tr(cx, |l| {
                         msg::providers::add_computer_dialog_remove(l, &label)
                     });
                     let offline = format!("saved-computer-offline-{label}");
-                    widgets::card_row(&theme, index == 0)
+                    widgets::card_row(&theme, index + saved_offset == 0)
                         .flex_nowrap()
-                        .child(super::pairing::row_glyph(&theme, "monitor"))
+                        .child(super::pairing::row_glyph(
+                            &theme,
+                            if ssh_line.is_some() {
+                                "terminal"
+                            } else {
+                                "monitor"
+                            },
+                        ))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .child(widgets::row_title(&theme, label))
-                                .when(!online, |copy| {
-                                    copy.child(widgets::meta_line(
-                                        &theme,
-                                        vec![
+                                .when(!online || ssh_line.is_some(), |copy| {
+                                    let mut meta = Vec::new();
+                                    if let Some(line) = ssh_line {
+                                        meta.push(div().child(line).into_any_element());
+                                    }
+                                    if !online {
+                                        meta.push(
                                             div()
                                                 .debug_selector(move || offline)
                                                 .child("Offline")
                                                 .into_any_element(),
-                                        ],
-                                    ))
+                                        );
+                                    }
+                                    copy.child(widgets::meta_line(&theme, meta))
+                                })
+                                .when_some(ssh_error, |copy, error| {
+                                    copy.child(
+                                        div()
+                                            .mt(px(2.))
+                                            .text_size(crate::typography::text_xs())
+                                            .line_height(px(16.))
+                                            .text_color(theme.danger)
+                                            .child(SharedString::from(error)),
+                                    )
                                 }),
                         )
                         .child(
@@ -406,7 +570,7 @@ impl Render for DevicesPage {
                             )
                             .debug_selector(move || selector)
                             .aria_label(remove)
-                            .text_color(theme.danger)
+                            .text_color(theme.text_muted)
                             .child(crate::localization::text("common-remove", cx))
                             .on_click(move |_, _, cx| {
                                 shell
@@ -593,10 +757,12 @@ impl Render for DevicesPage {
                                     &tr(cx, msg::native::use_this_computer_from_your_phone_a_browser_or_another_computer),
                                 ))
                                 .child({
-                                    let empty = pairing.device_rows.is_empty() && computer_rows.is_empty();
+                                    let empty = pairing.device_rows.is_empty() && computer_rows.is_empty() && saved_rows.is_empty();
                                     let advanced_open = pairing.advanced.is_some();
                                     let devices = widgets::section_card(&theme).mt_0();
-                                    let devices = if empty {
+                                    let devices = if view == DevicesView::Map {
+                                        devices.child(super::machine_map::machine_map(&theme, std::iter::once(this_machine).chain(machines).collect()))
+                                    } else if empty {
                                         devices.child(widgets::card_row(&theme, true).child(
                                             div()
                                                 .text_size(crate::typography::text_xs())
@@ -604,7 +770,7 @@ impl Render for DevicesPage {
                                                 .child("No devices yet. Use Connect device to pair your phone."),
                                         ))
                                     } else {
-                                        devices.children(pairing.device_rows).children(computer_rows)
+                                        devices.children(pairing.device_rows).children(computer_rows).children(saved_rows)
                                     };
                                     widgets::section_stack()
                                         .child(widgets::group(&theme, "This computer", "").child(pairing.hero))
@@ -612,21 +778,24 @@ impl Render for DevicesPage {
                                             v.child(widgets::group(&theme, "Asking to connect", "").child(requests))
                                         })
                                         .child(
-                                            widgets::group_with_action(&theme, "Devices", "", Some(pairing.add_computer))
-                                                .child(devices),
+                                            widgets::group_with_action(
+                                                &theme,
+                                                "Devices",
+                                                "",
+                                                Some(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(8.))
+                                                        .children(toggle)
+                                                        .child(pairing.add_computer)
+                                                        .into_any_element(),
+                                                ),
+                                            )
+                                            .child(devices),
                                         )
                                         .when_some(pairing.tailnet, |v, tailnet| {
                                             v.child(widgets::group(&theme, "On your tailnet", "").child(tailnet))
-                                        })
-                                        .when(!saved_rows.is_empty(), |stack| {
-                                            stack.child(
-                                                widgets::group(
-                                                    &theme,
-                                                    tr(cx, msg::providers::add_computer_dialog_saved_computers),
-                                                    tr(cx, msg::providers::add_computer_dialog_removing_a_computer_only_forgets_it_here_its_projects_and_data_remain),
-                                                )
-                                                    .child(widgets::section_card(&theme).mt_0().children(saved_rows)),
-                                            )
                                         })
                                         .child(div().flex().flex_col().gap(px(12.))
                                             .child(pairing.advanced_toggle)

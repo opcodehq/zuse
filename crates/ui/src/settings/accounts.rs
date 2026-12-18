@@ -948,6 +948,18 @@ impl AccountsPage {
         result: Result<AgentLoginStart, String>,
         cx: &mut Context<Self>,
     ) {
+        // A sign-in on a computer over SSH returns to a port there: forward it first. If that
+        // fails, the login already started there, so end it rather than leave it running.
+        let result = match result {
+            Ok(start) => match self.state.read(cx).prepare_login_return(&start.url, cx) {
+                Ok(()) => Ok(start),
+                Err(error) => {
+                    self.cancel_remote_login(start.login_id, cx);
+                    Err(error)
+                }
+            },
+            Err(error) => Err(error),
+        };
         let Some(flow) = self.login.as_mut().filter(|flow| flow.attempt == attempt) else {
             return;
         };
@@ -1081,6 +1093,31 @@ impl AccountsPage {
         result: Result<AgentLoginPoll, String>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A page learned after the start (Antigravity, a slow Codex) needs its return port
+        // forwarded too, before it opens.
+        let fresh_url = result
+            .as_ref()
+            .ok()
+            .and_then(|poll| poll.url.clone())
+            .filter(|url| {
+                self.login
+                    .as_ref()
+                    .is_some_and(|flow| flow.attempt == attempt && flow.url.as_ref() != Some(url))
+            });
+        if let Some(Err(error)) =
+            fresh_url.map(|url| self.state.read(cx).prepare_login_return(&url, cx))
+        {
+            if let Some(login_id) = self.login.as_ref().and_then(|flow| flow.login_id.clone()) {
+                self.cancel_remote_login(login_id, cx);
+            }
+            if let Some(flow) = self.login.as_mut() {
+                flow.step = LoginStep::Failed {
+                    message: error.into(),
+                };
+            }
+            cx.notify();
+            return true;
+        }
         let Some(flow) = self.login.as_mut().filter(|flow| flow.attempt == attempt) else {
             return true;
         };
@@ -1158,6 +1195,24 @@ impl AccountsPage {
             }));
         }
         cx.notify();
+    }
+
+    /// End a login the engine started, best effort, without touching this page's flow.
+    fn cancel_remote_login(&mut self, login_id: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let params = self.params(serde_json::json!({ "loginId": login_id }));
+        cx.spawn(async move |_, _| {
+            if let Err(err) = engine
+                .client()
+                .call(methods::CANCEL_AGENT_LOGIN, params)
+                .await
+            {
+                tracing::debug!(error = %err, "CancelAgentLogin failed (best-effort)");
+            }
+        })
+        .detach();
     }
 
     fn retry_login(&mut self, cx: &mut Context<Self>) {

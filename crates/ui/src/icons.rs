@@ -55,6 +55,7 @@ icon_assets![
     (MOON, "moon"),
     (GLOBE, "globe"),
     (LAPTOP, "laptop"),
+    (APP_WINDOW, "app-window"),
     (PEN_NEW_SQUARE, "pen-new-square"),
     (SORT, "sort"),
     (MORE_HORIZONTAL, "more-horizontal"),

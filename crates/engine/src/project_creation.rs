@@ -875,11 +875,12 @@ async fn read_output(
         output.extend_from_slice(&buf[..n.min((1024 * 1024_usize).saturating_sub(output.len()))]);
         for &byte in &buf[..n] {
             if byte == b'\r' || byte == b'\n' {
-                if let Some(p) = progress_percent(&line) {
-                    if last != Some(p) {
-                        progress(p);
-                        last = Some(p);
-                    }
+                // Only forward: a later phase starting at its own 0% never moves the bar back.
+                if let Some(p) = progress_percent(&line)
+                    && last.is_none_or(|last| p > last)
+                {
+                    progress(p);
+                    last = Some(p);
                 }
                 line.clear();
             } else if line.len() < 4096 {
@@ -889,15 +890,39 @@ async fn read_output(
     }
     Ok(output)
 }
+/// Overall progress from one progress line. `git clone` counts each phase from 0% to 100%
+/// in turn, so each phase maps onto its share of one bar; other tools' percentages pass
+/// through unchanged.
 fn progress_percent(line: &[u8]) -> Option<u8> {
     let text = std::str::from_utf8(line).ok()?;
     let prefix = text.split_once('%')?.0;
-    prefix
+    let percent = prefix
         .split_whitespace()
         .last()?
         .parse::<u8>()
         .ok()
-        .filter(|p| *p <= 100)
+        .filter(|p| *p <= 100)?;
+    let (start, span) = clone_phase(&text.to_ascii_lowercase());
+    Some(start + (u16::from(percent) * u16::from(span) / 100) as u8)
+}
+
+/// Where a `git clone` phase starts on the overall bar, and how much of it the phase takes.
+/// Receiving objects is most of a clone's time.
+fn clone_phase(line: &str) -> (u8, u8) {
+    if line.contains("enumerating objects")
+        || line.contains("counting objects")
+        || line.contains("compressing objects")
+    {
+        (0, 5)
+    } else if line.contains("receiving objects") {
+        (5, 75)
+    } else if line.contains("resolving deltas") {
+        (80, 15)
+    } else if line.contains("updating files") || line.contains("checking out files") {
+        (95, 5)
+    } else {
+        (0, 100)
+    }
 }
 
 pub(crate) fn decode_github_repositories(
@@ -932,6 +957,33 @@ pub(crate) fn decode_github_repositories(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_progress_runs_once_from_0_to_100() {
+        let percent = |line: &str| progress_percent(line.as_bytes()).unwrap();
+        assert_eq!(percent("remote: Counting objects: 100% (50/50), done."), 5);
+        assert_eq!(percent("Receiving objects:   0% (1/900)"), 5);
+        assert_eq!(
+            percent("Receiving objects: 100% (900/900), 2.1 MiB | 3 MiB/s, done."),
+            80
+        );
+        assert_eq!(percent("Resolving deltas:  50% (10/20)"), 87);
+        assert_eq!(percent("Updating files: 100% (300/300), done."), 100);
+        // Another tool's percentage is its own.
+        assert_eq!(percent("Downloading 42%"), 42);
+    }
+
+    #[tokio::test]
+    async fn clone_progress_never_goes_back() {
+        let seen = Mutex::new(Vec::new());
+        let output = "Receiving objects: 100% (9/9)\rResolving deltas:   0% (0/4)\r\
+                      Resolving deltas: 100% (4/4)\nUpdating files:   0% (0/3)\r\
+                      Updating files: 100% (3/3)\n";
+        read_output(output.as_bytes(), |p| seen.lock().unwrap().push(p))
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), [80, 95, 100]);
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Default)]
     struct FakeRunner {

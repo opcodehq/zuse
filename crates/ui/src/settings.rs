@@ -20,6 +20,9 @@ use zuse_protocol::{AuthState, WorkspaceScope};
 
 mod access_widgets;
 pub mod accounts;
+mod add_computer;
+#[doc(hidden)]
+pub use add_computer::fixture as add_computer_fixture;
 mod analytics;
 pub mod appearance;
 pub mod archived;
@@ -33,6 +36,9 @@ pub mod devices;
 pub mod files;
 pub mod harnesses;
 pub mod keybindings;
+mod machine_map;
+#[doc(hidden)]
+pub use machine_map::fixture as machine_map_fixture;
 mod managed_access;
 pub mod notifications;
 pub mod pairing;

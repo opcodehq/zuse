@@ -76,6 +76,12 @@ subtle.workspace = true
 tempfile.workspace = true
 if-addrs = "0.15"
 
+# Servers and sandboxes often reach the internet through a TLS-inspecting proxy whose CA is
+# only in the system store (or `SSL_CERT_FILE`). Trust those as well as the bundled roots, so
+# sign-ins and API calls work there too. Reading them on Linux is a cheap file read.
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }

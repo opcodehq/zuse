@@ -291,12 +291,27 @@ impl HarnessesPage {
             params,
             cx,
             |page, result, cx| {
+                if page.logins.login.is_none() {
+                    return;
+                }
+                let start = result.and_then(|v| {
+                    serde_json::from_value::<AgentLoginStart>(v).map_err(|e| e.to_string())
+                });
+                // Forward an SSH computer's return port; if that fails, end the login there.
+                let start = match start {
+                    Ok(start) => match page.state.read(cx).prepare_login_return(&start.url, cx) {
+                        Ok(()) => Ok(start),
+                        Err(error) => {
+                            page.cancel_remote_login(start.login_id, cx);
+                            Err(error)
+                        }
+                    },
+                    Err(error) => Err(error),
+                };
                 let Some(login) = page.logins.login.as_mut() else {
                     return;
                 };
-                match result.and_then(|v| {
-                    serde_json::from_value::<AgentLoginStart>(v).map_err(|e| e.to_string())
-                }) {
+                match start {
                     Ok(start) => {
                         if !start.url.is_empty() {
                             accounts::open_login_url(&start.url, cx);
@@ -343,6 +358,31 @@ impl HarnessesPage {
                     });
                 let finished = this
                     .update(cx, |page, cx| {
+                        // A page learned while polling needs its return port forwarded too.
+                        let fresh_url = result
+                            .as_ref()
+                            .ok()
+                            .and_then(|poll| poll.url.clone())
+                            .filter(|url| {
+                                page.logins
+                                    .login
+                                    .as_ref()
+                                    .is_some_and(|login| login.url.as_ref() != Some(url))
+                            });
+                        if let Some(Err(error)) =
+                            fresh_url.map(|url| page.state.read(cx).prepare_login_return(&url, cx))
+                        {
+                            if let Some(login_id) =
+                                page.logins.login.as_ref().and_then(|l| l.login_id.clone())
+                            {
+                                page.cancel_remote_login(login_id, cx);
+                            }
+                            if let Some(login) = page.logins.login.as_mut() {
+                                login.step = LoginStep::Failed(error);
+                            }
+                            cx.notify();
+                            return true;
+                        }
                         let Some(login) = page.logins.login.as_mut() else {
                             return true;
                         };
@@ -421,6 +461,18 @@ impl HarnessesPage {
             },
         );
         cx.notify();
+    }
+
+    /// End a login the engine started, best effort, leaving this page's flow as it is.
+    fn cancel_remote_login(&mut self, login_id: String, cx: &mut Context<Self>) {
+        if let Some(task) = self.accounts_call(
+            methods::CANCEL_AGENT_LOGIN,
+            serde_json::json!({ "loginId": login_id }),
+            cx,
+            |_, _, _| {},
+        ) {
+            task.detach();
+        }
     }
 
     pub(super) fn cancel_login(&mut self, cx: &mut Context<Self>) {

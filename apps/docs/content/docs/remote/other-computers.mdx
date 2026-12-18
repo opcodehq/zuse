@@ -2,7 +2,7 @@
 title: "Use other computers from the desktop app"
 icon: MonitorSmartphone
 navTitle: "Other computers"
-description: "Open another computer's Zuse workspace in your desktop app with a pairing link or your account."
+description: "Open another computer's Zuse workspace in your desktop app with a pairing link, over SSH, or with your account."
 section: "Remote access"
 order: 7
 platforms: [desktop, serve]
@@ -10,7 +10,7 @@ providers: []
 prerequisites: [/remote]
 related: [/remote/hosted-access, /remote/tailscale, /serve, /remote/security]
 next: /remote/security
-lastVerified: "2026-11-27"
+lastVerified: "2026-12-18"
 ---
 
 The desktop app can open the workspace of another computer that runs Zuse, such as a home server running `zuse serve` or a second Mac. Work still runs on that computer. Removing it from this app does not delete anything there.
@@ -24,6 +24,22 @@ The desktop app can open the workspace of another computer that runs Zuse, such 
 The other computer needs a route this computer can reach, such as **Wi-Fi** or **Tailscale**. A link whose address only works on that computer cannot be used from here.
 
 You can also start the desktop app straight into a paired computer with `zuse --paired-link-file <file>`, where the file contains only the pairing link. Keep that file private.
+
+## Add a computer over SSH
+
+Use this for any machine you can reach with `ssh`: a server, a VM or a sandbox. It doesn't need Wi-Fi, Tailscale or an open port; Zuse connects through SSH.
+
+The other computer must run Linux or macOS (x86_64 or ARM64). This computer can be a Mac, Windows or Linux PC with OpenSSH: it's built into macOS, Windows needs the **OpenSSH Client** optional feature, and Linux needs your distribution's `openssh-client` package. On Windows, Zuse opens a new SSH sign-in for each connection instead of sharing one, so connecting takes a little longer.
+
+1. On this computer, open **Settings → Remote access** and choose **+** next to **Devices**.
+2. Choose **SSH**. Pick a host from your `~/.ssh/config`, or type `user@host` (`user@host:2222` and `ssh://user@host` also work). **Username** and **Port** are optional and override the config.
+3. Choose **Add computer**. Zuse signs in, installs Zuse there if it's missing, starts it if it isn't running, then pairs and opens the computer. The button says what it's waiting on: **Adding…**, or **Installing Zuse…** and **Starting Zuse…** for the slower steps.
+
+Zuse signs in with your SSH agent and keys and your `~/.ssh/config`, exactly as `ssh` does in a terminal, so `ProxyJump` and other settings apply. It never asks for a password or accepts a host key for you: if SSH doesn't trust the computer yet, run the `ssh` command Zuse shows in a terminal, check the fingerprint, then try again. To install Zuse, the other computer needs `curl` or `wget`, `tar` and `sha256sum` (or `shasum`), and access to github.com. Zuse downloads the release that matches your app, checks it against the release's checksums, and keeps it in `~/.zuse/remote` for your user only; nothing needs sudo. Its SSH server must allow port forwarding (`AllowTcpForwarding`).
+
+The computer then appears in the sidebar and on the **Devices** map in **Settings → Remote access**, joined to this computer by an **SSH** line. Choose **List** to see it with your other devices, where you can remove it. Zuse keeps the SSH connection only while the app runs and reconnects on its own after sleep or a network change. If that computer restarts, Zuse starts Zuse there again the next time it connects (at most once a minute). When the computer also offers Wi-Fi or Tailscale addresses, Zuse can use those too.
+
+To sign in to an agent there, pick the computer in **Settings → Providers** and sign in as usual. The sign-in page opens in your browser here, and Zuse carries its return to that computer through SSH.
 
 ## Computers on your account
 

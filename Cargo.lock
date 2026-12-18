@@ -4956,6 +4956,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -9068,6 +9069,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -15445,6 +15447,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zuse-ssh"
+version = "0.28.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "zuse-remote",
+]
+
+[[package]]
 name = "zuse-sync"
 version = "0.28.1"
 dependencies = [
@@ -15628,6 +15644,7 @@ dependencies = [
  "zuse-remote",
  "zuse-rpc",
  "zuse-serve",
+ "zuse-ssh",
  "zuse-sync",
  "zuse-syntax",
  "zuse-theme",

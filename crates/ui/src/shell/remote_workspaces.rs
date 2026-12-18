@@ -148,11 +148,68 @@ impl Shell {
                     },
                     online: matches!(state.connection, ConnectionStatus::Ready),
                     often_offline,
+                    ssh: self.ssh_port(&source.key).is_some(),
                     projects,
                     project_names,
                 })
             })
             .collect()
+    }
+
+    /// The loopback port of the SSH tunnel this computer is reached through, when it was
+    /// added over SSH.
+    pub(crate) fn ssh_port(&self, key: &str) -> Option<u16> {
+        self.ssh_ports(key).into_iter().next()
+    }
+
+    /// Every SSH tunnel port this computer is reached through: one per alias it was added
+    /// under, since computers added twice merge into one.
+    pub(crate) fn ssh_ports(&self, key: &str) -> Vec<u16> {
+        let Some(routes) = self
+            .computers
+            .remote()
+            .iter()
+            .find(|w| w.key == key)
+            .and_then(|computer| computer.recipe.routes())
+        else {
+            return Vec::new();
+        };
+        routes
+            .routes
+            .iter()
+            .filter_map(|route| match route {
+                crate::state::RouteTarget::Paired(target) => zuse_ssh::tunnel_port(target),
+                crate::state::RouteTarget::Account(_) => None,
+            })
+            .collect()
+    }
+
+    /// How this computer is reached, in a word: SSH, Wi-Fi, Tailscale, Link or Account.
+    pub(crate) fn route_label(&self, key: &str) -> &'static str {
+        use zuse_remote::{RouteKind, routes::classify_origin};
+        let Some(routes) = self
+            .computers
+            .remote()
+            .iter()
+            .find(|w| w.key == key)
+            .and_then(|computer| computer.recipe.routes())
+        else {
+            return "Link";
+        };
+        let paired = routes.routes.iter().find_map(|route| match route {
+            crate::state::RouteTarget::Paired(target) => Some(target),
+            crate::state::RouteTarget::Account(_) => None,
+        });
+        match paired {
+            Some(target) if zuse_ssh::tunnel_port(target).is_some() => "SSH",
+            Some(target) => match classify_origin(target.origin()) {
+                RouteKind::Lan => "Wi-Fi",
+                RouteKind::Tailnet => "Tailscale",
+                RouteKind::Relay => "Relay",
+                RouteKind::Loopback | RouteKind::Public => "Link",
+            },
+            None => "Account",
+        }
     }
 
     pub(crate) fn saved_computers(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
@@ -181,7 +238,13 @@ impl Shell {
                 .iter()
                 .any(|w| w.key == key && !w.removed);
         if listed && self.cloud_tab_navigation_ready(cx) && self.front_computer(&key, cx) {
+            let clone = matches!(project, crate::pickers::ComputerProject::Repository(_));
             self.start_computer_canvas(project, from, cx);
+            // Picked for a project it doesn't have yet: offer the clone right away, like
+            // the strip's Clone button, instead of leaving the chat blocked.
+            if clone && key != crate::computers::LOCAL {
+                self.clone_missing_project(cx);
+            }
         }
         cx.notify();
     }
@@ -3177,6 +3240,8 @@ mod tests {
         root.update(cx, |root, cx| {
             root.open_settings(SettingsSection::Devices, cx)
         });
+        // Remove lives on the rows; the page opens on the Map.
+        settings_click("devices-view-list", cx);
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 2, "Server was removed");
         cx.update(|_, cx| crate::toast::messages(cx))
@@ -3186,6 +3251,8 @@ mod tests {
         root.update(cx, |root, cx| {
             root.open_settings(SettingsSection::Devices, cx)
         });
+        // Remove lives on the rows; the page opens on the Map.
+        settings_click("devices-view-list", cx);
         settings_click("saved-computer-remove-Server", cx);
         assert_eq!(workspace_keys(root, cx).len(), 1);
     }

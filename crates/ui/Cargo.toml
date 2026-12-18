@@ -168,6 +168,7 @@ zuse-i18n.workspace = true
 zuse-model.workspace = true
 zuse-icons.workspace = true
 zuse-remote.workspace = true
+zuse-ssh.workspace = true
 zuse-voice-media.workspace = true
 zuse-voice-session.workspace = true
 zuse-orb.workspace = true

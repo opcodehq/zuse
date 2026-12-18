@@ -9,6 +9,8 @@ pub(crate) struct ComputerChoice {
     pub online: bool,
     /// It goes offline now and then; never picked on its own.
     pub often_offline: bool,
+    /// Reached over an SSH tunnel this app keeps.
+    pub ssh: bool,
     /// The projects it holds, by repository identity
     /// (`remote_workspaces::shared_project_key`).
     pub projects: Vec<String>,

@@ -1242,6 +1242,9 @@ pub struct AppState {
     /// by hand: nothing has minted it, no registry row, no doc, until its
     /// first send.
     unsaved_side_chat: bool,
+    /// A side chat's parent's SSH route: the side chat shares that engine but has no boot
+    /// of its own to read the route from.
+    inherited_ssh_route: Option<u16>,
     pub sessions: Vec<Session>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
@@ -1554,6 +1557,7 @@ impl AppState {
             workspace_presentation_scope: None,
             chat_configuration: Default::default(),
             unsaved_side_chat: false,
+            inherited_ssh_route: None,
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
@@ -5026,6 +5030,31 @@ impl AppState {
         self.engine.as_ref()
     }
 
+    /// The loopback port of the SSH route this workspace's computer is reached through, when
+    /// it was added over SSH.
+    pub(crate) fn ssh_route_port(&self) -> Option<u16> {
+        if self.inherited_ssh_route.is_some() {
+            return self.inherited_ssh_route;
+        }
+        let routes = match self.boot_attempt.remote.as_ref()?.target.as_ref()? {
+            RemoteTarget::Paired(target) => return zuse_ssh::tunnel_port(target),
+            RemoteTarget::Routes(routes) => &routes.routes,
+            RemoteTarget::Cloud(_) | RemoteTarget::Account(_) => return None,
+        };
+        routes.iter().find_map(|route| match route {
+            RouteTarget::Paired(target) => zuse_ssh::tunnel_port(target),
+            RouteTarget::Account(_) => None,
+        })
+    }
+
+    /// Ready a sign-in that opens `url` to return here; see [`crate::ssh_routes::forward_login`].
+    pub(crate) fn prepare_login_return(&self, url: &str, cx: &App) -> Result<(), String> {
+        match self.ssh_route_port() {
+            Some(port) => crate::ssh_routes::forward_login(port, url, cx),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(crate) fn set_test_engine(&mut self, handle: EngineHandle) {
         self.engine = Some(handle);
@@ -5207,6 +5236,7 @@ impl AppState {
         state.single_chat_only = true;
         state.note_created_chat(chat.clone());
         state.unsaved_side_chat = unsaved;
+        state.inherited_ssh_route = source.ssh_route_port();
         if let Some(engine) = engine {
             state.attach_engine(engine, cx);
         }
