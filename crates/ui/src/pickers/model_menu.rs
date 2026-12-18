@@ -1477,7 +1477,9 @@ impl Pickers {
                                 .py(px(24.))
                                 .text_size(px(12.))
                                 .text_color(theme.text_muted)
-                                .child(if loading {
+                                .child(if loading && self.state.read(cx).computer_asleep() {
+                                    "Waking the computer…".to_string()
+                                } else if loading {
                                     crate::localization::text(
                                         "providers-model_picker_checking_available_agents",
                                         cx,
