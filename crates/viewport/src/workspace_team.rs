@@ -576,17 +576,17 @@ impl TeamCard {
         self.pending = None;
         let value = match result {
             Ok(value) => value,
-            Err(error) if error == zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE => {
+            // Only the list and create answer whether this server has
+            // workspaces. Any other request refused for one workspace (a
+            // stale selection, an organization this server doesn't serve)
+            // shows its error and never hides Create for the account.
+            Err(error)
+                if error == zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE
+                    && matches!(kind, Kind::List | Kind::Create) =>
+            {
                 self.available = false;
                 self.create_open = false;
                 self.workspaces_loaded = true;
-                if kind == Kind::Invite {
-                    // Keep what already went out; the rest waits as chips.
-                    self.invite.landed(Err(
-                        "Workspaces aren't available right now. Try again later.".into(),
-                    ));
-                    self.invite.interrupt();
-                }
                 cx.notify();
                 return;
             }

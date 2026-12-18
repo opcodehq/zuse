@@ -121,6 +121,42 @@ fn workspaces_turned_off_on_the_server_hide_creation_instead_of_erroring(cx: &mu
         .unwrap();
 }
 #[gpui::test]
+fn a_new_account_with_no_workspaces_can_always_create_one(cx: &mut TestAppContext) {
+    cx.update(crate::initialize);
+    let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
+    window
+        .update(cx, |card, _, cx| {
+            // Signed in for the first time: no organization, nothing listed.
+            card.set_owner(Some(("new-user".into(), None)), cx);
+            let list = card.pending.unwrap().0;
+            card.receive(
+                list,
+                Ok(json!({"accountId":"new-user","organizationId":null,
+            "data":{"workspaces":[],"available":true}})),
+                cx,
+            );
+            assert!(card.needs_team() && card.available && card.workspaces_available());
+
+            // A refusal for something other than the list or create (here a
+            // workspace's team page) shows its error; Create stays offered.
+            card.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+            let team = card.pending.unwrap().0;
+            card.receive(
+                team,
+                Err(zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE.into()),
+                cx,
+            );
+            assert!(card.available, "an unrelated refusal must not hide Create");
+            assert!(card.needs_team());
+
+            // Create goes out with a stable key for this attempt.
+            card.create_named("Acme".into(), cx);
+            let (_, kind) = card.pending.unwrap();
+            assert!(kind == Kind::Create);
+        })
+        .unwrap();
+}
+#[gpui::test]
 fn verified_handoff_retries_failed_workspace_list_without_losing_drafts_or_accepting_old_replies(
     cx: &mut TestAppContext,
 ) {
