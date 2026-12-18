@@ -431,11 +431,23 @@ impl Shell {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let avatar = space.and_then(|space| github_avatar_url(self.state.read(cx), space));
+        self.project_artwork_on(&self.own_rows(), space, selected, cx)
+    }
+
+    /// A project's artwork on a specific computer (local or remote).
+    pub(super) fn project_artwork_on(
+        &self,
+        on: &RowComputer,
+        space: Option<&zuse_protocol::Space>,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let avatar = space.and_then(|space| github_avatar_url(on.source.read(cx), space));
+        let state = on.source.client(cx);
         let fallback = self.project_icons.render_with_avatar_fallback(
-            &self.state,
+            &state,
             space,
-            self.active_sidebar_pin_profile_key(&self.own_rows(), cx),
+            self.active_sidebar_pin_profile_key(on, cx),
             selected,
             avatar.is_none(),
             cx,
@@ -488,8 +500,8 @@ fn local_github_avatar(root: &std::path::Path) -> Option<String> {
 /// project's sessions reported.
 pub(crate) fn github_avatar_url(state: &AppState, space: &zuse_protocol::Space) -> Option<String> {
     let members = state.project_members(space);
-    let owner = members
-        .iter()
+    let owner = std::iter::once(space)
+        .chain(members.iter().copied())
         .flat_map(|member| [&member.remote_repository, &member.repository_id])
         .find_map(|remote| {
             remote

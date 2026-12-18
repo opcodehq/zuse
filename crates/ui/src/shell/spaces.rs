@@ -4037,7 +4037,7 @@ impl Shell {
                 .filter(|key| {
                     view.expanded.contains(&format!(
                         "shared:{}",
-                        remote_workspaces::merged_project_key(state, key)
+                        self.merged_project_key(state, key, cx)
                     ))
                 })
                 .cloned()
@@ -4782,7 +4782,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = remote_workspaces::merged_project_key(on.source.read(cx), &key);
+            let shared_key = self.merged_project_key(on.source.read(cx), &key, cx);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
@@ -4818,7 +4818,7 @@ impl Shell {
                         (space, Some(project)) if space.is_none() || header_icon_chat.is_none() => {
                             self.cloud_project_artwork(&project, false, cx).1
                         }
-                        (space, _) => self.project_artwork(space.as_ref(), false, cx),
+                        (space, _) => self.project_artwork_on(on, space.as_ref(), false, cx),
                     };
                     div()
                         .size(px(SIDEBAR_PROJECT_AVATAR_SIZE))

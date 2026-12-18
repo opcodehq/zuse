@@ -29,14 +29,54 @@ fn computer_slots(
         .collect()
 }
 
+/// The shared project key a cloud project joins across `spaces`, falling back
+/// to `cloud-project:<project_id>` when no connected computer has a checkout.
+pub(super) fn cloud_project_merged_key(
+    project: &serde_json::Value,
+    catalog: &[serde_json::Value],
+    spaces: &[zuse_protocol::Space],
+) -> Option<String> {
+    let group = zuse_protocol::presentation::cloud_project_group(project, catalog, spaces)?;
+    Some(
+        group
+            .local_space
+            .as_deref()
+            .and_then(|id| {
+                spaces.iter().find(|space| {
+                    space.id == id && zuse_protocol::view::project_key(space) == group.key
+                })
+            })
+            .map(shared_project_key)
+            .unwrap_or(group.key),
+    )
+}
+
 /// The merged project a sidebar project group joins across computers.
-pub(super) fn merged_project_key(state: &AppState, group: &str) -> String {
-    state
+/// Cloud-only groups (`cloud-project:<id>`) are matched against `all_spaces`
+/// (every connected computer) so a cloud project merges with a checkout on a
+/// remote computer even when this computer does not have one.
+pub(super) fn merged_project_key_with(
+    state: &AppState,
+    group: &str,
+    catalog: &[serde_json::Value],
+    all_spaces: &[zuse_protocol::Space],
+) -> String {
+    if let Some(space) = state
         .spaces
         .iter()
         .find(|space| zuse_protocol::view::project_key(space) == group)
-        .map(shared_project_key)
-        .unwrap_or_else(|| group.to_owned())
+    {
+        return shared_project_key(space);
+    }
+    if let Some(project_id) = group.strip_prefix("cloud-project:")
+        && let Some(project) = catalog
+            .iter()
+            .find(|project| project["projectId"].as_str() == Some(project_id))
+        && let Some(key) = cloud_project_merged_key(project, catalog, all_spaces)
+    {
+        return key;
+    }
+    group.to_owned()
 }
 
 /// One computer's drawn part of the multi-computer project layout.
@@ -94,6 +134,32 @@ fn project_filter_target(filter: &str) -> Option<(String, String, Option<String>
 }
 
 impl Shell {
+    /// Every space across every connected computer (this computer first).
+    pub(super) fn all_computer_spaces(&self, cx: &App) -> Vec<zuse_protocol::Space> {
+        self.row_computers(cx)
+            .into_iter()
+            .flat_map(|computer| computer.source.read(cx).spaces.clone())
+            .collect()
+    }
+
+    /// The merged project a sidebar project group joins across computers,
+    /// matching cloud projects against every connected computer's checkouts.
+    pub(super) fn merged_project_key(&self, state: &AppState, group: &str, cx: &App) -> String {
+        if let Some(space) = state
+            .spaces
+            .iter()
+            .find(|space| zuse_protocol::view::project_key(space) == group)
+        {
+            return shared_project_key(space);
+        }
+        if group.starts_with("cloud-project:") {
+            let catalog = self.state.read(cx).cloud_sidebar_projects_slice(cx);
+            let all_spaces = self.all_computer_spaces(cx);
+            return merged_project_key_with(state, group, catalog, &all_spaces);
+        }
+        group.to_owned()
+    }
+
     /// Publish the same verified computer identities to every new-chat picker.
     pub(super) fn sync_computer_choices(&self, cx: &mut Context<Self>) {
         let computers = self.computer_choices(cx);
@@ -677,7 +743,7 @@ impl Shell {
                 }));
                 parts.push((
                     on.key.clone(),
-                    model.shared_parts(|group| merged_project_key(state, group)),
+                    model.shared_parts(|group| self.merged_project_key(state, group, cx)),
                 ));
             }
             return sidebar_model::shared_navigation(&sidebar_model::merge_shared(
@@ -742,7 +808,7 @@ impl Shell {
         let parts = {
             let state = on.source.read(cx);
             rows.model
-                .shared_parts(|group| merged_project_key(state, group))
+                .shared_parts(|group| self.merged_project_key(state, group, cx))
         };
         let mut elements = std::collections::HashMap::new();
         let mut headers = std::collections::HashMap::new();
@@ -3007,6 +3073,77 @@ mod tests {
         let other = space("desk", "c", None);
         assert_eq!(shared_project_key(&here), shared_project_key(&there));
         assert_ne!(shared_project_key(&here), shared_project_key(&other));
+    }
+
+    /// A cloud project whose repository is only checked out on a remote
+    /// computer must merge into that remote computer's project group rather
+    /// than rendering as a separate `cloud-project:<id>` group.
+    #[test]
+    fn cloud_project_merges_with_remote_computer_checkout() {
+        let remote_space: zuse_protocol::Space = serde_json::from_value(serde_json::json!({
+            "id": "space-remote",
+            "deviceId": "server",
+            "path": "/home/user/delulu",
+            "createdAt": Utc::now(),
+            "gitDetected": true,
+            "repositoryId": "commit:abc123",
+            "remoteRepository": "github.com/opcodehq/delulu",
+        }))
+        .unwrap();
+        let unrelated_local: zuse_protocol::Space = serde_json::from_value(serde_json::json!({
+            "id": "space-local",
+            "deviceId": "laptop",
+            "path": "/Users/user/delulu",
+            "createdAt": Utc::now(),
+            "gitDetected": false,
+        }))
+        .unwrap();
+        let cloud_project = serde_json::json!({
+            "projectId": "proj_delulu",
+            "displayName": "opcodehq/delulu",
+            "repositoryIdentity": "github.com/opcodehq/delulu",
+        });
+        let unmatched_cloud = serde_json::json!({
+            "projectId": "proj_other",
+            "displayName": "opcodehq/other",
+            "repositoryIdentity": "github.com/opcodehq/other",
+        });
+        let catalog = vec![cloud_project, unmatched_cloud];
+        let all_spaces = vec![unrelated_local.clone(), remote_space.clone()];
+
+        let mut local_state = AppState::default();
+        local_state.spaces.push(unrelated_local.clone());
+        let mut remote_state = AppState::default();
+        remote_state.spaces.push(remote_space.clone());
+
+        let cloud_key = merged_project_key_with(
+            &local_state,
+            "cloud-project:proj_delulu",
+            &catalog,
+            &all_spaces,
+        );
+        let remote_group = zuse_protocol::view::project_key(&remote_space);
+        let remote_key =
+            merged_project_key_with(&remote_state, &remote_group, &catalog, &all_spaces);
+        assert_eq!(cloud_key, "repo:commit:abc123");
+        assert_eq!(cloud_key, remote_key);
+
+        // Unmatched cloud projects keep their cloud-project key.
+        assert_eq!(
+            merged_project_key_with(
+                &local_state,
+                "cloud-project:proj_other",
+                &catalog,
+                &all_spaces,
+            ),
+            "cloud-project:proj_other"
+        );
+
+        // Remote space still resolves its GitHub avatar even when absent from local AppState.
+        assert_eq!(
+            super::project_icon::github_avatar_url(&local_state, &remote_space).as_deref(),
+            Some("https://github.com/opcodehq.png?size=80")
+        );
     }
 
     fn settings_click(selector: &'static str, cx: &mut gpui::VisualTestContext) {

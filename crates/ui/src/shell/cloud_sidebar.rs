@@ -216,7 +216,7 @@ impl Shell {
             .as_deref()
             .and_then(|id| self.sidebar_filter_space(id, cx))
             .as_ref()
-            .map(zuse_protocol::view::project_key);
+            .map(super::remote_workspaces::shared_project_key);
         let projects = state.cloud_sidebar_projects(cx);
         let labels = state.project_labels(&projects);
         let catalog = projects.clone();
@@ -231,7 +231,10 @@ impl Shell {
                 if let Some(label) = labels.cloud.get(&identity.project_id) {
                     identity.name = label.clone();
                 }
-                if filter_key.as_ref().is_some_and(|key| key != &identity.key) {
+                if filter_key
+                    .as_ref()
+                    .is_some_and(|key| key != &self.merged_project_key(state, &identity.key, cx))
+                {
                     return None;
                 }
                 let group = match self.settings.sidebar_organization {
@@ -282,16 +285,8 @@ impl Shell {
         let project = catalog
             .iter()
             .find(|project| project["projectId"] == *row.project)?;
-        let group =
-            zuse_protocol::presentation::cloud_project_group(project, &catalog, &state.spaces)?;
-        Some(
-            group
-                .local_space
-                .as_deref()
-                .and_then(|id| state.space_row(id))
-                .map(super::remote_workspaces::shared_project_key)
-                .unwrap_or(group.key),
-        )
+        let all_spaces = self.all_computer_spaces(cx);
+        super::remote_workspaces::cloud_project_merged_key(project, &catalog, &all_spaces)
     }
 
     /// The conversation target for a cloud task row, when it can open.
