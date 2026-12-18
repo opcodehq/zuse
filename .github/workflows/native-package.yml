@@ -75,7 +75,9 @@ jobs:
           path: dist/release/zuse-*
           if-no-files-found: error
 
-  # Fresh runner: no dependency build code runs with signing credentials.
+  # A GitHub runner is fresh: no dependency build code runs with signing
+  # credentials. On the maintainer's Mac (zuse-mac) the credentials live only
+  # in a keychain created for this job and deleted at its end.
   sign-macos:
     if: inputs.platform == 'macos'
     runs-on: ${{ inputs.os }}
@@ -83,7 +85,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-python@v5
+          clean: ${{ inputs.os != 'zuse-mac' }}
+      - if: inputs.os == 'zuse-mac'
+        name: Prepare the Mac's workspace and Python
+        run: bash .github/scripts/mac-runner-workspace.sh
+      - if: inputs.os != 'zuse-mac'
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
