@@ -140,9 +140,10 @@ jobs:
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
+  # Picks the runner for macOS compiles and for Apple silicon signing and
+  # installers, so it runs even when main's prebuild already compiled.
   mac-runner:
     needs: verify
-    if: needs.verify.outputs.prebuilt_complete != 'true'
     uses: ./.github/workflows/mac-runner.yml
     secrets:
       MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
@@ -284,7 +285,7 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   macos-arm64:
-    needs: [verify, desktop-gate, web, prebuilt-macos-arm64, build-macos-arm64]
+    needs: [verify, desktop-gate, web, mac-runner, prebuilt-macos-arm64, build-macos-arm64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         needs.prebuilt-macos-arm64.result == 'success' && (needs.prebuilt-macos-arm64.outputs.run_id != '' ||
@@ -292,7 +293,8 @@ jobs:
     uses: ./.github/workflows/release-platform.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
-      os: macos-latest
+      os: ${{ needs.mac-runner.outputs.os || 'macos-latest' }}
+      macos_os: ${{ needs.mac-runner.outputs.os == 'zuse-mac' && 'zuse-mac' || '' }}
       platform: macos
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}

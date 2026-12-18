@@ -1,7 +1,8 @@
 name: Prebuild release binaries
 
 # Tagging a commit built here skips compilation and only signs, packages and
-# publishes. Let the active build finish and warm the cache; GitHub keeps only the newest pending push.
+# publishes. A newer push to main cancels the build of an older commit, so a
+# release never waits behind a build nobody will tag.
 on:
   push:
     branches: [main]
@@ -18,7 +19,7 @@ on:
 
 concurrency:
   group: prebuild-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
