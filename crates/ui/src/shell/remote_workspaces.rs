@@ -1766,11 +1766,17 @@ mod tests {
     }
 
     /// This computer's engine as the cloud sees it: signed in, and a Zapper's
-    /// computer starting, or asleep when `paused`. Counts the wakes asked of it.
+    /// computer starting, or asleep when `paused`. Counts the wakes asked of
+    /// it, and the non-interactive connections opened through it.
     #[derive(Default)]
     struct CloudController {
-        paused: bool,
+        paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
+        connections: std::sync::atomic::AtomicUsize,
+        /// What `CloudHistory` answers (a computer's saved history and its
+        /// row), and every read asked of it.
+        history: std::sync::Mutex<Option<serde_json::Value>>,
+        history_reads: std::sync::Mutex<Vec<serde_json::Value>>,
         /// Serve this computer's chats as a Zapper turn that saved an
         /// automation ([`automation_turn`]).
         zapper_transcript: bool,
@@ -1795,17 +1801,34 @@ mod tests {
             if self.zapper_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
             }
+            if method == methods::CLOUD_HISTORY {
+                self.history_reads.lock().unwrap().push(params);
+                return self
+                    .history
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(zuse_rpc::RpcReply::Value)
+                    .ok_or_else(|| zuse_rpc::RpcError::UnknownMethod(method.to_owned()));
+            }
+            use std::sync::atomic::Ordering::SeqCst;
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
-                    self.wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.wakes.fetch_add(1, SeqCst);
                     json!({"state":"starting"})
                 }
-                methods::CLOUD_ENVIRONMENT if self.paused => json!({
-                    "state":"paused",
-                    "message": zuse_engine::cloud::environment::PAUSED_MESSAGE
-                }),
-                methods::CLOUD_ENVIRONMENT => json!({"state":"starting"}),
+                methods::CLOUD_ENVIRONMENT => {
+                    self.connections.fetch_add(1, SeqCst);
+                    if self.paused.load(SeqCst) {
+                        json!({
+                            "state":"paused",
+                            "message": zuse_engine::cloud::environment::PAUSED_MESSAGE
+                        })
+                    } else {
+                        json!({"state":"starting"})
+                    }
+                }
                 _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
             };
             Ok(zuse_rpc::RpcReply::Stream(Box::pin(
@@ -2489,7 +2512,7 @@ mod tests {
     #[gpui::test]
     fn sending_to_a_sleeping_cloud_zapper_wakes_its_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController {
-            paused: true,
+            paused: true.into(),
             ..Default::default()
         });
         let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
@@ -2527,6 +2550,549 @@ mod tests {
                 source.held(&coordinator).map(|m| m.text.as_str()),
                 Some("hey")
             );
+        });
+    }
+
+    /// A cloud Zapper on `seo-computer`, opened after a fresh start (no
+    /// local copy of its chat) while its computer sleeps, its saved history
+    /// ending with `saved` (`None`: the read fails): the controller, the
+    /// window's state, the cloud computer's state and the coordinator's id.
+    fn sleeping_cloud_zapper<'a>(
+        cx: &'a mut TestAppContext,
+        saved: Option<&str>,
+    ) -> (
+        std::sync::Arc<CloudController>,
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        Entity<AppState>,
+        Entity<AppState>,
+        String,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController {
+            paused: true.into(),
+            ..Default::default()
+        });
+        let coordinator = seo_zapper().coordinator_chat_id;
+        *controller.history.lock().unwrap() =
+            saved.map(|last| saved_zapper_history(&coordinator, "paused", last));
+        let (dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let entered = runtime.enter();
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let client = root.read_with(cx, |shell, _| {
+            shell
+                .computers
+                .client_of(&crate::computers::cloud_key("seo-computer"))
+                .unwrap()
+        });
+        client.read_with(cx, |client, _| {
+            assert!(client.computer_asleep(), "{:?}", client.connection);
+            assert_eq!(client.selected_chat.as_deref(), Some(coordinator.as_str()));
+        });
+        drop(entered);
+        (controller, dir, runtime, state, client, coordinator, cx)
+    }
+
+    /// What `CloudHistory` answers for the Zapper's computer: its row in
+    /// `state`, and the coordinator's saved turns ending with `last`.
+    fn saved_zapper_history(coordinator: &str, state: &str, last: &str) -> serde_json::Value {
+        let turn = |id: &str, role: &str| {
+            serde_json::json!({"id": id, "role": role, "createdAt": 1, "deviceId": "cloud-device",
+                "parts": [{"id": format!("text:{id}"), "kind": "text", "text": id}]})
+        };
+        serde_json::json!({
+            "accountId": "owner", "organizationId": null,
+            "workspace": {"workspaceId": "seo-computer", "state": state},
+            "head": {
+                "schemaVersion": 1, "payloadFormat": "fixture",
+                "workspaceId": "seo-computer", "sessionId": coordinator,
+                "runtimeGeneration": 1, "cursor": {"epoch": "epoch", "version": 7},
+                "chat": {"id": coordinator, "deviceId": "cloud-device", "archived": false,
+                    "createdAt": "2026-12-18T00:00:00Z", "lastMessagePreview": last},
+                "conversations": [],
+                "transcript": {"reset": [turn("hello", "assistant"),
+                    turn("from discord", "user"), turn(last, "assistant")]},
+                "queue": [], "queuePaused": false, "olderMessageSequence": null
+            }
+        })
+    }
+
+    /// ZUSE-70: the server woke a sleeping cloud Zapper's computer (a
+    /// Discord message), the Zapper ran its turns, they were saved, and the
+    /// computer slept again, all while the app showed that Zapper. The
+    /// account's `conversation` event is the only signal: its transcript and
+    /// chat row show the saved turns, as a local Zapper's would, and the
+    /// computer is neither woken nor reconnected.
+    #[gpui::test]
+    fn a_sleeping_cloud_zapper_shows_turns_saved_while_it_slept(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (controller, _dir, runtime, state, client, coordinator, cx) =
+            sleeping_cloud_zapper(cx, Some("Started"));
+        let _entered = runtime.enter();
+        let connections = controller.connections.load(SeqCst);
+        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+            &coordinator,
+            "paused",
+            "Report posted",
+        ));
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "seo-computer".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        let reads = controller.history_reads.lock().unwrap().clone();
+        assert_eq!(
+            reads.len(),
+            2,
+            "one on opening, one for the event: {reads:?}"
+        );
+        assert_eq!(reads[1]["workspaceId"], "seo-computer");
+        assert_eq!(reads[1]["sessionId"], coordinator.as_str());
+        assert_eq!(reads[1]["incremental"], true);
+        client.read_with(cx, |client, _| {
+            let ids: Vec<&str> = client.transcript.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["hello", "from discord", "Report posted"]);
+            let row = client.chats.iter().find(|chat| chat.id == coordinator);
+            assert_eq!(
+                row.and_then(|chat| chat.last_message_preview.as_deref()),
+                Some("Report posted"),
+                "the sidebar's preview"
+            );
+            assert!(client.computer_asleep(), "still asleep, shown as such");
+            assert!(!client.connecting_now());
+            assert!(client.computer_wake_error().is_none());
+        });
+        assert_eq!(
+            controller.wakes.load(SeqCst),
+            0,
+            "never woken to show history"
+        );
+        assert_eq!(
+            controller.connections.load(SeqCst),
+            connections,
+            "nor reconnected while asleep"
+        );
+        // An event for another computer reads nothing here.
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "someone-else".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
+    }
+
+    /// The server woke the Zapper's computer and it stays up: its
+    /// `workspace` event reads its row as running, and the computer is
+    /// connected again the way Retry does it (never a wake), still shown as
+    /// it was until its live watches attach, with no error.
+    #[gpui::test]
+    fn a_cloud_zapper_whose_computer_woke_by_itself_reconnects(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (controller, _dir, runtime, state, client, coordinator, cx) =
+            sleeping_cloud_zapper(cx, Some("Started"));
+        let _entered = runtime.enter();
+        let connections = controller.connections.load(SeqCst);
+        controller.paused.store(false, SeqCst);
+        *controller.history.lock().unwrap() =
+            Some(saved_zapper_history(&coordinator, "ready", "Working on it"));
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "seo-computer".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.wakes.load(SeqCst), 0, "never woken from here");
+        assert_eq!(
+            controller.connections.load(SeqCst),
+            connections + 1,
+            "its connection opens again"
+        );
+        client.read_with(cx, |client, _| {
+            assert!(client.connecting_now(), "{:?}", client.connection);
+            assert!(client.computer_wake_error().is_none());
+        });
+        // Its live watches bring the turns; another event meanwhile reads
+        // nothing more.
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::All)
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
+    }
+
+    /// A session row for `chat` on this computer, in `status`.
+    fn thread_session(chat: &str, status: zuse_protocol::SessionStatus) -> zuse_protocol::Session {
+        zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: None,
+            last_urgent_at: None,
+            last_completed_turn: None,
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            chat_id: chat.into(),
+            device_id: "dev".into(),
+            status,
+            started_at: Some(Utc::now()),
+            updated_at: Utc::now(),
+        }
+    }
+
+    /// A chat row on this computer that has had a message.
+    fn started_chat(id: &str) -> zuse_protocol::Chat {
+        serde_json::from_value(serde_json::json!({"id": id, "deviceId": "dev",
+            "archived": false, "createdAt": "2026-12-18T00:00:00Z",
+            "lastMessageAt": "2026-12-18T00:01:00Z"}))
+        .unwrap()
+    }
+
+    /// Owner, 2026-12-18 14:36Z: finished threads ("✓ ZAP-4 …") stayed
+    /// above the Zapper's composer forever. A Zapper's threads show in the
+    /// composer's Background work row, the one subagents use, only while
+    /// they work; once all are done the row is gone. A click opens the
+    /// thread beside the chat, as a subagent opens, never as a page.
+    #[gpui::test]
+    fn a_zappers_threads_show_above_its_composer_only_while_they_work(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let _entered = runtime.enter();
+        let zapper = seo_zapper();
+        let coordinator = zapper.coordinator_chat_id.clone();
+        state.update(cx, |state, cx| {
+            state.zappers = vec![zapper.clone()];
+            state.apply_chats(vec![
+                started_chat(&coordinator),
+                started_chat("zapper-worker-1"),
+            ]);
+            state.apply_sessions(vec![thread_session(
+                "zapper-worker-1",
+                zuse_protocol::SessionStatus::Working,
+            )]);
+            state.select_chat(Some(coordinator.clone()), cx);
+        });
+        settings_redraw(cx);
+        let composer = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).chat.composer().clone()
+        });
+        let working = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).working_zapper_threads(cx)
+        });
+        assert_eq!(
+            working
+                .iter()
+                .map(|t| t.chat_id.as_str())
+                .collect::<Vec<_>>(),
+            ["zapper-worker-1"]
+        );
+        assert!(
+            composer.update(cx, |composer, cx| composer
+                .background_work_pill(cx)
+                .is_some()),
+            "a working thread shows in the Background work row"
+        );
+
+        // A click on its row opens it beside the chat, as a subagent opens.
+        composer.update(cx, |_, cx| {
+            cx.emit(crate::composer::ComposerEvent::OpenZapperThread {
+                thread: "zapper-worker-1".into(),
+                title: "Keyword research".into(),
+            })
+        });
+        settings_redraw(cx);
+        root.read_with(cx, |shell, cx| {
+            let surface = shell.chat_surface.read(cx);
+            assert!(
+                surface
+                    .chat
+                    .subagent_tabs
+                    .values()
+                    .any(|tab| tab.doc_id == "zapper-worker-1"),
+                "opened in the side panel"
+            );
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.selected_chat.as_deref(),
+                Some(coordinator.as_str()),
+                "the Zapper's chat stays in front, never a thread page"
+            );
+        });
+
+        // Done: it leaves the row, and the row goes.
+        state.update(cx, |state, cx| {
+            state.apply_sessions(vec![thread_session(
+                "zapper-worker-1",
+                zuse_protocol::SessionStatus::Idle,
+            )]);
+            cx.notify();
+        });
+        settings_redraw(cx);
+        assert!(
+            root.read_with(cx, |shell, cx| shell
+                .chat_surface
+                .read(cx)
+                .working_zapper_threads(cx))
+                .is_empty()
+        );
+        assert!(
+            composer.update(cx, |composer, cx| composer
+                .background_work_pill(cx)
+                .is_none()),
+            "no row once every thread is done"
+        );
+    }
+
+    /// A finished cloud Zapper thread whose computer is asleep, opened from
+    /// the Zapper: it opens beside the Zapper's chat and shows the thread's
+    /// saved transcript through the one saved-history loader, never
+    /// "Starting", and its computer is never woken.
+    #[gpui::test]
+    fn a_finished_asleep_cloud_thread_opens_beside_with_its_saved_transcript(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (controller, _dir, runtime, _state, client, coordinator, cx) =
+            sleeping_cloud_zapper(cx, Some("Started"));
+        let _entered = runtime.enter();
+        let mut thread = saved_zapper_history("s-1", "paused", "Keywords done");
+        thread["workspace"]["workspaceId"] = "thread-computer".into();
+        thread["head"]["workspaceId"] = "thread-computer".into();
+        *controller.history.lock().unwrap() = Some(thread);
+        let root = cx.update(|window, _| {
+            window
+                .root::<Shell>()
+                .flatten()
+                .expect("the window's shell")
+        });
+        root.update(cx, |shell, cx| {
+            shell.open_zapper_thread_beside("zapper-worker-1", "Keyword research".into(), cx)
+        });
+        pump_cloud(&runtime, cx);
+        let key = crate::computers::cloud_key("thread-computer");
+        let thread_state = root.read_with(cx, |shell, cx| {
+            assert_eq!(
+                shell.front_key(cx),
+                crate::computers::cloud_key("seo-computer"),
+                "the Zapper stays in front"
+            );
+            let tab = shell
+                .chat_surface
+                .read(cx)
+                .chat
+                .subagent_tabs
+                .values()
+                .find(|tab| tab.doc_id == "s-1")
+                .map(|tab| tab.state.clone())
+                .expect("the thread opened in the side panel");
+            let state = shell.computers.client_of(&key).unwrap();
+            assert_eq!(
+                tab.entity_id(),
+                state.entity_id(),
+                "read through its computer"
+            );
+            state
+        });
+        thread_state.read_with(cx, |state, _| {
+            assert!(state.computer_asleep());
+            let ids: Vec<&str> = state
+                .sub_transcript("s-1")
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect();
+            assert_eq!(
+                ids,
+                ["hello", "from discord", "Keywords done"],
+                "its saved turns"
+            );
+        });
+        let reads = controller.history_reads.lock().unwrap().clone();
+        assert!(
+            reads
+                .iter()
+                .any(|read| read["workspaceId"] == "thread-computer" && read["sessionId"] == "s-1"),
+            "{reads:?}"
+        );
+        assert_eq!(controller.wakes.load(SeqCst), 0, "never woken to show it");
+        client.read_with(cx, |client, _| {
+            assert_eq!(client.selected_chat.as_deref(), Some(coordinator.as_str()));
+        });
+    }
+
+    /// The saved turns' ids on screen for the chat in front of `client`.
+    fn shown_ids(client: &Entity<AppState>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        client.read_with(cx, |client, _| {
+            client.transcript.iter().map(|m| m.id.clone()).collect()
+        })
+    }
+
+    /// Owner on prod, desktop 0.28.1, 2026-12-18 14:13Z: after a fresh app
+    /// start (no local copy), opening a sleeping cloud Zapper showed a blank
+    /// chat. Its saved history is read the moment it opens, through the one
+    /// loader, and shown like a live chat's, with the transcript's loading
+    /// state while the read runs, never woken and never reconnected. Waking
+    /// it afterwards hands over to the live transcript with nothing blanked
+    /// or shown twice.
+    #[gpui::test]
+    fn a_sleeping_cloud_zapper_opened_fresh_shows_its_saved_turns(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let controller = std::sync::Arc::new(CloudController {
+            paused: true.into(),
+            ..Default::default()
+        });
+        let coordinator = seo_zapper().coordinator_chat_id;
+        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+            &coordinator,
+            "paused",
+            "Report posted",
+        ));
+        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        let key = crate::computers::cloud_key("seo-computer");
+        let client = root.read_with(cx, |shell, _| shell.computers.client_of(&key).unwrap());
+        // Until the read lands, the chat reads as loading, never as empty.
+        let mut saw_loading = false;
+        for _ in 0..8 {
+            cx.run_until_parked();
+            let (pending, shown) = client.read_with(cx, |client, _| {
+                (!client.transcript_replayed, !client.transcript.is_empty())
+            });
+            saw_loading |= pending;
+            if shown {
+                break;
+            }
+            assert!(
+                pending || !client.read_with(cx, |c, _| c.computer_asleep()),
+                "an asleep chat with nothing on screen is loading, not blank"
+            );
+            runtime.block_on(tokio::task::yield_now());
+        }
+        pump_cloud(&runtime, cx);
+        assert!(saw_loading, "the transcript's loading state while reading");
+        let reads = controller.history_reads.lock().unwrap().clone();
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert_eq!(reads[0]["sessionId"], coordinator.as_str());
+        assert_eq!(
+            shown_ids(&client, cx),
+            ["hello", "from discord", "Report posted"]
+        );
+        client.read_with(cx, |client, _| {
+            assert!(client.transcript_replayed);
+            assert!(client.computer_asleep(), "shown read-only, still asleep");
+            assert!(client.saved_history_error().is_none());
+            let row = client.chats.iter().find(|chat| chat.id == coordinator);
+            assert_eq!(
+                row.and_then(|chat| chat.last_message_preview.as_deref()),
+                Some("Report posted")
+            );
+        });
+        assert_eq!(controller.wakes.load(SeqCst), 0, "never woken to read");
+        // Redraws and other changes read nothing more.
+        client.update(cx, |_, cx| cx.notify());
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
+
+        // It wakes: the live transcript opens with the same saved turns and
+        // one more, and replaces what was shown.
+        struct Woken;
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Woken {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                use futures::StreamExt as _;
+                if method != zuse_protocol::methods::WATCH_DOC_MESSAGES {
+                    return ZapperComputer.handle(method, params).await;
+                }
+                let frame = serde_json::json!(zuse_doc::TranscriptUpdate {
+                    frame: zuse_doc::TranscriptFrame::reset(&[
+                        reply("hello"),
+                        reply("from discord"),
+                        reply("Report posted"),
+                        reply("after wake"),
+                    ]),
+                    context_usage: None,
+                    thread_goal: None,
+                    replay_baseline: None,
+                });
+                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::once(async move { frame }).chain(futures::stream::pending()),
+                )))
+            }
+        }
+        let client =
+            connect_zapper_computer_to(&root, &key, &coordinator, std::sync::Arc::new(Woken), cx);
+        assert_eq!(
+            shown_ids(&client, cx),
+            ["hello", "from discord", "Report posted"],
+            "the saved turns stay on screen while the live transcript opens"
+        );
+        pump_cloud(&runtime, cx);
+        assert_eq!(
+            shown_ids(&client, cx),
+            ["hello", "from discord", "Report posted", "after wake"],
+            "the live transcript takes over, nothing shown twice"
+        );
+        assert_eq!(
+            controller.history_reads.lock().unwrap().len(),
+            1,
+            "a connected computer's live watches carry its chat"
+        );
+    }
+
+    /// A saved history read that fails leaves the sleeping Zapper's chat
+    /// saying so with Try again, never blank; Try again reads it through
+    /// the same loader and shows it.
+    #[gpui::test]
+    fn a_failed_saved_history_read_offers_try_again(cx: &mut TestAppContext) {
+        let (controller, _dir, runtime, _state, client, coordinator, cx) =
+            sleeping_cloud_zapper(cx, None);
+        let _entered = runtime.enter();
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
+        client.read_with(cx, |client, _| {
+            assert!(client.transcript.is_empty());
+            assert!(client.transcript_replayed, "no longer loading");
+            assert!(client.saved_history_error().is_some(), "says it failed");
+        });
+        cx.update(|_, cx| {
+            assert!(
+                crate::composer::tray::saved_history_failed_row(&client, cx).is_some(),
+                "a Try again row"
+            );
+        });
+        // Not retried on its own in a loop.
+        client.update(cx, |_, cx| cx.notify());
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
+        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+            &coordinator,
+            "paused",
+            "Report posted",
+        ));
+        cx.update(|_, cx| AppState::retry_saved_history(client.clone(), cx));
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
+        assert_eq!(
+            shown_ids(&client, cx),
+            ["hello", "from discord", "Report posted"]
+        );
+        client.read_with(cx, |client, _| {
+            assert!(client.saved_history_error().is_none());
+        });
+        cx.update(|_, cx| {
+            assert!(crate::composer::tray::saved_history_failed_row(&client, cx).is_none());
         });
     }
 

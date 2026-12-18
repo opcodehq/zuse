@@ -26,6 +26,7 @@ pub use website::{website_ready, website_target};
 mod question_tray;
 mod skill_completion;
 mod zapper_prompt;
+pub(crate) use background_tray::ZapperThreadRow;
 pub(crate) use zapper_prompt::ZapperDecisionAnswer;
 
 use std::collections::{HashMap, HashSet};
@@ -6051,6 +6052,12 @@ pub enum ComposerEvent {
     OpenSubagent {
         chat_id: String,
         doc_id: String,
+        title: String,
+    },
+    /// The Background work row asked to open a Zapper's working thread
+    /// (`thread`, its id among the Zapper's workers) beside the chat.
+    OpenZapperThread {
+        thread: String,
         title: String,
     },
     /// Only a verified foreground Run receipt may reattach execution passively.

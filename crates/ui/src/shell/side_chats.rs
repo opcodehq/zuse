@@ -467,7 +467,8 @@ impl ChatSurface {
                         | ComposerEvent::ResumeCloud { .. }
                         | ComposerEvent::NewThreadTransitionStarted
                         | ComposerEvent::WorktreeSetup { .. }
-                        | ComposerEvent::OpenFile(_) => {}
+                        | ComposerEvent::OpenFile(_)
+                        | ComposerEvent::OpenZapperThread { .. } => {}
                         ComposerEvent::OpenSubagent {
                             chat_id,
                             doc_id,

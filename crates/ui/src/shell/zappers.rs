@@ -399,6 +399,11 @@ impl ChatSurface {
         }
         let state = self.source().read(cx);
         let selected = state.selected_chat.as_deref()?;
+        // A cloud thread's computer that is asleep (or out of reach) shows
+        // the thread from its saved history, never as "Starting".
+        if state.on_saved_history() {
+            return None;
+        }
         thread_placeholder(
             &state.zappers,
             |id| state.chats.iter().any(|c| c.id == id),
@@ -3773,23 +3778,93 @@ impl Shell {
 
     /// Cloud conversations retain their saved history and wake through the cloud queue.
     pub(super) fn open_cloud_zapper_chat(&mut self, chat: &str, cx: &mut Context<Self>) -> bool {
+        let (target, label, zapper) = match self.cloud_zapper_chat_target(chat, cx) {
+            CloudZapperChat::NotCloud => return false,
+            CloudZapperChat::Starting => {
+                self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
+                return true;
+            }
+            CloudZapperChat::On {
+                target,
+                label,
+                zapper,
+            } => (target, label, zapper),
+        };
+        let session = target.initial_session.clone();
+        // The cloud computer is one more computer: its Zapper chat opens in
+        // the same views, on the same engine calls, as this computer's.
+        let key = self.cloud_zapper_computer(target, label, zapper, cx);
+        if !self.front_computer(&key, cx) {
+            return false;
+        }
+        self.set_route(Route::Chat, cx);
+        self.with_chat(cx, |surface, cx| surface.open_chat(session, cx));
+        true
+    }
+
+    /// A Zapper's working thread, opened beside its coordinator's chat the
+    /// way a subagent opens (`ChatSurface::add_subagent_surface_in`), never
+    /// as a page of its own. A local Zapper's thread is a chat on its
+    /// computer; a cloud Zapper's runs on its own cloud computer, read
+    /// through that computer's state, whose saved history shows while it
+    /// is asleep or not connected (`AppState::read_saved_history`).
+    pub(super) fn open_zapper_thread_beside(
+        &mut self,
+        thread: &str,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let conversation = self.chat_surface.read(cx).conversation_state(cx);
+        let Some(coordinator) = conversation.read(cx).selected_chat.clone() else {
+            return;
+        };
+        let (state, doc) = match self.cloud_zapper_chat_target(thread, cx) {
+            CloudZapperChat::NotCloud => (conversation, thread.to_owned()),
+            CloudZapperChat::Starting => {
+                self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
+                return;
+            }
+            CloudZapperChat::On {
+                target,
+                label,
+                zapper,
+            } => {
+                let session = target.initial_session.clone();
+                let key = self.cloud_zapper_computer(target, label, zapper, cx);
+                let Some(state) = self.computers.client_of(&key) else {
+                    return;
+                };
+                (state, session)
+            }
+        };
+        self.with_chat(cx, |surface, cx| {
+            surface.add_subagent_surface_in(state.clone(), coordinator, doc, title, false, cx)
+        });
+        // Its computer asleep (or never connected here), the thread shows
+        // what it saved.
+        AppState::show_saved_history_if_wanted(state, cx);
+    }
+
+    /// Where a cloud Zapper's chat (its coordinator or a thread) runs.
+    fn cloud_zapper_chat_target(&self, chat: &str, cx: &App) -> CloudZapperChat {
         let state = self.state.read(cx);
+
         let Some(zapper) = state.zappers.iter().find(|z| {
             z.coordinator_chat_id == chat
                 || z.previous_coordinator_chats.iter().any(|id| id == chat)
                 || z.workers.iter().any(|worker| worker.chat_id == chat)
         }) else {
-            return false;
+            return CloudZapperChat::NotCloud;
         };
         let Some(workspace) = state.cloud_zapper_workspaces.get(&zapper.id).cloned() else {
-            return false;
+            return CloudZapperChat::NotCloud;
         };
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
-            return false;
+            return CloudZapperChat::NotCloud;
         };
         let organization = state.cloud_organization_id().map(str::to_owned);
         let Some(controller) = crate::computers::local_engine(cx) else {
-            return false;
+            return CloudZapperChat::NotCloud;
         };
         let threads = state
             .cloud_zapper_snapshots
@@ -3815,8 +3890,7 @@ impl Shell {
         let Some((workspace, session)) =
             cloud_zapper_session(&workspace, chat, worker, threads).or(listed)
         else {
-            self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
-            return true;
+            return CloudZapperChat::Starting;
         };
         let label = zapper.config.name.clone();
         // On a thread's computer the Zapper names that thread by its
@@ -3828,22 +3902,17 @@ impl Shell {
                 state.cloud_sidebar_workspace(&workspace, cx),
             )
             .unwrap_or_else(|| zapper.clone());
-        let target = crate::state::CloudTarget {
-            controller,
-            subject,
-            organization,
-            workspace,
-            initial_session: session.clone(),
-        };
-        // The cloud computer is one more computer: its Zapper chat opens in
-        // the same views, on the same engine calls, as this computer's.
-        let key = self.cloud_zapper_computer(target, label, zapper, cx);
-        if !self.front_computer(&key, cx) {
-            return false;
+        CloudZapperChat::On {
+            target: crate::state::CloudTarget {
+                controller,
+                subject,
+                organization,
+                workspace,
+                initial_session: session,
+            },
+            label,
+            zapper,
         }
-        self.set_route(Route::Chat, cx);
-        self.with_chat(cx, |surface, cx| surface.open_chat(session, cx));
-        true
     }
 
     /// The chat saved in front was a cloud Zapper's, on its computer: once
@@ -3949,6 +4018,13 @@ impl Shell {
             state
         });
         AppState::bootstrap(state.clone(), boot, cx);
+        // Asleep or out of reach, its chat in front shows its saved history
+        // (one loader: `AppState::read_saved_history`), from a fresh start
+        // too, when no local copy exists.
+        cx.observe(&state, |_, state, cx| {
+            AppState::show_saved_history_if_wanted(state, cx)
+        })
+        .detach();
         let remote = crate::computers::RemoteComputer::new(
             key.clone(),
             label,
@@ -3958,6 +4034,32 @@ impl Shell {
         );
         self.computers.add_cloud(remote);
         key
+    }
+
+    /// The account's events named cloud computers this app opened (a
+    /// Zapper's, a thread's): each one's state reads what changed (see
+    /// [`AppState::cloud_computer_changed`]). This computer's one account
+    /// feed serves them all; none opens its own.
+    pub(super) fn cloud_computers_changed(
+        &mut self,
+        changed: &crate::state::CloudComputersChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let states: Vec<Entity<AppState>> = match changed {
+            crate::state::CloudComputersChanged::All => {
+                self.computers.cloud_clients().cloned().collect()
+            }
+            crate::state::CloudComputersChanged::Named(workspaces) => workspaces
+                .iter()
+                .filter_map(|workspace| {
+                    self.computers
+                        .client_of(&crate::computers::cloud_key(workspace))
+                })
+                .collect(),
+        };
+        for state in states {
+            AppState::cloud_computer_changed(state, cx);
+        }
     }
 
     /// Open a Zapper's chat (its coordinator or a thread) on its computer,
@@ -3975,4 +4077,18 @@ impl Shell {
             self.open_chat(chat_id, cx);
         }
     }
+}
+
+/// Where a cloud Zapper's chat runs ([`Shell::cloud_zapper_chat_target`]).
+enum CloudZapperChat {
+    /// Not a cloud Zapper's chat (or this computer is not signed in).
+    NotCloud,
+    /// A thread delegated whose computer is not listed yet.
+    Starting,
+    /// On this cloud computer, as its Zapper.
+    On {
+        target: crate::state::CloudTarget,
+        label: String,
+        zapper: Zapper,
+    },
 }

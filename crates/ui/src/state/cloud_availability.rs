@@ -57,6 +57,18 @@ impl Lifecycle {
     }
 }
 
+/// Whether a cloud computer came up without this side asking (the server
+/// woke it for a message, a Discord request or a worker's report), given
+/// its row and whether this side's connection to it had stopped (it read
+/// asleep, or nothing watches it). Then the connection is opened again,
+/// non-interactively, so its live data resumes with no visible reconnect.
+/// One answer for a cloud chat and for a cloud computer opened as another
+/// computer (a cloud Zapper's). A computer still asleep or still starting
+/// never is: nothing that asks this wakes one.
+pub(crate) fn woke_on_its_own(row: Lifecycle, stopped: bool) -> bool {
+    stopped && row.up()
+}
+
 /// Whether the signed-in account may use the computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Access {
@@ -176,6 +188,27 @@ mod tests {
             assert_eq!(read, lifecycle, "{row}");
             assert_eq!(read.online(), lifecycle == Lifecycle::Running, "{row}");
         }
+    }
+
+    /// A computer the server woke while this side read it asleep is
+    /// connected again; one still asleep, starting or going to sleep is
+    /// left alone (never woken from here), and so is one already watched.
+    #[test]
+    fn only_a_stopped_connection_to_a_computer_that_is_up_reconnects() {
+        for (state, woke) in [
+            ("ready", true),
+            ("provisioning", false),
+            ("pausing", false),
+            ("paused", false),
+            ("archived", false),
+            ("deleted", false),
+        ] {
+            let row = Lifecycle::of_row(&json!({ "state": state }));
+            assert_eq!(woke_on_its_own(row, true), woke, "{state}");
+            assert!(!woke_on_its_own(row, false), "{state} while watched");
+        }
+        let offline = Lifecycle::of_row(&json!({"state":"ready","runtimeState":"offline"}));
+        assert!(woke_on_its_own(offline, true), "its machine is up");
     }
 
     #[test]
