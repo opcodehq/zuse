@@ -134,6 +134,17 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 impl AppState {
+    /// Record this computer's engine's account status and tell every state.
+    /// For readers of `CLOUD_ACCOUNT_STATUS` on this computer's engine other
+    /// than the account watch itself (the cloud sidebar's).
+    pub(super) fn receive_cloud_account(&mut self, value: Value, cx: &mut Context<Self>) -> bool {
+        let changed = self.apply_cloud_account(value);
+        if changed {
+            announce(cx);
+        }
+        changed
+    }
+
     /// Apply the account's updates to this state as they happen: its own
     /// account-scoped data, and a redraw of whatever shows the account.
     pub(crate) fn follow_cloud_account(&mut self, cx: &mut Context<Self>) {
@@ -183,14 +194,14 @@ mod tests {
     struct ThisComputer {
         state: Entity<AppState>,
         rpc: ScriptedRpc,
-        account_watch: Option<u64>,
+        account_watches: Vec<u64>,
     }
 
     impl ThisComputer {
         fn attach(&mut self, cx: &mut TestAppContext) {
             let (rpc, client) = ScriptedRpc::new();
             self.rpc = rpc;
-            self.account_watch = None;
+            self.account_watches.clear();
             let engine = EngineHandle::from_test_client(client);
             self.state
                 .update(cx, |state, cx| state.attach_engine(engine, cx));
@@ -205,21 +216,25 @@ mod tests {
             status: serde_json::Value,
         ) {
             pump(runtime, cx);
-            let watch = self
-                .rpc
-                .requests()
-                .into_iter()
-                .rfind(|frame| frame.method.as_deref() == Some(methods::CLOUD_ACCOUNT_STATUS))
-                .map(|frame| frame.id);
-            let id = watch
-                .or(self.account_watch)
-                .expect("the account watch is open");
-            self.account_watch = Some(id);
-            self.rpc.reply(ServerFrame {
-                id,
-                item: Some(status),
-                ..Default::default()
-            });
+            // The sidebar and plan read the same status: answer every reader.
+            self.account_watches.extend(
+                self.rpc
+                    .requests()
+                    .into_iter()
+                    .filter(|frame| frame.method.as_deref() == Some(methods::CLOUD_ACCOUNT_STATUS))
+                    .map(|frame| frame.id),
+            );
+            assert!(
+                !self.account_watches.is_empty(),
+                "the account watch is open"
+            );
+            for id in &self.account_watches {
+                self.rpc.reply(ServerFrame {
+                    id: *id,
+                    item: Some(status.clone()),
+                    ..Default::default()
+                });
+            }
             pump(runtime, cx);
         }
     }
@@ -259,7 +274,7 @@ mod tests {
         let mut this = ThisComputer {
             state: local,
             rpc,
-            account_watch: None,
+            account_watches: Vec::new(),
         };
         this.attach(cx);
         (this, other_computer, conversation)
@@ -330,9 +345,11 @@ mod tests {
         );
         for state in [&this.state, &other_computer, &conversation] {
             assert_eq!(user(state, cx), None);
-            assert_eq!(
-                state.read_with(cx, |state, _| state.workspace_identity()),
-                None
+            // A local workspace stays "local"; no account identity remains.
+            assert!(
+                state
+                    .read_with(cx, |state, _| state.workspace_identity())
+                    .is_none_or(|identity| identity == "local")
             );
             // Known to be signed out, not still loading.
             assert!(state.read_with(cx, |state, _| state.cloud_account().is_some()));
@@ -351,11 +368,9 @@ mod tests {
             0usize
         });
 
-        let states = [
-            this.state.clone(),
-            other_computer.clone(),
-            conversation.clone(),
-        ];
+        // This computer's own sidebar starts reading the new scope at once,
+        // so the states that only follow the account show the reset.
+        let states = [other_computer.clone(), conversation.clone()];
         let mark_sidebar_loading = |cx: &mut TestAppContext| {
             for state in &states {
                 state.update(cx, |state, cx| state.retry_cloud_sidebar(cx));
@@ -369,7 +384,7 @@ mod tests {
         // and the windows switch workspace.
         mark_sidebar_loading(cx);
         this.report(&runtime, cx, signed_in("alice", Some("team")));
-        for state in [&this.state, &other_computer, &conversation] {
+        for state in [&other_computer, &conversation] {
             assert!(sidebar_cleared(state, cx));
             assert_eq!(organization(state, cx).as_deref(), Some("team"));
         }
@@ -391,7 +406,7 @@ mod tests {
         }
         mark_sidebar_loading(cx);
         this.report(&runtime, cx, signed_in("bob", Some("team")));
-        for state in [&this.state, &other_computer, &conversation] {
+        for state in [&other_computer, &conversation] {
             assert!(sidebar_cleared(state, cx));
             assert_eq!(user(state, cx).as_deref(), Some("bob"));
         }
@@ -402,7 +417,7 @@ mod tests {
         let mut errored = signed_in("bob", Some("team"));
         errored["error"] = json!("Couldn't refresh");
         this.report(&runtime, cx, errored);
-        for state in [&this.state, &other_computer, &conversation] {
+        for state in &states {
             assert!(!sidebar_cleared(state, cx));
         }
     }

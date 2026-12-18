@@ -1214,7 +1214,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                     let scope = Scope::from_value(&value);
                     let origin = account_api_origin(&value).map(str::to_owned);
                     if this.update(cx, |state, cx| {
-                        state.apply_cloud_account(value);
+                        state.receive_cloud_account(value, cx);
                         if state.cloud_feed.controller_origin != origin {
                             state.clear_cloud_sidebar();
                             state.cloud_feed.origin = origin.clone();
