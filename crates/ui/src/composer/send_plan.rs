@@ -256,7 +256,7 @@ impl Composer {
             return;
         }
         let reason = refusal.reason(cx);
-        tracing::warn!(%reason, "composer send refused");
+        tracing::warn!(refusal = ?refusal, %reason, "composer send refused");
         self.failure = Some(reason);
         self.failure_key = (!refusal.everywhere()).then(|| self.current_key.clone());
         cx.notify();

@@ -5,6 +5,7 @@ mod cache_scope;
 pub mod checkout_sync;
 pub mod environment;
 pub mod events;
+pub(crate) mod failure_log;
 #[cfg(unix)]
 pub mod handoff;
 pub mod hosted;
@@ -147,6 +148,13 @@ impl CloudHttpFailure {
     pub(crate) fn code(&self) -> Option<&str> {
         self.1.as_deref()
     }
+    /// The stable reason shown with a failure: `http <status> <code>`.
+    pub(crate) fn reason(&self) -> String {
+        match self.1.as_deref() {
+            Some(code) => format!("http {} {code}", self.0.as_u16()),
+            None => format!("http {}", self.0.as_u16()),
+        }
+    }
     fn from_body(status: reqwest::StatusCode, body: &[u8]) -> Self {
         let code = serde_json::from_slice::<Value>(body)
             .ok()
@@ -267,7 +275,14 @@ impl std::fmt::Display for CloudHttpFailure {
             401 => "Cloud could not verify your session. Reconnect in Settings → General.",
             403 => NO_WORKSPACE_ACCESS,
             409 => "The workspace is busy. Wait for its current operation to finish.",
-            _ => "Cloud service is unavailable. Try again.",
+            // Anything else names its status and code, never only "unavailable".
+            _ => {
+                return write!(
+                    f,
+                    "Cloud service is unavailable. Try again. ({})",
+                    self.reason()
+                );
+            }
         })
     }
 }
@@ -682,6 +697,7 @@ impl CloudApi {
             .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?
             .clear()
             .extend(path.iter().copied());
+        let logged_verb = verb.clone();
         let request = self.http.request(verb, url);
         let request = if let Some(body) = body {
             request.json(&body)
@@ -697,11 +713,10 @@ impl CloudApi {
         } else {
             request
         };
-        let mut response = request
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|_| CloudUnreachable("Cloud service is unavailable. Try again."))?;
+        let mut response = request.bearer_auth(token).send().await.map_err(|error| {
+            failure_log::transport_failure(&logged_verb, path, "send", &error.without_url());
+            CloudUnreachable("Cloud service is unavailable. Try again.")
+        })?;
         let status = response.status();
         let etag = response
             .headers()
@@ -712,16 +727,19 @@ impl CloudApi {
             return Ok((status, etag, Vec::new()));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| CloudUnreachable("Cloud service is unavailable."))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            failure_log::transport_failure(&logged_verb, path, "body", &error.without_url());
+            CloudUnreachable("Cloud service is unavailable.")
+        })? {
             ensure!(
                 bytes.len() + chunk.len() <= 8 * 1024 * 1024,
                 "Cloud response is too large."
             );
             bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            let failure = CloudHttpFailure::from_body(status, &bytes);
+            failure_log::http_failure(&logged_verb, path, failure.status(), failure.code());
         }
         Ok((status, etag, bytes))
     }
@@ -894,6 +912,8 @@ impl CloudApi {
             .exchange(token, path, body, organization, query, verb)
             .await?;
         if !status.is_success() {
+            // A catch-all sentence below still names the status and code.
+            let reason = CloudHttpFailure::from_body(status, &bytes).reason();
             // Sharing outcomes are stable codes the client acts on (refresh on a
             // stale revision, hide controls when not the creator).
             if path.len() == 5 && path[2] == "workspaces" && path[4] == "sharing" {
@@ -944,7 +964,9 @@ impl CloudApi {
                         Some("workspace_access_denied") =>
                             "An administrator role is required to manage shared agent connections.",
                         _ =>
-                            "Agent connections are unavailable. Refresh to check the latest status.",
+                            return Err(anyhow::anyhow!(
+                                "Agent connections are unavailable. Refresh to check the latest status. ({reason})"
+                            )),
                     }
                 );
             }
@@ -993,7 +1015,9 @@ impl CloudApi {
                         "Your workspace permissions changed. Refresh before continuing."
                     }
                     _ => {
-                        "Workspace request could not be completed. Refresh to check its current status before retrying."
+                        return Err(anyhow::anyhow!(
+                            "Workspace request could not be completed. Refresh to check its current status before retrying. ({reason})"
+                        ));
                     }
                 };
                 anyhow::bail!(message);
@@ -1033,7 +1057,10 @@ impl CloudApi {
                             "Slack is limiting requests. Try again in a minute.",
                         _ if status.as_u16() == 404 =>
                             "Slack is not enabled on this cloud service.",
-                        _ => "Slack settings are unavailable. Refresh and try again.",
+                        _ =>
+                            return Err(anyhow::anyhow!(
+                                "Slack settings are unavailable. Refresh and try again. ({reason})"
+                            )),
                     }
                 );
             }
@@ -1067,7 +1094,10 @@ impl CloudApi {
                             "This Zapper is no longer available.",
                         _ if status.as_u16() == 404 =>
                             "Discord is not enabled on this cloud service.",
-                        _ => "Discord settings are unavailable. Try again.",
+                        _ =>
+                            return Err(anyhow::anyhow!(
+                                "Discord settings are unavailable. Try again. ({reason})"
+                            )),
                     }
                 );
             }
@@ -1249,7 +1279,11 @@ impl CloudApi {
                         "Billing needs balance reconciliation before this change. Contact support."
                     }
                     Some("invalid_billing_cap") => "Enter a valid nonnegative monthly cap.",
-                    _ => "Cloud billing is unavailable. Refresh and try again.",
+                    _ => {
+                        return Err(anyhow::anyhow!(
+                            "Cloud billing is unavailable. Refresh and try again. ({reason})"
+                        ));
+                    }
                 };
                 anyhow::bail!("{message}");
             }
@@ -1297,7 +1331,10 @@ impl CloudApi {
                             "An administrator role is required to manage repositories.",
                         Some("cloud_project_not_found") =>
                             "This repository is no longer included. Refresh the list.",
-                        _ => "Repository management is unavailable. Refresh and try again.",
+                        _ =>
+                            return Err(anyhow::anyhow!(
+                                "Repository management is unavailable. Refresh and try again. ({reason})"
+                            )),
                     }
                 );
             }
@@ -1308,7 +1345,9 @@ impl CloudApi {
                         "Cloud computer setup expired on the server. Your projects and chats are still available."
                     }
                     _ => {
-                        "Cloud setup is temporarily unavailable. Refresh Cloud settings to try again."
+                        return Err(anyhow::anyhow!(
+                            "Cloud setup is temporarily unavailable. Refresh Cloud settings to try again. ({reason})"
+                        ));
                     }
                 };
                 anyhow::bail!("{message}");
