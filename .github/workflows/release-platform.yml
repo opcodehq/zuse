@@ -14,11 +14,6 @@ on:
       os:
         type: string
         required: true
-      # Runner for macOS Apple silicon archives and installers; empty keeps
-      # GitHub's runners (see distributions.yml).
-      macos_os:
-        type: string
-        default: ''
       platform:
         type: string
         required: true
@@ -75,5 +70,4 @@ jobs:
       staged: true
       platform: ${{ inputs.platform }}
       arch: ${{ inputs.arch }}
-      macos_os: ${{ inputs.macos_os }}
     secrets: inherit
