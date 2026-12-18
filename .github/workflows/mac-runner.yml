@@ -32,10 +32,24 @@ jobs:
           MODE: ${{ vars.ZUSE_MAC_RUNNER }}
           OWNER: ${{ github.repository_owner }}
           WORKFLOW: ${{ github.workflow }}
+          RUNS_TOKEN: ${{ github.token }}
         run: |
           os=macos-latest
+          # The Mac runs one job at a time and GitHub queues in order, so a
+          # main-branch prebuild picked up during a release delays the
+          # release's installers. While a release runs, prebuilds use GitHub's.
+          releasing() {
+            [ "$WORKFLOW" != Release ] || return 1
+            local runs
+            runs=$(for status in in_progress queued; do
+              GH_TOKEN=$RUNS_TOKEN gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?status=$status&per_page=1" --jq '.workflow_runs[0].id // empty' 2>/dev/null
+            done)
+            [ -n "$runs" ]
+          }
           if [ "$MODE" = releases ] && [ "$WORKFLOW" != Release ]; then
             :
+          elif releasing; then
+            echo "A release is running; leaving the Mac to it"
           elif [ "$MODE" != off ] && [ -n "$GH_TOKEN" ]; then
             online() {
               gh api --paginate "$1" --jq '.runners[] | select(.status == "online") | .labels[].name' 2>/dev/null | grep -qx zuse-mac

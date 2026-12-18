@@ -316,7 +316,9 @@ jobs:
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       os: ${{ needs.mac-runner.outputs.os || 'macos-latest' }}
-      macos_os: ${{ needs.mac-runner.outputs.os == 'zuse-mac' && 'zuse-mac' || '' }}
+      # Archives and installers compile nothing, so they run on GitHub's Macs
+      # in parallel instead of queueing behind the maintainer's Mac.
+      macos_os: ''
       platform: macos
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
