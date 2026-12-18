@@ -1,10 +1,9 @@
-name: Release one platform
+name: Prepare one platform
 
-# Packages, signs, builds installers for, and publishes one platform of a
-# release. Each platform runs this on its own, so the first one ready
-# publishes the release (prepared as a draft by release.yml) and the others
-# join it as they finish. A failed platform never holds back the rest;
-# rerunning its failed jobs adds it to the same release.
+# Packages, signs, and builds installers for one platform of a release. Runs
+# in parallel with the desktop release gate so signing and notarization never
+# wait for the gate; publish-platform.yml publishes each platform as soon as
+# both this workflow and the gate pass.
 on:
   workflow_call:
     inputs:
@@ -29,9 +28,6 @@ on:
       version:
         type: string
         required: true
-      prerelease:
-        type: string
-        required: true
       artifact_run_id:
         type: string
         required: true
@@ -48,7 +44,7 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -68,8 +64,11 @@ jobs:
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+  # macOS builds, notarizes and verifies its DMG in sign-macos to avoid a
+  # second notarization cycle and extra macOS runner queue waits.
   installers:
     needs: package
+    if: inputs.platform != 'macos'
     uses: ./.github/workflows/distributions.yml
     with:
       tag: ${{ inputs.tag }}
@@ -78,40 +77,3 @@ jobs:
       arch: ${{ inputs.arch }}
       macos_os: ${{ inputs.macos_os }}
     secrets: inherit
-
-  # Runs only after this platform's archives are signed (and, on macOS,
-  # notarized) and its installers passed their checks.
-  publish:
-    needs: [package, installers]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      TAG: ${{ inputs.tag }}
-      TARGET: ${{ inputs.platform }}-${{ inputs.arch }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/distribution.py
-            scripts/publish_distributions.py
-            scripts/install.sh
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: zuse-${{ inputs.platform }}-${{ inputs.arch }}
-          path: dist/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: distribution-output-${{ inputs.platform }}-${{ inputs.arch }}
-          path: dist/release
-      - name: Add this platform to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAKE_PUBLIC: ${{ inputs.prerelease == 'true' && 'prerelease' || 'stable' }}
-        run: |
-          cp scripts/install.sh dist/release/install.sh
-          ls -l dist/release
-          python3 scripts/publish_distributions.py "$TAG" dist/release --platform "$TARGET" --cli \
-            --make-public "$MAKE_PUBLIC" --summary "$GITHUB_STEP_SUMMARY"

@@ -184,10 +184,10 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  linux-x64:
-    needs: [verify, desktop-gate, web, prebuilt-linux-x64, build-linux-x64]
+  prepare-linux-x64:
+    needs: [verify, web, prebuilt-linux-x64, build-linux-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-linux-x64.result == 'success' && (needs.prebuilt-linux-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -197,8 +197,19 @@ jobs:
       platform: linux
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
-      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.prebuilt-linux-x64.outputs.run_id || github.run_id }}
+
+  linux-x64:
+    needs: [verify, desktop-gate, prepare-linux-x64]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+        needs.prepare-linux-x64.result == 'success' }}
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      platform: linux
+      arch: x86_64
+      prerelease: ${{ needs.verify.outputs.prerelease }}
 
   prebuilt-linux-arm64:
     needs: verify
@@ -234,10 +245,10 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  linux-arm64:
-    needs: [verify, desktop-gate, web, prebuilt-linux-arm64, build-linux-arm64]
+  prepare-linux-arm64:
+    needs: [verify, web, prebuilt-linux-arm64, build-linux-arm64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-linux-arm64.result == 'success' && (needs.prebuilt-linux-arm64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -247,8 +258,19 @@ jobs:
       platform: linux
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
-      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.prebuilt-linux-arm64.outputs.run_id || github.run_id }}
+
+  linux-arm64:
+    needs: [verify, desktop-gate, prepare-linux-arm64]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+        needs.prepare-linux-arm64.result == 'success' }}
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      platform: linux
+      arch: aarch64
+      prerelease: ${{ needs.verify.outputs.prerelease }}
 
   prebuilt-macos-arm64:
     needs: verify
@@ -284,10 +306,10 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  macos-arm64:
-    needs: [verify, desktop-gate, web, mac-runner, prebuilt-macos-arm64, build-macos-arm64]
+  prepare-macos-arm64:
+    needs: [verify, web, mac-runner, prebuilt-macos-arm64, build-macos-arm64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-macos-arm64.result == 'success' && (needs.prebuilt-macos-arm64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -298,7 +320,6 @@ jobs:
       platform: macos
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
-      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.prebuilt-macos-arm64.outputs.run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -306,6 +327,18 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  macos-arm64:
+    needs: [verify, desktop-gate, prepare-macos-arm64]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+        needs.prepare-macos-arm64.result == 'success' }}
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      platform: macos
+      arch: aarch64
+      prerelease: ${{ needs.verify.outputs.prerelease }}
 
   prebuilt-macos-x64:
     needs: verify
@@ -341,10 +374,10 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  macos-x64:
-    needs: [verify, desktop-gate, web, prebuilt-macos-x64, build-macos-x64]
+  prepare-macos-x64:
+    needs: [verify, web, prebuilt-macos-x64, build-macos-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-macos-x64.result == 'success' && (needs.prebuilt-macos-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -354,7 +387,6 @@ jobs:
       platform: macos
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
-      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.prebuilt-macos-x64.outputs.run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -362,6 +394,18 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  macos-x64:
+    needs: [verify, desktop-gate, prepare-macos-x64]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+        needs.prepare-macos-x64.result == 'success' }}
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      platform: macos
+      arch: x86_64
+      prerelease: ${{ needs.verify.outputs.prerelease }}
 
   prebuilt-windows-x64:
     needs: verify
@@ -397,10 +441,10 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  windows-x64:
-    needs: [verify, desktop-gate, web, prebuilt-windows-x64, build-windows-x64]
+  prepare-windows-x64:
+    needs: [verify, web, prebuilt-windows-x64, build-windows-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' &&
         needs.prebuilt-windows-x64.result == 'success' && (needs.prebuilt-windows-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-windows-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -410,8 +454,19 @@ jobs:
       platform: windows
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
-      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.prebuilt-windows-x64.outputs.run_id || github.run_id }}
+
+  windows-x64:
+    needs: [verify, desktop-gate, prepare-windows-x64]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
+        needs.prepare-windows-x64.result == 'success' }}
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      platform: windows
+      arch: x86_64
+      prerelease: ${{ needs.verify.outputs.prerelease }}
 
   # Adds installers and missing architectures to an existing release.
   formats:

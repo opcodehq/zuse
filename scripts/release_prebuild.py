@@ -65,12 +65,14 @@ def platform_jobs(repository, run_id, platform, arch, request):
 
 
 def wait_for_platform(repository, commit, run_id, platform, arch, request=api,
-                      sleep=time.sleep, clock=time.monotonic, timeout=7200):
+                      sleep=time.sleep, clock=time.monotonic, timeout=7200, queue_timeout=90):
     """Return run_id once this platform's artifacts exist, or '' if it must compile."""
     if not run_id:
         return ''
     expected = {'web-assets', f'unsigned-{platform}-{arch}'}
-    deadline = clock() + timeout
+    started = clock()
+    deadline = started + timeout
+    queued_since = None
     announced = False
     while True:
         run = request(f'repos/{repository}/actions/runs/{run_id}')
@@ -85,7 +87,17 @@ def wait_for_platform(repository, commit, run_id, platform, arch, request=api,
             print(f'Prebuild {run_id} has no usable {platform}-{arch} artifacts'
                   f'{" (" + ", ".join(failed) + ")" if failed else ""}; compiling in this release', flush=True)
             return ''
-        if clock() >= deadline:
+        now = clock()
+        if run['status'] in ('queued', 'waiting', 'pending', 'requested'):
+            if queued_since is None:
+                queued_since = now
+            elif now - queued_since >= queue_timeout:
+                print(f'Prebuild {run_id} is still {run["status"]} after {queue_timeout}s; '
+                      f'compiling {platform}-{arch} in this release instead of waiting', flush=True)
+                return ''
+        else:
+            queued_since = None
+        if now >= deadline:
             # Fail rather than silently starting a second multi-hour build.
             raise TimeoutError(f'Prebuild {run_id} is still building {platform}-{arch} after {timeout}s; '
                                'retry after it finishes')

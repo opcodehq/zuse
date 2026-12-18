@@ -100,6 +100,14 @@ class PrebuildTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.wait(pending * 2, clock=clock, timeout=5)
 
+    def test_queued_prebuild_bails_out_to_compile(self):
+        queued = [run(status='queued', conclusion=None), artifacts(missing={'unsigned-macos-aarch64'}),
+                  jobs(job('macos', 'aarch64', 'queued'))]
+        clock = Mock(side_effect=[0, 0, 100])
+        result, sleep = self.wait(queued * 2, platform='macos', arch='aarch64', clock=clock, queue_timeout=90)
+        self.assertEqual(result, '')
+        self.assertEqual(sleep.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -155,6 +155,29 @@ class PackagingTests(unittest.TestCase):
         tools = [command[1] if command[0] == "xcrun" else command[0] for command in calls]
         self.assertEqual(tools[-5:], ["ditto", "notarytool", "stapler", "stapler", "spctl"])
 
+    def test_macos_parallel_dmg_and_cli_notarization_staples_both(self):
+        app = self.root / "Zuse.app"
+        cli = self.root / "zuse"
+        dmg = self.root / "Zuse.dmg"
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            stdout = json.dumps({"id": "submission", "status": "Accepted"})
+            return subprocess.CompletedProcess(command, 0, stdout=stdout)
+
+        environment = {"ZUSE_MACOS_SIGN_IDENTITY": "Developer ID Application: Test (TEAM)",
+                       "APPLE_ID": "dev@example.com", "APPLE_APP_SPECIFIC_PASSWORD": "secret",
+                       "APPLE_TEAM_ID": "TEAM"}
+        with patch.dict(os.environ, environment):
+            self.assertTrue(package.notarize_macos_release(app, cli, dmg_path=dmg, run=run))
+        notary_targets = [c[3] for c in calls if c[:3] == ["xcrun", "notarytool", "submit"]]
+        self.assertEqual(len(notary_targets), 2)
+        self.assertIn(str(dmg), notary_targets)
+        self.assertTrue(any(target.endswith("zuse.zip") for target in notary_targets))
+        stapled = [c[3] for c in calls if c[:3] == ["xcrun", "stapler", "staple"]]
+        self.assertEqual(stapled, [str(dmg), str(app)])
+
     def test_reviewer_ships_beside_the_helpers_without_a_launcher(self):
         reviewer = self.source / "zuse-review"
         reviewer.write_bytes(self.binaries[0].read_bytes())

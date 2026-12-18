@@ -50,6 +50,9 @@ jobs:
       # Only whether the token exists; the token itself reaches the checkout
       # step alone, never dependency build code.
       BUNDLE_REVIEWER: ${{ secrets.ZUSE_REVIEW_TOKEN != '' }}
+      # Cross-crate thin LTO adds ~13m on Linux and ~23m on Windows 4-core
+      # runners; macOS builds keep Cargo.toml's thin LTO.
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.platform != 'macos' && 'false' || 'thin' }}
     steps:
       # The maintainer's Mac (see mac-runner.yml) keeps its target directory
       # between releases instead of restoring the GitHub cache.
@@ -100,12 +103,12 @@ jobs:
         if: inputs.os != 'zuse-mac'
         with:
           shared-key: release-native-${{ inputs.target }}
-          env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION MACOSX_DEPLOYMENT_TARGET ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST
+          env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION MACOSX_DEPLOYMENT_TARGET ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST CARGO_PROFILE_RELEASE_LTO
           cache-on-failure: true
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
-          if [ "$RELEASE_TARGET" = "x86_64-unknown-linux-gnu" ]; then bash scripts/ci-linux-linker.sh; fi
+          bash scripts/ci-linux-linker.sh
       - if: inputs.target == 'x86_64-apple-darwin'
         name: Enable Intel executable smoke checks on Apple Silicon
         run: /usr/sbin/softwareupdate --install-rosetta --agree-to-license || arch -x86_64 /usr/bin/true

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build or assemble a relocatable Zuse package using only Python's stdlib."""
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ try:
 except ModuleNotFoundError:
     raise SystemExit("Packaging requires Python 3.11 or newer") from None
 
-from distribution import retrying
+from distribution import create_macos_dmg, retrying
 
 ROOT = Path(__file__).resolve().parent.parent
 BINS = ("zuse", "zuse-server", "zuse-relay")
@@ -151,10 +152,30 @@ def copy_tree(source, destination):
     shutil.copytree(source, destination)
 
 
-def sign_macos(app, run=subprocess.run):
+def macos_notary_credentials():
+    credentials = tuple(os.environ.get(key) for key in (
+        "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"))
+    return credentials if all(credentials) else None
+
+
+def notarize_macos_path(path, credentials, run=subprocess.run):
+    apple_id, password, team = credentials
+    apple = retrying(run)
+    submitted = apple(["xcrun", "notarytool", "submit", str(path), "--apple-id", apple_id,
+                       "--password", password, "--team-id", team, "--wait",
+                       "--output-format", "json"], check=True, capture_output=True, text=True)
+    result = json.loads(submitted.stdout)
+    if result.get("status") != "Accepted":
+        run(["xcrun", "notarytool", "log", result.get("id", ""), "--apple-id", apple_id,
+             "--password", password, "--team-id", team], check=False)
+        raise ValueError(f"Notarization was not accepted: {result.get('status')}")
+
+
+def sign_macos(app, run=subprocess.run, notarize=True):
     """Sign the app with a Developer ID and, when Apple credentials are
-    present, notarize it and staple the ticket. Does nothing without
-    ZUSE_MACOS_SIGN_IDENTITY, so local and preview builds stay unsigned."""
+    present and notarize is True, notarize it and staple the ticket. Does
+    nothing without ZUSE_MACOS_SIGN_IDENTITY, so local and preview builds stay
+    unsigned."""
     identity = os.environ.get("ZUSE_MACOS_SIGN_IDENTITY")
     if not identity:
         return False
@@ -171,28 +192,58 @@ def sign_macos(app, run=subprocess.run):
         apple(base + [str(app / "Contents/MacOS" / REVIEWER)], check=True)
     apple(base + ["--entitlements", str(ROOT / "dist/macos/Zuse.entitlements"), str(app)], check=True)
     run(["codesign", "--verify", "--strict", "--verbose=2", str(app)], check=True)
-    apple_id, password, team = (os.environ.get(key) for key in (
-        "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"))
-    if not (apple_id and password and team):
+    if not notarize:
+        return True
+    credentials = macos_notary_credentials()
+    if not credentials:
         return True
     with tempfile.TemporaryDirectory(prefix="zuse-notarize-") as temporary:
         upload = Path(temporary) / "Zuse.zip"
         run(["ditto", "-c", "-k", "--keepParent", str(app), str(upload)], check=True)
-        submitted = apple(["xcrun", "notarytool", "submit", str(upload), "--apple-id", apple_id,
-                           "--password", password, "--team-id", team, "--wait",
-                           "--output-format", "json"], check=True, capture_output=True, text=True)
-        result = json.loads(submitted.stdout)
-        if result.get("status") != "Accepted":
-            run(["xcrun", "notarytool", "log", result.get("id", ""), "--apple-id", apple_id,
-                 "--password", password, "--team-id", team], check=False)
-            raise ValueError(f"Notarization was not accepted: {result.get('status')}")
+        notarize_macos_path(upload, credentials, run)
     apple(["xcrun", "stapler", "staple", str(app)], check=True)
     apple(["xcrun", "stapler", "validate", str(app)], check=True)
     apple(["spctl", "--assess", "--type", "execute", "--verbose=2", str(app)], check=True)
     return True
 
 
-def assemble(destination, binaries, assets, system, arch, version, provenance, reviewer=None):
+def notarize_macos_release(app, cli_binary, dmg_path=None, run=subprocess.run):
+    """Notarize the macOS app (via its DMG when provided) and standalone CLI in
+    parallel, then staple the ticket to the DMG and app bundle."""
+    identity = os.environ.get("ZUSE_MACOS_SIGN_IDENTITY")
+    credentials = macos_notary_credentials()
+    if not identity or not credentials:
+        return False
+    apple = retrying(run)
+    if dmg_path is not None:
+        command = ["codesign", "--force", "--timestamp", "--sign", identity]
+        if os.environ.get("ZUSE_MACOS_KEYCHAIN"):
+            command += ["--keychain", os.environ["ZUSE_MACOS_KEYCHAIN"]]
+        apple(command + [str(dmg_path)], check=True)
+    with tempfile.TemporaryDirectory(prefix="zuse-notarize-") as temporary:
+        cli_upload = Path(temporary) / "zuse.zip"
+        run(["ditto", "-c", "-k", "--keepParent", str(cli_binary), str(cli_upload)], check=True)
+        if dmg_path is not None:
+            primary_upload = dmg_path
+        else:
+            primary_upload = Path(temporary) / "Zuse.zip"
+            run(["ditto", "-c", "-k", "--keepParent", str(app), str(primary_upload)], check=True)
+        # Submit both notarizations concurrently so Apple's queue wait is paid once.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(notarize_macos_path, target, credentials, run)
+                       for target in (primary_upload, cli_upload)]
+            for future in futures:
+                future.result()
+    if dmg_path is not None:
+        apple(["xcrun", "stapler", "staple", str(dmg_path)], check=True)
+        apple(["xcrun", "stapler", "validate", str(dmg_path)], check=True)
+    apple(["xcrun", "stapler", "staple", str(app)], check=True)
+    apple(["xcrun", "stapler", "validate", str(app)], check=True)
+    apple(["spctl", "--assess", "--type", "execute", "--verbose=2", str(app)], check=True)
+    return True
+
+
+def assemble(destination, binaries, assets, system, arch, version, provenance, reviewer=None, notarize=True):
     for binary in binaries + ([reviewer] if reviewer else []):
         if binary_target(binary) != (system, arch):
             raise ValueError(f"Executable target does not match {system}/{arch}: {binary}")
@@ -252,7 +303,7 @@ def assemble(destination, binaries, assets, system, arch, version, provenance, r
     copy_legal(resources / "legal")
     if macos:
         # Everything inside the app must be in place before it is sealed.
-        sign_macos(destination / "Zuse.app")
+        sign_macos(destination / "Zuse.app", notarize=notarize)
     (destination / "docs").mkdir()
     shutil.copyfile(ROOT / "internal-docs/development.md", destination / "docs/development.md")
     readme = (ROOT / "internal-docs/packaging.md").read_text().replace("(development.md)", "(docs/development.md)")
@@ -297,9 +348,10 @@ def cli_server_launcher():
     return '@"%~dp0zuse.exe" --as-zuse-server %*\r\n'
 
 
-def sign_macos_binary(binary, run=subprocess.run):
-    """Sign a bare executable and, with Apple credentials, notarize it. A bare
-    binary cannot be stapled; Gatekeeper looks the ticket up online."""
+def sign_macos_binary(binary, run=subprocess.run, notarize=True):
+    """Sign a bare executable and, with Apple credentials and notarize=True,
+    notarize it. A bare binary cannot be stapled; Gatekeeper looks the ticket
+    up online."""
     identity = os.environ.get("ZUSE_MACOS_SIGN_IDENTITY")
     if not identity:
         return False
@@ -310,23 +362,19 @@ def sign_macos_binary(binary, run=subprocess.run):
         command += ["--keychain", keychain]
     apple(command + [str(binary)], check=True)
     run(["codesign", "--verify", "--strict", "--verbose=2", str(binary)], check=True)
-    apple_id, password, team = (os.environ.get(key) for key in (
-        "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"))
-    if not (apple_id and password and team):
+    if not notarize:
+        return True
+    credentials = macos_notary_credentials()
+    if not credentials:
         return True
     with tempfile.TemporaryDirectory(prefix="zuse-notarize-") as temporary:
         upload = Path(temporary) / "zuse.zip"
         run(["ditto", "-c", "-k", "--keepParent", str(binary), str(upload)], check=True)
-        submitted = apple(["xcrun", "notarytool", "submit", str(upload), "--apple-id", apple_id,
-                           "--password", password, "--team-id", team, "--wait",
-                           "--output-format", "json"], check=True, capture_output=True, text=True)
-        result = json.loads(submitted.stdout)
-        if result.get("status") != "Accepted":
-            raise ValueError(f"Notarization was not accepted: {result.get('status')}")
+        notarize_macos_path(upload, credentials, run)
     return True
 
 
-def assemble_cli(destination, binary, assets, system, arch, version, provenance):
+def assemble_cli(destination, binary, assets, system, arch, version, provenance, notarize=True):
     """The standalone command for machines without the desktop app: bin/zuse,
     bin/zuse-server for the old interface, and share/zuse/web, where `zuse
     serve` looks for the browser client."""
@@ -351,7 +399,7 @@ def assemble_cli(destination, binary, assets, system, arch, version, provenance)
     if system != "windows":
         shutil.copyfile(ROOT / "scripts/install-cli.py", destination / "install.py")
     if system == "macos":
-        sign_macos_binary(bin_dir / "zuse")
+        sign_macos_binary(bin_dir / "zuse", notarize=notarize)
     readme = (ROOT / "internal-docs/packaging.md").read_text().replace(
         "(development.md)", "(https://github.com/opcodehq/zuse/blob/main/internal-docs/development.md)")
     (destination / "README.md").write_text(readme)
@@ -385,6 +433,7 @@ def main():
     stage.add_argument("--build-only", action="store_true", help="Build the web assets and executables, then stop")
     stage.add_argument("--skip-build", action="store_true", help="Assemble what --build-only produced in this checkout")
     parser.add_argument("--skip-web", action="store_true", help="Use the browser assets already in dist/web")
+    parser.add_argument("--dmg", action="store_true", help="Also build and notarize the macOS DMG in the same pass")
     args = parser.parse_args()
     workspace_version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     version = args.version or workspace_version
@@ -394,6 +443,8 @@ def main():
     arch = args.arch or HOST_ARCHES.get(platform.machine())
     if not system or not arch:
         parser.error("Unsupported host; specify --platform and --arch for prebuilt inputs")
+    if args.dmg and system != "macos":
+        parser.error("--dmg is only supported for --platform macos")
     if args.binaries is None:
         host = (HOST_SYSTEMS.get(platform.system()), HOST_ARCHES.get(platform.machine()))
         if (system, arch) != host:
@@ -427,7 +478,9 @@ def main():
     # Windows users expect a zip; Explorer opens it without extra tools.
     extension = ".zip" if system == "windows" else ".tar.gz"
     archive, cli_archive = (args.output / f"{base}{extension}" for base in (name, cli_name))
-    for existing in (archive, cli_archive):
+    dmg_target = args.output / f"{name}.dmg" if args.dmg else None
+    outputs = [archive, cli_archive] + ([dmg_target] if dmg_target else [])
+    for existing in outputs:
         if existing.exists():
             parser.error(f"Refusing to replace {existing}; choose a new --output directory")
     # A failure never publishes a half-assembled archive.
@@ -437,17 +490,31 @@ def main():
         reviewer = args.binaries / f"{REVIEWER}{suffix}"
         reviewer = reviewer if reviewer.is_file() else None
         print(f"Zuse Review: {'bundled' if reviewer else 'not bundled (no ' + REVIEWER + ' build)'}")
-        assemble(Path(temporary) / name, list(executables.values()), args.assets,
-                 system, arch, version, provenance, reviewer=reviewer)
-        assemble_cli(Path(temporary) / cli_name, executables["zuse-server"], args.assets,
-                     system, arch, version, provenance)
+        app_stage = Path(temporary) / name
+        cli_stage = Path(temporary) / cli_name
+        # On macOS, sign both payloads first so notarization runs once in
+        # parallel (and covers Zuse.app through the DMG when --dmg is set).
+        defer_notarize = system == "macos"
+        assemble(app_stage, list(executables.values()), args.assets,
+                 system, arch, version, provenance, reviewer=reviewer, notarize=not defer_notarize)
+        assemble_cli(cli_stage, executables["zuse-server"], args.assets,
+                     system, arch, version, provenance, notarize=not defer_notarize)
+        pending_dmg = None
+        if args.dmg:
+            pending_dmg = Path(temporary) / dmg_target.name
+            create_macos_dmg(app_stage / "Zuse.app", pending_dmg)
+        if defer_notarize and notarize_macos_release(app_stage / "Zuse.app", cli_stage / "bin/zuse",
+                                                     dmg_path=pending_dmg):
+            # Stapling adds Zuse.app/Contents/CodeResources; refresh checksums.
+            write_manifest(app_stage, {"format": 1, "version": version, "platform": system,
+                                       "arch": arch, "provenance": provenance})
         for base, target in ((name, archive), (cli_name, cli_archive)):
             pending = Path(temporary) / target.name
             write_archive(Path(temporary) / base, base, pending)
-        for target in (archive, cli_archive):
+        for target in outputs:
             os.replace(Path(temporary) / target.name, target)
-    print(archive.resolve())
-    print(cli_archive.resolve())
+    for target in outputs:
+        print(target.resolve())
 
 
 if __name__ == "__main__":
