@@ -24,10 +24,9 @@ fn unresolved_machine_paths_and_unreviewed_queue_revisions_fail_closed() {
     // its absolute folder there) runs in that folder: the path never leaves
     // this device, and the send is not refused.
     for owned in ["/home/zuse/.zuse-data/zappers/z1", "/Users/test/repo", "~"] {
-        let sent = serde_json::to_value(
-            normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap(),
-        )
-        .unwrap();
+        let sent =
+            serde_json::to_value(normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap())
+                .unwrap();
         assert_eq!(sent["action"]["payload"]["request"]["cwd"], ".", "{owned}");
     }
     assert!(normalize(methods::QUEUE_COMMAND, &run("../outside", vec![])).is_err());
