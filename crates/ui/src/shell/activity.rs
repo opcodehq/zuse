@@ -460,6 +460,7 @@ impl Shell {
         let profile_key = self.active_sidebar_pin_profile_key(on, cx);
         let filter = self.settings.space_filter.clone();
         let visible_pins = std::sync::Arc::new(self.active_sidebar_pins(on, cx));
+        let compact = matches!(entry.shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
         // Show jump hints for the first JUMP_SLOTS rows when hints are enabled.
         let jump_label: Option<SharedString> = jump_hints
             .then(|| slots.get(&entry.id).copied())
@@ -473,8 +474,15 @@ impl Shell {
             ActivitySource::Chat(chat) => chat,
             ActivitySource::Cloud(row) => {
                 let element = self
-                    .render_cloud_sidebar_row(row, entry.status, jump_label, true, theme, cx)
-                    .map(|(_, row)| row);
+                    .render_cloud_sidebar_row(
+                        row,
+                        entry.status,
+                        jump_label,
+                        Some(compact),
+                        theme,
+                        cx,
+                    )
+                    .map(|(_, _, row)| row);
                 let id = entry.id.key();
                 let key = entry.shelf.key();
                 return div()
@@ -489,6 +497,10 @@ impl Shell {
                     .into_any_element();
             }
         };
+        let data = {
+            let state = on.source.read(cx);
+            self.sidebar_chat_data(on, entry.status, chat.clone(), state)
+        };
         let drag = profile_key.clone().map(|profile_key| SidebarSessionDrag {
             computer: on.key.clone(),
             chat_id: chat.id.clone(),
@@ -496,6 +508,11 @@ impl Shell {
             filter: filter.clone(),
             profile_key,
         });
+        let harness = self
+            .settings
+            .sidebar_show_harness
+            .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
+            .flatten();
         let background = on.source.read(cx).background_work_for(&chat.id, now);
         let attention = entry.attention;
         let full_label = match attention {
@@ -519,6 +536,10 @@ impl Shell {
             transcript::single_line(&chat.title.clone().unwrap_or_else(|| "New session".into()))
                 .into(),
             time_label.into(),
+            data.folder.into(),
+            data.branch.map(SharedString::from),
+            data.change_request,
+            harness,
             entry.status,
             background,
             selected.as_deref() == Some(chat.id.as_str()),
@@ -527,7 +548,9 @@ impl Shell {
             drag,
             jump_label,
             self.settings.sidebar_show_project_icon,
-            entry.shelf == ActivityShelf::Snoozed,
+            false,
+            None,
+            Some(compact),
             None,
             theme,
             cx,
@@ -601,6 +624,8 @@ impl Shell {
             }
             let show_header = shelf != ActivityShelf::Pinned || dragging;
             let collapsed = self.shelf_collapsed(shelf);
+            let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
+            let row_height = sidebar_row_height(compact, true, false);
             let mut shown = Vec::new();
             let mut remaining = Vec::new();
             for (entry, visible, row) in entries {
@@ -658,7 +683,7 @@ impl Shell {
                 ACTIVITY_EMPTY_HEIGHT
             } else {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
-                    + SIDEBAR_ROW_HEIGHT * (body_rows - usize::from(more)) as f32
+                    + row_height * (body_rows - usize::from(more)) as f32
                     + if more { 28.0 } else { 0.0 }
                     + SIDEBAR_LIST_GAP * body_rows.saturating_sub(1) as f32
             };
@@ -683,6 +708,7 @@ impl Shell {
             };
             let header = spaces::sidebar_disclosure_header(
                 theme,
+                None,
                 shelf.label().into(),
                 Some(member_count),
                 None,

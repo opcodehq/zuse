@@ -16,6 +16,12 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
+        settings.sidebar_show_branch = true;
+        settings.sidebar_compact = std::env::var_os("ZUSE_SIDEBAR_COMPACT").is_some();
+        if settings.sidebar_compact {
+            settings.sidebar_project_density = settings::SidebarDensity::Compact;
+        }
+        settings.sidebar_show_project_label = std::env::var_os("ZUSE_SIDEBAR_HIDE_LABEL").is_none();
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;

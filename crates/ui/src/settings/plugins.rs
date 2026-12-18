@@ -1806,7 +1806,7 @@ impl PluginsCard {
         use zuse_viewport::plugin_catalog as catalog;
         let theme = Theme::of(cx).clone();
         let padding = catalog_ui::page_padding(
-            f32::from(window.viewport_size().width) - crate::shell::RAIL_WIDTH,
+            f32::from(window.viewport_size().width) - crate::shell::page_sidebar_inset(cx),
         );
         zuse_viewport::palette::set_light(theme.appearance.is_light());
         if let Some(definition) = self.browse_selected.as_ref().and_then(|id| {

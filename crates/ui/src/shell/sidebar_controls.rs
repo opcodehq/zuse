@@ -5,9 +5,17 @@ use zuse_viewport::sidebar_controls::{Event, Properties, SidebarControls};
 impl Shell {
     pub(super) fn create_sidebar_controls(
         state: Entity<AppState>,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> Entity<SidebarControls> {
-        let controls = cx.new(|cx| SidebarControls::new(cx).stacked());
+        let controls = cx.new(|cx| {
+            let controls = SidebarControls::new(cx);
+            if stacked {
+                controls.stacked()
+            } else {
+                controls
+            }
+        });
         cx.observe(&state, |this, _, cx| this.update_sidebar_controls(cx))
             .detach();
         cx.subscribe(&controls, move |this, controls, event, cx| match event {
