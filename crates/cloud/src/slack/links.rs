@@ -271,7 +271,12 @@ impl Slack {
     pub(super) fn persona_fields(&self, persona: Option<&Persona>, body: &mut Value) {
         let Some(persona) = persona else { return };
         body["username"] = json!(persona.name.trim());
-        if let Some(avatar) = &persona.avatar {
+        if let Some(picture) = &persona.picture {
+            body["icon_url"] = json!(format!(
+                "{}/slack/pictures/{picture}",
+                http::public_base(self)
+            ));
+        } else if let Some(avatar) = &persona.avatar {
             body["icon_url"] = json!(avatar_url(&http::public_base(self), avatar));
         }
     }

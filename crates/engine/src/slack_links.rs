@@ -356,6 +356,8 @@ impl SlackLinks {
             avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
                 zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
             })),
+            // A local Zapper's picture never leaves this device.
+            picture: None,
         })
     }
 
