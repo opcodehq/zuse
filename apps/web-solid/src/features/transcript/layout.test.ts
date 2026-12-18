@@ -1,0 +1,31 @@
+// @ts-expect-error The project has no types for bun:test; `bun test` provides the module.
+import { mock } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+
+// The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
+mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
+const { buildItems, foldsTurn } = await import("./layout");
+
+const filledOf = (parts: readonly MessagePart[]) =>
+  parts.map((part) => (part.kind === "text" || part.kind === "reasoning" ? part.text.trim().length > 0 : true));
+
+test("uiBlock and visual keep their position relative to the reply when a turn settles", () => {
+  const parts: MessagePart[] = [
+    { id: "t1", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true },
+    { id: "ui1", kind: "uiBlock", spec: 'root = BarChart("Sales", [{label: "A", value: 1}], "")' },
+    { id: "v1", kind: "visual", path: "/tmp/chart.luau", title: "Chart" },
+    { id: "reply", kind: "text", text: "Here is the summary." },
+  ];
+  const live: SessionMessageEntry = {
+    id: "m1", role: "assistant", deviceId: "local", createdAt: 0, status: "streaming", parts,
+  };
+  const settled: SessionMessageEntry = { ...live, status: "complete" };
+
+  const liveItems = buildItems(live.id, parts, filledOf(parts), true, foldsTurn(live));
+  const settledItems = buildItems(settled.id, parts, filledOf(parts), false, foldsTurn(settled));
+
+  assert.deepEqual(liveItems.map((item) => item.kind), ["group", "uiBlock", "visual", "text"]);
+  assert.deepEqual(settledItems.map((item) => item.kind), ["fold", "uiBlock", "visual", "text"]);
+});

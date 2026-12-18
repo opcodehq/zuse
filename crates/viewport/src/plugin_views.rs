@@ -97,6 +97,7 @@ impl WorkspaceView {
             Action::AccountDismiss => self.plugin_detail_menu.close_account(false,window,cx),
             Action::Connect=>if let Some(definition)=definition {self.connect_plugin(definition,window,cx);},
             Action::Toggle{id,enabled}=>self.plugin_action(json!({"action":"setEnabled","tenantId":self.plugin_state.row_tenant(&id),"connectionId":id,"enabled":enabled})),
+            Action::Reconnect(id)=>self.reconnect_plugin(&id,window,cx),
             Action::Disconnect(id)=>self.plugin_action(json!({"action":"disconnect","tenantId":self.plugin_state.row_tenant(&id),"connectionId":id})),
             Action::Row(row_action,id)=>self.plugin_row_action(row_action,&id,window,cx),
             Action::RemoveServer=>if let Some(definition)=definition {
@@ -113,6 +114,44 @@ impl WorkspaceView {
         }
         cx.notify();
     }
+    fn reconnect_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.plugin_state.row(id).cloned() else {
+            return;
+        };
+        if !self.connected
+            || self.plugin_request.is_some()
+            || zuse_protocol::plugins::is_local_server(id)
+        {
+            return;
+        }
+        let Some(tenant) = self.plugin_state.row_tenant(id).map(str::to_owned) else {
+            return;
+        };
+        let definition = catalog::catalog(&self.plugin_state.snapshot, "", false)
+            .into_iter()
+            .find(|p| row["pluginId"] == p.id);
+        let label = row["label"]
+            .as_str()
+            .or_else(|| definition.as_ref().map(|d| d.name.as_str()))
+            .unwrap_or("Plugin")
+            .to_owned();
+        if let Some(definition) = definition.filter(|d| d.api_key_header.is_some()) {
+            self.plugin_detail = Some(definition.id.clone());
+            self.open_plugin_setup_reconnect(definition, id.to_owned(), tenant, label, window, cx);
+            return;
+        }
+        let plugin_id = row["pluginId"].as_str().unwrap_or_default();
+        self.plugin_action(json!({
+            "action": "connect",
+            "tenantId": tenant,
+            "pluginId": plugin_id,
+            "label": label,
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "returnTo": if self.browser_local { json!({"kind":"desktop","port":0}) } else { json!({"kind":"web"}) },
+            "reconnectConnectionId": id
+        }));
+    }
+
     /// Sharing actions on a plugin row: share (dialog), make personal,
     /// connect your own account or reconnect, and removal.
     fn plugin_row_action(
@@ -544,6 +583,15 @@ impl WorkspaceView {
                         )
                     })
                     .collect();
+                let can_reconnect = !zuse_protocol::plugins::is_local_server(&id)
+                    && !connect
+                    && (can_manage
+                        || (workspace_row
+                            && connection["signIn"] == "member"
+                            && connection["memberConnectionId"].is_string()));
+                if can_reconnect {
+                    entries.insert(0, ("reconnect", "refresh", "Reconnect", false, None));
+                }
                 if !workspace_row && can_manage {
                     entries.push(("disconnect", "link-broken", "Disconnect", true, None));
                 }
@@ -579,6 +627,7 @@ impl WorkspaceView {
                                         this.plugin_detail_menu.row_menu = None;
                                         match action {
                                             Some(action) => this.plugin_row_action(action, &row_id, window, cx),
+                                            None if key == "reconnect" => this.reconnect_plugin(&row_id, window, cx),
                                             None => this.plugin_action(json!({"action":"disconnect","tenantId":tenant,"connectionId":row_id})),
                                         }
                                         cx.notify();

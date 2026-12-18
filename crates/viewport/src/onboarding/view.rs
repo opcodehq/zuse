@@ -1219,6 +1219,20 @@ impl Onboarding {
                         Some(look::connected("Paid").into_any_element()),
                     )
                     .into_any_element(),
+                    look::list_row(
+                        false,
+                        Some(look::glyph_tile("calendar").into_any_element()),
+                        "1-on-1 setup call",
+                        "Included with your subscription. We'll help set up your repositories, agents, and team.",
+                        Some(
+                            look::small_button("onboarding-book-setup-call", "Book a call")
+                                .on_click(|_, _, cx| {
+                                    cx.open_url(zuse_protocol::cloud_billing::plans::SETUP_CALL_URL);
+                                })
+                                .into_any_element(),
+                        ),
+                    )
+                    .into_any_element(),
                 ]));
             }
             PlanCheckout::Waiting { url, .. } => {

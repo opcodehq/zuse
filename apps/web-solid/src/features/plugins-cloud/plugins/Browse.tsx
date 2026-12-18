@@ -1,5 +1,6 @@
 // The main-area plugin catalog: title, toolbar, Browse / Connected tabs, then Featured and All plugins.
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { goBack } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button } from "@/ui/primitives";
 import { signedIn } from "../account";
@@ -35,6 +36,10 @@ function Catalog() {
   return (
     <>
       <div class="pc-head">
+        <button type="button" class="pc-back" onClick={goBack}>
+          <Icon name="alt-arrow-left" size={14} />
+          Back
+        </button>
         <PageTitle title="Plugins" subtitle="Connect your tools so agents can work across them in any chat." />
         <div class="pc-toolbar">
           <SearchField

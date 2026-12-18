@@ -85,5 +85,14 @@ body{place-items:start center;padding:3rem 1.25rem 4rem}
 .status.failed{background:var(--danger)}
 .receipt p{margin:1rem 0 0;font-size:.625rem;line-height:1.5;opacity:.72}
 .receipt .barcode{height:26px;margin-top:1.25rem}
-.hint{margin:2rem 0 0;max-width:22rem;text-align:center;color:var(--muted);font-size:.8125rem;line-height:1.5}
+.cta{margin-top:1.75rem;display:flex;justify-content:center}
+.cta-btn{
+	display:inline-flex;align-items:center;gap:.4rem;padding:.65rem 1.25rem;
+	border-radius:.625rem;background:var(--accent);color:#181713;
+	font-size:.875rem;font-weight:600;text-decoration:none;
+	transition:filter 120ms ease;
+}
+.cta-btn:hover{filter:brightness(1.06)}
+.cta-btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.hint{margin:1.5rem 0 0;max-width:22rem;text-align:center;color:var(--muted);font-size:.8125rem;line-height:1.5}
 @media (prefers-reduced-motion:reduce){.receipt{transform:none}}

@@ -123,7 +123,7 @@ impl PluginState {
                     || row["memberConnectionId"] == id
             })
     }
-    fn manages(&self, tenant: &str) -> bool {
+    pub fn manages(&self, tenant: &str) -> bool {
         Some(tenant) == self.tenant()
             || Some(tenant) == self.personal_tenant()
             || self.snapshot["connections"]
@@ -201,7 +201,9 @@ impl PluginState {
                     action.as_str(),
                     "share" | "unshare" | "poll" | "cancel" | "complete" | "disconnect"
                 )
-                || (action == "connect" && request["workspacePluginId"].is_string());
+                || (action == "connect"
+                    && (request["workspacePluginId"].is_string()
+                        || request["reconnectConnectionId"].is_string()));
             if self.snapshot["canManage"] == false && !member {
                 return Err("Only workspace administrators can manage these connections.");
             }

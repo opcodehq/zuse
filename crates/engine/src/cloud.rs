@@ -331,7 +331,8 @@ fn task_rejection(code: &str) -> Option<&'static str> {
         "cloud_command_agent_changed"
         | "cloud_command_model_changed"
         | "cloud_command_agent_not_installed"
-        | "cloud_command_agent_catalog_invalid" => {
+        | "cloud_command_agent_catalog_invalid"
+        | "cloud_model_catalog_update_invalid" => {
             "This computer can't run that agent or model, so this message didn't run. Pick another and send again."
         }
         "cloud_command_permission_policy_changed" | "cloud_command_permission_policy_missing" => {

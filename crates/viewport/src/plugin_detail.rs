@@ -83,6 +83,7 @@ pub enum Action {
         id: String,
         enabled: bool,
     },
+    Reconnect(String),
     Disconnect(String),
     RemoveServer,
     /// A sharing action on the row with this id.
@@ -216,6 +217,21 @@ pub fn render<T: 'static>(
         // Menu entries: turn on/off and disconnect for rows you manage, then
         // the sharing actions. Workspace rows are removed, not disconnected.
         let mut entries: Vec<(String, String, bool, Action)> = Vec::new();
+        let connect = sharing.contains(&crate::plugin_share::RowAction::Connect);
+        let can_reconnect = !zuse_protocol::plugins::is_local_server(&id)
+            && !connect
+            && (manageable
+                || (workspace_row
+                    && connection["signIn"] == "member"
+                    && connection["memberConnectionId"].is_string()));
+        if can_reconnect {
+            entries.push((
+                "reconnect".into(),
+                "Reconnect".into(),
+                false,
+                Action::Reconnect(id.clone()),
+            ));
+        }
         if manageable {
             entries.push((
                 "toggle".into(),
@@ -235,7 +251,6 @@ pub fn render<T: 'static>(
                 ));
             }
         }
-        let connect = sharing.contains(&crate::plugin_share::RowAction::Connect);
         for row_action in sharing
             .iter()
             .filter(|a| **a != crate::plugin_share::RowAction::Connect)
@@ -336,6 +351,24 @@ pub fn render<T: 'static>(
                         })),
                     )
                 })
+                .when(
+                    !connect && can_reconnect && matches!(state, "needs-auth" | "error"),
+                    |row| {
+                        let id = id.clone();
+                        row.child(
+                            crate::cloud_settings::kit::primary_button(
+                                ("plugin-detail-row-reconnect", index),
+                                "Reconnect",
+                                !busy,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !busy {
+                                    action(this, Action::Reconnect(id.clone()), window, cx);
+                                }
+                            })),
+                        )
+                    },
+                )
                 .when(manageable || can_manage, |row| {
                     row.child(
                         crate::settings_style::toggle(
@@ -478,6 +511,9 @@ pub fn render<T: 'static>(
                                                 .hover(|view| view.bg(colors.border.opacity(0.4)))
                                                 .w_full()
                                                 .justify_start()
+                                                .when(key == "reconnect", |d| {
+                                                    d.child(icon("refresh").size(px(14.)).text_color(colors.muted))
+                                                })
                                                 .when(danger, |d| {
                                                     d.text_color(colors.danger)
                                                         .child(icon("link-broken").size(px(14.)))
@@ -699,12 +735,21 @@ pub fn render<T: 'static>(
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .h(px(24.))
+                        .h(px(28.))
                         .child(
-                            button("plugin-detail-back", "Plugins")
-                                .px_0()
+                            button("plugin-detail-back", "Back to plugins")
+                                .ml(px(-6.))
+                                .pl(px(4.))
+                                .pr(px(8.))
+                                .gap(px(4.))
                                 .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors.muted)
+                                .child(
+                                    icon("alt-arrow-left")
+                                        .size(px(14.))
+                                        .text_color(colors.muted),
+                                )
                                 .child(tr(cx, msg::plugins::plugins_back))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     action(this, Action::Back, window, cx)

@@ -72,10 +72,14 @@ pub(super) struct Target {
 pub(super) struct Persona {
     pub(super) name: String,
     avatar: ZapperAvatar,
+    /// The Zapper's own picture, shown instead of the mascot.
+    #[serde(default)]
+    picture: Option<String>,
 }
 impl Persona {
-    pub(super) fn of(zapper: &Zapper) -> Self {
+    pub(super) fn of(workspace: &str, zapper: &Zapper) -> Self {
         Self {
+            picture: crate::zapper_chat::avatars::picture_path(workspace, zapper),
             name: role_name(&zapper.config.name),
             avatar: zapper.config.avatar.clone().unwrap_or_else(|| {
                 zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
@@ -561,12 +565,15 @@ impl Discord {
         };
         let mut body = worker::message_body(text);
         body["username"] = json!(persona.name);
-        body["avatar_url"] = json!(format!(
-            "{}/discord/avatars/{}/{}.png",
-            config.public_base(),
-            persona.avatar.mascot,
-            persona.avatar.color
-        ));
+        body["avatar_url"] = json!(match &persona.picture {
+            Some(picture) => format!("{}/discord/pictures/{picture}", config.public_base()),
+            None => format!(
+                "{}/discord/avatars/{}/{}.png",
+                config.public_base(),
+                persona.avatar.mascot,
+                persona.avatar.color
+            ),
+        });
         for _ in 0..2 {
             let Some(webhook) = self.webhook(link, home).await? else {
                 return Ok(None);

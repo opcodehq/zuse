@@ -253,7 +253,7 @@ pub enum MessagePart {
         title: String,
     },
     /// An agent-authored UI block (`show_ui`): a validated component spec,
-    /// rendered natively below the reply. Rides its own doc field (`spec`),
+    /// rendered natively inline in the transcript. Rides its own doc field (`spec`),
     /// so older builds degrade to an invisible empty part.
     UiBlock {
         id: String,

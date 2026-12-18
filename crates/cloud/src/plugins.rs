@@ -192,6 +192,9 @@ struct AttemptSecret {
     /// The provider's callback query, kept until the ticket is redeemed.
     #[serde(default)]
     query: Option<String>,
+    /// True when an explicit reconnect is allowed to replace an already-connected parent row.
+    #[serde(default)]
+    replace_connected: bool,
 }
 
 /// Resolved definition: catalog entry or tenant custom server.
@@ -785,6 +788,10 @@ impl PluginControl {
                     workspace_plugin_id: Some(_),
                     ..
                 }
+                | PluginRequest::Connect {
+                    reconnect_connection_id: Some(_),
+                    ..
+                }
         )
     }
 
@@ -815,9 +822,21 @@ impl PluginControl {
                 return_to,
                 api_key,
                 workspace_plugin_id,
+                reconnect_connection_id,
                 ..
-            } => match workspace_plugin_id {
-                Some(parent) => {
+            } => match (reconnect_connection_id, workspace_plugin_id) {
+                (Some(target), _) => {
+                    self.reconnect_plugin(
+                        identity,
+                        &actor,
+                        &target,
+                        &request_id,
+                        return_to,
+                        api_key,
+                    )
+                    .await
+                }
+                (None, Some(parent)) => {
                     self.connect_workspace_plugin(
                         identity,
                         &parent,
@@ -827,7 +846,7 @@ impl PluginControl {
                     )
                     .await
                 }
-                None => {
+                (None, None) => {
                     self.connect_plugin(
                         identity,
                         &plugin_id,
@@ -836,6 +855,7 @@ impl PluginControl {
                         return_to,
                         api_key,
                         None,
+                        false,
                     )
                     .await
                 }
@@ -983,11 +1003,16 @@ impl PluginControl {
                 }
             }
         } else {
-            connections.extend(effective.workspace_rows().map(|row| {
-                let mut public = row.public();
-                public.can_remove = true;
-                public
-            }));
+            connections.extend(
+                effective
+                    .workspace_rows()
+                    .filter(|row| row.parent_id.is_none())
+                    .map(|row| {
+                        let mut public = row.public();
+                        public.can_remove = true;
+                        public
+                    }),
+            );
         }
         catalog.extend_from_slice(catalog::public());
         let tenant_path: String =
@@ -1365,45 +1390,133 @@ impl PluginControl {
             return_to,
             api_key,
             Some(&entry.id),
+            false,
         )
         .await
     }
 
-    /// Switch the workspace entry and record the old executor reference in
+    async fn reconnect_plugin(
+        &self,
+        identity: &PluginIdentity,
+        actor: &PluginActor,
+        target_id: &str,
+        request_id: &str,
+        return_to: Option<PluginReturnTo>,
+        api_key: Option<String>,
+    ) -> Result<PluginResponse, ApiError> {
+        if !valid_uuid(request_id) {
+            return Err(invalid());
+        }
+        let id = format!("c{}", request_id.replace('-', ""));
+        if let Some(old) = self.attempt(&identity.tenant, &id).await? {
+            return if old.subject == identity.subject {
+                Ok(old.public())
+            } else {
+                Err(invalid())
+            };
+        }
+        let target: ConnectionRow = sqlx::query(
+            "SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+        )
+        .bind(&identity.tenant)
+        .bind(target_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .as_ref()
+        .map(ConnectionRow::from_row)
+        .ok_or_else(failed)?;
+        if target.parent_id.is_some() {
+            return Err(invalid());
+        }
+        if target.workspace() {
+            if !target.template() && target.state == "connected" && !actor.can_manage {
+                return Err(ApiError::forbidden("workspace_access_denied"));
+            }
+        } else if target.subject != identity.subject {
+            return Err(ApiError::forbidden("workspace_access_denied"));
+        }
+        self.connect_plugin(
+            identity,
+            &target.plugin_id,
+            &target.label,
+            request_id,
+            return_to,
+            api_key,
+            Some(&target.id),
+            true,
+        )
+        .await
+    }
+
+    /// Switch the target entry and record the old executor reference in
     /// the same transaction that completes the attempt.
-    async fn promote(tx: &mut sqlx::PgConnection, tenant: &str, id: &str) -> Result<(), ApiError> {
-        let parent: Option<String> = sqlx::query_scalar(
-            "SELECT parent_id FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+    async fn promote(
+        tx: &mut sqlx::PgConnection,
+        tenant: &str,
+        id: &str,
+        replace_connected: bool,
+    ) -> Result<(), ApiError> {
+        let row: Option<(Option<String>, String)> = sqlx::query_as(
+            "SELECT parent_id, subject FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
         )
         .bind(tenant)
         .bind(id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        let Some(parent_id) = parent else {
+        let Some((Some(parent_id), subject)) = row else {
             return Ok(());
         };
-        let parent = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 AND owner='organization' FOR UPDATE")
-            .bind(tenant)
-            .bind(&parent_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .as_ref()
-            .map(ConnectionRow::from_row);
+        let parent = sqlx::query(
+            "SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 FOR UPDATE",
+        )
+        .bind(tenant)
+        .bind(&parent_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .as_ref()
+        .map(ConnectionRow::from_row);
         let Some(parent) = parent else {
             return Err(ApiError::conflict("plugin_workspace_entry_changed"));
         };
-        if parent.template() {
+        if parent.workspace() && parent.template() {
+            // Member sign-in for an "each member signs in" workspace plugin:
+            // retire any prior sign-in by this member for the same workspace entry.
+            let old_children: Vec<String> = sqlx::query_scalar(
+                "SELECT connection_id FROM zuse_plugin_connections WHERE tenant_id=$1 AND parent_id=$2 AND subject=$3 AND connection_id<>$4",
+            )
+            .bind(tenant)
+            .bind(&parent.id)
+            .bind(&subject)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+            for old_id in old_children {
+                record_revocation(tx, tenant, &old_id).await?;
+                sqlx::query(
+                    "DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+                )
+                .bind(tenant)
+                .bind(&old_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             return Ok(());
         }
-        if parent.state == "connected" {
+        if parent.workspace() && parent.state == "connected" && !replace_connected {
             return Err(ApiError::conflict("plugin_workspace_entry_changed"));
         }
         record_revocation(tx, tenant, &parent.id).await?;
-        sqlx::query("UPDATE zuse_plugin_connections SET owner='organization',parent_id=NULL,label=$3,enabled=$4,shared_by=$5,shared_by_subject=$6,shared_by_name=$7,sign_in=$8,sharer_departed=$9,updated_at=$10 WHERE tenant_id=$1 AND connection_id=$2")
-            .bind(tenant).bind(id).bind(&parent.label).bind(parent.enabled).bind(&parent.shared_by)
-            .bind(&parent.shared_by_subject).bind(&parent.shared_by_name).bind(&parent.sign_in)
-            .bind(parent.sharer_departed).bind(now())
-            .execute(&mut *tx).await?;
+        if parent.workspace() {
+            sqlx::query("UPDATE zuse_plugin_connections SET owner='organization',parent_id=NULL,label=$3,enabled=$4,shared_by=$5,shared_by_subject=$6,shared_by_name=$7,sign_in=$8,sharer_departed=$9,updated_at=$10 WHERE tenant_id=$1 AND connection_id=$2")
+                .bind(tenant).bind(id).bind(&parent.label).bind(parent.enabled).bind(&parent.shared_by)
+                .bind(&parent.shared_by_subject).bind(&parent.shared_by_name).bind(&parent.sign_in)
+                .bind(parent.sharer_departed).bind(now())
+                .execute(&mut *tx).await?;
+        } else {
+            sqlx::query("UPDATE zuse_plugin_connections SET owner='user',parent_id=NULL,label=$3,enabled=$4,updated_at=$5 WHERE tenant_id=$1 AND connection_id=$2")
+                .bind(tenant).bind(id).bind(&parent.label).bind(parent.enabled).bind(now())
+                .execute(&mut *tx).await?;
+        }
         sqlx::query("DELETE FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2")
             .bind(tenant)
             .bind(&parent.id)
@@ -1527,6 +1640,7 @@ impl PluginControl {
         return_to: Option<PluginReturnTo>,
         api_key: Option<String>,
         parent: Option<&str>,
+        replace_connected: bool,
     ) -> Result<PluginResponse, ApiError> {
         if !valid_uuid(request_id) || label.chars().count() > 80 {
             return Err(invalid());
@@ -1560,6 +1674,7 @@ impl PluginControl {
             label: label.clone(),
             return_to,
             query: None,
+            replace_connected,
         };
         let sealed = self.seal("attempt", &identity.tenant, &id, &secret)?;
         let mut tx = self.pool.begin().await?;
@@ -1567,14 +1682,16 @@ impl PluginControl {
             .bind(format!("plugins:{}", identity.tenant))
             .execute(&mut *tx)
             .await?;
-        let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND ($2 OR subject=$3)")
-            .bind(&identity.tenant)
-            .bind(identity.organization())
-            .bind(&identity.subject)
-            .fetch_one(&mut *tx)
-            .await?;
-        if existing >= MAX_CONNECTIONS {
-            return Ok(rejected(&id, &definition.id, PluginFailure::LimitReached));
+        if parent.is_none() {
+            let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_plugin_connections WHERE tenant_id=$1 AND ($2 OR subject=$3)")
+                .bind(&identity.tenant)
+                .bind(identity.organization())
+                .bind(&identity.subject)
+                .fetch_one(&mut *tx)
+                .await?;
+            if existing >= MAX_CONNECTIONS {
+                return Ok(rejected(&id, &definition.id, PluginFailure::LimitReached));
+            }
         }
         let inserted = sqlx::query("INSERT INTO zuse_plugin_attempts(tenant_id,attempt_id,subject,plugin_id,state,sealed,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,'pending',$5,$6,$7,$7) ON CONFLICT DO NOTHING")
             .bind(&identity.tenant)
@@ -1597,6 +1714,7 @@ impl PluginControl {
                 secret.return_to,
                 api_key,
                 parent,
+                replace_connected,
             ))
             .await;
         }
@@ -1692,7 +1810,7 @@ impl PluginControl {
             if auth != Auth::Oauth {
                 // SDK negotiation and catalog validation establish that the server is usable.
                 self.engine(json!({"operation":"list","owner":identity.tenant,"ref":reference,"definition":definition})).await?;
-                self.finish(&identity.tenant,id,auth,&secret.label,secret.return_to.clone()).await?;
+                self.finish(&identity.tenant,id,auth,&secret.label,secret.return_to.clone(),secret.replace_connected).await?;
                 return Ok::<(),ApiError>(());
             }
             let authorization=self.engine(json!({"operation":"start","owner":identity.tenant,"ref":reference,"definition":definition,"label":secret.label,"redirectUri":self.callback_url()})).await?;
@@ -1839,6 +1957,7 @@ impl PluginControl {
         auth: Auth,
         label: &str,
         return_to: Option<PluginReturnTo>,
+        replace_connected: bool,
     ) -> Result<(), ApiError> {
         let cleared = self.seal(
             "attempt",
@@ -1848,6 +1967,7 @@ impl PluginControl {
                 label: label.into(),
                 return_to,
                 query: None,
+                replace_connected,
             },
         )?;
         let at = now();
@@ -1872,7 +1992,7 @@ impl PluginControl {
             // Cancelled, expired or disconnected meanwhile: keep nothing.
             return Err(failed());
         }
-        Self::promote(&mut tx, tenant, id).await?;
+        Self::promote(&mut tx, tenant, id, replace_connected).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1905,6 +2025,7 @@ impl PluginControl {
                 label: secret.label,
                 return_to: secret.return_to,
                 query: None,
+                replace_connected: secret.replace_connected,
             },
         )?;
         sqlx::query("UPDATE zuse_plugin_attempts SET state=$3,error=$4,authorization_url=NULL,state_digest=NULL,ticket_digest=NULL,sealed=$5,updated_at=$6 WHERE tenant_id=$1 AND attempt_id=$2")
@@ -2008,6 +2129,7 @@ impl PluginControl {
                 return_to,
                 api_key.map(|k| k.value),
                 None,
+                false,
             )
             .await?;
         if matches!(&attempt, PluginResponse::Attempt { state, .. } if state == "failed") {
@@ -2148,7 +2270,7 @@ impl PluginControl {
         let outcome=async {
             let reference=self.engine(json!({"operation":"complete","owner":row.credential_tenant(),"ref":reference,"definition":definition,"callbackUrl":format!("{}?{}",self.callback_url(),query)})).await?;
             self.save_ref(&identity.tenant,&attempt.id,&definition,Auth::Oauth,&reference).await?;
-            self.finish(&identity.tenant,&attempt.id,Auth::Oauth,&secret.label,secret.return_to.clone()).await
+            self.finish(&identity.tenant,&attempt.id,Auth::Oauth,&secret.label,secret.return_to.clone(),secret.replace_connected).await
         }.await.map_err(|_|PluginFailure::SignInFailed);
         if let Err(failure) = outcome {
             tracing::warn!(plugin = %attempt.plugin_id, code = failure.code(), "Plugin sign-in failed");

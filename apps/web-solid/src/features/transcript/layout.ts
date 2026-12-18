@@ -137,9 +137,6 @@ export function buildItems(
       const body = buildItems(id, work, workFilled, streaming, false);
       items.splice(foldAt ?? items.length, 0, { kind: "fold", key: `${id}#work`, tools: group, body, live: streaming });
     }
-    // A folded turn's visuals follow its reply, outside the fold.
-    const trailing = new Set<Item>(items.filter((item) => item.kind === "visual" || item.kind === "uiBlock"));
-    if (trailing.size) return [...items.filter((item) => !trailing.has(item)), ...trailing];
   } else flush();
   return items;
 }

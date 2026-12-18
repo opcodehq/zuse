@@ -225,6 +225,7 @@ impl Slack {
                 "/slack/avatars/{mascot}/{file}",
                 get(crate::zapper_chat::avatars::avatar),
             )
+            .route("/slack/pictures/{workspace}/{zapper}/{file}", get(picture))
             .layer(DefaultBodyLimit::max(256 * 1024))
             .with_state(self)
     }
@@ -554,4 +555,11 @@ fn unavailable() -> ApiError {
 }
 fn job_context(team: &str, id: &str) -> String {
     format!("zuse-slack-job-v1\n{team}\n{id}")
+}
+
+async fn picture(
+    axum::extract::State(slack): axum::extract::State<Slack>,
+    axum::extract::Path((workspace, zapper, file)): axum::extract::Path<(String, String, String)>,
+) -> axum::response::Response {
+    crate::zapper_chat::avatars::picture(&slack.app, &workspace, &zapper, &file).await
 }

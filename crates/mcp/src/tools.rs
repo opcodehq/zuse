@@ -635,7 +635,7 @@ const SHOW_UI: &str = "show_ui";
 const PLUGINS_CONNECT: &str = "plugins_connect";
 
 const PLUGINS_CONNECT_DESCRIPTION: &str = "\
-Show a connection card for a Zuse plugin in this chat, below your reply. Use it when the user asks you \
+Show a connection card for a Zuse plugin in this chat. Use it when the user asks you \
 to connect, reconnect or sign in to an app or MCP server, when they want to see or manage a connection, \
 or when a plugin you need isn't connected (plugins_list doesn't have it, or a call fails for lack of \
 access). The card is live: Connect when it isn't connected; Add account and Manage when it is. If it is \
@@ -2707,7 +2707,7 @@ impl Tools {
         Ok(json!({
             "ok": true,
             "id": shown["id"],
-            "message": "Shown below your reply. Don't restate it; reply with only what it doesn't already say.",
+            "message": "Shown in the chat. Don't restate it; reply with only what it doesn't already say.",
         }))
     }
 
@@ -2730,7 +2730,7 @@ impl Tools {
         Ok(json!({
             "ok": true,
             "id": shown["id"],
-            "message": "The connection card is shown below your reply and updates live. Don't describe it; the user finishes signing in there.",
+            "message": "The connection card is shown in the chat and updates live. Don't describe it; the user finishes signing in there.",
         }))
     }
 

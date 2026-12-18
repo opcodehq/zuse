@@ -56,6 +56,14 @@ impl CloudAgentModels {
                         .all(|model| is_managed_inference("zuse", &model.id))))
     }
 
+    /// A default the server may replace: empty, or not among the models.
+    /// The server repairs such catalogs (see `installed_catalogs`); a computer
+    /// still holding the old one must accept the repair, or it refuses every
+    /// message from then on.
+    fn default_needs_repair(&self) -> bool {
+        self.default_model.is_empty() || self.resolve_model(&self.default_model).is_none()
+    }
+
     pub fn resolve_model(&self, id: &str) -> Option<&Model> {
         resolve_model(self.id, &self.models, id)
     }
@@ -134,7 +142,8 @@ impl CatalogUpdate {
             && previous.catalogs.iter().all(|(key, old)| {
                 self.catalogs.get(key).is_some_and(|new| {
                     new.id == old.id
-                        && new.default_model == old.default_model
+                        && (new.default_model == old.default_model
+                            || old.default_needs_repair() && new.has_models_and_valid_default())
                         && old.models.iter().all(|m| new.models.iter().any(|n| n == m))
                 })
             })
@@ -189,8 +198,31 @@ mod tests {
         assert!(!before.extends(&after));
         after.catalogs.get_mut("codex").unwrap().models.remove(0);
         assert!(!after.extends(&before));
+        let mut changed = after.clone();
+        changed.catalogs.get_mut("codex").unwrap().default_model = "future-model".into();
+        assert!(!changed.extends(&before), "a valid default stays fixed");
         for id in ["", " model", "bad\nmodel", "--flag"] {
             assert!(!valid_model_id(id));
         }
+    }
+    #[test]
+    fn a_repaired_default_extends_a_catalog_whose_default_was_invalid() {
+        // Production 2026-12-18: a computer held a Zuse catalog with an empty
+        // default plus subscription models; the server's repaired default was
+        // refused as an invalid update, so every message failed.
+        let mut zuse = catalog();
+        zuse.id = HarnessId::Zuse;
+        zuse.default_model = String::new();
+        let before = CatalogUpdate {
+            version: 1,
+            policy_revision: 2,
+            catalogs: [("zuse".into(), zuse)].into(),
+        };
+        let mut after = before.clone();
+        after.policy_revision = 3;
+        after.catalogs.get_mut("zuse").unwrap().default_model = "old".into();
+        assert!(after.extends(&before));
+        after.catalogs.get_mut("zuse").unwrap().default_model = "missing".into();
+        assert!(!after.extends(&before), "only to a valid default");
     }
 }

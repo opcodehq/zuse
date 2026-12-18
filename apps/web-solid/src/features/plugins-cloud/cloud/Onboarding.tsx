@@ -20,7 +20,7 @@ import { baseBuild, buildBaseComputer, loadMachine, machine, rebuildMachine, rep
 import { CLOUD_TRIAL_OFFER, dollars } from "./money";
 import { buyPlan, canGoBack, currentStep, goBack, joinWorkspace, leadsToBaseComputer, nameWorkspace, next, onboardingReady, otherPlan, planActive, skipStep } from "./onboarding";
 import { Connected, Dialog, ErrorLine, Footer, IconTile, ListRow, Note, Numbered, Primary, Step, Waiting } from "./OnboardingParts";
-import { FALLBACK_CATALOG, offerFeatures, vcpuHoursLabel } from "./plans";
+import { FALLBACK_CATALOG, offerFeatures, SETUP_CALL_URL, vcpuHoursLabel } from "./plans";
 import {
   agentConnected, agentState, cancelAgentLogin, canManageRepositories, checkoutPhase, checkoutSlow, clearAgentError, cloud, connectGithub, connectRepositories,
   loadAgents, loadBilling, loadContext, loadRepositories, loadSubscription, loadWorkspaces, reopenCheckout, startAgentLogin, type AgentId,
@@ -366,7 +366,12 @@ function PlanStep() {
     <Switch>
       <Match when={planActive()}>
         <Step title="Cloud is ready" sub="Your plan is active. Next, the computer every cloud chat starts from." footer={<span />}>
-          <div class="ob-list"><ListRow mark={<IconTile icon="cloud" />} title="Cloud is active" sub="Ready for this workspace's cloud chats"><Connected label="Paid" /></ListRow></div>
+          <div class="ob-list">
+            <ListRow mark={<IconTile icon="cloud" />} title="Cloud is active" sub="Ready for this workspace's cloud chats"><Connected label="Paid" /></ListRow>
+            <ListRow mark={<IconTile icon="calendar" />} title="1-on-1 setup call" sub="Included with your subscription. We'll help set up your repositories, agents, and team.">
+              <button type="button" class="ob-secondary" onClick={() => openExternal(SETUP_CALL_URL)}>Book a call</button>
+            </ListRow>
+          </div>
           <Primary onClick={next}>{leadsToBaseComputer() ? "Set up your base computer" : "Continue"}</Primary>
         </Step>
       </Match>

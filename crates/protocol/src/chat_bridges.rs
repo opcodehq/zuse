@@ -262,6 +262,10 @@ pub struct Persona {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<crate::zappers::ZapperAvatar>,
+    /// The Zapper's own picture, as the [`picture_path_ok`] path the bridge's
+    /// `/pictures/` route serves. Shown instead of `avatar` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 impl Persona {
     /// Caps display names at 80 characters; avatar ids are short slugs.
@@ -274,7 +278,34 @@ impl Persona {
                 .avatar
                 .as_ref()
                 .is_none_or(|a| avatar_id_ok(&a.mascot) && avatar_id_ok(&a.color))
+            && self.picture.as_deref().is_none_or(picture_path_ok)
     }
+}
+/// `{workspace}/{zapper}/{hash}.{png|jpg}`: where a chat bridge serves a
+/// Zapper's own picture. The hash names the picture's bytes, so a new picture
+/// gets a new address and an old one stops resolving.
+pub fn picture_path_ok(path: &str) -> bool {
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 160
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let mut parts = path.split('/');
+    let (Some(workspace), Some(zapper), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some((hash, extension)) = file.split_once('.') else {
+        return false;
+    };
+    id_ok(workspace)
+        && id_ok(zapper)
+        && hash.len() == 16
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && matches!(extension, "png" | "jpg")
 }
 pub fn avatar_id_ok(id: &str) -> bool {
     !id.is_empty()
@@ -339,5 +370,41 @@ mod zapper_request_tests {
         assert!(ZapperRequest::parse("We met in Slack (team call):\n\nnotes").is_none());
         assert!(ZapperRequest::is_message_id("cloud-slack-discord-abc"));
         assert!(!ZapperRequest::is_message_id("ordinary-msg"));
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::{Persona, picture_path_ok};
+
+    #[test]
+    fn a_picture_path_names_one_picture_of_one_zapper() {
+        assert!(picture_path_ok(
+            "workspace_ab12/zap-1_x/0123456789abcdef.png"
+        ));
+        assert!(picture_path_ok("w/z/0123456789abcdef.jpg"));
+        for bad in [
+            "w/z/0123456789abcdef.gif",
+            "w/z/0123456789ABCDEF.png",
+            "w/z/0123456789abcde.png",
+            "w/z/../0123456789abcdef.png",
+            "../z/0123456789abcdef.png",
+            "w/z/0123456789abcdef.png/x",
+            "w/0123456789abcdef.png",
+            "w/z%2F/0123456789abcdef.png",
+        ] {
+            assert!(!picture_path_ok(bad), "{bad}");
+        }
+        // Personas saved before pictures still load, and stay valid.
+        let old: Persona =
+            serde_json::from_str(r#"{"name":"Scout","avatar":{"mascot":"hex","color":"pink"}}"#)
+                .unwrap();
+        assert_eq!(old.picture, None);
+        assert!(old.is_valid());
+        let forged = Persona {
+            picture: Some("../../v1/cloud/secrets".into()),
+            ..old
+        };
+        assert!(!forged.is_valid());
     }
 }

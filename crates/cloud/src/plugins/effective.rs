@@ -50,11 +50,18 @@ impl EffectivePlugins<'_> {
     }
 
     pub(super) fn member_sign_in(&self, entry: &ConnectionRow) -> Option<&ConnectionRow> {
-        self.workspace_rows().find(|row| {
+        let mut matching = self.workspace_rows().filter(|row| {
             !row.workspace()
                 && !row.sharer_departed
                 && row.parent_id.as_deref() == Some(entry.id.as_str())
-        })
+        });
+        let first = matching.next()?;
+        if first.state == "connected" {
+            return Some(first);
+        }
+        matching
+            .find(|row| row.state == "connected")
+            .or(Some(first))
     }
 
     fn usable_row(row: &ConnectionRow) -> bool {

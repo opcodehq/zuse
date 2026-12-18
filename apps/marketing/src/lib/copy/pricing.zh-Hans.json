@@ -21,7 +21,7 @@
 			"audience": "适合入门",
 			"price": "$1",
 			"period": "首周，之后 $20/月",
-			"features": ["首周 8 vCPU 小时 (Standard 2 小时 或 Large 1 小时)", "每月 160 vCPU 小时 (Standard 40 小时 或 Large 20 小时)", "Standard 4 vCPU / 16 GB 或 Large 8 vCPU / 32 GB", "超出后按相同费率按量付费", "默认每月上限 $25，可自行调整"],
+			"features": ["首周 8 vCPU 小时 (Standard 2 小时 或 Large 1 小时)", "每月 160 vCPU 小时 (Standard 40 小时 或 Large 20 小时)", "Standard 4 vCPU / 16 GB 或 Large 8 vCPU / 32 GB", "超出后按相同费率按量付费", "默认每月上限 $25，可自行调整", "包含与我们团队的一对一配置通话"],
 			"cta": "$1 开始使用",
 			"note": "下载后在应用内订阅",
 			"featured": true
@@ -31,7 +31,7 @@
 			"audience": "适合大量并行使用",
 			"price": "${price}",
 			"period": "/ 月",
-			"features": ["每月 {hours} vCPU 小时 (Standard {standard} 小时 或 Large {large} 小时)", "Standard 4 vCPU / 16 GB 或 Large 8 vCPU / 32 GB", "超出后按相同费率按量付费", "默认每月上限 $25，可自行调整"],
+			"features": ["每月 {hours} vCPU 小时 (Standard {standard} 小时 或 Large {large} 小时)", "Standard 4 vCPU / 16 GB 或 Large 8 vCPU / 32 GB", "超出后按相同费率按量付费", "默认每月上限 $25，可自行调整", "包含与我们团队的一对一配置通话"],
 			"cta": "订阅 Cloud Max",
 			"note": "下载后在应用内订阅",
 			"featured": false
@@ -56,6 +56,7 @@
 		["首周 $1", "—", "是", "—", "—"],
 		["最大机型", "你自己的电脑", "8 vCPU / 32 GB", "8 vCPU / 32 GB", "更大"],
 		["按量付费", "—", "是", "是", "是"],
+		["一对一配置通话", "—", "是", "是", "是"],
 		["发票结算", "—", "—", "—", "是"]
 	],
 	"breadcrumb": "定价"

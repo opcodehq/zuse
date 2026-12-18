@@ -131,8 +131,9 @@ mod routing_tests {
 }
 
 /// Who a Zapper's messages are posted as.
-pub(super) fn persona(zapper: &Zapper) -> Persona {
+pub(super) fn persona(workspace: &str, zapper: &Zapper) -> Persona {
     Persona {
+        picture: crate::zapper_chat::avatars::picture_path(workspace, zapper),
         name: zapper.config.name.chars().take(80).collect(),
         avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
             zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
@@ -401,7 +402,7 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
-        e.persona = Some(persona(&zapper));
+        e.persona = Some(persona(&workspace, &zapper));
         if phase == "queued" {
             self.note_zapper_mention(e).await?;
             self.acknowledge(e, token).await;

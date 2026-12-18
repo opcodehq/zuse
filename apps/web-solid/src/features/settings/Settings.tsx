@@ -8,9 +8,10 @@ import { CloudArchives, Plugins } from "@/features/plugins-cloud";
 import { ProjectArchive } from "@/features/projects";
 import { Icon } from "@/ui/Icon";
 import { type JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, lazy, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { t } from "./i18n";
 import { General } from "./pages/General";
+import { searchSettings, type SettingSearchGroup, type SettingSearchHit } from "./search";
 import { Card, Group, Row, SectionTitle, Segmented, Switch as Toggle } from "./widgets";
 
 const Providers = lazy(() => import("./pages/Providers").then((m) => ({ default: m.Providers })));
@@ -111,9 +112,129 @@ export function closeSettings() {
 /** Something layered above the page (a menu, select or dialog) owns Escape first. */
 const layerOpen = () => !!document.querySelector('[role="dialog"]:not(.st-page), [role="listbox"], [role="menu"]');
 
+function matchesAnyTerm(text: string, terms: string[]): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  return terms.some((term) => term.length > 0 && (lower === term || lower.includes(term) || term.includes(lower)));
+}
+
+function applySearchHighlight(panel: HTMLElement | undefined, groupTerms: string[], rowTerms: string[]) {
+  if (!panel) return;
+  for (const el of panel.querySelectorAll("[data-search-match]")) {
+    el.removeAttribute("data-search-match");
+  }
+  if (groupTerms.length === 0 && rowTerms.length === 0) return;
+
+  let firstMatch: Element | null = null;
+  for (const group of panel.querySelectorAll(".st-group")) {
+    const heading = group.querySelector(".st-group-text h2");
+    if (heading && matchesAnyTerm(heading.textContent ?? "", groupTerms)) {
+      group.setAttribute("data-search-match", "true");
+      if (!firstMatch) firstMatch = group;
+    }
+  }
+  for (const row of panel.querySelectorAll(".st-row")) {
+    const title = row.querySelector(".st-row-title");
+    if (title && matchesAnyTerm(title.textContent ?? "", rowTerms)) {
+      row.setAttribute("data-search-match", "true");
+      const parentGroup = row.closest(".st-group");
+      if (parentGroup) parentGroup.setAttribute("data-search-match", "true");
+      if (!firstMatch) firstMatch = parentGroup ?? row;
+    }
+  }
+  if (firstMatch instanceof HTMLElement) {
+    firstMatch.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
 export function Settings() {
   let page: HTMLDivElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  let searchInput: HTMLInputElement | undefined;
   const section = createMemo(currentSection);
+  const [query, setQuery] = createSignal("");
+  const [activeIndex, setActiveIndex] = createSignal(0);
+
+  const visibleSections = createMemo(() => new Map(sections().map((item) => [item.id, item.label()])));
+  const trimmedQuery = createMemo(() => query().trim());
+  const searchGroups = createMemo(() => searchSettings(trimmedQuery(), visibleSections()));
+  const flatHits = createMemo(() => searchGroups().flatMap((group) => group.hits));
+  const activeHit = createMemo<SettingSearchHit | undefined>(() => {
+    const hits = flatHits();
+    if (hits.length === 0) return undefined;
+    return hits[Math.min(activeIndex(), hits.length - 1)];
+  });
+
+  const clearSearch = () => {
+    setQuery("");
+    setActiveIndex(0);
+  };
+
+  const selectHit = (hit: SettingSearchHit, index: number) => {
+    setActiveIndex(index);
+    openSection(hit.entry.section);
+  };
+
+  // When typing a query, keep the main pane on a section that actually matches
+  // so the matching subheading is immediately visible and highlighted.
+  createEffect(
+    () => ({ q: trimmedQuery(), groups: searchGroups(), current: section() }),
+    ({ q, groups, current }) => {
+      if (!q || groups.length === 0) return;
+      if (!groups.some((group) => group.section === current)) {
+        openSection(groups[0]!.section);
+      }
+    },
+  );
+
+  // Highlight matching subheadings and rows inside the live settings page,
+  // including after lazy-loaded section pages finish mounting.
+  createEffect(
+    () => ({
+      q: trimmedQuery().toLowerCase(),
+      current: section(),
+      groups: searchGroups(),
+      active: activeHit(),
+    }),
+    ({ q, current, groups, active }) => {
+      if (!q) {
+        applySearchHighlight(panel, [], []);
+        return;
+      }
+      const sectionHits = groups.find((group) => group.section === current)?.hits ?? [];
+      const groupTerms = new Set<string>([q]);
+      const rowTerms = new Set<string>([q]);
+      for (const token of q.split(/\s+/).filter((t) => t.length >= 2)) {
+        groupTerms.add(token);
+        rowTerms.add(token);
+      }
+      if (active && active.entry.section === current) {
+        groupTerms.add(active.entry.group.toLowerCase());
+        rowTerms.add(active.entry.title.toLowerCase());
+      }
+      for (const hit of sectionHits) {
+        groupTerms.add(hit.entry.group.toLowerCase());
+        rowTerms.add(hit.entry.title.toLowerCase());
+      }
+      const gList = [...groupTerms];
+      const rList = [...rowTerms];
+      const run = () => applySearchHighlight(panel, gList, rList);
+      const frame = requestAnimationFrame(run);
+      let observer: MutationObserver | undefined;
+      if (panel) {
+        observer = new MutationObserver(() => {
+          observer?.disconnect();
+          run();
+        });
+        observer.observe(panel, { childList: true, subtree: true });
+      }
+      onCleanup(() => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      });
+    },
+  );
+
   onSettled(() => { void (page?.focus({ preventScroll: true })); });
 
   return (
@@ -124,8 +245,52 @@ export function Settings() {
       aria-label={t("common-settings", "Settings")}
       tabindex={-1}
       onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && !event.altKey) {
+          event.preventDefault();
+          searchInput?.focus();
+          searchInput?.select();
+          return;
+        }
+        if (
+          event.key === "/"
+          && !event.metaKey
+          && !event.ctrlKey
+          && !event.altKey
+          && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable))
+        ) {
+          event.preventDefault();
+          searchInput?.focus();
+          return;
+        }
+        if (trimmedQuery()) {
+          const hits = flatHits();
+          if (event.key === "ArrowDown" && hits.length > 0) {
+            event.preventDefault();
+            const next = (activeIndex() + 1) % hits.length;
+            selectHit(hits[next]!, next);
+            return;
+          }
+          if (event.key === "ArrowUp" && hits.length > 0) {
+            event.preventDefault();
+            const prev = (activeIndex() + hits.length - 1) % hits.length;
+            selectHit(hits[prev]!, prev);
+            return;
+          }
+          if (event.key === "Enter" && hits.length > 0) {
+            const target = hits[Math.min(activeIndex(), hits.length - 1)];
+            if (target) {
+              event.preventDefault();
+              openSection(target.entry.section);
+              return;
+            }
+          }
+        }
         if (event.key !== "Escape" || event.defaultPrevented || layerOpen()) return;
         event.preventDefault();
+        if (trimmedQuery()) {
+          clearSearch();
+          return;
+        }
         closeSettings();
       }}
     >
@@ -136,8 +301,47 @@ export function Settings() {
         </button>
       </div>
       <div class="st-body">
-        <Nav section={section()} />
-        <div class="st-pane" role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${section()}`}>
+        <div class="st-sidebar">
+          <div class="st-nav-search">
+            <div class="st-search">
+              <Icon name="magnifer" size={13} class="st-search-icon" />
+              <input
+                ref={searchInput}
+                type="text"
+                class="st-search-input"
+                placeholder={t("settings-search_placeholder", "Search settings…")}
+                aria-label={t("settings-search_label", "Search settings")}
+                value={query()}
+                onInput={(event) => {
+                  setQuery(event.currentTarget.value);
+                  setActiveIndex(0);
+                }}
+              />
+              <Show when={query().length > 0}>
+                <button
+                  type="button"
+                  class="st-search-clear"
+                  aria-label={t("common-clear", "Clear search")}
+                  onClick={() => {
+                    clearSearch();
+                    searchInput?.focus();
+                  }}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </Show>
+            </div>
+          </div>
+          <Nav
+            section={section()}
+            query={trimmedQuery()}
+            searchGroups={searchGroups()}
+            activeIndex={Math.min(activeIndex(), Math.max(0, flatHits().length - 1))}
+            onSelectSection={(id) => openSection(id)}
+            onSelectHit={selectHit}
+          />
+        </div>
+        <div ref={panel} class="st-pane" role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${section()}`}>
           <Switch>
             <Match when={section() === "general"}><Scroll><General /></Scroll></Match>
             <Match when={section() === "providers"}><Scroll><Providers /></Scroll></Match>
@@ -209,8 +413,16 @@ function Scroll(props: { children: JSX.Element }) {
   );
 }
 
-function Nav(props: { section: SectionId }) {
+function Nav(props: {
+  section: SectionId;
+  query: string;
+  searchGroups: SettingSearchGroup[];
+  activeIndex: number;
+  onSelectSection: (id: SectionId) => void;
+  onSelectHit: (hit: SettingSearchHit, index: number) => void;
+}) {
   const buttons: HTMLButtonElement[] = [];
+  const sectionMeta = createMemo(() => new Map(sections().map((item) => [item.id, item])));
   const move = (event: KeyboardEvent, index: number) => {
     const last = sections().length - 1;
     const next =
@@ -225,32 +437,88 @@ function Nav(props: { section: SectionId }) {
               : -1;
     if (next < 0) return;
     event.preventDefault();
-    openSection(sections()[next]!.id);
+    props.onSelectSection(sections()[next]!.id);
     buttons[next]?.focus();
+  };
+  const groupStart = (groupIndex: number) => {
+    let offset = 0;
+    for (let i = 0; i < groupIndex; i += 1) {
+      offset += props.searchGroups[i]!.hits.length;
+    }
+    return offset;
   };
   return (
     <nav class="st-nav" role="tablist" aria-orientation="vertical" aria-label={t("native-settings_sections", "Settings sections")}>
-      <For each={sections()}>
-        {(item, index) => (
-          <><Show when={item.group}><div class="st-nav-group" role="presentation">{item.group}</div></Show><button
-            ref={(el) => (buttons[index()] = el)}
-            type="button"
-            role="tab"
-            id={`settings-tab-${item.id}`}
-            class="st-tab"
-            aria-selected={(props.section === item.id) ? "true" : "false"}
-            aria-controls="settings-panel"
-            aria-label={item.label()}
-            title={item.label()}
-            tabindex={props.section === item.id ? 0 : -1}
-            onClick={() => openSection(item.id)}
-            onKeyDown={(event) => move(event, index())}
+      <Show
+        when={!props.query}
+        fallback={
+          <Show
+            when={props.searchGroups.length > 0}
+            fallback={<div class="st-nav-empty">No matching settings</div>}
           >
-            <Icon name={item.icon} size={14} />
-            <span class="st-tab-label">{item.label()}</span>
-          </button></>
-        )}
-      </For>
+            <For each={props.searchGroups}>
+              {(group, groupIndex) => {
+                const meta = () => sectionMeta().get(group.section);
+                return (
+                  <div class="st-nav-match-group">
+                    <button
+                      type="button"
+                      role="tab"
+                      id={`settings-tab-${group.section}`}
+                      class="st-tab"
+                      aria-selected={props.section === group.section ? "true" : "false"}
+                      aria-controls="settings-panel"
+                      onClick={() => props.onSelectHit(group.hits[0]!, groupStart(groupIndex()))}
+                    >
+                      <Show when={meta()}>{(m) => <Icon name={m().icon} size={14} />}</Show>
+                      <span class="st-tab-label">{group.label}</span>
+                    </button>
+                    <div class="st-nav-subs">
+                      <For each={group.hits}>
+                        {(hit, hitIndex) => {
+                          const flatIndex = () => groupStart(groupIndex()) + hitIndex();
+                          return (
+                            <button
+                              type="button"
+                              class="st-nav-sub"
+                              data-active={props.activeIndex === flatIndex() ? "true" : undefined}
+                              onClick={() => props.onSelectHit(hit, flatIndex())}
+                            >
+                              <span class="st-nav-sub-title">{hit.entry.title}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </Show>
+        }
+      >
+        <For each={sections()}>
+          {(item, index) => (
+            <><Show when={item.group}><div class="st-nav-group" role="presentation">{item.group}</div></Show><button
+              ref={(el) => (buttons[index()] = el)}
+              type="button"
+              role="tab"
+              id={`settings-tab-${item.id}`}
+              class="st-tab"
+              aria-selected={(props.section === item.id) ? "true" : "false"}
+              aria-controls="settings-panel"
+              aria-label={item.label()}
+              title={item.label()}
+              tabindex={props.section === item.id ? 0 : -1}
+              onClick={() => props.onSelectSection(item.id)}
+              onKeyDown={(event) => move(event, index())}
+            >
+              <Icon name={item.icon} size={14} />
+              <span class="st-tab-label">{item.label()}</span>
+            </button></>
+          )}
+        </For>
+      </Show>
     </nav>
   );
 }

@@ -82,6 +82,8 @@ pub struct PluginSetup {
     pub colors: SetupColors,
     /// The workspace plugin a catalog connection reconnects or signs in for.
     pub workspace_plugin_id: Option<String>,
+    /// An existing connection this catalog setup replaces in-place.
+    pub reconnect_connection_id: Option<String>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -224,6 +226,7 @@ impl PluginSetup {
             menu: None,
             busy: false,
             workspace_plugin_id: None,
+            reconnect_connection_id: None,
             colors,
             _inputs: subscriptions,
         }
@@ -373,7 +376,11 @@ impl PluginSetup {
                     .child(
                         crate::styling::solid_action(
                             "submit-plugin-setup",
-                            "Connect",
+                            if self.reconnect_connection_id.is_some() {
+                                "Reconnect"
+                            } else {
+                                "Connect"
+                            },
                             enabled,
                             true,
                         )
@@ -462,6 +469,7 @@ impl PluginSetup {
                             return_to: Some(self.return_to.clone()),
                             api_key,
                             workspace_plugin_id: self.workspace_plugin_id.clone(),
+                            reconnect_connection_id: self.reconnect_connection_id.clone(),
                         })
                 }
             }
@@ -897,6 +905,76 @@ impl Render for PluginSetup {
 }
 
 impl crate::WorkspaceView {
+    /// Opens the inline API-key form to reconnect an existing connection in place.
+    pub(super) fn open_plugin_setup_reconnect(
+        &mut self,
+        definition: PluginDefinition,
+        connection_id: String,
+        tenant: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugin_state.active_attempt() {
+            self.plugin_state.notice =
+                Some("Finish or cancel the current plugin sign-in first.".into());
+            cx.notify();
+            return;
+        }
+        if !self.connected
+            || self.plugin_request.is_some()
+            || self.cloud_account["user"]["id"].as_str().is_none()
+        {
+            return;
+        }
+        let owner = self.cloud_account["user"]["id"].clone();
+        let expected = tenant.clone();
+        let colors = SetupColors {
+            text: crate::palette::rgb(crate::shell::TEXT).into(),
+            muted: crate::palette::rgb(crate::shell::MUTED).into(),
+            background: crate::palette::rgb(crate::shell::RAISED).into(),
+            border: crate::settings_style::card_border(),
+            danger: crate::palette::rgb(0xf87171).into(),
+        };
+        let return_to = if self.browser_local {
+            PluginReturnTo::Desktop { port: 0 }
+        } else {
+            PluginReturnTo::Web
+        };
+        let form = cx.new(|cx| {
+            let mut form = PluginSetup::new(
+                tenant,
+                SetupTarget::Catalog(definition),
+                return_to,
+                colors,
+                window,
+                cx,
+            );
+            form.set_connection_label(label, window, cx);
+            form.reconnect_connection_id = Some(connection_id);
+            form
+        });
+        self.plugin_setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
+            match event {
+                SetupEvent::Cancel => {
+                    this.plugin_setup = None;
+                    this.plugin_setup_events = None;
+                }
+                SetupEvent::Submit(request) => {
+                    if this.connected
+                        && this.plugin_request.is_none()
+                        && this.cloud_account["user"]["id"] == owner
+                        && this.plugin_state.manages(&expected)
+                    {
+                        this.plugin_action(serde_json::to_value(request).unwrap());
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        self.plugin_setup = Some(form);
+    }
+
     pub(super) fn open_plugin_setup(
         &mut self,
         target: SetupTarget,

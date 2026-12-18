@@ -8,7 +8,7 @@ import { openExternal } from "../account";
 import { formatDate, Logo } from "../ui";
 import type { PluginConnection, PluginDefinition } from "./catalog";
 import { InlineKey } from "./parts";
-import { activeAttempt, askRemoval, canManage, connect, disconnect, openDetail, plugins, setEnabled } from "./state";
+import { activeAttempt, askRemoval, canManage, connect, disconnect, openDetail, plugins, reconnect, setEnabled } from "./state";
 
 // Label-derived avatar hue, matching desktop's string hash.
 function hue(label: string) {
@@ -77,7 +77,8 @@ export function Detail(props: { plugin: PluginDefinition }) {
   return (
     <article class="pc-detail">
       <nav class="pc-crumbs" aria-label="Breadcrumb">
-        <button type="button" class="pc-crumb" onClick={() => openDetail(null)}>
+        <button type="button" class="pc-crumb" aria-label="Back to plugins" onClick={() => openDetail(null)}>
+          <Icon name="alt-arrow-left" size={14} />
           Plugins
         </button>
         <span aria-hidden="true">/</span>
@@ -167,6 +168,11 @@ export function Detail(props: { plugin: PluginDefinition }) {
                       </span>
                       <span class="pc-account-status pc-truncate">{connectionStatus(connection)}</span>
                     </div>
+                    <Show when={canManage() && !connection.id.startsWith("local-") && (connection.state === "needs-auth" || connection.state === "error")}>
+                      <button type="button" class="btn" data-variant="outline" data-size="sm" disabled={!available()} onClick={() => reconnect(connection.id)}>
+                        Reconnect
+                      </button>
+                    </Show>
                     <Toggle checked={enabled()} label={`Enable ${connection.label || props.plugin.name}`} disabled={!available()} onChange={(value) => setEnabled(connection.id, value)} />
                     <Show when={canManage()}>
                       <Menu
@@ -177,6 +183,9 @@ export function Detail(props: { plugin: PluginDefinition }) {
                           </button>
                         )}
                         items={[
+                          ...(!connection.id.startsWith("local-")
+                            ? [{ label: "Reconnect", icon: "refresh" as const, onSelect: () => reconnect(connection.id) }]
+                            : []),
                           { label: enabled() ? "Turn off" : "Turn on", onSelect: () => setEnabled(connection.id, !enabled()) },
                           { label: "Disconnect", icon: "close-circle", danger: true, onSelect: () => disconnect(connection.id) },
                         ]}
@@ -199,7 +208,7 @@ export function Detail(props: { plugin: PluginDefinition }) {
                 </Show>
               }
             >
-              {(setup) => <InlineKey plugin={setup().plugin} label={setup().label} />}
+              {(setup) => <InlineKey plugin={setup().plugin} label={setup().label} reconnectConnectionId={setup().reconnectConnectionId} />}
             </Show>
           </div>
         </section>
