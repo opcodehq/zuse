@@ -32,7 +32,8 @@
 				"160 heures-vCPU par mois (Standard 40 h ou Large 20 h)",
 				"Standard 4 vCPU / 16 Go ou Large 8 vCPU / 32 Go",
 				"Paiement à l'usage au-delà, au même tarif",
-				"Plafond mensuel de 25 $ par défaut, que vous contrôlez"
+				"Plafond mensuel de 25 $ par défaut, que vous contrôlez",
+				"Appel de configuration individuel avec notre équipe"
 			],
 			"cta": "Commencer pour 1 $",
 			"note": "Abonnez-vous dans l'application après le téléchargement",
@@ -47,7 +48,8 @@
 				"{hours} heures-vCPU par mois (Standard {standard} h ou Large {large} h)",
 				"Standard 4 vCPU / 16 Go ou Large 8 vCPU / 32 Go",
 				"Paiement à l'usage au-delà, au même tarif",
-				"Plafond mensuel de 25 $ par défaut, que vous contrôlez"
+				"Plafond mensuel de 25 $ par défaut, que vous contrôlez",
+				"Appel de configuration individuel avec notre équipe"
 			],
 			"cta": "Passer à Cloud Max",
 			"note": "Abonnez-vous dans l'application après le téléchargement",
@@ -106,6 +108,13 @@
 		],
 		[
 			"Paiement à l'usage",
+			"—",
+			"Oui",
+			"Oui",
+			"Oui"
+		],
+		[
+			"Appel de configuration individuel",
 			"—",
 			"Oui",
 			"Oui",

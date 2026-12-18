@@ -3323,7 +3323,7 @@ async fn checkout_complete(
             chrono::Utc::now().timestamp_millis(),
         )
         .await;
-    use zuse_browser_page::{Amount, Payment, Receipt};
+    use zuse_browser_page::{Amount, Payment, Receipt, ReceiptAction};
     let amount = summary.as_ref().map(|summary| Amount {
         cents: summary.amount_cents,
         currency: &summary.currency,
@@ -3357,6 +3357,11 @@ async fn checkout_complete(
             "You can close this tab. Zuse picks up the payment automatically.",
         ),
     };
+    let setup_call_url = std::env::var("ZUSE_SETUP_CALL_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or_else(|| zuse_protocol::cloud_billing::plans::SETUP_CALL_URL.into());
     let html = zuse_browser_page::receipt(&Receipt {
         payment,
         status,
@@ -3369,6 +3374,10 @@ async fn checkout_complete(
         reference: reference.as_deref(),
         message,
         hint,
+        action: (payment != Payment::Failed).then_some(ReceiptAction {
+            label: "Book your 1-on-1 setup call",
+            href: &setup_call_url,
+        }),
     });
     browser_page_response(html)
 }
@@ -3453,6 +3462,7 @@ async fn prepaid_complete() -> Response {
         reference: None,
         message: "Your balance updates once payment is confirmed. Return to Zuse and refresh Cloud to see your credits.",
         hint: "Credits apply automatically to future Zuse invoices, including subscriptions.",
+        action: None,
     }))
 }
 

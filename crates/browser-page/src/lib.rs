@@ -337,6 +337,13 @@ pub struct Amount<'a> {
     pub currency: &'a str,
 }
 
+/// An external follow-up button rendered beneath a [`Receipt`].
+pub struct ReceiptAction<'a> {
+    pub label: &'a str,
+    /// Must be an `https://` URL; anything else is omitted.
+    pub href: &'a str,
+}
+
 /// A checkout return, printed as a receipt feeding out of a printer.
 pub struct Receipt<'a> {
     pub payment: Payment,
@@ -350,6 +357,9 @@ pub struct Receipt<'a> {
     pub message: &'a str,
     /// One line under the printer.
     pub hint: &'a str,
+    /// Optional external call-to-action beneath the receipt (for example,
+    /// booking the 1-on-1 setup call included with a subscription).
+    pub action: Option<ReceiptAction<'a>>,
 }
 
 fn format_amount(amount: &Amount<'_>) -> String {
@@ -394,6 +404,18 @@ pub fn receipt(receipt: &Receipt<'_>) -> String {
         }
         None => format!("<div class=\"line\"><span class=\"label\">{product}</span></div>"),
     };
+    let cta = receipt
+        .action
+        .as_ref()
+        .filter(|a| a.href.starts_with("https://"))
+        .map(|a| {
+            format!(
+                "<div class=\"cta\"><a class=\"cta-btn\" href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">{label} <span aria-hidden=\"true\">↗</span></a></div>",
+                href = escape(a.href),
+                label = clamp(a.label, NAME_MAX),
+            )
+        })
+        .unwrap_or_default();
     let body = format!(
         "<main class=\"stage\"><div class=\"printer\">\
          <div class=\"printer-head\"><span class=\"micro\">Zuse · Billing</span><span class=\"micro\">{issued} UTC</span></div>\
@@ -407,6 +429,7 @@ pub fn receipt(receipt: &Receipt<'_>) -> String {
          <p>{message}</p>\
          <div class=\"barcode\" aria-hidden=\"true\"></div>\
          </article></div>\
+         {cta}\
          <p class=\"hint\">{hint}</p></main>",
         tag = if failed { " failed" } else { "" },
         message = clamp(receipt.message, MESSAGE_MAX),
@@ -865,5 +888,40 @@ mod tests {
         }
         let long = format!("https://avatars.githubusercontent.com/{}", "a".repeat(600));
         assert_eq!(avatar_src(&long), None);
+    }
+
+    #[test]
+    fn receipt_renders_https_action_and_drops_non_https() {
+        let with_cta = receipt(&Receipt {
+            payment: Payment::Confirmed,
+            status: "Subscription active",
+            product: "Zuse Cloud subscription",
+            amount: None,
+            reference: None,
+            message: "Ready.",
+            hint: "Close this tab.",
+            action: Some(ReceiptAction {
+                label: "Book your 1-on-1 setup call",
+                href: "https://cal.com/swaraj-zuse",
+            }),
+        });
+        assert!(with_cta.contains("https://cal.com/swaraj-zuse"));
+        assert!(with_cta.contains("Book your 1-on-1 setup call"));
+
+        let bad_cta = receipt(&Receipt {
+            payment: Payment::Confirmed,
+            status: "Subscription active",
+            product: "Zuse Cloud subscription",
+            amount: None,
+            reference: None,
+            message: "Ready.",
+            hint: "Close this tab.",
+            action: Some(ReceiptAction {
+                label: "Bad",
+                href: "javascript:alert(1)",
+            }),
+        });
+        assert!(!bad_cta.contains("class=\"cta-btn\""));
+        assert!(!bad_cta.contains("javascript:"));
     }
 }

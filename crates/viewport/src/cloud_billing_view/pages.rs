@@ -1128,28 +1128,51 @@ pub fn billing<T: 'static>(
     let disabled = !subscribed || busy;
     root.child(
         s::frame().child(
-            s::card().child(crate::cloud_settings::kit::row_item(
-                true,
-                None,
-                "Invoices and payment method",
-                "",
-                Some(
-                    icon_label_button(
-                        "manage-cloud-subscription",
-                        "arrow-up-right",
-                        "Open billing portal",
+            s::card()
+                .child(crate::cloud_settings::kit::row_item(
+                    true,
+                    None,
+                    "Invoices and payment method",
+                    "",
+                    Some(
+                        icon_label_button(
+                            "manage-cloud-subscription",
+                            "arrow-up-right",
+                            "Open billing portal",
+                            false,
+                            disabled,
+                            busy,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !disabled {
+                                act(this, Action::ManageSubscription, window, cx)
+                            }
+                        }))
+                        .into_any_element(),
+                    ),
+                ))
+                .when(subscribed, |card| {
+                    card.child(crate::cloud_settings::kit::row_item(
                         false,
-                        disabled,
-                        busy,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !disabled {
-                            act(this, Action::ManageSubscription, window, cx)
-                        }
-                    }))
-                    .into_any_element(),
-                ),
-            )),
+                        None,
+                        "1-on-1 setup call",
+                        "Included with your subscription. Walk through repositories, agents, and team setup with us.",
+                        Some(
+                            icon_label_button(
+                                "book-setup-call",
+                                "arrow-up-right",
+                                "Book a call",
+                                false,
+                                false,
+                                false,
+                            )
+                            .on_click(|_, _, cx| {
+                                cx.open_url(plan_math::SETUP_CALL_URL);
+                            })
+                            .into_any_element(),
+                        ),
+                    ))
+                }),
         ),
     )
     .child(billing_footnote(cx, act))
