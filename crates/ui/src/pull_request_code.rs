@@ -1507,7 +1507,10 @@ impl PullRequestDetailPage {
                                 page.select_commit(picked.clone(), cx);
                             }
                         }))
-                        .gap(px(12.0))
+                        // Compact: short one-line rows, small text.
+                        .py(px(4.0))
+                        .gap(px(8.0))
+                        .text_size(crate::typography::text_xs())
                         .child(div().flex_1().min_w_0().truncate().child(title))
                         .children(short.map(|short| {
                             div()
@@ -1531,10 +1534,10 @@ impl PullRequestDetailPage {
                         .left(px(4.0))
                         .mt(px(4.0))
                         // Hugs its longest commit, so each hash sits close
-                        // after its title.
-                        .min_w(px(220.0))
-                        .max_w(px(420.0))
-                        .max_h(px(320.0))
+                        // after its title; long titles truncate.
+                        .min_w(px(180.0))
+                        .max_w(px(300.0))
+                        .max_h(px(260.0))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
