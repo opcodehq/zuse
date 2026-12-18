@@ -182,14 +182,16 @@ mod hosted_session_tests {
                 .is_none()
         );
         let entry = server.lookup(&headers(Some(&ca))).unwrap();
-        let first = entry.sockets.clone().try_acquire_owned().unwrap();
-        let second = entry.sockets.clone().try_acquire_owned().unwrap();
+        let mut session_sockets = Vec::new();
+        for _ in 0..DEFAULT_SESSION_SOCKETS {
+            session_sockets.push(entry.sockets.clone().try_acquire_owned().unwrap());
+        }
         assert!(entry.sockets.clone().try_acquire_owned().is_err());
-        drop(first);
+        drop(session_sockets.pop());
         assert!(entry.sockets.clone().try_acquire_owned().is_ok());
-        drop(second);
+        drop(session_sockets);
         let mut global = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..DEFAULT_GLOBAL_SOCKETS {
             global.push(server.slots.clone().try_acquire_owned().unwrap());
         }
         assert!(server.slots.clone().try_acquire_owned().is_err());

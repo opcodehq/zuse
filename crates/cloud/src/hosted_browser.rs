@@ -1,9 +1,13 @@
-//! Optional cloud-only browser entry on the existing API origin. Disabled unless
-//! both deployment-owned origin and static-client directory are configured.
+//! Optional cloud-only browser entry on the API service. Disabled unless
+//! `ZUSE_CLOUD_BROWSER_ORIGIN` is configured. Static assets are optional when an
+//! edge host (such as Cloudflare Workers at `https://code.zuse.sh`) serves the
+//! client and proxies `/api/*` and `/v1/*` to this service.
 use crate::config::Config;
 use anyhow::{Context, Result, ensure};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
+
+const DEFAULT_MAX_SESSIONS: usize = 128;
 
 pub struct Extension {
     router: axum::Router,
@@ -19,65 +23,164 @@ impl Drop for Extension {
         self.shutdown.cancel();
     }
 }
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
 pub fn from_env(config: &Config) -> Result<Option<Extension>> {
-    let origin = std::env::var("ZUSE_CLOUD_BROWSER_ORIGIN").ok();
-    let assets = std::env::var("ZUSE_CLOUD_BROWSER_ASSETS").ok();
+    let origin = non_empty_env("ZUSE_CLOUD_BROWSER_ORIGIN");
+    let assets = non_empty_env("ZUSE_CLOUD_BROWSER_ASSETS");
     match (origin, assets) {
         (None, None) => Ok(None),
-        (Some(origin), Some(assets)) => configured(
-            &origin,
-            &std::env::var("CLOUD_PUBLIC_API_URL")
-                .context("Hosted browser requires explicit CLOUD_PUBLIC_API_URL")?,
-            PathBuf::from(assets),
-            &config.workos_client_id,
-            config.organization_ids.clone(),
-            crate::slack::Config::from_env()?
-                .as_ref()
-                .map(crate::slack::Config::public_base),
-        )
-        .map(Some),
-        _ => anyhow::bail!("Hosted browser origin and assets must be configured together"),
+        (None, Some(_)) => {
+            anyhow::bail!("Hosted browser assets require ZUSE_CLOUD_BROWSER_ORIGIN")
+        }
+        (Some(origin), assets) => {
+            let api_origin = non_empty_env("API_ISSUER")
+                .or_else(|| non_empty_env("CLOUD_PUBLIC_API_URL"))
+                .unwrap_or_else(|| origin.clone());
+            configured(
+                &origin,
+                &api_origin,
+                assets.map(PathBuf::from),
+                &config.workos_client_id,
+                config.organization_ids.clone(),
+                crate::slack::Config::from_env()?
+                    .as_ref()
+                    .map(crate::slack::Config::public_base),
+            )
+            .map(Some)
+        }
     }
+}
+fn validate_https_origin(value: &str, label: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(value).with_context(|| format!("Invalid {label}"))?;
+    ensure!(
+        parsed.scheme() == "https"
+            && matches!(parsed.path(), "" | "/")
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && !value.ends_with('/'),
+        "{label} must be an exact HTTPS origin"
+    );
+    Ok(parsed.origin().ascii_serialization())
 }
 fn configured(
     origin: &str,
     public_api: &str,
-    assets: PathBuf,
+    assets: Option<PathBuf>,
     public_client: &str,
     organizations: Vec<String>,
     slack: Option<&str>,
 ) -> Result<Extension> {
-    let api = reqwest::Url::parse(public_api).context("Invalid hosted public API origin")?;
-    ensure!(
-        api.scheme() == "https"
-            && api.origin().ascii_serialization() == origin
-            && matches!(api.path(), "" | "/")
-            && api.query().is_none()
-            && api.fragment().is_none()
-            && api.username().is_empty()
-            && api.password().is_none(),
-        "Hosted browser and public API must use the same exact HTTPS origin"
-    );
-    let assets = assets
-        .canonicalize()
-        .context("Hosted browser assets are unavailable")?;
-    ensure!(
-        assets.is_dir() && assets.join("index.html").is_file(),
-        "Hosted browser requires a compiled client directory"
-    );
+    let browser_origin = validate_https_origin(origin, "hosted browser origin")?;
+    let api_origin = validate_https_origin(public_api, "hosted public API origin")?;
     let mut factory =
-        zuse_engine::hosted_cloud::Factory::new(origin, public_client, organizations)?;
+        zuse_engine::hosted_cloud::Factory::new(&api_origin, public_client, organizations)?
+            .with_browser_origin(&browser_origin)?;
     if let Some(slack) = slack {
         factory = factory.with_slack_origin(slack)?;
     }
     let shutdown = CancellationToken::new();
     let browser = zuse_serve::hosted::HostedBrowser::new(
-        origin,
+        &browser_origin,
         Arc::new(factory),
-        32,
+        DEFAULT_MAX_SESSIONS,
         Duration::from_secs(8 * 3600),
     )?
     .with_shutdown(shutdown.clone());
-    let router = browser.router_with_assets(assets)?;
+    let router = match assets {
+        Some(assets) => {
+            let assets = assets
+                .canonicalize()
+                .context("Hosted browser assets are unavailable")?;
+            ensure!(
+                assets.is_dir() && assets.join("index.html").is_file(),
+                "Hosted browser requires a compiled client directory"
+            );
+            browser.router_with_assets(assets)?
+        }
+        None => browser.router_with_entry_redirect(),
+    };
     Ok(Extension { router, shutdown })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{HeaderValue, Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn edge_served_split_origin_bootstraps_and_redirects_root() {
+        let ext = configured(
+            "https://code.zuse.sh",
+            "https://api-rust.zuse.sh",
+            None,
+            "client_test",
+            vec![],
+            None,
+        )
+        .unwrap();
+        let mut check = Request::builder()
+            .method("POST")
+            .uri("/api/session/check")
+            .body(Body::empty())
+            .unwrap();
+        check.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://code.zuse.sh"),
+        );
+        check
+            .headers_mut()
+            .insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        let response = ext.router().oneshot(check).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().contains_key(header::SET_COOKIE));
+
+        let root = Request::builder()
+            .method("GET")
+            .uri("/?plugin_ticket=t1&plugin_tenant=organization:org_1")
+            .body(Body::empty())
+            .unwrap();
+        let redirected = ext.router().oneshot(root).await.unwrap();
+        assert_eq!(redirected.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            redirected.headers()[header::LOCATION],
+            "https://code.zuse.sh/app/?plugin_ticket=t1&plugin_tenant=organization:org_1"
+        );
+    }
+
+    #[test]
+    fn rejects_non_https_or_trailing_slash_origins() {
+        assert!(
+            configured(
+                "http://code.zuse.sh",
+                "https://api-rust.zuse.sh",
+                None,
+                "client_test",
+                vec![],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            configured(
+                "https://code.zuse.sh/",
+                "https://api-rust.zuse.sh",
+                None,
+                "client_test",
+                vec![],
+                None
+            )
+            .is_err()
+        );
+    }
 }
