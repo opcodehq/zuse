@@ -99,13 +99,7 @@ fn changes(before: &UiSettings, after: &UiSettings) -> Vec<Event> {
         Sidebar,
         sidebar_organization,
         sidebar_sort,
-        sidebar_compact,
-        sidebar_project_density,
-        sidebar_show_project_label,
         sidebar_show_project_icon,
-        sidebar_show_harness,
-        sidebar_show_branch,
-        sidebar_show_pull_request,
         sidebar_show_project_filter,
         sidebar_show_archived
     );

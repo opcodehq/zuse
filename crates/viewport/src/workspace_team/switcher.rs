@@ -18,6 +18,8 @@ pub struct AccountMenu {
     pub plan: Option<(SharedString, std::rc::Rc<dyn Fn(&mut Window, &mut App)>)>,
     /// Highlights the plan entry as an upgrade.
     pub upgrade: bool,
+    /// Draw the control as a square icon, for a narrow icon column.
+    pub stacked: bool,
 }
 
 /// A small caption inside the menu ("Workspaces").
@@ -71,6 +73,7 @@ impl TeamCard {
     /// request queue as workspace administration; selecting a row never changes
     /// local identity. The menu opens upward from the bottom of the sidebar.
     pub fn switcher(view: &Entity<Self>, account: AccountMenu, cx: &App) -> AnyElement {
+        let stacked = account.stacked;
         let state = view.read(cx);
         let entity = view.clone();
         let keyboard_entity = view.clone();
@@ -111,12 +114,16 @@ impl TeamCard {
                     .aria_expanded(open)
                     .tab_index(0)
                     .track_focus(&state.switcher_focus)
-                    .h(px(28.))
-                    .pl(px(3.))
-                    .pr(px(4.))
+                    .map(|row| {
+                        if stacked {
+                            let side = px(crate::sidebar_controls::STACKED_SIZE);
+                            row.size(side).justify_center()
+                        } else {
+                            row.h(px(28.)).pl(px(3.)).pr(px(4.)).gap(px(3.))
+                        }
+                    })
                     .flex()
                     .items_center()
-                    .gap(px(3.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .border_1()
@@ -124,13 +131,21 @@ impl TeamCard {
                     .when(open, |row| row.bg(s::frame_bg()))
                     .hover(|row| row.bg(s::frame_bg()))
                     .focus_visible(|row| row.border_color(kit::accent()))
-                    .when(!open, |row| crate::tooltip::TooltipExt::tip_above(row, tip))
+                    .when(!open, |row| {
+                        if stacked {
+                            crate::tooltip::TooltipExt::tip_beside(row, tip)
+                        } else {
+                            crate::tooltip::TooltipExt::tip_above(row, tip)
+                        }
+                    })
                     .child(badge)
-                    .child(
-                        crate::assets::icon("alt-arrow-up")
-                            .size(px(10.))
-                            .text_color(look::muted()),
-                    )
+                    .when(!stacked, |row| {
+                        row.child(
+                            crate::assets::icon("alt-arrow-up")
+                                .size(px(10.))
+                                .text_color(look::muted()),
+                        )
+                    })
                     .capture_key_down(move |event, _, cx| {
                         keyboard_entity.update(cx, |view, cx| view.switcher_key(event, cx))
                     })

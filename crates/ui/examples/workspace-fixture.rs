@@ -241,6 +241,7 @@ fn account_menu() -> AccountMenu {
             "Plan and billing".into(),
             std::rc::Rc::new(|_: &mut Window, _: &mut App| {}),
         )),
+        stacked: false,
         upgrade: false,
     }
 }

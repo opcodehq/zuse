@@ -1,5 +1,5 @@
 use crate::composer::ComposerInput;
-use crate::settings::{self, plugins::catalog_ui, widgets};
+use crate::settings::{plugins::catalog_ui, widgets};
 use crate::{icons, state::AppState, theme::Theme};
 use gpui::{
     AnyElement, App, Context, Entity, Global, ScrollHandle, Subscription, Task, Window, div,
@@ -1213,13 +1213,7 @@ impl Render for SkillsPage {
             .unwrap_or(0);
         self.sync_destination(choices.get(selected).map(|choice| &choice.checkout), cx);
         let picker = self.project_picker(&choices, selected, &theme, cx);
-        let prefs = settings::current(cx);
-        let sidebar = if prefs.sidebar_collapsed {
-            0.
-        } else {
-            prefs.sidebar_width
-        };
-        let width = f32::from(window.viewport_size().width) - sidebar;
+        let width = f32::from(window.viewport_size().width) - crate::shell::RAIL_WIDTH;
         let padding = catalog_ui::page_padding(width);
         let (scroll, content) = if let Some(entry) = self.detail {
             (

@@ -11,7 +11,6 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
-        settings.sidebar_show_branch = true;
         settings.surface = zuse_theme::SurfacePreference::Frosted;
         settings.save(&data).unwrap();
         settings::init(settings.clone(), data.clone(), cx);

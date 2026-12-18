@@ -1,4 +1,4 @@
-//! Isolated native sidebar review fixture. ZUSE_SIDEBAR_COMPACT / ZUSE_SIDEBAR_HIDE_LABEL select layout;
+//! Isolated native sidebar review fixture.
 //! ZUSE_SIDEBAR_BY_PROJECT groups by project, with a remote clone of the local repository.
 //! ZUSE_SIDEBAR_CONNECTED uses separate computer shells to review the unified sidebar.
 //! ZUSE_SIDEBAR_PINS keeps the pinned chats in that view too, and pins the open chat.
@@ -16,12 +16,6 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
-        settings.sidebar_show_branch = true;
-        settings.sidebar_compact = std::env::var_os("ZUSE_SIDEBAR_COMPACT").is_some();
-        if settings.sidebar_compact {
-            settings.sidebar_project_density = settings::SidebarDensity::Compact;
-        }
-        settings.sidebar_show_project_label = std::env::var_os("ZUSE_SIDEBAR_HIDE_LABEL").is_none();
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;
@@ -106,6 +100,12 @@ fn main() -> anyhow::Result<()> {
             }
             s.chats[4].last_message_at = Some(chrono::Utc::now());
             s.chats[8].archived = true;
+            // One thread of each kind that shows a mark.
+            let now = chrono::Utc::now().to_rfc3339();
+            for (ix, status) in [(3, "working"), (6, "awaitingInput"), (9, "errored")] {
+                let chat = &s.chats[ix];
+                s.sessions.push(serde_json::from_value(serde_json::json!({"chatId":chat.id,"deviceId":chat.device_id,"status":status,"startedAt":now,"updatedAt":now,"runningSubagents":0,"backgroundTasks":[]})).unwrap());
+            }
             s
         });
         let boot = EngineBootConfig { target: None,  data_dir: data, ipc_port: 0, edge_url: String::new(), edge_token: None, org_id: None, workos_client_id: None, default_harness: HarnessId::ClaudeCode };

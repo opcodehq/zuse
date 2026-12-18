@@ -7,7 +7,7 @@ impl Shell {
         state: Entity<AppState>,
         cx: &mut Context<Self>,
     ) -> Entity<SidebarControls> {
-        let controls = cx.new(SidebarControls::new);
+        let controls = cx.new(|cx| SidebarControls::new(cx).stacked());
         cx.observe(&state, |this, _, cx| this.update_sidebar_controls(cx))
             .detach();
         cx.subscribe(&controls, move |this, controls, event, cx| match event {

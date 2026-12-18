@@ -78,7 +78,7 @@ impl Shell {
     fn window_fit(&self, closing: bool, cx: &App) -> HorizontalPanelFit {
         if !matches!(self.route, Route::Chat) {
             return HorizontalPanelFit {
-                sidebar: !self.settings.sidebar_collapsed,
+                sidebar: !self.list_hidden(),
                 right: false,
                 files: false,
                 sidebar_limit: self.settings.sidebar_width,
