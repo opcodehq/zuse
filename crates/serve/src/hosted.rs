@@ -21,6 +21,9 @@ use zuse_rpc::RpcService;
 
 const COOKIE: &str = "__Host-zuse_cloud_session";
 const CHANGED: &str = "x-zuse-browser-session-changed";
+const MAX_SESSIONS_LIMIT: usize = 512;
+const DEFAULT_GLOBAL_SOCKETS: usize = 256;
+const DEFAULT_SESSION_SOCKETS: usize = 8;
 
 pub struct SessionService {
     pub rpc: Arc<dyn RpcService>,
@@ -90,7 +93,7 @@ impl HostedBrowser {
             "hosted browser requires an exact HTTPS origin"
         );
         anyhow::ensure!(
-            (1..=32).contains(&max_sessions)
+            (1..=MAX_SESSIONS_LIMIT).contains(&max_sessions)
                 && lifetime >= Duration::from_secs(60)
                 && lifetime <= Duration::from_secs(86400),
             "invalid hosted browser bounds"
@@ -99,7 +102,7 @@ impl HostedBrowser {
             origin: origin.into(),
             factory,
             sessions: Arc::default(),
-            slots: Arc::new(Semaphore::new(8)),
+            slots: Arc::new(Semaphore::new(DEFAULT_GLOBAL_SOCKETS)),
             max_sessions,
             lifetime,
             shutdown: CancellationToken::new(),
@@ -186,7 +189,7 @@ impl HostedBrowser {
             anonymous_until: tokio::time::Instant::now() + Duration::from_secs(600),
             closed: service.closed.clone(),
             service,
-            sockets: Arc::new(Semaphore::new(2)),
+            sockets: Arc::new(Semaphore::new(DEFAULT_SESSION_SOCKETS)),
             retired: AtomicBool::new(false),
         });
         sessions.insert(token.clone(), entry.clone());
@@ -315,6 +318,36 @@ async fn socket(
 
 // Methods to add to HostedBrowser only after the frozen backend capture releases.
 impl HostedBrowser {
+    /// Mounts the hosted browser session/RPC endpoints and redirects API-root
+    /// returns (billing, plugin OAuth) to `{origin}/app/` when static assets are
+    /// served separately by an edge host (e.g. Cloudflare Workers).
+    pub fn router_with_entry_redirect(self) -> Router {
+        let entry = format!("{}/app/", self.origin);
+        let app_entry = entry.clone();
+        self.router()
+            .route(
+                "/",
+                get(
+                    move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                        let entry = entry.clone();
+                        async move {
+                            axum::response::Redirect::temporary(&match query {
+                                Some(query) => format!("{entry}?{query}"),
+                                None => entry,
+                            })
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/app",
+                get(move || {
+                    let app_entry = app_entry.clone();
+                    async move { axum::response::Redirect::temporary(&app_entry) }
+                }),
+            )
+    }
+
     pub fn router_with_assets(self, assets: std::path::PathBuf) -> anyhow::Result<Router> {
         use std::io::Read;
         use tower_http::set_header::SetResponseHeaderLayer;
