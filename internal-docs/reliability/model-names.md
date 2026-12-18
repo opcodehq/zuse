@@ -20,6 +20,7 @@ lost the name it had shown a moment before.
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
 | 2026-12-17 | production, desktop 0.28.0-preview.11, server `cloud-production-1af4919c` | The cloud chat's chip switched from "GPT-6.3 Astra" to `chatgpt/gpt-6.3-astra` mid-chat. The owner confirmed the label was right at first. | #1039 (branch `swarajbachu/stable-model-labels`): one resolver, described below. |
+| 2026-12-18 | production, desktop 0.28.1, server `cloud-production-d29cd7ea` | After the owner switched a cloud chat's model, every message failed: "Agent or model unavailable" (`cloud_command_agent_catalog_invalid`, 06:12Z). Reading the model list ran live Codex discovery, which merged `chatgpt/…` models into the credits-only Zuse catalog. Its empty default is valid only while every model is a credit model, so the saved policy held a catalog the runtime refuses. | #1070 (`swarajbachu/cloud-catalogs-always-valid`): `installed_catalogs` gives any catalog without a valid default its first model, for every sent catalog, including policies already saved. |
 
 The existing test `a_local_pick_on_cloud_runs_the_same_model_through_the_resolver`
 asserted that the chip read `chatgpt/gpt-6.3-astra`. Its fixture rows used the
@@ -83,6 +84,7 @@ Didn't:
 | NAME-2 | A native subscription id (`chatgpt/…`) takes the name of the agent's own id for the same model, on the chip and on the picker row. | `model_name_tests::a_prefixed_id_takes_its_agents_name`; `crates/protocol/src/model_names.rs` `tests::a_prefixed_id_reads_as_its_agents_name` | Added |
 | NAME-3 | A model nothing has named still reads as a humanised name, never the raw id. | `model_name_tests::a_missing_model_still_reads_as_a_name`; `model_names::tests::a_model_nothing_named_still_reads_as_a_name` | Added |
 | NAME-4 | A row whose label only repeats its id never replaces a known name. | `model_names::tests::a_row_that_only_repeats_its_id_never_replaces_a_name` | Added |
+| NAME-6 | Every catalog sent to a computer has models and a valid default, even after live discovery merged models into it. | `crates/cloud/src/runtime/task_commands/catalogs.rs` `tests::discovery_into_the_credits_catalog_never_sends_an_invalid_catalog` | Added |
 | NAME-5 | No surface names a model without the resolver. | MISSING. Spec below. | MISSING |
 
 NAME-5 spec:
