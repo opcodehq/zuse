@@ -12,7 +12,7 @@ COPY . .
 RUN rustup target add wasm32-unknown-unknown
 RUN version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"/\1/p;}' Cargo.lock) && cargo install wasm-bindgen-cli --locked --version "$version"
 RUN cargo build --locked --release -p zuse-cloud-api --features hosted-browser
-RUN cd apps/web-solid && bun install --frozen-lockfile && VITE_ZUSE_HOSTED=1 ZUSE_WEB_BASE=/app/ ZUSE_WEB_OUT=/src/browser-assets bun run build
+RUN cd packages/analytics && bun install --frozen-lockfile && cd ../../apps/web-solid && bun install --frozen-lockfile && VITE_ZUSE_HOSTED=1 ZUSE_WEB_BASE=/app/ ZUSE_WEB_OUT=/src/browser-assets bun run build
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git zlib1g libstdc++6 \
