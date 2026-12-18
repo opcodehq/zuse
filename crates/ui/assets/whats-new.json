@@ -1,4 +1,31 @@
 {
+	"0.28.2": {
+		"summary": "A calmer sidebar",
+		"scene": "icon-rail",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "chat",
+				"title": "Sections on an icon rail",
+				"body": "Threads, Zappers, Automations, Pull requests and Plugins sit on a rail at the left. The list beside it shows one section, one line per thread."
+			},
+			{
+				"icon": "cloud",
+				"title": "Cloud computers wake sooner",
+				"body": "A sleeping cloud computer starts waking when you type or open its models, and answering a question wakes it too."
+			},
+			{
+				"icon": "settings",
+				"title": "Search settings",
+				"body": "Search from the Settings sidebar and jump straight to the matching setting."
+			},
+			{
+				"icon": "refresh",
+				"title": "Reconnect plugins in place",
+				"body": "Reconnect a plugin without removing it first, and go back from Plugins in one click."
+			}
+		]
+	},
 	"0.28.1": {
 		"summary": "Zappers that start and stay on",
 		"scene": "automation-created",
