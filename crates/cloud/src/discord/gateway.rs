@@ -469,6 +469,7 @@ pub(super) fn request(
         succeeded: true,
         asked: None,
         raw_text: None,
+        typed_at: 0,
     })
 }
 pub(super) fn display_name(user: &Value) -> String {

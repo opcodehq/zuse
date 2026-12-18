@@ -254,6 +254,9 @@ struct Event {
     /// kept so a thread reply can answer a pending agent question directly.
     #[serde(default)]
     raw_text: Option<String>,
+    /// When Discord last showed the bot typing in `reply_channel`.
+    #[serde(default)]
+    typed_at: i64,
 }
 fn default_true() -> bool {
     true
