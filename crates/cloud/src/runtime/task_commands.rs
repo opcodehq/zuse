@@ -97,7 +97,10 @@ mod device_model_option_tests {
     #[test]
     fn device_only_options_are_dropped_and_catalog_options_kept() {
         let mut options = serde_json::Map::new();
-        options.insert(zuse_protocol::CLAUDE_CONNECTION_OPTION.into(), json!("direct"));
+        options.insert(
+            zuse_protocol::CLAUDE_CONNECTION_OPTION.into(),
+            json!("direct"),
+        );
         options.insert(zuse_protocol::AGENT_ACCOUNT_OPTION.into(), json!("acct-1"));
         options.insert("contextWindow".into(), json!("200k"));
         drop_device_model_options(&mut options);
