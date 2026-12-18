@@ -848,11 +848,19 @@ fn stepped_document(
     list: &str,
 ) -> String {
     let total = steps.labels.len();
+    // Where the flow stands as small dots; the current step is a bar.
     let position = if steps.done {
         String::new()
     } else {
+        let dots: String = (0..total)
+            .map(|index| match index.cmp(&steps.current) {
+                std::cmp::Ordering::Less => "<i class=\"on\"></i>",
+                std::cmp::Ordering::Equal => "<i class=\"now\"></i>",
+                std::cmp::Ordering::Greater => "<i></i>",
+            })
+            .collect();
         format!(
-            "<p class=\"step\">Step {} of {}<span>{}</span></p>",
+            "<p class=\"dots\" role=\"img\" aria-label=\"Step {} of {}: {}\">{dots}</p>",
             steps.current + 1,
             total,
             escape(steps.labels.get(steps.current).copied().unwrap_or_default())
