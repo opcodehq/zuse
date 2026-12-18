@@ -121,6 +121,8 @@ impl Render for ChangeRequestTooltip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChangeRequestBadgeSurface {
     Sidebar,
+    /// Chromeless glyph + number inside a sidebar row's metadata line.
+    SidebarInline,
     Composer,
 }
 
@@ -169,6 +171,16 @@ pub(crate) fn unavailable_badge(id: SharedString, error: String, theme: &Theme) 
         .into_any_element()
 }
 
+pub(crate) fn pull_request_badge(
+    id: SharedString,
+    summary: ChangeRequestSummary,
+    surface: ChangeRequestBadgeSurface,
+    device: Option<String>,
+    theme: &Theme,
+) -> AnyElement {
+    pull_request_badge_with_query(id, summary, surface, None, device, theme)
+}
+
 pub(crate) fn pull_request_badge_with_query(
     id: SharedString,
     summary: ChangeRequestSummary,
@@ -212,6 +224,69 @@ fn render_pull_request_badge(
     )
 }
 
+/// A Threads view row's pull request: the state glyph in its tone, then the
+/// number and state word in the row's quiet metadata tone ("#412 Open").
+/// Clicking opens the pull request; the tooltip carries its title.
+pub(crate) fn pull_request_state_inline(
+    id: SharedString,
+    summary: ChangeRequestSummary,
+    interactive: bool,
+    device: Option<String>,
+    muted: gpui::Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    let model = ChangeRequestBadgeModel::from_summary(&summary);
+    let color = model.tone.color(theme);
+    let tooltip_model = model.clone();
+    let accessible_label = format!(
+        "Pull request {} {}: {}",
+        model.number, model.state_label, model.title
+    );
+    let url = summary.url;
+    div()
+        .id(id)
+        // The project name gives way first; the state stays whole.
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .whitespace_nowrap()
+        .text_color(muted)
+        .when(interactive, |el| {
+            el.role(gpui::Role::Link)
+                .aria_label(accessible_label)
+                .cursor_pointer()
+                .hover(move |style| style.text_color(color))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    crate::pull_request_detail::open_on_device(&url, device.clone(), window, cx);
+                })
+                .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
+                    cx.new(|_| ChangeRequestTooltip {
+                        model: tooltip_model.clone(),
+                        compact: true,
+                    })
+                    .into()
+                })
+                .tooltip_show_delay(std::time::Duration::from_millis(350))
+        })
+        // The glyph's tone carries the state (open, draft, merged, closed);
+        // the word lives in the tooltip and the accessible label.
+        .child(
+            crate::icons::icon(model.tone.glyph())
+                .size(px(13.0))
+                .flex_none()
+                .text_color(color),
+        )
+        .child(
+            div()
+                .flex_none()
+                .child(SharedString::from(format!("#{}", model.number))),
+        )
+        .into_any_element()
+}
+
 /// Listing surfaces use the exact sidebar badge renderer without inventing
 /// checkout refs. Inert: the row around it already opens the pull request.
 pub(crate) fn pull_request_list_badge(
@@ -244,6 +319,7 @@ fn render_badge_model(
     let color = model.tone.color(theme);
     let tooltip_model = model.clone();
     let composer = surface == ChangeRequestBadgeSurface::Composer;
+    let inline = surface == ChangeRequestBadgeSurface::SidebarInline;
     let accessible_label = format!(
         "{} pull request #{}: {}",
         model.state_label, model.number, model.title
@@ -257,9 +333,15 @@ fn render_badge_model(
         .flex_row()
         .items_center()
         .gap(px(if composer { 5.0 } else { 3.0 }))
-        .px(px(if composer { 7.0 } else { 4.0 }))
+        .px(px(if composer {
+            7.0
+        } else if inline {
+            2.0
+        } else {
+            4.0
+        }))
         .rounded(px(if composer { 6.0 } else { 4.0 }))
-        .bg(color.opacity(0.08))
+        .bg(color.opacity(if inline { 0.0 } else { 0.08 }))
         .text_size(px(if composer { 11.0 } else { 10.0 }))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(color.opacity(0.85))

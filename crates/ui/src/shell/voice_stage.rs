@@ -238,7 +238,7 @@ impl Shell {
         let (left, rail) = if matches!(self.route, Route::Settings(_)) {
             (self.settings.sidebar_width, 0.0)
         } else {
-            (self.sidebar_now(cx), super::navigation_rail::RAIL_WIDTH)
+            (self.sidebar_now(cx), self.rail_width())
         };
         let width = (f32::from(viewport.width) - rail - left).max(0.0);
         let ui_settings = settings::current(cx);

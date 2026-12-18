@@ -158,8 +158,10 @@ impl ChatSurface {
     /// `closing: false` is the fit once every running close has landed.
     fn fit(&self, closing: bool) -> HorizontalPanelFit {
         if !matches!(self.chrome.route, Route::Chat) {
+            let shows_list = !self.chrome.settings.experimental_navigation_rail
+                || self.chrome.route.shows_list();
             return HorizontalPanelFit {
-                sidebar: !self.chrome.settings.sidebar_collapsed && self.chrome.route.shows_list(),
+                sidebar: !self.chrome.settings.sidebar_collapsed && shows_list,
                 right: false,
                 files: false,
                 sidebar_limit: self.chrome.settings.sidebar_width,

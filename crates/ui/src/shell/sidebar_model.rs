@@ -109,6 +109,7 @@ pub(crate) struct CloudRow {
     pub project: String,
     pub title: Option<String>,
     pub state: Option<String>,
+    pub branch: Option<String>,
     pub created_at: i64,
     pub updated_at: Option<i64>,
     pub raw: Value,
@@ -137,6 +138,9 @@ impl CloudRow {
                 .filter(|title| !title.trim().is_empty())
                 .map(str::to_owned),
             state: text("state"),
+            branch: ["branch", "branchName", "headBranch"]
+                .into_iter()
+                .find_map(|key| raw[key].as_str().map(str::trim).map(str::to_owned)),
             created_at: raw["createdAt"].as_i64().unwrap_or_default(),
             updated_at: raw["updatedAt"].as_i64(),
             workspace,

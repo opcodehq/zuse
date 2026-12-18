@@ -1247,16 +1247,34 @@ impl Shell {
                         format!("{folder} · {label}")
                     };
                 }
-                let branch = crate::change_requests::conversation_branch(chat, &state.spaces)
+                let branch = self
+                    .settings
+                    .sidebar_show_branch
+                    .then(|| crate::change_requests::conversation_branch(chat, &state.spaces))
+                    .flatten()
                     .map(str::trim)
                     .filter(|branch| !branch.is_empty())
                     .map(SharedString::from);
+                let pr = self
+                    .settings
+                    .sidebar_show_pull_request
+                    .then(|| state.change_request_for_chat(chat).cloned())
+                    .flatten();
+                let harness = self
+                    .settings
+                    .sidebar_show_harness
+                    .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
+                    .flatten();
                 self.render_chat_row(
                     &self.own_rows(),
                     id.clone(),
                     transcript::single_line(chat.title.as_deref().unwrap_or("New session")).into(),
                     format_time_ago(chat.last_message_at.unwrap_or(chat.created_at), Utc::now())
                         .into(),
+                    folder.into(),
+                    branch,
+                    pr,
+                    harness,
                     state.display_status_for(chat, Utc::now()),
                     state.background_work_for(&chat.id, Utc::now()),
                     active,
@@ -1266,13 +1284,9 @@ impl Shell {
                     None,
                     false,
                     false,
-                    Some(SearchResultRow {
-                        query,
-                        space_name: folder.into(),
-                        branch,
-                        change_request: state.change_request_for_chat(chat).cloned(),
-                        harness: chat.config.as_ref().map(crate::pickers::chat_provider),
-                    }),
+                    Some(query),
+                    None,
+                    None,
                     theme,
                     cx,
                 )

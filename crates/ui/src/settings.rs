@@ -525,6 +525,11 @@ pub(crate) fn zappers_enabled(scope: &str, cx: &App) -> bool {
         .is_some_and(|store| store.current.experimental_zappers.contains(scope))
 }
 
+pub(crate) fn navigation_rail_enabled(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_some_and(|store| store.current.experimental_navigation_rail)
+}
+
 pub(crate) fn cloud_desktop_enabled(cx: &App) -> bool {
     zuse_viewport::cloud_gate::enabled()
         && cx
@@ -1074,6 +1079,17 @@ pub enum SidebarSort {
     Created,
 }
 
+/// How chats under a project heading draw in the Projects view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarDensity {
+    /// One-line rows.
+    Compact,
+    /// Two-line cards: title and age, then the branch.
+    #[default]
+    Detailed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowGeometry {
@@ -1248,8 +1264,16 @@ pub struct UiSettings {
     pub sidebar_organization: SidebarOrganization,
     /// Timestamp used to order active sessions (newest first).
     pub sidebar_sort: SidebarSort,
-    /// The project's icon on rows no project heading names.
+    /// Optional harness branding and repository metadata shown below each
+    /// session title.
+    pub sidebar_show_project_label: bool,
+    pub sidebar_compact: bool,
+    /// Row density under project headings in the Projects view.
+    pub sidebar_project_density: SidebarDensity,
     pub sidebar_show_project_icon: bool,
+    pub sidebar_show_harness: bool,
+    pub sidebar_show_branch: bool,
+    pub sidebar_show_pull_request: bool,
     /// The project filter row at the top of the sidebar.
     pub sidebar_show_project_filter: bool,
     /// The Archived accordion below the active session list.
@@ -1329,6 +1353,9 @@ pub struct UiSettings {
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
     pub experimental_zappers: std::collections::BTreeSet<String>,
+    /// Show the extra vertical icon rail beside the sidebar (experimental).
+    #[serde(default)]
+    pub experimental_navigation_rail: bool,
     /// Local feedback only. No message text is stored.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub zapper_reactions: HashMap<String, String>,
@@ -1497,7 +1524,13 @@ impl Default for UiSettings {
             sidebar_grouped: false,
             sidebar_organization: SidebarOrganization::InOneList,
             sidebar_sort: SidebarSort::LastUpdated,
+            sidebar_show_project_label: true,
+            sidebar_compact: true,
+            sidebar_project_density: SidebarDensity::Detailed,
             sidebar_show_project_icon: true,
+            sidebar_show_harness: true,
+            sidebar_show_branch: true,
+            sidebar_show_pull_request: true,
             sidebar_show_project_filter: true,
             sidebar_show_archived: true,
             sidebar_layout: zuse_protocol::activity::SidebarLayout::Standard,
@@ -1526,6 +1559,7 @@ impl Default for UiSettings {
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
             experimental_zappers: Default::default(),
+            experimental_navigation_rail: false,
             zapper_reactions: Default::default(),
             right_pane_width: RIGHT_PANE_DEFAULT,
             pull_request_pane_width: PULL_REQUEST_PANE_DEFAULT,
@@ -2436,7 +2470,13 @@ impl UiSettings {
             sidebar_grouped,
             sidebar_organization,
             sidebar_sort,
+            sidebar_show_project_label,
+            sidebar_compact,
+            sidebar_project_density,
             sidebar_show_project_icon,
+            sidebar_show_harness,
+            sidebar_show_branch,
+            sidebar_show_pull_request,
             sidebar_show_project_filter,
             sidebar_show_archived,
             sidebar_layout,
@@ -2465,6 +2505,7 @@ impl UiSettings {
             pull_requests,
             cloud_desktop_enabled,
             experimental_zappers,
+            experimental_navigation_rail,
             zapper_reactions,
             right_pane_width,
             pull_request_pane_width,

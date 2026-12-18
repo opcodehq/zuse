@@ -10,6 +10,15 @@ use zuse_i18n::messages as msg;
 /// The rail's width. The rest of the window lays out beside it, so widths and
 /// positions measured from the window's left edge subtract this.
 pub(crate) const RAIL_WIDTH: f32 = 56.0;
+
+/// Active rail width for the current experimental setting.
+pub(crate) fn rail_width_for(cx: &App) -> f32 {
+    if crate::settings::navigation_rail_enabled(cx) {
+        RAIL_WIDTH
+    } else {
+        0.0
+    }
+}
 /// One icon button's side, shared with the account controls at the foot.
 const BUTTON: f32 = zuse_viewport::sidebar_controls::STACKED_SIZE;
 
@@ -63,14 +72,24 @@ impl Render for RailPane {
 }
 
 impl Shell {
+    /// Whether the experimental icon rail is active.
+    pub(super) fn rail_enabled(&self) -> bool {
+        self.settings.experimental_navigation_rail
+    }
+
+    /// Width reserved for the icon rail (0 while off).
+    pub(super) fn rail_width(&self) -> f32 {
+        if self.rail_enabled() { RAIL_WIDTH } else { 0.0 }
+    }
+
     /// Whether the list column is put away, by hand or by the page shown.
     pub(super) fn list_hidden(&self) -> bool {
-        self.settings.sidebar_collapsed || !self.route.shows_list()
+        self.settings.sidebar_collapsed || (self.rail_enabled() && !self.route.shows_list())
     }
 
     /// The list follows the conversation in front, however it was opened.
     pub(super) fn list_section(&self, cx: &App) -> ListSection {
-        if !self.state.read(cx).zappers_enabled(cx) {
+        if !self.rail_enabled() || !self.state.read(cx).zappers_enabled(cx) {
             return ListSection::Threads;
         }
         let zapper = matches!(self.route, Route::Zapper)
