@@ -59,7 +59,11 @@ jobs:
           clean: ${{ inputs.os != 'zuse-mac' }}
       - if: inputs.os == 'zuse-mac'
         name: Remove the previous run's files except build output
-        run: git clean -ffdx -e /target/ -e /target-review/
+        run: |
+          git clean -ffdx -e /target/ -e /target-review/
+          # Kept build folders must not read as local changes: a release
+          # archive records `git status` and is refused when it is dirty.
+          grep -qxF /target-review/ .git/info/exclude 2>/dev/null || printf '%s\n' /target/ /target-review/ >> .git/info/exclude
       - uses: actions/setup-node@v4
         with:
           node-version: 22
