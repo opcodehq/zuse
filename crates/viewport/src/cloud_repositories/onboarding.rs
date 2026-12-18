@@ -312,8 +312,9 @@ impl RepositoryPanel {
     /// progress shows; the step's primary button connects it.
     pub(super) fn onboarding_repositories(&mut self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
-        // A plain wait in the browser is the primary button's to show.
-        if !self.github_waiting_in_browser()
+        // A plain wait in the browser is the primary button's to show,
+        // except when adding another account once GitHub is connected.
+        if (!self.github_waiting_in_browser() || self.github_connected())
             && let Some(rows) = self.github_operation_rows(cx)
         {
             body = body.child(look::card(vec![rows.into_any_element()]));
@@ -450,8 +451,9 @@ impl RepositoryPanel {
             ])
         };
         let chosen = self.chosen_repositories();
+        // The step's primary button already counts what is ticked.
         let summary = if chosen > 0 {
-            format!("{chosen} selected")
+            String::new()
         } else if !self.projects.is_empty() {
             format!("{} added", self.projects.len())
         } else {
@@ -491,21 +493,32 @@ impl RepositoryPanel {
                             footer_action(
                                 "onboarding-refresh-github",
                                 "refresh",
-                                if loading {
-                                    "Checking…"
-                                } else {
-                                    "Check again"
-                                },
+                                if loading { "Refreshing…" } else { "Refresh" },
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_repositories(cx))),
                         )
+                        // Another account or organization: the browser walks
+                        // through installing on it and comes back here.
+                        .when(can_manage && self.github_operation.is_none(), |v| {
+                            v.child(div().w(px(1.)).h(px(14.)).bg(look::hairline()))
+                                .child(
+                                    footer_action(
+                                        "onboarding-add-github-account",
+                                        "plus",
+                                        "Add organization",
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.connect_github(cx)),
+                                    ),
+                                )
+                        })
                         .when_some(manage, |v, url| {
                             v.child(div().w(px(1.)).h(px(14.)).bg(look::hairline()))
                                 .child(
                                     footer_action(
                                         "onboarding-manage-github",
                                         "arrow-up-right",
-                                        "Manage GitHub access",
+                                        "Manage access",
                                     )
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                                 )

@@ -83,7 +83,14 @@ pub struct SetupHint {
     pub installed: Option<i64>,
     /// An organization owner was asked to approve the install.
     pub requested: bool,
+    /// The Zuse app on this computer listens here for the confirmation
+    /// code (from the browser's cookie, set when the app opened the link).
+    pub return_port: Option<u16>,
+    /// Back from handing the code to the app: wait for it to finish.
+    pub handoff: bool,
 }
+/// The steps every GitHub connection page shows.
+pub(super) const STEPS: &[&str] = &["Sign in", "Add account", "Done"];
 impl NativeGithub {
     pub fn browser_origin_matches(&self, origin: &str) -> bool {
         origin == self.config.origin.origin().ascii_serialization()
@@ -142,18 +149,22 @@ impl NativeGithub {
         let id: String = row.try_get("operation_id")?;
         let phase: String = row.try_get("phase")?;
         if phase == "complete" {
-            return Ok(zuse_browser_page::card(&Card {
-                hint: Some(
-                    "Switch back to your open Zuse window to choose repositories. You can change repository access later in GitHub settings.",
-                ),
-                ..Card::notice(
+            return Ok(zuse_browser_page::stepped_card(
+                &Card::notice(
                     "GitHub",
                     "Connected",
                     Tone::Success,
                     "GitHub connected",
-                    "Return to Zuse to choose repositories and continue. You can close this tab.",
-                )
-            }));
+                    "Zuse is ready with your repositories. You can close this tab and go back to Zuse.",
+                ),
+                &zuse_browser_page::Steps {
+                    labels: STEPS,
+                    current: 2,
+                    done: true,
+                    guide: &[],
+                },
+                None,
+            ));
         }
         if phase != "choosing" {
             return Err(ApiError::conflict("github_operation_unavailable"));
@@ -172,14 +183,14 @@ impl NativeGithub {
             .map(str::to_owned)
             .unwrap_or_else(|| "Unavailable".into());
         if let Some(confirmation) = &pending.confirmation {
-            return Ok(confirmation::page(
-                &id,
-                &confirmation.code,
-                &user.login,
-                &account,
-                &workspace,
-                pending.browser_installation.filter(|id| *id > 0),
-            ));
+            let confirmation = confirmation::Handoff {
+                operation_id: &id,
+                code: &confirmation.code,
+                state,
+                return_port: setup.return_port,
+                waiting: setup.handoff,
+            };
+            return Ok(confirmation.page(&user.login, &account, &workspace));
         }
         let connected: BTreeSet<i64> = sqlx::query_scalar(
             "SELECT installation_id FROM zuse_rust_github_installations WHERE owner_id=$1 AND state='active'",
@@ -255,13 +266,18 @@ impl NativeGithub {
             || pending.browser_installation == Some(0))
             && !connected.is_empty();
         let fresh_title;
-        let (title, description, actions, refresh_after) = if let Some(choice) =
-            fresh.and(installations.first())
-        {
+        let (title, description, guide, actions, refresh_after): (
+            &str,
+            &str,
+            &[&str],
+            Vec<Action>,
+            Option<&str>,
+        ) = if let Some(choice) = fresh.and(installations.first()) {
             fresh_title = format!("Use {}", choice.login);
             (
                 fresh_title.as_str(),
                 "Zuse is installed there. Use it for this workspace's repositories.",
+                &["Click Use. Zuse finishes connecting on its own."],
                 vec![Action::Link {
                     label: "Choose another account",
                     href: &refresh,
@@ -272,7 +288,15 @@ impl NativeGithub {
         } else if !installations.is_empty() {
             (
                 "Choose a GitHub account",
-                "Pick the account or organization whose repositories Zuse should use.",
+                if pending.reused {
+                    "Use another account or organization, or install Zuse on a new one."
+                } else {
+                    "Pick the account or organization whose repositories Zuse should use."
+                },
+                &[
+                    "Click Use next to the account agents should work in.",
+                    "Not listed? Install Zuse on it. GitHub brings you back here.",
+                ],
                 vec![Action::Link {
                     label: "Install on another account",
                     href: &install_url,
@@ -284,6 +308,7 @@ impl NativeGithub {
             (
                 "Link your GitHub",
                 "Zuse is already set up for this workspace. Link your account so cloud chats push and open pull requests as you.",
+                &[],
                 vec![Action::Form {
                     label: "Link my GitHub",
                     action: "/v1/cloud/github/browser/identity",
@@ -295,7 +320,11 @@ impl NativeGithub {
         } else if setup.requested {
             (
                 "Waiting for approval",
-                "GitHub asked the organization's owners to approve Zuse. Once one does, this page continues on its own.",
+                "GitHub asked the organization's owners to approve Zuse.",
+                &[
+                    "An owner approves Zuse on GitHub. They don't need a Zuse account.",
+                    "This page continues on its own once they do.",
+                ],
                 vec![Action::Link {
                     label: "Check again",
                     href: &waiting,
@@ -306,7 +335,12 @@ impl NativeGithub {
         } else {
             (
                 "Install Zuse on GitHub",
-                "Choose the account or organization whose repositories Zuse should use. GitHub asks which repositories to share.",
+                "Zuse isn't installed on any of your GitHub accounts yet.",
+                &[
+                    "On GitHub, pick your account or organization.",
+                    "Choose all repositories, or only the ones agents should see.",
+                    "Click Install. GitHub brings you back here.",
+                ],
                 vec![Action::Link {
                     label: "Install on GitHub",
                     href: &install_url,
@@ -317,30 +351,32 @@ impl NativeGithub {
         };
         let card = Card {
             integration: "GitHub",
-            status: if refresh_after.is_some() {
-                "Waiting"
-            } else {
-                "Connect"
-            },
+            status: "",
             tone: Tone::Waiting,
             title,
             description,
             facts: vec![
-                ("GitHub account", user.login.clone()),
-                ("Zuse account", account),
-                ("Zuse workspace", workspace),
+                ("GitHub", user.login.clone()),
+                ("Zuse", account),
+                ("Workspace", workspace),
             ],
             rows,
             empty: None,
             actions,
             hint: Some(
-                "Continue only if you started this connection from your own Zuse app and the Zuse account above is yours.",
+                "Continue only if you started this from your own Zuse app and the Zuse account above is yours.",
             ),
         };
-        Ok(match refresh_after {
-            Some(href) => zuse_browser_page::card_refreshing(&card, href, 10),
-            None => zuse_browser_page::card(&card),
-        })
+        Ok(zuse_browser_page::stepped_card(
+            &card,
+            &zuse_browser_page::Steps {
+                labels: STEPS,
+                current: 1,
+                done: false,
+                guide,
+            },
+            refresh_after.map(|href| (href, 10)),
+        ))
     }
     pub fn browser_failure_page(&self, state: &str, code: &str) -> String {
         let (title, hint) = match code {

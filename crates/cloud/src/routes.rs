@@ -3769,6 +3769,12 @@ struct GithubStateQuery {
     /// Set by the waiting-for-approval page so its reloads keep waiting.
     #[serde(default)]
     requested: Option<String>,
+    /// Set after the browser handed its code to the app, to wait for it.
+    #[serde(default)]
+    handoff: Option<String>,
+    /// The Zuse app's loopback port for the code handoff (connect only).
+    #[serde(default)]
+    port: Option<u16>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3809,11 +3815,39 @@ async fn github_connect(
         ))
         .map_err(|_| ApiError::unavailable("github_cookie_unavailable"))?,
     );
+    // Which loopback port the app that opened this link listens on, so the
+    // confirmation page hands its code to that app.
+    if let Some(port) = query
+        .port
+        .filter(|port| crate::github::native::RETURN_PORTS.contains(port))
+    {
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&format!(
+                "__Host-zuse-github-port={port}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600"
+            ))
+            .map_err(|_| ApiError::unavailable("github_cookie_unavailable"))?,
+        );
+    }
     response.headers_mut().insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
     Ok(response)
+}
+/// The app's loopback port from the connect link, when it gave one.
+fn github_return_port(headers: &HeaderMap) -> Option<u16> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            (name == "__Host-zuse-github-port").then_some(value)
+        })
+        .and_then(|value| value.parse().ok())
+        .filter(|port| crate::github::native::RETURN_PORTS.contains(port))
 }
 async fn github_callback(
     State(state): State<AppState>,
@@ -3837,8 +3871,12 @@ async fn github_page(
     let github = native_github(state)?;
     let browser = github_browser(headers);
     let account = github_account_label(state, github, query_state, browser).await;
+    let hint = crate::github::native::SetupHint {
+        return_port: github_return_port(headers),
+        ..Default::default()
+    };
     github
-        .browser_page(query_state, browser, account.as_deref())
+        .browser_page_after(query_state, browser, account.as_deref(), hint)
         .await
 }
 async fn github_account_label(
@@ -3882,8 +3920,10 @@ async fn github_browser_page(
     let browser = github_browser(&headers);
     let account = github_account_label(&state, github, &query.state, browser).await;
     let hint = crate::github::native::SetupHint {
-        installed: None,
         requested: query.requested.is_some(),
+        handoff: query.handoff.is_some(),
+        return_port: github_return_port(&headers),
+        ..Default::default()
     };
     Ok(github_browser_response(
         github
@@ -4342,7 +4382,12 @@ async fn github_setup(
                 None => None,
             };
             github
-                .setup_result(&query, browser, account.as_deref())
+                .setup_result(
+                    &query,
+                    browser,
+                    account.as_deref(),
+                    github_return_port(&headers),
+                )
                 .await
         } else {
             crate::github::native::organizations::setup_notice()

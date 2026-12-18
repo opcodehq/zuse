@@ -857,7 +857,7 @@ mod database {
                 Some("owner@example.test"),
                 SetupHint {
                     installed: Some(9),
-                    requested: false,
+                    ..Default::default()
                 },
             )
             .await
@@ -873,7 +873,7 @@ mod database {
                 Some("owner@example.test"),
                 SetupHint {
                     installed: Some(777),
-                    requested: false,
+                    ..Default::default()
                 },
             )
             .await
@@ -999,7 +999,7 @@ mod database {
         // A fresh GitHub identity is not linked by the browser alone: whoever
         // opened the link sees a code and the initiating Zuse account's name.
         assert!(!html.contains("GitHub connected"));
-        assert!(html.contains("Finish in Zuse"));
+        assert!(html.contains("Finishing in Zuse"));
         assert!(html.contains("actor-one@example.test"));
         let code = browser_code(&authority, &pool, &id).await;
         assert!(html.contains(&format!("{}-{}", &code[..4], &code[4..])));

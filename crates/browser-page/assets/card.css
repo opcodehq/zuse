@@ -35,3 +35,14 @@ form{margin:0}
 :is(a,button):focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 @media(max-width:440px){body{padding:24px 16px}.card{padding:20px}}
 @media(pointer:coarse){.button::before{content:"";position:absolute;inset:-8px 0}}
+.steps{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin:-4px 0 20px;padding:0;list-style:none;counter-reset:step}
+.steps li{counter-increment:step;display:grid;gap:7px;color:var(--muted);font-size:11px;font-weight:500}
+.steps li::before{content:"";height:3px;border-radius:2px;background:var(--hover)}
+.steps li.done::before,.steps li.current::before{background:var(--fg)}
+.steps li.current{color:var(--fg)}
+.steps li span::before{content:counter(step) ". "}
+.guide{display:grid;gap:8px;margin:16px 0 0;padding:0;list-style:none;counter-reset:guide}
+.guide li{counter-increment:guide;display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;align-items:baseline}
+.guide li::before{content:counter(guide);display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--hover);font:600 11px/1 var(--font-mono);transform:translateY(-1px)}
+.who{display:flex;flex-wrap:wrap;gap:4px 12px;margin:18px 0 0;color:var(--muted);font-size:12px}
+.who b{color:var(--fg);font-weight:550}

@@ -28,7 +28,7 @@ mod mentions_tests;
 mod oauth;
 pub mod organizations;
 pub use browser::{BrowserSelection, BrowserTransaction, SetupHint};
-pub use confirmation::AppConfirmation;
+pub use confirmation::{AppConfirmation, RETURN_PORTS};
 pub use oauth::{Callback, Selection};
 #[cfg(test)]
 pub(crate) mod admission_fixture;

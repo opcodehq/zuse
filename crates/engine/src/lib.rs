@@ -24,6 +24,11 @@ pub use zuse_protocol::{EngineInfo, HarnessId, WorkspaceScope};
 pub const WORKER_STACK_BYTES: usize = RUNTIME_STACK_SIZE;
 
 /// The multi-threaded runtime the engine runs on, headless or embedded.
+/// The cloud server's origin, as the engine resolves it from the environment.
+pub fn cloud_origin() -> String {
+    api_origins::from_env().cloud
+}
+
 pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 6))

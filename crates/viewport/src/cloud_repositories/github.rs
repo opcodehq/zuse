@@ -2,22 +2,23 @@
 use super::*;
 impl RepositoryPanel {
     pub(super) fn github_started(&mut self, data: Value, cx: &mut Context<Self>) {
+        let url = data["url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+            .map(with_return_port);
         if let Some(id) = data["operationId"].as_str() {
             self.github_operation = Some(
-                json!({"operationId":id,"state":"authorizing","expiresAt":data["expiresAt"],"url":data["url"]}),
+                json!({"operationId":id,"state":"authorizing","expiresAt":data["expiresAt"],"url":url}),
             );
             self.schedule_github_poll(cx);
         }
-        if let Some(url) = data["url"]
-            .as_str()
-            .filter(|url| url.starts_with("https://"))
-        {
-            cx.open_url(url);
+        if let Some(url) = url {
+            cx.open_url(&url);
             self.notice = Some(
                 if self.github_operation.is_some() {
                     "Finish signing in with GitHub in your browser. Zuse will continue here."
                 } else {
-                    "Finish connecting GitHub in your browser, then click Refresh here."
+                    "Finish connecting GitHub in your browser. Zuse will continue here."
                 }
                 .into(),
             );
@@ -153,7 +154,7 @@ impl RepositoryPanel {
         };
         if !matches!(
             operation["state"].as_str(),
-            Some("created" | "authorizing" | "exchanging")
+            Some("created" | "authorizing" | "exchanging" | "choosing" | "confirming")
         ) {
             return;
         }
@@ -282,9 +283,9 @@ impl RepositoryPanel {
                 "Pick the account or organization whose repositories Zuse should use.".to_owned(),
             ),
             "confirming" => (
-                "Enter the code from your browser",
+                "Finish in your browser",
                 format!(
-                    "Your browser signed in as {}. If Zuse didn't open from there, type the code shown on that page. If you didn't just sign in to GitHub yourself, cancel.",
+                    "Your browser signed in as {}. Zuse continues here on its own. If you didn't just sign in to GitHub yourself, cancel.",
                     login.unwrap_or("a GitHub account")
                 ),
             ),
@@ -309,21 +310,41 @@ impl RepositoryPanel {
         let mut body = column().child(cs::setting_row(true, title, description, None));
         if state == "confirming" {
             let ready = !self.github_code.read(cx).value(cx).trim().is_empty();
+            let open = self.github_code_open;
             body = body.child(
                 row()
                     .px(px(12.))
                     .pb(px(12.))
                     .gap(px(8.))
-                    .child(
-                        s::field()
-                            .h(px(28.))
-                            .w(px(160.))
-                            .child(self.github_code.clone()),
-                    )
-                    .child(
-                        cs::button("github-confirm-code", "Confirm", true, busy || !ready, busy)
+                    .items_center()
+                    .when(open, |row| {
+                        row.child(
+                            s::field()
+                                .h(px(28.))
+                                .w(px(160.))
+                                .child(self.github_code.clone()),
+                        )
+                        .child(
+                            cs::button(
+                                "github-confirm-code",
+                                "Confirm",
+                                true,
+                                busy || !ready,
+                                busy,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.github_confirm(cx))),
-                    )
+                        )
+                    })
+                    .when(!open, |row| {
+                        row.child(
+                            crate::connect_dialog::link("github-have-code", "Have a code?")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.github_code_open = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
                     .child(
                         cs::button("github-operation-cancel", "Cancel", false, busy, false)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -509,5 +530,23 @@ mod confirm_link_tests {
                 );
             })
             .unwrap();
+    }
+}
+
+static GITHUB_RETURN_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// The local port this app listens on for the browser to hand back GitHub's
+/// code, or `None` when it couldn't listen.
+pub fn set_github_return_port(port: Option<u16>) {
+    GITHUB_RETURN_PORT.store(port.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Tells the cloud server's connect page where this app is listening, so
+/// the browser comes back here instead of through a `zuse://` link.
+fn with_return_port(url: &str) -> String {
+    match GITHUB_RETURN_PORT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => url.to_owned(),
+        port if url.contains("/v1/cloud/github/connect?") => format!("{url}&port={port}"),
+        _ => url.to_owned(),
     }
 }

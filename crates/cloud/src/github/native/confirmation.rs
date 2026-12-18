@@ -85,46 +85,93 @@ pub(super) fn app_link(operation_id: &str, code: &str) -> String {
     )
 }
 
-pub(super) fn page(
-    operation_id: &str,
-    code: &str,
-    github_login: &str,
-    account: &str,
-    workspace: &str,
-    installation: Option<i64>,
-) -> String {
-    let mut facts = vec![
-        ("GitHub account", github_login.to_owned()),
-        ("Zuse account", account.to_owned()),
-        ("Zuse workspace", workspace.to_owned()),
-    ];
-    if let Some(installation) = installation {
-        facts.push(("Installation", installation.to_string()));
+/// The ports the Zuse desktop app listens on for the handoff.
+pub const RETURN_PORTS: std::ops::RangeInclusive<u16> = 8980..=8983;
+
+/// Hands the browser's code to the Zuse app that started the connection.
+pub(super) struct Handoff<'a> {
+    pub operation_id: &'a str,
+    pub code: &'a str,
+    pub state: &'a str,
+    /// The app's loopback port, when it gave one.
+    pub return_port: Option<u16>,
+    /// Back from the app: wait here for the connection to finish.
+    pub waiting: bool,
+}
+
+impl Handoff<'_> {
+    /// `http://127.0.0.1:{port}/github/confirm?…`: only the app on this
+    /// computer receives it, and it accepts only the operation it started.
+    /// `state` brings the browser back to this page once handed over.
+    fn loopback(&self, port: u16) -> String {
+        use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+        format!(
+            "http://127.0.0.1:{port}/github/confirm?operation={}&code={}&state={}",
+            utf8_percent_encode(self.operation_id, NON_ALPHANUMERIC),
+            utf8_percent_encode(self.code, NON_ALPHANUMERIC),
+            utf8_percent_encode(self.state, NON_ALPHANUMERIC),
+        )
     }
-    let shown = display(code);
-    facts.push(("If Zuse didn't open, enter this code", shown));
-    let link = app_link(operation_id, code);
-    zuse_browser_page::card_opening_zuse(
-        &Card {
-            facts,
-            actions: vec![Action::Link {
-                label: "Open Zuse",
-                href: &link,
-                external: false,
-            }],
-            hint: Some(
-                "Never share this code: anyone with it can connect your GitHub account to their Zuse account. If you did not start this from your own Zuse app, close this tab. Nothing has been connected.",
-            ),
-            ..Card::notice(
-                "GitHub",
-                "Confirm in Zuse",
-                Tone::Waiting,
-                "Finish in Zuse",
-                "Zuse finishes connecting as soon as it opens. Check that the Zuse account shown is yours.",
-            )
-        },
-        &link,
-    )
+
+    pub(super) fn page(&self, github_login: &str, account: &str, workspace: &str) -> String {
+        let facts = vec![
+            ("GitHub", github_login.to_owned()),
+            ("Zuse", account.to_owned()),
+            ("Workspace", workspace.to_owned()),
+            ("Code, if Zuse asks", display(self.code)),
+        ];
+        let hint = Some(
+            "Never share this code: anyone with it can connect your GitHub account to their Zuse account. If you didn't start this from your own Zuse app, close this tab. Nothing has been connected.",
+        );
+        let steps = zuse_browser_page::Steps {
+            labels: super::browser::STEPS,
+            current: 2,
+            done: false,
+            guide: &[],
+        };
+        if self.waiting {
+            let refresh = format!("/v1/cloud/github/browser?state={}&handoff=1", self.state);
+            return zuse_browser_page::stepped_card(
+                &Card {
+                    facts,
+                    hint,
+                    ..Card::notice(
+                        "GitHub",
+                        "",
+                        Tone::Waiting,
+                        "Finishing in Zuse…",
+                        "Zuse is connecting your GitHub. This page updates on its own.",
+                    )
+                },
+                &steps,
+                Some((&refresh, 2)),
+            );
+        }
+        let link = match self.return_port {
+            Some(port) if RETURN_PORTS.contains(&port) => self.loopback(port),
+            _ => app_link(self.operation_id, self.code),
+        };
+        zuse_browser_page::stepped_card(
+            &Card {
+                facts,
+                actions: vec![Action::Link {
+                    label: "Open Zuse",
+                    href: &link,
+                    external: false,
+                }],
+                hint,
+                ..Card::notice(
+                    "GitHub",
+                    "",
+                    Tone::Waiting,
+                    "Finishing in Zuse",
+                    "Handing over to the Zuse app on this computer. If nothing happens, click Open Zuse.",
+                )
+            },
+            &steps,
+            Some((&link, 0)),
+        )
+    }
 }
 
 impl NativeGithub {

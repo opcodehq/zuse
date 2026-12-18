@@ -107,6 +107,8 @@ async fn callback(
             Query(GithubStateQuery {
                 state: query.state,
                 requested: None,
+                handoff: None,
+                port: None,
             }),
         )
         .await;
