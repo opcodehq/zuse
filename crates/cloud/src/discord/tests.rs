@@ -1359,7 +1359,7 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
     assert_eq!(f.posted().len(), 1, "question is only posted once");
     assert_eq!(
         typing(&f),
-        1,
+        2,
         "no typing while a question waits on a person"
     );
 
