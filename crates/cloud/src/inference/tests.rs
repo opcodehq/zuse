@@ -21,6 +21,7 @@ fn body() -> Value {
 struct FakeLedger {
     ids: Mutex<HashMap<String, i64>>,
     outcomes: Mutex<Vec<Option<i64>>>,
+    plans: Mutex<Vec<bool>>,
     states: Mutex<Vec<String>>,
     refuse: bool,
     complete_delay: Duration,
@@ -37,6 +38,7 @@ impl Ledger for FakeLedger {
             return Err(ApiError::conflict("inference_request_already_exists"));
         }
         ids.insert(admission.id.into(), admission.estimate);
+        self.plans.lock().unwrap().push(admission.plan);
         Ok(())
     }
     async fn streaming(&self, _: &str, _: &str) -> Result<(), ApiError> {
@@ -485,6 +487,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
             .unwrap_err()
@@ -500,6 +503,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
             .unwrap_err()
@@ -593,6 +597,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
             .unwrap_err()
@@ -608,6 +613,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
             .unwrap_err()
@@ -672,6 +678,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
             .unwrap_err()
@@ -1008,6 +1015,7 @@ pub(crate) async fn policy_withdrawal_during_reservation(store: Store, pool: &sq
                 model: &model(),
                 estimate: 100,
                 workload: None,
+                plan: false,
             })
             .await
     });
@@ -1267,4 +1275,145 @@ async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
         .execute(&admin)
         .await
         .unwrap();
+}
+
+/// Covers `fixture/model` for `plan-account` only, like an account with the
+/// unlimited add-on; every other owner or model runs on credits.
+/// `plan-down`'s plan fails, like the plan's API being unreachable.
+struct FixturePlan {
+    endpoint: String,
+}
+#[async_trait::async_trait]
+impl PlanUpstream for FixturePlan {
+    async fn covered(
+        &self,
+        owner: &str,
+        models: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        Ok(models
+            .iter()
+            .filter(|model| owner == "plan-account" && **model == "fixture/model")
+            .map(|model| (*model).to_owned())
+            .collect())
+    }
+    async fn credential(
+        &self,
+        owner: &str,
+        model: &str,
+    ) -> Result<Option<PlanCredential>, ApiError> {
+        if owner == "plan-down" {
+            return Err(ApiError::unavailable("boundless_unavailable"));
+        }
+        Ok(
+            (owner == "plan-account" && model == "fixture/model").then(|| PlanCredential {
+                key: Zeroizing::new("plan-key".into()),
+                endpoint: self.endpoint.clone(),
+                model: "maker/fixture-model".into(),
+            }),
+        )
+    }
+}
+
+#[tokio::test]
+async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+    let router = {
+        let seen = seen.clone();
+        Router::new().route(
+            "/{upstream}/responses",
+            post(
+                move |axum::extract::Path(upstream): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      body: String| {
+                    let seen = seen.clone();
+                    async move {
+                        let auth = headers["authorization"].to_str().unwrap().to_owned();
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        let model = body["model"].as_str().unwrap().to_owned();
+                        seen.lock().unwrap().push((upstream, auth, model));
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            SUCCESS,
+                        )
+                    }
+                },
+            ),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let ledger = Arc::new(FakeLedger::default());
+    for (owner, id) in [
+        ("plan-account", "one"),
+        ("credit-account", "two"),
+        ("plan-down", "three"),
+    ] {
+        let response = inference
+            .clone()
+            .execute(
+                ledger.clone(),
+                owner.into(),
+                id.into(),
+                "chat".into(),
+                body(),
+                None,
+            )
+            .await
+            .unwrap();
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            // The plan gets its own id for the model.
+            (
+                "plan".into(),
+                "Bearer plan-key".into(),
+                "maker/fixture-model".into()
+            ),
+            (
+                "credits".into(),
+                "Bearer fixture-key".into(),
+                "fixture/model".into()
+            ),
+            // A plan that fails never strands the turn: it runs on credits.
+            (
+                "credits".into(),
+                "Bearer fixture-key".into(),
+                "fixture/model".into()
+            ),
+        ]
+    );
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true, false, false]);
+    // The plan request records usage at no charge; credits pay the price.
+    assert_eq!(
+        *ledger.outcomes.lock().unwrap(),
+        vec![Some(0), Some(20), Some(20)]
+    );
+    let unlimited = inference
+        .unlimited("plan-account", &["fixture/model", "other/model"])
+        .await;
+    assert_eq!(
+        unlimited.into_iter().collect::<Vec<_>>(),
+        vec!["fixture/model"]
+    );
+    assert!(
+        inference
+            .unlimited("credit-account", &["fixture/model"])
+            .await
+            .is_empty()
+    );
+    task.abort();
 }

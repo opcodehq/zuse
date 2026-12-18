@@ -461,6 +461,11 @@ pub struct Model {
     pub reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default, deserialize_with = "crate::skew::known_items")]
     pub options: Vec<ModelOption>,
+    /// The account's plan covers this credit model: it runs without
+    /// spending credits. Set only by the server's credit catalog; absent
+    /// (false) everywhere else, and ignored by older peers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlimited: bool,
 }
 
 impl Model {

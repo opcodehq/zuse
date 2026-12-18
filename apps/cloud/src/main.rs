@@ -2117,7 +2117,18 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
-            if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
+            let boundless = zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
+                .map(std::sync::Arc::new);
+            if let Some(boundless) = &boundless {
+                store = store.with_boundless(boundless.clone());
+                boundless.clone().spawn_sync_loop();
+            }
+            if let Some(mut inference) = zuse_cloud::inference::Inference::from_env()? {
+                // Plan-covered models of accounts with the add-on run on the
+                // plan; every other request stays on credits.
+                if let Some(boundless) = &boundless {
+                    inference = inference.with_plan(boundless.clone());
+                }
                 store = store.with_inference(inference, db.pool.clone());
                 if let Some(runtime) = &runtime {
                     runtime.configure_managed_inference(&store)?;

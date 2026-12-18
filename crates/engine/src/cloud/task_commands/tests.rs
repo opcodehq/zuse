@@ -279,7 +279,13 @@ fn queued_row_steer_is_explicit_and_only_startup_refusals_retry_briefly() {
 
 #[test]
 fn workspace_payment_refusals_explain_upgrade_and_keep_the_queue() {
-    assert!(action_failure_message("workspace_plan_required").contains("paid plan"));
+    assert!(
+        action_failure_message(
+            "workspace_plan_required",
+            "http 402 workspace_plan_required"
+        )
+        .contains("paid plan")
+    );
     assert!(
         refusal_message("workspace_plan_required")
             .unwrap()
@@ -303,10 +309,38 @@ fn queued_steer_refusals_explain_the_next_action() {
         ),
         ("cloud_task_steer_harness_changed", "different agent"),
     ] {
-        let message = action_failure_message(code);
+        let reason = format!("http 409 {code}");
+        let message = action_failure_message(code, &reason);
         assert!(message.contains(fragment), "{code}: {message}");
         assert!(!message.contains("not confirmed"));
+        assert!(message.ends_with(&format!("({reason})")), "{message}");
     }
+}
+
+/// A failure the app has no sentence for still shows (and copies) its real
+/// reason: the status and server code, or the error text itself.
+#[test]
+fn an_unknown_failure_keeps_its_original_reason() {
+    let message = action_failure_message(
+        "Cloud service is unavailable. Try again.",
+        "http 503 workspace_gateway_reconnecting",
+    );
+    assert!(message.starts_with("The cloud action was not confirmed."));
+    assert!(
+        message.ends_with("(http 503 workspace_gateway_reconnecting)"),
+        "{message}"
+    );
+    let message = action_failure_message(
+        "Cloud command mode is unsupported. Reopen this computer.",
+        "Cloud command mode is unsupported. Reopen this computer.",
+    );
+    assert!(
+        message.contains("Cloud command mode is unsupported"),
+        "{message}"
+    );
+    // A sentence that already is the reason is not repeated.
+    let selection = "This server cannot save the selected agent with queued messages yet.";
+    assert_eq!(action_failure_message(selection, selection), selection);
 }
 
 /// What `QueueCommand` on a cloud computer returns when the server answers

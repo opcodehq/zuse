@@ -2321,7 +2321,11 @@ impl RpcService for AuthRpc {
             })?;
             let result = crate::cloud::launch::create(&self.cloud, uploads, params)
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    let rpc = RpcError::Failed(e.to_string());
+                    crate::cloud::failure_log::rpc_failure(method, e);
+                    rpc
+                })?;
             return RpcReply::value(&result);
         }
         #[cfg(unix)]
@@ -2330,6 +2334,7 @@ impl RpcService for AuthRpc {
             methods::CLOUD_SYNC_STATUS | methods::CLOUD_SYNC_CONFIGURE | methods::CLOUD_SYNC_RETRY
         ) {
             let auth = self.cloud.clone();
+            let logged = method;
             let method = method.to_owned();
             let result =
                 tokio::spawn(
@@ -2341,7 +2346,11 @@ impl RpcService for AuthRpc {
                         "Cloud sync request was interrupted. Reopen its status.".into(),
                     )
                 })?
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                .map_err(|error| {
+                    let rpc = RpcError::Failed(error.to_string());
+                    crate::cloud::failure_log::rpc_failure(logged, error);
+                    rpc
+                })?;
             return RpcReply::value(&result);
         }
         #[cfg(unix)]
@@ -2361,13 +2370,17 @@ impl RpcService for AuthRpc {
         if method == methods::CLOUD_PAUSE {
             let value = crate::cloud::environment::pause(&self.cloud, params)
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    let rpc = RpcError::Failed(e.to_string());
+                    crate::cloud::failure_log::rpc_failure(method, e);
+                    rpc
+                })?;
             return RpcReply::value(&value);
         }
         if methods::spec(method).route == methods::Route::Cloud {
             let result = crate::cloud::handle(&self.cloud, method, params)
                 .await
-                .map_err(crate::cloud::rpc_error)?;
+                .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&result);
         }
         match method {
@@ -3298,7 +3311,7 @@ impl EngineRpc {
             let value = links
                 .handle(method, params)
                 .await
-                .map_err(crate::cloud::rpc_error)?;
+                .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&value);
         }
         if matches!(
@@ -3309,7 +3322,7 @@ impl EngineRpc {
                 .with_account(self.account.clone());
             let value = crate::cloud::discord_zapper(&identity, method, &params)
                 .await
-                .map_err(crate::cloud::rpc_error)?;
+                .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&value);
         }
         if crate::slack_links::handles(method) {
@@ -3322,7 +3335,7 @@ impl EngineRpc {
             let value = links
                 .handle(&identity, method, params)
                 .await
-                .map_err(crate::cloud::rpc_error)?;
+                .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&value);
         }
         #[cfg(unix)]

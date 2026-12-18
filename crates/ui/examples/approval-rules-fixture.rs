@@ -36,6 +36,7 @@ impl Harness for ScriptedApproval {
             description: None,
             reasoning_levels: vec![],
             options: vec![],
+            unlimited: false,
         }])
     }
     async fn run(

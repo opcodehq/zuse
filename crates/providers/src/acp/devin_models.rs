@@ -471,6 +471,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
                 description,
                 reasoning_levels,
                 options,
+                unlimited: false,
             });
             groups.push(Group {
                 members,
@@ -496,6 +497,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<(Vec<Model>, Vec<Group>), HarnessError>
             description: fusion_description,
             reasoning_levels: fusion_levels,
             options,
+            unlimited: false,
         };
         // Directly under Adaptive, as Devin lists it.
         let at = models

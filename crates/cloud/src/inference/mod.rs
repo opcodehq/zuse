@@ -3,6 +3,7 @@ mod catalog;
 mod ledger;
 mod lifecycle;
 pub(crate) mod relay;
+mod route;
 mod stream;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -19,6 +20,8 @@ pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
+use route::Route;
+pub use route::{PlanCredential, PlanUpstream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -30,13 +33,20 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
-pub const MIGRATION: &str = include_str!("../../migrations/0095_managed_inference.sql");
+/// The request table and its later columns, for tests that build it alone.
+pub const MIGRATION: &str = concat!(
+    include_str!("../../migrations/0095_managed_inference.sql"),
+    "\n",
+    include_str!("../../migrations/0112_inference_plan_requests.sql"),
+);
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 struct AdmittedRequest {
     owner: String,
     id: String,
     model: Model,
+    /// Runs on the account's plan: verified usage is recorded, never charged.
+    plan: bool,
 }
 
 pub struct Inference {
@@ -49,6 +59,8 @@ pub struct Inference {
     /// How long the relay waits for its consumer to take the next chunk
     /// before it counts the consumer as gone ([`lifecycle::CONSUMER_IDLE`]).
     consumer_idle: Duration,
+    /// Serves the models an account's plan covers ([`route`]).
+    plan: Option<Arc<dyn PlanUpstream>>,
 }
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
@@ -104,6 +116,7 @@ impl Inference {
                 .build()?,
             slots: Arc::new(Semaphore::new(32)),
             consumer_idle: lifecycle::CONSUMER_IDLE,
+            plan: None,
         })
     }
     pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
@@ -152,11 +165,16 @@ impl Inference {
         } else {
             vec![]
         };
-        let models: Vec<_> = self
+        let offered: Vec<&Model> = self
             .models
             .iter()
             .filter(|model| managed_model_allowed(&allowed, &model.id))
-            .map(Model::launch_model)
+            .collect();
+        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
+        let unlimited = self.unlimited(owner, &ids).await;
+        let models: Vec<_> = offered
+            .into_iter()
+            .map(|model| model.launch_model(unlimited.contains(&model.id)))
             .collect();
         Ok(
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
@@ -177,10 +195,20 @@ impl Inference {
         workload: Option<&InferenceGrant>,
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
+        let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
+        let (plan, endpoint, bearer) = match self.route(&owner, &model).await? {
+            Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
+            Route::Plan(credential) => {
+                // Name the billing owner upstream, so a shared team key's
+                // usage can still be told apart per account.
+                body["user"] = json!(&owner);
+                body["model"] = json!(credential.model);
+                (true, credential.endpoint, credential.key)
+            }
+        };
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "inference_capacity_exceeded")
         })?;
-        let (body, model, estimate) = catalog::prepare(body, &self.models)?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| ApiError::bad_request("invalid_inference_request"))?;
         ledger
@@ -191,11 +219,17 @@ impl Inference {
                 model: &model,
                 estimate,
                 workload,
+                plan,
             })
             .await?;
         let (sender, receiver) = mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
         let response_id = id.clone();
-        let request = AdmittedRequest { owner, id, model };
+        let request = AdmittedRequest {
+            owner,
+            id,
+            model,
+            plan,
+        };
         // Own dispatch after durable admission even if the caller disconnects. A bounded
         // deadline ends the stream; a consumer that is gone cancels it (see `run`).
         let forwarding_failed = Arc::new(AtomicBool::new(false));
@@ -203,7 +237,17 @@ impl Inference {
         tokio::spawn(async move {
             let result = tokio::time::timeout(
                 lifecycle::STREAM_DEADLINE,
-                self.run(ledger.clone(), &request, bytes, &sender, &failed),
+                self.run(
+                    ledger.clone(),
+                    &request,
+                    Upstream {
+                        endpoint: &endpoint,
+                        bearer: &bearer,
+                    },
+                    bytes,
+                    &sender,
+                    &failed,
+                ),
             )
             .await
             .unwrap_or_else(|_| Err(ApiError::unavailable("inference_stream_deadline")));
@@ -268,15 +312,21 @@ impl Inference {
         &self,
         ledger: Arc<dyn Ledger>,
         request: &AdmittedRequest,
+        upstream: Upstream<'_>,
         body: Vec<u8>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
         forwarding_failed: &AtomicBool,
     ) -> Result<Option<VerifiedUsage>, ApiError> {
-        let AdmittedRequest { owner, id, model } = request;
+        let AdmittedRequest {
+            owner,
+            id,
+            model,
+            plan,
+        } = request;
         let response = self
             .http
-            .post(&self.endpoint)
-            .bearer_auth(self.key.as_str())
+            .post(upstream.endpoint)
+            .bearer_auth(upstream.bearer.as_str())
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
@@ -344,104 +394,30 @@ impl Inference {
         }
         // Return verified usage to settlement after the client stream closes.
         Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
-            model
-                .cost(input_tokens, output_tokens)
-                .ok()
-                .map(|charge_micros| VerifiedUsage {
-                    input_tokens,
-                    output_tokens,
-                    charge_micros,
-                })
+            // A plan request records its usage and charges nothing.
+            let cost = if *plan {
+                Ok(0)
+            } else {
+                model.cost(input_tokens, output_tokens)
+            };
+            cost.ok().map(|charge_micros| VerifiedUsage {
+                input_tokens,
+                output_tokens,
+                charge_micros,
+            })
         }))
     }
 }
 
-/// Whether `owner` pays for a plan: a paid entitlement and its current
-/// period on a known plan other than a trial, billed through a payment
-/// provider or comped by hand, whatever the offer that bought it. Team
-/// workspace admission uses this. Credit models use [`credit_eligible`],
-/// which also admits trials.
-pub(crate) async fn paid_subscription(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::PlanId;
-    let plans: Vec<&str> = PlanId::ALL
-        .into_iter()
-        .filter(|plan| *plan != PlanId::CloudTrial)
-        .map(PlanId::as_str)
-        .collect();
-    plan_period(connection, owner, now, &plans).await
+/// Where `run` sends one request, decided by [`Inference::route`].
+struct Upstream<'a> {
+    endpoint: &'a str,
+    bearer: &'a Zeroizing<String>,
 }
 
-/// Whether `owner` may use credit models: any current plan period with an
-/// allowance, trials included. Usage then stops where the plan stops (a
-/// trial at its allowance, a paid plan at its overage cap). Periods without
-/// a known plan (original provider-cost terms, or `legacy` terms whose
-/// allowance is in other units) do not qualify, so credit models are offered
-/// exactly where plan-allowance billing can charge them.
-pub(crate) async fn credit_eligible(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::PlanId;
-    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
-    plan_period(connection, owner, now, &plans).await
-}
-
-/// A current entitlement joined to its current period on one of `plans`.
-/// An entitlement bought under a negotiated agreement stops counting when
-/// that agreement ends.
-async fn plan_period(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-    plans: &[&str],
-) -> Result<bool, ApiError> {
-    let agreements: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
-            .fetch_one(&mut *connection)
-            .await?;
-    let ended_agreement = if agreements {
-        " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
-             WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
-             WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
-    } else {
-        ""
-    };
-    Ok(sqlx::query_scalar(&format!(
-        "SELECT EXISTS(
-           SELECT 1 FROM api_entitlements e
-           JOIN api_cloud_billing_periods p
-             ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
-            AND p.billing_provider=e.provider
-           WHERE e.account_id=$1 AND e.kind='cloud-workspace'
-             AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
-             AND p.period_start<=$2 AND p.period_end>$2 AND p.plan_id=ANY($3){ended_agreement}
-        )"
-    ))
-    .bind(owner)
-    .bind(now)
-    .bind(plans)
-    .fetch_one(connection)
-    .await?)
-}
-
-pub(crate) async fn require_credit_eligible(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<(), ApiError> {
-    if credit_eligible(connection, owner, now).await? {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(
-            "managed_inference_subscription_required",
-        ))
-    }
-}
+#[cfg(test)]
+pub(crate) use crate::billing::workspace_plan::paid_subscription;
+pub(crate) use crate::billing::workspace_plan::{credit_eligible, require_credit_eligible};
 
 async fn workspace_allowed_models(
     connection: &mut sqlx::PgConnection,

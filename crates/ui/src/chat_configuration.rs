@@ -409,6 +409,7 @@ impl AppState {
                     state.chat_configuration.uncertain.insert(chat_id.clone(), target.device_id.clone());
                 }
                 if let Some(error) = result.error {
+                    tracing::warn!(chat = %chat_id, device = %target.device_id, %error, "chat configuration save not confirmed");
                     state.chat_configuration.notice = Some((chat_id, format!("The chat choices were not confirmed: {error}. Review the saved settings before choosing again.")));
                 } else if !same_host {
                     state.chat_configuration.notice = Some((chat_id, "The conversation moved or was removed. Review its current host before changing choices.".into()));

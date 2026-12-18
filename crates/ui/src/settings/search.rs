@@ -349,6 +349,22 @@ pub const ENTRIES: &[SettingEntry] = &[
             "coordinator",
         ],
     },
+    SettingEntry {
+        section: SettingsSection::Experimental,
+        group: "Experimental",
+        title: "Navigation rail",
+        description: "Show an icon rail beside the sidebar for sections, settings, and account controls.",
+        keywords: &[
+            "beta",
+            "labs",
+            "flags",
+            "experimental",
+            "sidebar",
+            "rail",
+            "icon rail",
+            "navigation",
+        ],
+    },
     // ---- Archived ----
     SettingEntry {
         section: SettingsSection::Archived,

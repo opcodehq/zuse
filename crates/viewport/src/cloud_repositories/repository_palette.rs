@@ -229,6 +229,11 @@ pub(super) enum Key {
     Down,
     Toggle,
     Submit,
+    /// The footer's "Add N" button: adds the selection whatever row is
+    /// highlighted. Enter keeps running a highlighted action, so the button
+    /// must not go through it (a pointer on its way to the button leaves
+    /// "Refresh repositories" highlighted, 2026-12-18).
+    AddSelected,
     Close,
 }
 
@@ -286,6 +291,16 @@ pub(super) fn on_key(
             Some(Item::Repo(name)) => Outcome::Add(vec![name.clone()]),
             _ => Outcome::Nothing,
         },
+        Key::AddSelected if selected.is_empty() => Outcome::Nothing,
+        Key::AddSelected => Outcome::Add(
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Repo(name) if selected.contains(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+        ),
         Key::Close => Outcome::Close,
     }
 }
@@ -874,7 +889,7 @@ impl RepositoryPanel {
                             )
                             .when(can_add, |b| {
                                 b.on_click(cx.listener(|this, _, window, cx| {
-                                    this.palette_key(Key::Submit, window, cx);
+                                    this.palette_key(Key::AddSelected, window, cx);
                                 }))
                             }),
                         )
@@ -1129,5 +1144,39 @@ impl RepositoryPanel {
             .priority(3)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod add_button_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn the_add_button_adds_the_selection_even_with_an_action_highlighted() {
+        let items = vec![
+            Item::Repo("acme/one".into()),
+            Item::Repo("acme/two".into()),
+            Item::Refresh,
+        ];
+        let selected: BTreeSet<String> = ["acme/two".to_string()].into();
+        // Enter on a highlighted action still runs it...
+        assert_eq!(
+            on_key(Key::Submit, &items, Some(&Item::Refresh), &selected),
+            Outcome::Run(Item::Refresh)
+        );
+        // ...but the button always adds what is selected.
+        assert_eq!(
+            on_key(Key::AddSelected, &items, Some(&Item::Refresh), &selected),
+            Outcome::Add(vec!["acme/two".into()])
+        );
+        assert_eq!(
+            on_key(
+                Key::AddSelected,
+                &items,
+                Some(&Item::Refresh),
+                &BTreeSet::new()
+            ),
+            Outcome::Nothing
+        );
     }
 }

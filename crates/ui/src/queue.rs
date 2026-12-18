@@ -112,8 +112,12 @@ fn queue_action_failure_message(error: &str, fallback: &str) -> String {
         || error.contains("This message uses a different agent")
     {
         error.into()
-    } else {
+    } else if error.trim().is_empty() {
         fallback.into()
+    } else {
+        // Never only the generic sentence: the real reason goes with it, and
+        // the copy button copies both.
+        format!("{fallback} ({})", error.trim())
     }
 }
 

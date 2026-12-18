@@ -745,6 +745,9 @@ impl Composer {
                     "expectedOrganizationId":target.organization,"request":request}),
                 )
                 .await;
+            if let Err(error) = &result {
+                tracing::warn!(workspace = %target.workspace, chat = %session, %error, "cloud queue resume failed");
+            }
             let resumed = result.is_ok_and(|value| value["data"]["durablyAdmitted"] == true);
             let _ = this.update(cx, |this, cx| {
                 if !resumed {
@@ -1066,6 +1069,18 @@ impl Composer {
                 if !matches!(&result, Err(error) if outbox::unreachable(error)) {
                     // The server answered: this message's delivery is settled.
                     this.cloud.outbox.settle();
+                }
+                // Every failed send is logged with its real reason, whatever
+                // the composer then shows.
+                if let Err(error) = &result {
+                    tracing::warn!(workspace = %target.workspace, chat = %target.initial_session,
+                        command_id = request["commandId"].as_str().unwrap_or("-"),
+                        action = request["action"]["type"].as_str().unwrap_or("-"),
+                        %error, "cloud message send failed");
+                } else if !admitted {
+                    tracing::warn!(workspace = %target.workspace, chat = %target.initial_session,
+                        command_id = request["commandId"].as_str().unwrap_or("-"),
+                        "cloud message send answered without a durable admission");
                 }
                 match result {
                     Ok(value) if value["accountId"]==target.subject && value["organizationId"].as_str()==target.organization.as_deref()

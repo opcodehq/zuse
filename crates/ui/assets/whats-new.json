@@ -1,4 +1,26 @@
 {
+	"0.28.3": {
+		"summary": "Repositories that add",
+		"scene": "model-picker",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "folder",
+				"title": "Add repositories in one click",
+				"body": "Add in the repository picker adds what you selected, wherever the pointer passed on the way."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Unlimited models",
+				"body": "With the Unlimited Models add-on, covered open models show Unlimited and run without using credits."
+			},
+			{
+				"icon": "activity",
+				"title": "Errors that say why",
+				"body": "A cloud failure shows its real reason instead of a generic message."
+			}
+		]
+	},
 	"0.28.2": {
 		"summary": "A calmer sidebar",
 		"scene": "icon-rail",

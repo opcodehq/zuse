@@ -1,5 +1,116 @@
-//! Team admission uses the workspace's own billing account, never a member's plan.
+//! Single source of truth for active workspace plans, credit eligibility, and
+//! separate Boundless add-on entitlements.
 use crate::error::ApiError;
+use zuse_protocol::cloud_billing::plans::{BOUNDLESS_ADDON_KIND, PlanId};
+
+async fn active_plan_in(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+    plans: &[&str],
+) -> Result<Option<PlanId>, ApiError> {
+    let agreements: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
+            .fetch_one(&mut *connection)
+            .await?;
+    let ended_agreement = if agreements {
+        " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
+             WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
+             WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
+    } else {
+        ""
+    };
+    let plan: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT p.plan_id FROM api_entitlements e
+         JOIN api_cloud_billing_periods p
+           ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
+          AND p.billing_provider=e.provider
+         WHERE e.account_id=$1 AND e.kind='cloud-workspace'
+           AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
+           AND p.period_start<=$2 AND p.period_end>$2 AND p.plan_id=ANY($3){ended_agreement}
+         ORDER BY p.period_start DESC
+         LIMIT 1"
+    ))
+    .bind(owner)
+    .bind(now)
+    .bind(plans)
+    .fetch_optional(connection)
+    .await?;
+    Ok(plan.as_deref().and_then(PlanId::parse))
+}
+
+/// Active workspace plan across all known plan tiers, respecting ended agreements.
+pub(crate) async fn active_plan(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<Option<PlanId>, ApiError> {
+    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
+    active_plan_in(connection, owner, now, &plans).await
+}
+
+/// Whether `owner` pays for a non-trial workspace plan.
+pub(crate) async fn paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    let plans: Vec<&str> = PlanId::ALL
+        .into_iter()
+        .filter(|plan| *plan != PlanId::CloudTrial)
+        .map(PlanId::as_str)
+        .collect();
+    Ok(active_plan_in(connection, owner, now, &plans)
+        .await?
+        .is_some())
+}
+
+/// Whether `owner` may use credit models (any active plan period, trials included).
+pub(crate) async fn credit_eligible(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    Ok(active_plan(connection, owner, now).await?.is_some())
+}
+
+pub(crate) async fn require_credit_eligible(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    if credit_eligible(connection, owner, now).await? {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "managed_inference_subscription_required",
+        ))
+    }
+}
+
+/// Active separate Boundless add-on offer id (e.g. `boundless-max-v1`) for `owner`.
+pub(crate) async fn active_boundless_addon(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<Option<String>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT offer_id
+         FROM api_entitlements
+         WHERE account_id = $1
+           AND kind = $2
+           AND status IN ('active', 'ended')
+           AND period_start <= $3
+           AND paid_through > $3
+         ORDER BY updated_at DESC
+         LIMIT 1",
+    )
+    .bind(owner)
+    .bind(BOUNDLESS_ADDON_KIND)
+    .bind(now)
+    .fetch_optional(connection)
+    .await?)
+}
 
 pub(crate) async fn billing_required(
     connection: &mut sqlx::PgConnection,
@@ -38,7 +149,7 @@ pub(crate) async fn billing_required(
             return Ok(false);
         }
     }
-    Ok(!crate::inference::paid_subscription(connection, owner, now).await?)
+    Ok(!paid_subscription(connection, owner, now).await?)
 }
 
 pub(crate) async fn require_plan(

@@ -735,6 +735,19 @@ pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
     zuse_protocol::cloud_launch::is_credit_model(model)
 }
 
+/// The badge and tooltip a model row wears for how it is paid: "Unlimited"
+/// when the account's plan covers a credit model (the server marks it), else
+/// "Credits" for every other credit model, else nothing.
+pub(crate) fn payment_badge(model: &Model) -> Option<(&'static str, &'static str)> {
+    if !is_billed_by_zuse(&model.id) {
+        None
+    } else if model.unlimited {
+        Some(("Unlimited", "Included in your plan. Uses no credits."))
+    } else {
+        Some(("Credits", "Uses your Zuse credits."))
+    }
+}
+
 pub(crate) use zuse_protocol::model_maker::ModelMaker;
 
 /// How the picker lists a row. Models the Zuse agent or Claude Code runs are
@@ -2967,6 +2980,7 @@ impl Pickers {
                             ),
                             reasoning_levels: vec![],
                             options: vec![],
+                            unlimited: false,
                         },
                     },
                 );
@@ -7613,6 +7627,17 @@ mod tests {
         assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
     }
 
+    #[test]
+    fn credit_rows_say_unlimited_only_when_the_plan_covers_them() {
+        let mut covered = bare_model("managed/qwen/qwen4-35b-a3b", "Qwen");
+        assert_eq!(payment_badge(&covered).unwrap().0, "Credits");
+        covered.unlimited = true;
+        assert_eq!(payment_badge(&covered).unwrap().0, "Unlimited");
+        let mut subscription = bare_model("claude-sonnet-5", "Sonnet");
+        subscription.unlimited = true;
+        assert!(payment_badge(&subscription).is_none());
+    }
+
     pub(super) fn bare_model(id: &str, label: &str) -> Model {
         Model {
             id: id.into(),
@@ -7620,6 +7645,7 @@ mod tests {
             description: None,
             reasoning_levels: Vec::new(),
             options: Vec::new(),
+            unlimited: false,
         }
     }
 
@@ -8294,6 +8320,7 @@ impl Pickers {
                 ReasoningLevel::High,
             ],
             options: Vec::new(),
+            unlimited: false,
         };
         // The selected model runs fast by default (the Advanced footer
         // toggle, on).

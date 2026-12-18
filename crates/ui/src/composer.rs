@@ -8231,7 +8231,9 @@ impl Composer {
 
     /// Show a dismissable failure chip for the current draft's session.
     pub(crate) fn show_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.failure = Some(message.into());
+        let message = message.into();
+        tracing::warn!(error = %message, "composer failure shown");
+        self.failure = Some(message);
         self.failure_key = Some(self.current_key.clone());
         cx.notify();
     }
@@ -12048,6 +12050,9 @@ impl Composer {
                 Ok(None)
             }
             .await;
+            if let Err(error) = &result {
+                tracing::warn!(chat = %err_chat_id, message_id = %err_message_id, new_chat = is_new, %error, "message send failed");
+            }
             if result.is_err() && is_new {
                 // A failed new-chat send must not strand a just-minted empty
                 // chat in the sidebar (v0.2.12 "empty transcript" report).

@@ -473,6 +473,11 @@ impl Mailbox {
             return Ok(Some(ack));
         }
         if now_ms() >= lease.lease_deadline {
+            tracing::warn!(
+                command = %lease.command.command_id,
+                kind = %lease.command.kind,
+                "Message lease expired before admission; the server delivers it again"
+            );
             return Ok(None);
         }
         let mut ack = RuntimeAcknowledgment {
@@ -554,7 +559,15 @@ impl Mailbox {
                     },
                 }
             }
-            Err(category) => ack.category = Some(category.into()),
+            Err(category) => {
+                tracing::warn!(
+                    command = %lease.command.command_id,
+                    kind = %lease.command.kind,
+                    code = category,
+                    "Message refused by this computer: it could not be read"
+                );
+                ack.category = Some(category.into())
+            }
         }
         self.receipts.save(&ack)?;
         Ok(Some(ack))

@@ -30,6 +30,14 @@ pub(super) fn blocked(method: &str, params: &Value) -> bool {
 impl RpcService for CanonicalTaskRpc {
     async fn handle(&self, method: &str, params: Value) -> std::result::Result<RpcReply, RpcError> {
         if blocked(method, &params) {
+            // Only the method and its op name, never the params themselves.
+            let op = params["op"].as_str().unwrap_or("-");
+            tracing::warn!(
+                method,
+                op,
+                reason = "cloud_server_command_admission_required",
+                "guest call refused: commands go through server admission"
+            );
             return Err(RpcError::Failed(
                 "cloud_server_command_admission_required".into(),
             ));

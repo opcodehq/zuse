@@ -209,6 +209,11 @@ const KEPT: &[&str] = &[
     "zuse_brokeboy_workspace_agreements",
     "zuse_brokeboy_model_requests",
     "zuse_rust_project_cache_resources",
+    // The unlimited add-on's Boundless user: account deletion deletes it
+    // upstream first (`cancel_subscription`), clears its key and keeps the
+    // row as a `deleted` tombstone; the sync jobs are that deletion's outbox.
+    "zuse_boundless_accounts",
+    "zuse_boundless_sync_jobs",
     // Which organization a legacy personal space moved into: billing follows
     // it, and the operator reverse reads it.
     "zuse_personal_workspace_migrations",
@@ -542,6 +547,8 @@ impl AccountDeletions {
         account: &str,
         now: i64,
     ) -> Result<bool, ApiError> {
+        crate::boundless::delete_or_guard(state.store.boundless.as_deref(), &self.pool, account)
+            .await?;
         if let Some(billing) = &state.store.billing {
             billing.cancel_account(account, now).await?;
             return Ok(true);

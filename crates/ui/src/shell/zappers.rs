@@ -568,10 +568,40 @@ impl Shell {
         let row = widgets::card_row(&theme, true)
             .child(widgets::row_copy(&theme, "Zappers", "Show Zappers in the sidebar. Turning this off hides them without stopping their work."))
             .child(toggle);
+        let rail_enabled = self.settings.experimental_navigation_rail;
+        let rail_toggle =
+            widgets::toggle_switch(&theme, rail_enabled, "experimental-navigation-rail")
+                .id("experimental-navigation-rail-toggle")
+                .debug_selector(|| "experimental-navigation-rail-toggle".into())
+                .role(gpui::Role::Switch)
+                .aria_label("Navigation rail")
+                .aria_toggled(if rail_enabled {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let next = !this.settings.experimental_navigation_rail;
+                    this.settings.experimental_navigation_rail = next;
+                    this.sidebar_controls
+                        .update(cx, |controls, cx| controls.set_stacked(next, cx));
+                    this.schedule_save(cx);
+                    cx.notify();
+                }));
+        let rail_row = widgets::card_row(&theme, false)
+            .child(widgets::row_copy(
+                &theme,
+                "Navigation rail",
+                "Show an icon rail beside the sidebar for sections, settings, and account controls.",
+            ))
+            .child(rail_toggle);
         div().id("experimental-settings").size_full().overflow_y_scroll()
             .child(widgets::settings_page_column(window)
                 .child(widgets::section_title(&theme, "Experimental", "Try features that are still in development. Your choices apply on this computer."))
-                .child(widgets::section_card(&theme).child(row)))
+                .child(widgets::section_card(&theme).child(row).child(rail_row)))
             .into_any_element()
     }
 
@@ -650,6 +680,16 @@ impl Shell {
         self.computers
             .client_of(&self.zapper_ui.computer)
             .unwrap_or_else(|| self.state.clone())
+    }
+
+    pub(super) fn zapper_sidebar_heading(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        spaces::sidebar_section_heading(theme, "Zappers", "sidebar-zappers-label")
+            .child(self.new_zapper_button(theme, cx))
+            .into_any_element()
     }
 
     /// The New Zapper button in the list's heading.

@@ -94,6 +94,12 @@ impl SidebarControls {
         self.stacked = true;
         self
     }
+    pub fn set_stacked(&mut self, stacked: bool, cx: &mut Context<Self>) {
+        if self.stacked != stacked {
+            self.stacked = stacked;
+            cx.notify();
+        }
+    }
     /// Lend the host's workspace card to the footer. The account slot then
     /// shows the workspace switcher, and plan actions move into its menu.
     pub fn set_workspace_switcher(

@@ -17,6 +17,9 @@ pub(super) struct Admission<'a> {
     pub model: &'a Model,
     pub estimate: i64,
     pub workload: Option<&'a InferenceGrant>,
+    /// Runs on the account's plan: no credit hold, never charged, and
+    /// outside the credit spend limits.
+    pub plan: bool,
 }
 
 pub(super) struct VerifiedUsage {
@@ -49,6 +52,7 @@ impl Ledger for Database {
             model,
             estimate,
             workload,
+            plan,
         } = admission;
         // The unique insert is the execution fence; billing idempotency alone is insufficient.
         let mut tx = self.0.inference_pool().begin().await?;
@@ -92,9 +96,9 @@ impl Ledger for Database {
                 ),
                 (None, 50_000_000i64, "inference_owner_spend_limit"),
             ] {
-                let (spent, recent): (i64, i64) = sqlx::query_as("SELECT coalesce(sum(CASE WHEN state='released' THEN 0 WHEN state='settled' THEN actual_micros ELSE estimate_micros END),0)::bigint, count(*) FILTER (WHERE created_at>$3) FROM zuse_inference_requests WHERE account_id=$1 AND ($2::text IS NULL OR computer_id=$2) AND (created_at>$4 OR state NOT IN ('settled','released'))")
+                let (spent, recent): (i64, i64) = sqlx::query_as("SELECT coalesce(sum(CASE WHEN state='released' THEN 0 WHEN state='settled' THEN actual_micros ELSE estimate_micros END),0)::bigint, count(*) FILTER (WHERE created_at>$3) FROM zuse_inference_requests WHERE account_id=$1 AND NOT plan_covered AND ($2::text IS NULL OR computer_id=$2) AND (created_at>$4 OR state NOT IN ('settled','released'))")
                     .bind(owner).bind(computer).bind(now()-60_000).bind(now()-86_400_000).fetch_one(&mut *tx).await?;
-                if spent.saturating_add(estimate) > limit {
+                if !plan && spent.saturating_add(estimate) > limit {
                     return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, code));
                 }
                 if computer.is_some() && recent >= 20 {
@@ -105,8 +109,8 @@ impl Ledger for Database {
                 }
             }
         }
-        let result = sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES($1,$2,$3,$4,$5,'reserving',$6,$7) ON CONFLICT DO NOTHING")
-            .bind(owner).bind(id).bind(chat).bind(&model.id).bind(&model.price_version).bind(now()).bind(estimate).execute(&mut *tx).await?;
+        let result = sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,plan_covered) VALUES($1,$2,$3,$4,$5,'reserving',$6,$7,$8) ON CONFLICT DO NOTHING")
+            .bind(owner).bind(id).bind(chat).bind(&model.id).bind(&model.price_version).bind(now()).bind(estimate).bind(plan).execute(&mut *tx).await?;
         if result.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_request_already_exists"));
         }
@@ -115,6 +119,14 @@ impl Ledger for Database {
                 .bind(owner).bind(id).bind(&grant.computer).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        if plan {
+            // Nothing to hold: the plan pays upstream, and credits are untouched.
+            if let Err(error) = self.dispatch(owner, id, workload).await {
+                let _ = self.record(owner, id, State::Released).await;
+                return Err(error);
+            }
+            return Ok(());
+        }
         let reservation = ModelReservation {
             request_id: billing_id(id),
             chat_id: chat.into(),
@@ -196,7 +208,20 @@ impl Database {
             Err(ApiError::conflict("inference_request_closed"))
         }
     }
+    /// Whether the request ran on the account's plan, so billing never saw it.
+    async fn plan_covered(&self, owner: &str, id: &str) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar("SELECT plan_covered FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2")
+            .bind(owner).bind(id).fetch_optional(self.0.inference_pool()).await?.unwrap_or(false))
+    }
     async fn settle(&self, owner: &str, id: &str, actual: Option<i64>) -> Result<(), ApiError> {
+        if self.plan_covered(owner, id).await? {
+            let to = if actual.is_some() {
+                State::Settled
+            } else {
+                State::Released
+            };
+            return self.record(owner, id, to).await;
+        }
         let charged = match actual {
             Some(actual) => match self
                 .0
@@ -292,9 +317,9 @@ impl Store {
             if !locked {
                 continue;
             }
-            let row: Option<(String, Option<i64>, i64, i64)> = sqlx::query_as("UPDATE zuse_inference_requests SET next_attempt_at=$3 WHERE account_id=$1 AND request_id=$2 AND state NOT IN ('settled','released') AND next_attempt_at<=$4 RETURNING state,actual_micros,estimate_micros,created_at")
+            let row: Option<(String, Option<i64>, i64, i64, bool)> = sqlx::query_as("UPDATE zuse_inference_requests SET next_attempt_at=$3 WHERE account_id=$1 AND request_id=$2 AND state NOT IN ('settled','released') AND next_attempt_at<=$4 RETURNING state,actual_micros,estimate_micros,created_at,plan_covered")
                 .bind(&owner).bind(&id).bind(now()+60_000).bind(now()).fetch_optional(self.inference_pool()).await?;
-            let Some((state, actual, estimate, created)) = row else {
+            let Some((state, actual, estimate, created, plan)) = row else {
                 continue;
             };
             let Some(state) = State::parse(&state).filter(|s| !s.is_final()) else {
@@ -324,9 +349,10 @@ impl Store {
                         // Fence the admission first so a late reservation cannot dispatch,
                         // then return any hold. Unverified work is never charged.
                         ledger.record(&owner, &id, State::AdmissionRetired).await?;
-                        if self
-                            .try_release_hosted_model(&owner, &billing_id(&id))
-                            .await?
+                        if plan
+                            || self
+                                .try_release_hosted_model(&owner, &billing_id(&id))
+                                .await?
                             || created <= now() - lifecycle::ABANDON_MS
                         {
                             ledger.record(&owner, &id, State::Released).await?;

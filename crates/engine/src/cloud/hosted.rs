@@ -22,6 +22,7 @@ fn names_scope(params: &Value, scope: &Scope) -> bool {
         && params["expectedOrganizationId"].as_str() == scope.1.as_deref()
 }
 pub struct Factory {
+    browser_origin: String,
     api_origin: String,
     public_client_id: String,
     organizations: Arc<Vec<String>>,
@@ -50,16 +51,25 @@ impl Factory {
             "invalid hosted organization bounds"
         );
         Ok(Self {
+            browser_origin: api_origin.into(),
             api_origin: api_origin.into(),
             public_client_id: public_client_id.into(),
             organizations: Arc::new(organizations),
             slack_origin: None,
-            login_slots: Arc::new(Semaphore::new(4)),
-            shared_requests: Arc::new(Semaphore::new(32)),
-            shared_controls: Arc::new(Semaphore::new(4)),
+            login_slots: Arc::new(Semaphore::new(16)),
+            shared_requests: Arc::new(Semaphore::new(512)),
+            shared_controls: Arc::new(Semaphore::new(32)),
             #[cfg(any(test, feature = "test-support"))]
             identity_override: None,
         })
+    }
+    /// Browser entry origin when the web client is served from a separate HTTPS
+    /// origin (such as Cloudflare at `https://code.zuse.sh`) while the cloud
+    /// API and gateway run at `api_origin` (`API_ISSUER`).
+    pub fn with_browser_origin(mut self, browser_origin: &str) -> anyhow::Result<Self> {
+        let _ = Account::ephemeral(browser_origin, &self.public_client_id)?;
+        self.browser_origin = browser_origin.into();
+        Ok(self)
     }
     /// Slack sign-in returns to the one address registered with Slack, which
     /// may not be the browser's. Only that exact deployment-owned origin joins
@@ -80,6 +90,7 @@ impl Factory {
         // Only this cfg-gated fixture may use loopback HTTP. The production
         // constructor still requires HTTPS and never accepts an identity override.
         let mut factory = Self::new("https://fixture.invalid", public_client_id, organizations)?;
+        factory.browser_origin = api_origin.into();
         factory.api_origin = api_origin.into();
         factory.identity_override = Some(identity_origin.into());
         Ok(factory)
@@ -93,12 +104,12 @@ impl zuse_serve::hosted::Factory for Factory {
         #[cfg(any(test, feature = "test-support"))]
         let account = match &self.identity_override {
             Some(identity) => {
-                Account::ephemeral_fixture(&self.api_origin, identity, &self.public_client_id)?
+                Account::ephemeral_fixture(&self.browser_origin, identity, &self.public_client_id)?
             }
-            None => Account::ephemeral(&self.api_origin, &self.public_client_id)?,
+            None => Account::ephemeral(&self.browser_origin, &self.public_client_id)?,
         };
         #[cfg(not(any(test, feature = "test-support")))]
-        let account = Account::ephemeral(&self.api_origin, &self.public_client_id)?;
+        let account = Account::ephemeral(&self.browser_origin, &self.public_client_id)?;
         let mut api = CloudApi::hosted(&self.api_origin)?;
         api.slack_origin = self.slack_origin.clone();
         let api = Arc::new(api);
@@ -112,11 +123,11 @@ impl zuse_serve::hosted::Factory for Factory {
             scope,
             controller_id: public_controller_id.into(),
             organizations: self.organizations.clone(),
-            requests: Arc::new(Semaphore::new(32)),
+            requests: Arc::new(Semaphore::new(64)),
             login_slots: self.login_slots.clone(),
             shared_requests: self.shared_requests.clone(),
             shared_controls: self.shared_controls.clone(),
-            control_requests: Arc::new(Semaphore::new(2)),
+            control_requests: Arc::new(Semaphore::new(8)),
             last_login: std::sync::Mutex::new(None),
             plugins: Default::default(),
             closed: closed.clone(),
@@ -370,10 +381,10 @@ impl RpcService for Controller {
                         if method == methods::CLOUD_ENVIRONMENT && params.get("interactiveResume").is_none() { params["interactiveResume"] = json!(false); }
                         cloud::environment::handle_with_api(&self.auth, method, params, self.api.clone()).await?
                     }
-                    methods::CLOUD_PAUSE => RpcReply::value(&cloud::environment::pause_with_api(&self.auth, params, self.api.clone()).await.map_err(cloud::rpc_error)?)?,
+                    methods::CLOUD_PAUSE => RpcReply::value(&cloud::environment::pause_with_api(&self.auth, params, self.api.clone()).await.map_err(|error| cloud::failure_log::rpc_failure(method, error))?)?,
                     _ => {
                         if method == methods::CLOUD_CREATE && params["attachmentTransfers"].as_array().is_some_and(|v| !v.is_empty()) { return Err(RpcError::BadParams("Upload attachments directly to the selected cloud computer; local file transfers are unavailable on this controller.".into())); }
-                        RpcReply::value(&self.api.handle(&self.auth, method, params).await.map_err(cloud::rpc_error)?)?
+                        RpcReply::value(&self.api.handle(&self.auth, method, params).await.map_err(|error| cloud::failure_log::rpc_failure(method, error))?)?
                     }
                 }
             }

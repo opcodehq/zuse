@@ -875,7 +875,7 @@ impl Shell {
         });
         // Same column, gutter and top inset as the Plugins page.
         let padding = catalog_ui::page_padding(
-            f32::from(window.viewport_size().width) - crate::shell::RAIL_WIDTH,
+            f32::from(window.viewport_size().width) - crate::shell::page_sidebar_inset(cx),
         );
         div()
             .id("automations-page")

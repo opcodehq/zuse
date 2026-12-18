@@ -12,7 +12,7 @@ pub(crate) enum Compression {
 
 struct Encoder {
     mode: Compression,
-    stream: Option<flate2::write::ZlibEncoder<Vec<u8>>>,
+    stream: Option<zuse_rpc::deflate_stream::DeflateStreamEncoder>,
 }
 impl Encoder {
     fn new(mode: Compression) -> Self {
@@ -25,18 +25,13 @@ impl Encoder {
         tokio::task::spawn_blocking(move || {
             use std::io::Write;
             if self.mode == Compression::DeflateStream {
-                let length = u32::try_from(data.len()).map_err(|_| ())?;
-                let stream = self.stream.get_or_insert_with(|| {
-                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(3))
-                });
-                stream.write_all(data.as_bytes()).map_err(|_| ())?;
-                // Sync flush exposes this frame immediately while preserving
-                // the dictionary. A dictionary never crosses connections.
-                stream.flush().map_err(|_| ())?;
-                let mut bytes = Vec::with_capacity(6 + stream.get_ref().len());
-                bytes.extend_from_slice(b"ZD");
-                bytes.extend_from_slice(&length.to_le_bytes());
-                bytes.append(stream.get_mut());
+                // Every frame ends on a completed sync flush, so the receiver can
+                // decode it without the next one. The dictionary never crosses
+                // connections.
+                let bytes = self
+                    .stream
+                    .get_or_insert_with(zuse_rpc::deflate_stream::DeflateStreamEncoder::new)
+                    .encode(data.as_bytes())?;
                 Ok((self, Message::Binary(bytes.into())))
             } else {
                 let mut encoder =
@@ -168,4 +163,35 @@ pub(crate) async fn exchange_with_actor<W, R, E>(
     };
     // Ending either half retires both. Never resume a partially written frame.
     tokio::select! { _ = write => {}, _ = read => {} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A large frame that compresses poorly must still decode on its own. The
+    /// browser waits for each frame in order, so a tail held back until the next
+    /// frame stalled the socket until its decode deadline closed it.
+    #[tokio::test]
+    async fn each_deflate_frame_decodes_without_the_next_one() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut noisy = String::with_capacity(3_000_000);
+        while noisy.len() < 3_000_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            noisy.push_str(&format!("{{\"id\":\"{seed:016x}\"}},"));
+        }
+        let frames = [noisy, "x".repeat(500), "small".repeat(80)];
+        let mut encoder = Encoder::new(Compression::DeflateStream);
+        let mut decoder = zuse_rpc::deflate_stream::DeflateStreamDecoder::new(16 * 1024 * 1024);
+        for frame in frames {
+            let (next, message) = encoder.encode(frame.clone()).await.unwrap();
+            encoder = next;
+            let Message::Binary(bytes) = message else {
+                panic!("expected a compressed frame");
+            };
+            assert_eq!(decoder.decode(&bytes).unwrap(), frame.as_bytes());
+        }
+    }
 }

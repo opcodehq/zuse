@@ -273,6 +273,7 @@ mod tests {
             description: None,
             reasoning_levels: vec![],
             options: vec![],
+            unlimited: false,
         };
         let offers = Offers {
             offers: vec![

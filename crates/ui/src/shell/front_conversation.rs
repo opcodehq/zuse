@@ -631,9 +631,11 @@ mod tests {
         let zapper = format!("{}z", zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX);
         let mut settings = crate::settings::UiSettings::default();
         settings.experimental_zappers.insert("user:owner".into());
+        settings.experimental_navigation_rail = true;
         cx.update(|cx| crate::settings::init(settings, setup._dir.path(), cx));
         let id = zapper.clone();
         step(&setup, cx, |shell, cx| {
+            shell.settings.experimental_navigation_rail = true;
             shell.state.update(cx, |state, _| {
                 let mut record = zuse_protocol::zappers::launch_placeholder(&json!({
                     "zapperId": "z", "commandId": "zapper-launch-z",

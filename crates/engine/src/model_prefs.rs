@@ -107,6 +107,7 @@ impl ModelPrefs {
                     description: Some("Added by you".into()),
                     reasoning_levels: reasoning.to_vec(),
                     options: Vec::new(),
+                    unlimited: false,
                 });
             }
         }
