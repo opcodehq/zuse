@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod pairing;
 pub mod plugins;
 pub mod pull_requests;
+pub mod search;
 pub mod shortcuts;
 pub(crate) mod skills;
 mod theme_community;
