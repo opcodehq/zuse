@@ -4,7 +4,7 @@ use zuse_model::{MessagePart, MessageRole, TranscriptFrame};
 use zuse_protocol::{UserInputAnswer, UserInputQuestion};
 
 /// An input request the agent is still waiting on.
-pub(super) struct Pending {
+pub(crate) struct Pending {
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
     /// The user message whose turn asked it.
@@ -14,7 +14,7 @@ pub(super) struct Pending {
 /// The newest input request after the entry `after` (anywhere in the loaded
 /// transcript when `None`), if the agent is still waiting on it. A request
 /// followed by a resolved one, or a missing `after` entry, is not pending.
-pub(super) fn pending(head: &zuse_cloud_projection::Head, after: Option<&str>) -> Option<Pending> {
+pub(crate) fn pending(head: &zuse_cloud_projection::Head, after: Option<&str>) -> Option<Pending> {
     let TranscriptFrame::Reset { reset } = &head.transcript.frame else {
         return None;
     };
@@ -53,7 +53,7 @@ pub(super) fn pending(head: &zuse_cloud_projection::Head, after: Option<&str>) -
 }
 
 /// The questions as one plain-text Slack message. Callers escape it.
-pub(super) fn prompt(questions: &[UserInputQuestion]) -> String {
+pub(crate) fn prompt(questions: &[UserInputQuestion]) -> String {
     let many = questions.len() > 1;
     let mut text = String::new();
     for (index, question) in questions.iter().enumerate() {
@@ -88,7 +88,7 @@ pub(super) fn prompt(questions: &[UserInputQuestion]) -> String {
 /// Answers from a thread reply. With several questions, one reply line per
 /// question; otherwise the whole reply answers each. A reply naming an option
 /// (by number or label) picks it; anything else is the answer's own text.
-pub(super) fn answers(questions: &[UserInputQuestion], reply: &str) -> Vec<UserInputAnswer> {
+pub(crate) fn answers(questions: &[UserInputQuestion], reply: &str) -> Vec<UserInputAnswer> {
     let reply = reply.trim();
     let lines = reply
         .lines()

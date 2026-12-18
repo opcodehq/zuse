@@ -1197,6 +1197,7 @@ impl Pickers {
             | ComposerInputEvent::OpenAttachment(_)
             | ComposerInputEvent::OpenFile(_)
             | ComposerInputEvent::CursorMoved
+            | ComposerInputEvent::Typed
             | ComposerInputEvent::ListDelete
             | ComposerInputEvent::ViewportChanged
             | ComposerInputEvent::MentionNavigate(_)
@@ -1851,6 +1852,9 @@ impl Pickers {
             return;
         }
         if kind == PickerKind::HarnessModel {
+            // Its models come from the computer: opening the list wakes a
+            // sleeping one instead of waiting on it forever.
+            crate::state::AppState::wake_computer(self.state.clone(), cx);
             self.model_scope = self
                 .selection(cx)
                 .harness
@@ -4656,7 +4660,7 @@ impl Pickers {
         let state = self.state.read(cx);
         crate::cloud_beta()
             && zuse_viewport::cloud_gate::enabled()
-            && state.cloud_access().offers_cloud()
+            && self.cloud_account(cx).cloud_access().offers_cloud()
             && !self.cloud_context_known()
             && state
                 .selected_space_row()
@@ -5049,7 +5053,7 @@ impl Pickers {
                         .text_color(theme.text_muted)
                         .text_center()
                         .child(SharedString::from(
-                            "Enable an installed agent in Settings → Providers, \
+                            "Enable an installed agent in Settings → Local agents, \
                              or install an agent CLI.",
                         )),
                 )

@@ -152,6 +152,49 @@ pub async fn authorize(
     })
 }
 
+/// Current authority of a member who linked an outside identity (Slack,
+/// Discord), checked again each time that identity acts.
+pub(crate) async fn for_member(
+    app: &crate::routes::AppState,
+    account_id: &str,
+    actor_id: &str,
+    organization_id: Option<&str>,
+    denied: &'static str,
+) -> Result<Access, ApiError> {
+    let (scope, membership) = match organization_id {
+        None if account_id == actor_id => (Scope::Personal, None),
+        Some(id)
+            if app.organizations_enabled
+                && app.organization_ids.iter().any(|known| known == id) =>
+        {
+            let member = app.identity.membership(actor_id, id).await?;
+            if member.status != "active"
+                || member.user_id != actor_id
+                || member.organization_id != id
+                || !WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.can_run())
+                || account_id != format!("organization:{id}")
+            {
+                return Err(ApiError::forbidden(denied));
+            }
+            (
+                Scope::Organization {
+                    organization_id: id.to_owned(),
+                },
+                Some(member),
+            )
+        }
+        _ => return Err(ApiError::forbidden(denied)),
+    };
+    Ok(Access {
+        actor: Principal {
+            account_id: actor_id.to_owned(),
+        },
+        scope,
+        owner_id: account_id.to_owned(),
+        membership,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Permission {

@@ -544,6 +544,8 @@ impl Authority {
                 "invalid_machine_recipe",
                 "automation_event_missing",
                 "automation_result_not_admitted",
+                // The server has automations turned off; shown where they are saved.
+                "automations_disabled",
                 // Why a Zapper file change was refused (see `zappers::DriveFiles`).
                 "zapper_file_invalid",
                 "zapper_file_not_text",

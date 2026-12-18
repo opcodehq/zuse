@@ -4605,6 +4605,108 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A Zapper that just set up an automation: its reply, then the muted
+/// "Created automation" row with the automation's name, already on.
+const AUTOMATION_CREATED_WIDTH: f32 = 340.0;
+const AUTOMATION_CREATED_HEIGHT: f32 = 130.0;
+const AUTOMATION_CREATED_HEADER_HEIGHT: f32 = 28.0;
+const AUTOMATION_CREATED_REPLY_HEIGHT: f32 = 58.0;
+const AUTOMATION_CREATED_ROW_HEIGHT: f32 = 30.0;
+
+fn automation_created_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let header = div()
+        .flex_none()
+        .h(k.px(AUTOMATION_CREATED_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_color(theme.text_strong)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(k.px(18.0))
+                        .rounded(k.px(5.0))
+                        .bg(theme.accent_fill())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(icons::AGENT).size(k.px(11.0))),
+                )
+                .child("Atlas"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(4.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(icon(icons::CLOUD).size(k.px(11.0)))
+                .child("Cloud"),
+        );
+    let reply = div()
+        .flex_none()
+        .h(k.px(AUTOMATION_CREATED_REPLY_HEIGHT))
+        .px(k.px(10.0))
+        .pt(k.px(10.0))
+        .text_size(k.px(11.0))
+        .text_color(theme.text_strong)
+        .child("Every morning I'll check the site and post what changed in this chat.");
+    let dot = || {
+        div()
+            .flex_none()
+            .text_color(theme.text_muted.opacity(0.6))
+            .child("·")
+    };
+    let row = div()
+        .flex_none()
+        .h(k.px(AUTOMATION_CREATED_ROW_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(div().flex_none().child("Created automation"))
+        .child(dot())
+        .child(icon(icons::CLOCK_CIRCLE).size(k.px(11.0)).flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text)
+                .child("Morning site check"),
+        );
+    let panel = scene_panel(theme, k, AUTOMATION_CREATED_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(AUTOMATION_CREATED_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(reply)
+        .child(row)
+        .child(div().flex_1());
+    div()
+        .w(k.px(AUTOMATION_CREATED_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -4685,6 +4787,10 @@ fn stage(
         ),
         "zapper-ready" => (
             zapper_ready_scene(theme, fit_scale(k, height, ZAPPER_READY_HEIGHT)),
+            None,
+        ),
+        "automation-created" => (
+            automation_created_scene(theme, fit_scale(k, height, AUTOMATION_CREATED_HEIGHT)),
             None,
         ),
         "zappers-and-credits" => (
@@ -5381,7 +5487,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 24] = [
+    const SCENES: [&str; 25] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5406,6 +5512,7 @@ mod tests {
         "zuse-in-browser",
         "slack-zappers",
         "zapper-ready",
+        "automation-created",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -5704,6 +5811,28 @@ mod tests {
         assert!(
             ZAPPER_READY_HEADER_HEIGHT + ZAPPER_READY_QUESTION_HEIGHT + ZAPPER_READY_STRIP_HEIGHT
                 <= ZAPPER_READY_HEIGHT
+        );
+    }
+
+    #[test]
+    fn automation_created_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, AUTOMATION_CREATED_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            AUTOMATION_CREATED_HEIGHT,
+        )
+        .0;
+        assert!((AUTOMATION_CREATED_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(AUTOMATION_CREATED_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            AUTOMATION_CREATED_HEADER_HEIGHT
+                + AUTOMATION_CREATED_REPLY_HEIGHT
+                + AUTOMATION_CREATED_ROW_HEIGHT
+                <= AUTOMATION_CREATED_HEIGHT
         );
     }
 }

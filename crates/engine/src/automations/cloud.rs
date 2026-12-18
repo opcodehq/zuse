@@ -1,4 +1,10 @@
 use super::*;
+/// Shown wherever an automation is saved or switched on while the cloud
+/// server has automations turned off.
+/// A Zapper's new automation, saved off because this cloud computer's
+/// automation service hasn't connected yet.
+pub const CLOUD_AUTOMATIONS_CONNECTING: &str = "This computer's cloud automation service is still connecting, so this one is saved off. The owner can turn it on on the Zapper's page in a minute.";
+pub const CLOUD_AUTOMATIONS_DISABLED: &str = "Automations are turned off on this cloud server, so this one can't run yet. It is saved and stays off; ask the Zuse team to turn cloud automations on.";
 impl Automations {
     pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.store.watch()
@@ -20,6 +26,7 @@ impl Automations {
     }
     pub fn set_hooks(&self, hooks: Vec<AutomationHook>, email: bool, slack: bool) {
         self.inner.remote_registered.store(true, Ordering::Release);
+        self.inner.remote_disabled.store(false, Ordering::Release);
         *self
             .inner
             .hooks
@@ -27,6 +34,27 @@ impl Automations {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = hooks;
         self.inner.remote_email.store(email, Ordering::Release);
         self.inner.remote_slack.store(slack, Ordering::Release);
+    }
+    /// The cloud server refused registration because automations are turned
+    /// off there. Until it accepts one, nothing scheduled on this computer can
+    /// run, and every surface says so instead of saving silently.
+    pub fn set_server_disabled(&self) {
+        self.inner.remote_disabled.store(true, Ordering::Release);
+    }
+    /// Why automations on this cloud computer can't run, when the server has
+    /// said they never will. `None` while connecting or when they work.
+    pub fn cloud_unavailable(&self) -> Option<&'static str> {
+        (self.inner.remote_schedules.load(Ordering::Acquire)
+            && !self.inner.remote_registered.load(Ordering::Acquire)
+            && self.inner.remote_disabled.load(Ordering::Acquire))
+        .then_some(CLOUD_AUTOMATIONS_DISABLED)
+    }
+    /// Whether an enabled schedule or event automation can be saved here:
+    /// always locally, and on a cloud computer once the server accepted
+    /// its registration.
+    pub fn cloud_ready(&self) -> bool {
+        !self.inner.remote_schedules.load(Ordering::Acquire)
+            || self.inner.remote_registered.load(Ordering::Acquire)
     }
     pub fn set_integration_info(&self, value: serde_json::Value) {
         *self
@@ -76,6 +104,9 @@ impl Automations {
             }
         }
         value["slackConfigured"] = value["slackIngressConfigured"].clone();
+        if let Some(reason) = self.cloud_unavailable() {
+            value["cloudUnavailable"] = reason.into();
+        }
         value
     }
     pub fn snapshot(&self) -> AutomationSnapshot {

@@ -117,7 +117,7 @@ pub(super) async fn for_computer(
         channel_name: row.get("channel_name"),
         home_thread: None,
         link: None,
-        persona: Some(zappers::persona(&zapper)),
+        persona: Some(zappers::persona(&workspace, &zapper)),
         zapper: Some((workspace, zapper)),
     };
     s.channel_request(&access, place, q).await.map(Json)

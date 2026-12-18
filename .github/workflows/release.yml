@@ -10,6 +10,10 @@ name: Release
 # platform holds back none of the others. The `status` job names any platform
 # that is missing; "Re-run failed jobs" adds it to the same release.
 #
+# A platform main's prebuild already built for this exact commit is reused.
+# Each platform waits only for its own prebuilt binaries, and compiles here
+# if that build failed or was cancelled.
+#
 # No platform publishes until the desktop release gate passes: the real
 # desktop doing the core user flows against staging
 # (desktop-release-gate.yml). It runs while the platforms build.
@@ -45,11 +49,13 @@ jobs:
   verify:
     if: inputs.formats_only != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 130
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      commit: ${{ steps.prebuilt.outputs.commit }}
       prebuilt_run_id: ${{ steps.prebuilt.outputs.run_id }}
+      prebuilt_complete: ${{ steps.prebuilt.outputs.complete }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,12 +90,16 @@ jobs:
           python3 release-tools/scripts/release_notes.py "$TAG" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$version" != "$base" ]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+      # Only records main's prebuild for this exact commit, finished or still
+      # building. Each platform waits for its own binaries below.
       - id: prebuilt
-        name: Find binaries main already built for this exact commit
+        name: Find main's prebuild for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 release-tools/scripts/release_prebuild.py --commit "$(git rev-parse HEAD)"
+          commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          python3 release-tools/scripts/release_prebuild.py --commit "$commit"
       # A draft is invisible to the updater, install.sh and the website. The
       # first platform to finish uploads its files and then publishes it.
       - name: Prepare the release as a draft with its notes
@@ -119,9 +129,11 @@ jobs:
       DESKTOP_GATE_SSH_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
+  # Needed by any platform that compiles here, so it runs unless the prebuild
+  # is already complete. A platform that reuses the prebuild ignores it.
   web:
     needs: verify
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    if: needs.verify.outputs.prebuilt_complete != 'true'
     uses: ./.github/workflows/release-web.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -130,14 +142,36 @@ jobs:
 
   mac-runner:
     needs: verify
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    if: needs.verify.outputs.prebuilt_complete != 'true'
     uses: ./.github/workflows/mac-runner.yml
     secrets:
       MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
 
-  build-linux-x64:
+  # Waits only for this platform's binaries in main's prebuild. An empty
+  # run id means that build failed or was cancelled, so compile it here.
+  prebuilt-linux-x64:
     needs: verify
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release_prebuild.py
+          sparse-checkout-cone-mode: false
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_ID: ${{ needs.verify.outputs.prebuilt_run_id }}
+        run: python3 scripts/release_prebuild.py --commit "$COMMIT" --run-id "$RUN_ID" --platform linux --arch x86_64
+
+  build-linux-x64:
+    needs: [verify, prebuilt-linux-x64]
+    if: needs.prebuilt-linux-x64.outputs.run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -150,10 +184,10 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   linux-x64:
-    needs: [verify, desktop-gate, web, build-linux-x64]
+    needs: [verify, desktop-gate, web, prebuilt-linux-x64, build-linux-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
-        (needs.verify.outputs.prebuilt_run_id != '' ||
+        needs.prebuilt-linux-x64.result == 'success' && (needs.prebuilt-linux-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
@@ -163,11 +197,31 @@ jobs:
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
       prerelease: ${{ needs.verify.outputs.prerelease }}
-      artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
+      artifact_run_id: ${{ needs.prebuilt-linux-x64.outputs.run_id || github.run_id }}
+
+  prebuilt-linux-arm64:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release_prebuild.py
+          sparse-checkout-cone-mode: false
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_ID: ${{ needs.verify.outputs.prebuilt_run_id }}
+        run: python3 scripts/release_prebuild.py --commit "$COMMIT" --run-id "$RUN_ID" --platform linux --arch aarch64
 
   build-linux-arm64:
-    needs: verify
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    needs: [verify, prebuilt-linux-arm64]
+    if: needs.prebuilt-linux-arm64.outputs.run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -180,10 +234,10 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   linux-arm64:
-    needs: [verify, desktop-gate, web, build-linux-arm64]
+    needs: [verify, desktop-gate, web, prebuilt-linux-arm64, build-linux-arm64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
-        (needs.verify.outputs.prebuilt_run_id != '' ||
+        needs.prebuilt-linux-arm64.result == 'success' && (needs.prebuilt-linux-arm64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
@@ -193,11 +247,31 @@ jobs:
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
       prerelease: ${{ needs.verify.outputs.prerelease }}
-      artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
+      artifact_run_id: ${{ needs.prebuilt-linux-arm64.outputs.run_id || github.run_id }}
+
+  prebuilt-macos-arm64:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release_prebuild.py
+          sparse-checkout-cone-mode: false
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_ID: ${{ needs.verify.outputs.prebuilt_run_id }}
+        run: python3 scripts/release_prebuild.py --commit "$COMMIT" --run-id "$RUN_ID" --platform macos --arch aarch64
 
   build-macos-arm64:
-    needs: [verify, mac-runner]
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    needs: [verify, prebuilt-macos-arm64, mac-runner]
+    if: needs.prebuilt-macos-arm64.outputs.run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -210,10 +284,10 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   macos-arm64:
-    needs: [verify, desktop-gate, web, build-macos-arm64]
+    needs: [verify, desktop-gate, web, prebuilt-macos-arm64, build-macos-arm64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
-        (needs.verify.outputs.prebuilt_run_id != '' ||
+        needs.prebuilt-macos-arm64.result == 'success' && (needs.prebuilt-macos-arm64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
@@ -223,7 +297,7 @@ jobs:
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
       prerelease: ${{ needs.verify.outputs.prerelease }}
-      artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
+      artifact_run_id: ${{ needs.prebuilt-macos-arm64.outputs.run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -231,9 +305,29 @@ jobs:
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+  prebuilt-macos-x64:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release_prebuild.py
+          sparse-checkout-cone-mode: false
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_ID: ${{ needs.verify.outputs.prebuilt_run_id }}
+        run: python3 scripts/release_prebuild.py --commit "$COMMIT" --run-id "$RUN_ID" --platform macos --arch x86_64
+
   build-macos-x64:
-    needs: [verify, mac-runner]
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    needs: [verify, prebuilt-macos-x64, mac-runner]
+    if: needs.prebuilt-macos-x64.outputs.run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -246,10 +340,10 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   macos-x64:
-    needs: [verify, desktop-gate, web, build-macos-x64]
+    needs: [verify, desktop-gate, web, prebuilt-macos-x64, build-macos-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
-        (needs.verify.outputs.prebuilt_run_id != '' ||
+        needs.prebuilt-macos-x64.result == 'success' && (needs.prebuilt-macos-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
@@ -259,7 +353,7 @@ jobs:
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
       prerelease: ${{ needs.verify.outputs.prerelease }}
-      artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
+      artifact_run_id: ${{ needs.prebuilt-macos-x64.outputs.run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -267,9 +361,29 @@ jobs:
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-  build-windows-x64:
+  prebuilt-windows-x64:
     needs: verify
-    if: needs.verify.outputs.prebuilt_run_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release_prebuild.py
+          sparse-checkout-cone-mode: false
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_ID: ${{ needs.verify.outputs.prebuilt_run_id }}
+        run: python3 scripts/release_prebuild.py --commit "$COMMIT" --run-id "$RUN_ID" --platform windows --arch x86_64
+
+  build-windows-x64:
+    needs: [verify, prebuilt-windows-x64]
+    if: needs.prebuilt-windows-x64.outputs.run_id == ''
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.tag || github.ref_name }}
@@ -282,10 +396,10 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   windows-x64:
-    needs: [verify, desktop-gate, web, build-windows-x64]
+    needs: [verify, desktop-gate, web, prebuilt-windows-x64, build-windows-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
-        (needs.verify.outputs.prebuilt_run_id != '' ||
+        needs.prebuilt-windows-x64.result == 'success' && (needs.prebuilt-windows-x64.outputs.run_id != '' ||
         (needs.web.result == 'success' && needs.build-windows-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
     with:
@@ -295,7 +409,7 @@ jobs:
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
       prerelease: ${{ needs.verify.outputs.prerelease }}
-      artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
+      artifact_run_id: ${{ needs.prebuilt-windows-x64.outputs.run_id || github.run_id }}
 
   # Adds installers and missing architectures to an existing release.
   formats:

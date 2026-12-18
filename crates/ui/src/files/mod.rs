@@ -671,6 +671,7 @@ impl FilesSurface {
             | ComposerInputEvent::OpenAttachment(_)
             | ComposerInputEvent::OpenFile(_)
             | ComposerInputEvent::CursorMoved
+            | ComposerInputEvent::Typed
             | ComposerInputEvent::ListDelete
             | ComposerInputEvent::ViewportChanged => {}
         });

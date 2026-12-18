@@ -45,6 +45,8 @@ struct SharedComputerRows {
     elements: std::collections::HashMap<SharedPlace, AnyElement>,
     /// Each merged project's title and heading, as this computer draws it.
     headers: std::collections::HashMap<String, (String, AnyElement)>,
+    /// How many pinned rows its Pinned list holds, and their height.
+    pinned: (usize, f32),
     keep: std::collections::HashSet<RowId>,
     moving: Option<AnyElement>,
 }
@@ -401,28 +403,6 @@ impl Shell {
                         && state.device_online(&member.device_id, Utc::now())
                 })
         })
-    }
-
-    /// Keep every computer's Zappers reachable regardless of the selected conversation.
-    pub(super) fn render_computer_zappers(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let choices = self.zapper_computer_choices(cx);
-        if choices.is_empty() {
-            return Empty.into_any_element();
-        }
-        let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
-        // Every computer's Zapper rows, each drawn from its own state.
-        for on in self.row_computers(cx) {
-            sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .children(sections)
-            .into_any_element()
     }
 
     pub(super) fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
@@ -816,16 +796,30 @@ impl Shell {
                 elements.insert(SharedPlace::Section(section.to_owned()), element);
             }
         }
-        if !pinned.is_empty() {
+        let pinned_count = pinned.len();
+        if pinned_count > 0 {
+            // Only the dragged row's own computer opens a gap for it.
+            let extra = self
+                .sidebar_session_transfer
+                .as_ref()
+                .or_else(|| {
+                    self.sidebar_session_return
+                        .as_ref()
+                        .map(|returning| &returning.transfer)
+                })
+                .filter(|drag| drag.payload.computer == on.key)
+                .map_or(0., |_| self.sidebar_transfer_extra_gap("pinned"));
+            pinned_height += extra + SIDEBAR_LIST_GAP * (pinned_count - 1) as f32;
             elements.insert(
                 SharedPlace::Pinned,
-                self.render_pinned_section(on, pinned, pinned_height, theme, cx),
+                Self::render_pinned_session_group(on.key.clone(), pinned, extra, cx),
             );
         }
         SharedComputerRows {
             parts,
             elements,
             headers,
+            pinned: (pinned_count, pinned_height),
             keep: rows.model.keep,
             moving,
         }
@@ -865,6 +859,39 @@ impl Shell {
             sidebar_model::merge_shared(&parts, &collapsed_groups, &expanded_groups, &keep);
         let mut elements = Vec::new();
         for group in groups {
+            // Pinned draws its own heading, once over every computer's pins.
+            if group.key == sidebar_model::PINNED_GROUP {
+                let mut lists = Vec::new();
+                let mut count = 0;
+                let mut height = spaces::SIDEBAR_DISCLOSURE_BODY_INSET;
+                for (computer, _) in &group.parts {
+                    let rows = &mut drawn[*computer].1;
+                    let Some(list) = rows.elements.remove(&SharedPlace::Pinned) else {
+                        continue;
+                    };
+                    if !lists.is_empty() {
+                        height += SIDEBAR_LIST_GAP;
+                    }
+                    count += rows.pinned.0;
+                    height += rows.pinned.1;
+                    lists.push(
+                        div()
+                            .id(format!("{}:{}", group.key, parts[*computer].0))
+                            .child(list)
+                            .into_any_element(),
+                    );
+                }
+                if !lists.is_empty() {
+                    let section = self.render_pinned_section(lists, count, height, theme, cx);
+                    elements.push(
+                        div()
+                            .pb(px(SIDEBAR_THREADS_GAP))
+                            .child(section)
+                            .into_any_element(),
+                    );
+                }
+                continue;
+            }
             let Some(owner) = parts.iter().position(|(key, _)| *key == group.computer) else {
                 continue;
             };
@@ -873,8 +900,6 @@ impl Shell {
                     Some((title, header)) => (title, Some(header)),
                     None => (group.key.clone(), None),
                 }
-            } else if group.key == "pinned" {
-                ("Pinned".to_owned(), None)
             } else {
                 (drawn[owner].0.clone(), None)
             };
@@ -953,7 +978,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let header = self.render_computer_sidebar_header(theme, cx);
+        let status = self.render_cloud_sidebar_status(theme, cx);
         div()
             .w(px((self.sidebar_content_width(cx)
                 - self.workspace_gutter())
@@ -961,7 +986,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
+            .children(status)
             .child(
                 div()
                     .id("multi-computer-sidebar-list")
@@ -970,21 +995,12 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
-                    .child(self.render_computer_zappers(theme, cx))
+                    .px(px(Theme::SPACE_SM))
                     .child(self.render_sidebar_list_heading(theme, cx))
                     .children(elements)
                     // The source slot stays in its project; paint the carried
                     // row once above the list, including its return animation.
                     .children(moving_rows),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
             )
             .into_any_element()
     }
@@ -1440,7 +1456,7 @@ impl Shell {
         } else {
             self.render_computer_groups(theme, cx)
         };
-        let header = self.render_computer_sidebar_header(theme, cx);
+        let status = self.render_cloud_sidebar_status(theme, cx);
         let list = div()
             .id("multi-computer-sidebar-list")
             .debug_selector(|| "multi-computer-sidebar-list".into())
@@ -1449,7 +1465,6 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
             .px(px(Theme::SPACE_SM))
-            .child(self.render_computer_zappers(theme, cx))
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
@@ -1459,19 +1474,10 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
+            .children(status)
             .child(
                 crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
                     .fade_overflow_y(&self.sidebar_scroll),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
             )
             .into_any_element()
     }
@@ -1749,6 +1755,11 @@ mod tests {
     struct CloudController {
         paused: bool,
         wakes: std::sync::atomic::AtomicUsize,
+        /// Serve this computer's chats as a Zapper turn that saved an
+        /// automation ([`automation_turn`]).
+        zapper_transcript: bool,
+        /// Every Zapper automations call asked of this computer.
+        automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     #[async_trait::async_trait]
@@ -1761,6 +1772,13 @@ mod tests {
             use futures::StreamExt as _;
             use serde_json::json;
             use zuse_protocol::methods;
+            if method == zuse_protocol::control::ZAPPER_AUTOMATIONS {
+                self.automation_calls.lock().unwrap().push(params);
+                return Ok(zuse_rpc::RpcReply::Value(json!([])));
+            }
+            if self.zapper_transcript && method == methods::WATCH_DOC_MESSAGES {
+                return Ok(automation_turn_stream());
+            }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
@@ -1829,6 +1847,91 @@ mod tests {
                 _ => Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
             }
         }
+    }
+
+    /// A cloud Zapper's computer whose coordinator turn saved an automation;
+    /// records the automations calls asked of it.
+    #[derive(Default)]
+    struct AutomationComputer {
+        automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for AutomationComputer {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            match method {
+                zuse_protocol::methods::WATCH_DOC_MESSAGES => Ok(automation_turn_stream()),
+                zuse_protocol::control::ZAPPER_AUTOMATIONS => {
+                    self.automation_calls.lock().unwrap().push(params);
+                    Ok(zuse_rpc::RpcReply::Value(serde_json::json!([])))
+                }
+                _ => ZapperComputer.handle(method, params).await,
+            }
+        }
+    }
+
+    /// A coordinator turn that saved "Hourly SEO check" with its
+    /// `zapper_automation` tool, folded from the agent's events and
+    /// sanitized as the engine does, then said so.
+    fn automation_turn() -> zuse_model::SessionMessageEntry {
+        use zuse_protocol::{AgentEvent, ToolCall};
+        let automation = serde_json::json!({
+            "id": "auto-1", "revision": 1, "createdAt": 1, "updatedAt": 1,
+            "nextRunAt": null, "needsApproval": true,
+            "config": {"name": "Hourly SEO check", "enabled": false, "prompt": "Check rankings"}
+        });
+        let mut parts = Vec::new();
+        for event in [
+            AgentEvent::ToolCall {
+                id: "save".into(),
+                call: ToolCall::Mcp {
+                    server: "zuse".into(),
+                    tool: "zapper_automation".into(),
+                    input: Some(serde_json::json!({"zapperId": "z", "action": "save",
+                        "automation": {"name": "Hourly SEO check", "prompt": "Check rankings",
+                            "triggers": [{"_tag": "schedule", "cron": "0 * * * *"}]}})),
+                },
+            },
+            AgentEvent::ToolResult {
+                id: "save".into(),
+                is_error: false,
+                output: Some(automation.to_string()),
+                diff: None,
+            },
+        ] {
+            zuse_model::fold_event_into_parts(&mut parts, &event);
+        }
+        for part in &mut parts {
+            if let zuse_model::MessagePart::Tool { call, .. } = part {
+                *call = zuse_model::sanitize_tool_call(call);
+            }
+        }
+        parts.push(zuse_model::MessagePart::Text {
+            id: "said".into(),
+            text: "Hourly automation created. Turn it on from my page.".into(),
+        });
+        zuse_model::SessionMessageEntry {
+            parts,
+            status: Some(zuse_model::MessageStatus::Complete),
+            ..reply("saved")
+        }
+    }
+
+    fn automation_turn_stream() -> zuse_rpc::RpcReply {
+        use futures::StreamExt as _;
+        let frame = serde_json::json!(zuse_doc::TranscriptUpdate {
+            frame: zuse_doc::TranscriptFrame::reset(&[automation_turn()]),
+            context_usage: None,
+            thread_goal: None,
+            replay_baseline: None,
+        });
+        zuse_rpc::RpcReply::Stream(Box::pin(
+            futures::stream::once(async move { frame }).chain(futures::stream::pending()),
+        ))
     }
 
     fn reply(id: &str) -> zuse_model::SessionMessageEntry {
@@ -1936,10 +2039,21 @@ mod tests {
         chat: &str,
         cx: &mut gpui::VisualTestContext,
     ) -> Entity<AppState> {
+        connect_zapper_computer_to(root, key, chat, std::sync::Arc::new(ZapperComputer), cx)
+    }
+
+    /// [`connect_zapper_computer`], with `engine` as that computer's engine.
+    fn connect_zapper_computer_to(
+        root: &Entity<Shell>,
+        key: &str,
+        chat: &str,
+        engine: std::sync::Arc<dyn zuse_rpc::RpcService>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<AppState> {
         let client = root.read_with(cx, |shell, _| shell.computers.client_of(key).unwrap());
         client.update(cx, |state, cx| {
             state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                zuse_rpc::memory_client(std::sync::Arc::new(ZapperComputer)),
+                zuse_rpc::memory_client(engine),
             ));
             state.connection = ConnectionStatus::Ready;
             state.select_chat(None, cx);
@@ -2140,6 +2254,158 @@ mod tests {
         root.read_with(cx, |shell, _| {
             assert_eq!(shell.agent_usage_cost("zapper"), Some(1.25));
         });
+    }
+
+    /// The "Created automation" row is on screen with its name and Off;
+    /// open it as its click does (the click itself:
+    /// `crate::transcript::tests::a_saved_automation_row_names_it_and_opens_it`).
+    fn open_automation_from_row(
+        root: &Entity<Shell>,
+        runtime: &tokio::runtime::Runtime,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        settings_redraw(cx);
+        assert!(
+            cx.debug_bounds("zapper-automation-marker").is_some(),
+            "the Created automation row is on screen"
+        );
+        assert!(cx.debug_bounds("zapper-automation-marker-name").is_some());
+        assert!(
+            cx.debug_bounds("zapper-automation-marker-off").is_some(),
+            "a Zapper's automation is saved off"
+        );
+        let transcript = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).chat.transcript().clone()
+        });
+        transcript.update(cx, |_, cx| {
+            cx.emit(crate::transcript::TranscriptEvent::OpenZapperAutomation {
+                automation_id: "auto-1".into(),
+            })
+        });
+        pump_cloud(runtime, cx);
+    }
+
+    /// The transcript in front shows the saved automation as one row, by
+    /// its name and Off state, from the tool's result.
+    fn assert_automation_row(root: &Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+        let transcript = root.read_with(cx, |shell, cx| {
+            shell.chat_surface.read(cx).chat.transcript().clone()
+        });
+        transcript.read_with(cx, |transcript, _| {
+            let saved: Vec<_> = transcript
+                .rows()
+                .iter()
+                .filter_map(|row| match row.kind.clone() {
+                    crate::transcript::RowKind::AutomationSaved { id, name, enabled } => {
+                        Some((id.to_string(), name.to_string(), enabled))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                saved,
+                [("auto-1".to_owned(), "Hourly SEO check".to_owned(), false)]
+            );
+        });
+    }
+
+    /// A Zapper's saved automation reads as one "Created automation" row with
+    /// its name and Off, and a click opens it on that Zapper's page (its
+    /// Overview, the automation expanded) read from the Zapper's own engine:
+    /// the same row and the same opening for a local and a cloud Zapper.
+    /// (ZAP-21)
+    #[gpui::test]
+    fn a_created_automation_row_opens_it_on_the_zapper_page_local_and_cloud(
+        cx: &mut TestAppContext,
+    ) {
+        use zuse_protocol::presentation::zapper_panel::{ZapperPage, ZapperTab};
+        let controller = std::sync::Arc::new(CloudController {
+            zapper_transcript: true,
+            ..Default::default()
+        });
+        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        let opened = |root: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |shell, _| {
+                (
+                    shell.zapper_ui.automations.open.clone(),
+                    shell
+                        .zapper_ui
+                        .tabs
+                        .is_active(&ZapperPage::Section(ZapperTab::Overview)),
+                )
+            })
+        };
+
+        // A local Zapper, on this computer.
+        let local: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+            "id": "local-seo", "revision": 1, "status": "active",
+            "config": {"name": "local seo", "purpose": "", "homeDeviceId": "local",
+                "repositories": [], "coordinatorModel": {"harness": "mock"},
+                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 1},
+            "coordinatorChatId": "local-coordinator", "previousCoordinatorChats": [],
+            "workers": [], "decisions": []
+        }))
+        .unwrap();
+        cx.update(|_, cx| seed_state(&state, "local", "Laptop", cx));
+        root.update(cx, |shell, _| shell.reduced_motion = true);
+        state.update(cx, |state, cx| {
+            state.zappers = vec![local];
+            state.chats.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "local-coordinator", "title": "local seo", "spaceId": "project",
+                    "deviceId": "local", "archived": false, "createdAt": Utc::now(),
+                    "config": {"harness": "mock", "model": null, "reasoning": null,
+                        "modelOptions": {}, "sandbox": "read-only"}
+                }))
+                .unwrap(),
+            );
+            cx.notify();
+        });
+        root.update(cx, |shell, cx| {
+            shell.open_chat("local-coordinator".into(), cx)
+        });
+        pump_cloud(&runtime, cx);
+        state.update(cx, |state, cx| {
+            if state.transcript.is_empty() {
+                state.apply_transcript(vec![automation_turn()]);
+            }
+            cx.notify();
+        });
+        pump_cloud(&runtime, cx);
+        assert_automation_row(&root, cx);
+        open_automation_from_row(&root, &runtime, cx);
+        assert_eq!(opened(&root, cx), (Some("auto-1".into()), true));
+        {
+            let calls = controller.automation_calls.lock().unwrap();
+            let read = calls.last().expect("the list is read on open");
+            assert_eq!(read["zapperId"], "local-seo");
+            assert_eq!(read["action"], "list");
+        }
+
+        // A cloud Zapper: its conversation comes from its computer's engine,
+        // and so does the list.
+        let coordinator = seo_zapper().coordinator_chat_id;
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let key = crate::computers::cloud_key("seo-computer");
+        let computer = std::sync::Arc::new(AutomationComputer::default());
+        connect_zapper_computer_to(&root, &key, &coordinator, computer.clone(), cx);
+        pump_cloud(&runtime, cx);
+        root.update(cx, |shell, _| shell.zapper_ui.automations.open = None);
+        assert_automation_row(&root, cx);
+        open_automation_from_row(&root, &runtime, cx);
+        assert_eq!(opened(&root, cx), (Some("auto-1".into()), true));
+        let calls = computer.automation_calls.lock().unwrap();
+        let read = calls
+            .last()
+            .expect("the list is read from the Zapper's computer");
+        assert_eq!(read["zapperId"], "seo");
+        assert_eq!(read["action"], "list");
     }
 
     /// A cloud Zapper's thread opens from its strip on the thread's own

@@ -25,6 +25,7 @@ pub(super) async fn exercise(
         skill_refs: vec!["skills/test.md".into()],
         annotations: vec!["Reviewed user context".into()],
         as_goal: false,
+        source: None,
     };
     let queued = request(
         "queue-action",
@@ -455,4 +456,122 @@ pub(super) async fn exercise(
     })
     .await
     .expect("direct dispatcher must not wait for a provider worker");
+    slack_requests_keep_their_label_only_on_computers_that_read_it(control, pool, access).await;
+}
+
+/// A Slack request queued by the server keeps its Slack label through the
+/// drain, but only a computer that reads Slack session commands gets the
+/// Slack marker; an older one gets the member, as any other message. No
+/// client may set the label itself.
+async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
+    control: &std::sync::Arc<RuntimeControl>,
+    pool: &PgPool,
+    access: &crate::access::Access,
+) {
+    let source = zuse_protocol::slack::MessageSource::Slack {
+        text: "what is this repo about?".into(),
+        author: Some("Ada Lovelace".into()),
+        channel: Some("zapper-staging".into()),
+    };
+    let slack = |id: &str| w::Request {
+        command_id: format!("cloud-slack-{id}"),
+        session_id: "session:crypto".into(),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::Queue {
+            queue_id: format!("cloud-slack-{id}"),
+            message_id: format!("cloud-slack-{id}-message"),
+            input: w::Input {
+                run_selection: None,
+                text: "Request from Slack (thread 1):\n\nwhat is this repo about?".into(),
+                attachments: vec![],
+                computer_files: vec![],
+                file_refs: vec![],
+                skill_refs: vec![],
+                annotations: vec![],
+                as_goal: false,
+                source: Some(source.clone()),
+            },
+            hold_for_turn_end: false,
+        },
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    assert_eq!(
+        control
+            .task_command_submit("crypto", access, slack("client"), now)
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_task_message_source_not_allowed",
+        "only the server's Slack intake may label a message as Slack"
+    );
+    let actor_kind = |id: &'static str| async move {
+        sqlx::query_scalar::<_, Option<String>>("SELECT c.envelope->'actor'->>'kind' FROM zuse_rust_task_command_queue q JOIN zuse_rust_mailbox_commands c ON c.workspace_id=q.workspace_id AND c.command_id=q.claimed_command_id WHERE q.queue_id=$1 AND q.state='claimed'")
+            .bind(format!("cloud-slack-{id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let deliver = |id: &'static str, now: i64| async move {
+        control
+            .task_command_submit_with(
+                "crypto",
+                access,
+                slack(id),
+                crate::runtime::task_commands::Submit {
+                    slack: true,
+                    ..Default::default()
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET state='completed'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied'")
+            .execute(pool)
+            .await
+            .unwrap();
+        control.work_task_drain_once(now).await.unwrap();
+    };
+    deliver("older-computer", now).await;
+    assert_eq!(
+        actor_kind("older-computer").await,
+        None,
+        "a computer without the Slack session capability gets the member"
+    );
+    let config: Value = sqlx::query_scalar(
+        "SELECT request_config FROM api_cloud_workspaces WHERE workspace_id='crypto'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut reading = config.clone();
+    let receipt = &mut reading["runtimeBootstrapReceipt"];
+    if !receipt.is_object() {
+        *receipt = json!({});
+    }
+    let mut capabilities = receipt["capabilities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    capabilities.push(json!(w::SLACK_SESSION_SOURCE_CAPABILITY));
+    receipt["capabilities"] = json!(capabilities);
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='crypto'")
+        .bind(&reading)
+        .execute(pool)
+        .await
+        .unwrap();
+    deliver("current-computer", now + 1).await;
+    assert_eq!(
+        actor_kind("current-computer").await.as_deref(),
+        Some(zuse_protocol::cloud_commands::CommandActor::SLACK_KIND),
+        "a computer that reads Slack session commands gets the Slack marker"
+    );
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='crypto'")
+        .bind(&config)
+        .execute(pool)
+        .await
+        .unwrap();
 }

@@ -958,6 +958,10 @@ mod admission;
 mod organization_tests;
 
 #[cfg(test)]
+#[path = "managed_bases/slack_launch.rs"]
+mod slack_launch_tests;
+
+#[cfg(test)]
 mod inference_tests {
     use super::*;
     use crate::inference::{Inference, Model};

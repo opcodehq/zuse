@@ -76,9 +76,13 @@ switches, runs and deletes them. Clients call it for the owner. The
 `zapper_automation` tool calls it through the control gate, which marks the
 caller as the Zapper itself:
 
-- What a Zapper saves is off with `needsApproval` until the owner turns it on.
-  Changing the prompt, triggers or `onlyWhenNew` of a running one turns it off
-  again. A Zapper can pause its own, never turn one on.
+- What a Zapper creates is on at once: Zappers run with full access, and the
+  owner can turn it off on the Zapper's page. An edit keeps it on or off as it
+  was. A Zapper can pause its own, never turn one on that is off. Older ones
+  saved off with `needsApproval` keep waiting for the owner.
+- On a cloud computer whose server hasn't accepted automations (still
+  connecting, or `automations_disabled`), a new one is saved off and the save
+  result carries `cannotRun` with the reason, which the Zapper tells the owner.
 - It can't change project automations that send to it. It can list them.
 
 A run handed to a Zapper stays Running until the coordinator turn that carries

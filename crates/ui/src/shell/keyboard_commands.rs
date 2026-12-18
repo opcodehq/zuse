@@ -134,9 +134,6 @@ impl Shell {
             Command::OpenProject => window.dispatch_action(Box::new(AddSpacePalette), cx),
             Command::Settings => self.toggle_settings(cx),
             Command::SwitchWorkspace => {
-                if self.settings.sidebar_collapsed {
-                    self.toggle_sidebar(cx);
-                }
                 if let Some(card) = &self.workspace_card {
                     card.update(cx, |card, cx| {
                         card.toggle_switcher(cx);

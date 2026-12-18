@@ -29,6 +29,10 @@ struct Inner {
     remote_registered: AtomicBool,
     remote_email: AtomicBool,
     remote_slack: AtomicBool,
+    /// Set when the cloud server refuses this computer's automations outright
+    /// (`automations_disabled`): nothing scheduled here can run until an
+    /// operator turns automations on for the server.
+    remote_disabled: AtomicBool,
     runtime_thread: Mutex<Option<String>>,
     hooks: Mutex<Vec<AutomationHook>>,
     integration_info: Mutex<serde_json::Value>,
@@ -83,6 +87,7 @@ impl Automations {
                 remote_registered: AtomicBool::new(false),
                 remote_email: AtomicBool::new(false),
                 remote_slack: AtomicBool::new(false),
+                remote_disabled: AtomicBool::new(false),
                 runtime_thread: Mutex::new(None),
                 hooks: Mutex::new(vec![]),
                 integration_info: Mutex::new(serde_json::json!({})),
@@ -182,6 +187,9 @@ impl Automations {
                 .iter()
                 .any(|t| !matches!(t, AutomationTrigger::Manual {}))
         {
+            if let Some(reason) = self.cloud_unavailable() {
+                return Err(reason.into());
+            }
             return Err("The cloud automation service is not ready; save disabled until its bridge connects".into());
         }
         if config.enabled

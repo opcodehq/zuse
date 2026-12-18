@@ -312,7 +312,7 @@ impl RuntimeControl {
         let payload = self
             .queued_run_tx(&mut tx, &workspace, session, message, &input)
             .await?;
-        self.task_seal_submit_tx(
+        self.task_seal_queued_tx(
             &mut tx,
             &workspace,
             access,
@@ -322,6 +322,7 @@ impl RuntimeControl {
             &payload,
             &input.attachments,
             None,
+            input.source.as_ref(),
             now,
         )
         .await?;

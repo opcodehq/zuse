@@ -235,6 +235,7 @@ fn input(p: &Value) -> Result<wire::Input> {
         skill_refs: serde_json::from_value(p.get("skillRefs").cloned().unwrap_or(json!([])))?,
         annotations: serde_json::from_value(p.get("annotations").cloned().unwrap_or(json!([])))?,
         as_goal: p["asGoal"] == true,
+        source: None,
     })
 }
 pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {

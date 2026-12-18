@@ -2,6 +2,17 @@
 use super::*;
 
 pub(super) fn new_zapper_on_cloud(gate: &mut Gate) -> Result<(), String> {
+    let id = create(
+        gate,
+        "Release gate check. Introduce yourself in one short sentence, then stop. Do not start any work.",
+    )?;
+    verify_and_delete(gate, &id)
+}
+
+/// New Zapper → Runs on Cloud → the staging project → Create, with
+/// `purpose`: the clicks of flow 1 up to Create finishing. Returns the
+/// Zapper's id; a refused Create cleans up and fails.
+pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     shell.update(gate.cx, |shell, cx| shell.open_new_zapper(cx));
@@ -13,11 +24,7 @@ pub(super) fn new_zapper_on_cloud(gate: &mut Gate) -> Result<(), String> {
     })?;
     let suffix = &id[..8];
     shell.update(gate.cx, |shell, cx| {
-        shell.gate_fill_zapper(
-            &format!("Release gate {suffix}"),
-            "Release gate check. Introduce yourself in one short sentence, then stop. Do not start any work.",
-            cx,
-        );
+        shell.gate_fill_zapper(&format!("Release gate {suffix}"), purpose, cx);
         shell.gate_zapper_runs_on_cloud(cx);
     });
     // Runs on → Cloud loads the account's Cloud agents and projects.
@@ -92,7 +99,7 @@ pub(super) fn new_zapper_on_cloud(gate: &mut Gate) -> Result<(), String> {
     // A refused Create leaves the form open with an error toast (today:
     // "bad params: Select a cloud computer").
     if created {
-        return verify_and_delete(gate, &id);
+        return Ok(id);
     }
     let page = gate.cx.update(|_, cx| shell.read(cx).gate_zapper_page(cx));
     let failure = gate.failure(
@@ -109,14 +116,46 @@ pub(super) fn new_zapper_on_cloud(gate: &mut Gate) -> Result<(), String> {
 
 /// The Zapper exists: its computer comes up, its coordinator replies, then
 /// it is deleted (always, so staging never keeps a gate computer).
-fn verify_and_delete(gate: &mut Gate, id: &str) -> Result<(), String> {
+pub(super) fn verify_and_delete(gate: &mut Gate, id: &str) -> Result<(), String> {
     let checked = verify(gate, id);
     let deleted = delete(gate, id);
     checked.and(deleted)
 }
 
 fn verify(gate: &mut Gate, id: &str) -> Result<(), String> {
-    let shell = gate.shell.clone();
+    let state = gate.state.clone();
+    computer_comes_up(gate, id)?;
+    let coordinator = gate.cx.update(|_, cx| {
+        state
+            .read(cx)
+            .zappers
+            .iter()
+            .find(|z| z.id == id)
+            .map(|z| z.coordinator_chat_id.clone())
+    });
+    gate.note(format!("coordinator chat {coordinator:?}"));
+    // Read through the shell's own resolver for the conversation in front,
+    // so this holds wherever the Zapper's conversation is hosted.
+    let reply = gate.wait(
+        "the coordinator replies in its chat",
+        Duration::from_secs(420),
+        |gate| {
+            let screen = gate.screen();
+            match screen.assistant.first() {
+                Some(reply) if screen.zapper => Ok(reply.clone()),
+                _ => Err(screen.brief()),
+            }
+        },
+    )?;
+    gate.note(format!(
+        "coordinator said: {}",
+        reply.chars().take(160).collect::<String>()
+    ));
+    Ok(())
+}
+
+/// The Zapper's computer reaches Running.
+pub(super) fn computer_comes_up(gate: &mut Gate, id: &str) -> Result<(), String> {
     let state = gate.state.clone();
     let workspace = gate
         .cx
@@ -143,48 +182,10 @@ fn verify(gate: &mut Gate, id: &str) -> Result<(), String> {
             })
         },
     )?;
-    let coordinator = gate.cx.update(|_, cx| {
-        state
-            .read(cx)
-            .zappers
-            .iter()
-            .find(|z| z.id == id)
-            .map(|z| z.coordinator_chat_id.clone())
-    });
-    gate.note(format!("coordinator chat {coordinator:?}"));
-    let reply = gate.wait(
-        "the coordinator replies in its chat",
-        Duration::from_secs(420),
-        |gate| {
-            gate.cx.update(|_, cx| {
-                let shell = shell.read(cx);
-                let Some(view) = shell.chat(cx).front.cloud() else {
-                    return Err(format!("no cloud chat in front (route {:?})", shell.route));
-                };
-                let view = view.read(cx);
-                match view.gate_reply(cx) {
-                    Some(reply) if !reply.is_empty() => Ok(reply),
-                    _ => Err(format!(
-                        "coordinator chat {} on {}: {}; strip {:?}; error {:?}; {}",
-                        view.target.initial_session,
-                        view.target.workspace,
-                        view.gate_transcript_summary(cx),
-                        view.gate_strip(cx),
-                        view.gate_error(),
-                        view.gate_availability(cx)
-                    )),
-                }
-            })
-        },
-    )?;
-    gate.note(format!(
-        "coordinator said: {}",
-        reply.chars().take(160).collect::<String>()
-    ));
     Ok(())
 }
 
-fn delete(gate: &mut Gate, id: &str) -> Result<(), String> {
+pub(super) fn delete(gate: &mut Gate, id: &str) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     gate.wait(

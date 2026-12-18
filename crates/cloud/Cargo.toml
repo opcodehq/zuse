@@ -28,6 +28,9 @@ zuse-providers.workspace = true
 zuse-browser-page.workspace = true
 zuse-rpc = { workspace = true, optional = true }
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 tokio-util = { workspace = true, features = ["rt"] }
 anyhow.workspace = true
 async-trait.workspace = true
@@ -69,7 +72,6 @@ p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 zuse-rpc.workspace = true
 zuse-doc.workspace = true
 rusqlite.workspace = true
-tokio-tungstenite.workspace = true
 tower = { version = "0.5", features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }
 rand = "0.8"

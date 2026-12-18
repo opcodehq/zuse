@@ -16,7 +16,6 @@ impl Shell {
             project_scope,
         });
         self.close_space_menu(cx);
-        self.close_user_menu(cx);
         cx.notify();
     }
     pub(super) fn enter_usage(

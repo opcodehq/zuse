@@ -150,6 +150,24 @@ class SingleHostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staging base pin"):
             deploy.compose(self.root, "production")
 
+    def test_automations_flag_runs_the_automation_worker(self):
+        # 2026-12-17: hosts never ran the worker, so no automation ever fired.
+        path = self.root / "staging" / "runtime.env"
+        self.assertIn("ZUSE_AUTOMATIONS_ENABLED=false\n", path.read_text())
+        command, _ = deploy.compose(self.root, "staging")
+        self.assertNotIn("automations", command)
+        path.write_text(path.read_text().replace("ZUSE_AUTOMATIONS_ENABLED=false\n",
+                                               "ZUSE_AUTOMATIONS_ENABLED=true\n"))
+        command, _ = deploy.compose(self.root, "staging")
+        self.assertEqual(command[-2:], ["--profile", "automations"])
+        production, _ = deploy.compose(self.root, "production")
+        self.assertNotIn("automations", production)
+        # The binaries only accept "true"; "1" would leave automations off silently.
+        path.write_text(path.read_text().replace("ZUSE_AUTOMATIONS_ENABLED=true\n",
+                                               "ZUSE_AUTOMATIONS_ENABLED=1\n"))
+        with self.assertRaisesRegex(ValueError, "ZUSE_AUTOMATIONS_ENABLED"):
+            deploy.compose(self.root, "staging")
+
 
 if __name__ == "__main__":
     unittest.main()

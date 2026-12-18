@@ -29,6 +29,44 @@ impl RuntimeControl {
         self.command_admission_creation = enabled;
         self
     }
+    /// The command admission version a new chat of `owner` may launch with:
+    /// what the desktop reads as the launch context's
+    /// `commandAdmissionVersion`.
+    pub(crate) async fn launch_command_admission_version(
+        &self,
+        owner: &str,
+    ) -> Result<Option<u32>, ApiError> {
+        Ok(
+            (self.creation_enabled_for(owner) && self.task_command_creation_available().await?)
+                .then_some(zuse_protocol::cloud_task_commands::VERSION),
+        )
+    }
+    /// Whether a new chat for `access` on `provider` takes its messages
+    /// through the server ([`zuse_protocol::cloud_task_commands::MODE`]): the
+    /// launch context allows it and the provider's computers run it, the same
+    /// decision the desktop makes before it creates a chat.
+    pub(crate) async fn launches_server_admitted(
+        &self,
+        store: &crate::store::Store,
+        access: &Access,
+        provider: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        if self
+            .launch_command_admission_version(&access.owner_id)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let capabilities = store
+            .computer_capabilities_for_actor(&access.owner_id, &access.actor.account_id, now)
+            .await?;
+        Ok(capabilities.providers.iter().any(|p| {
+            p.id.as_str() == provider
+                && p.command_admission_version == Some(zuse_protocol::cloud_task_commands::VERSION)
+        }))
+    }
     pub(crate) async fn task_command_creation_available(&self) -> Result<bool, ApiError> {
         if !self.command_admission_creation || !self.admission_batch_available().await? {
             return Ok(false);
@@ -166,6 +204,13 @@ impl RuntimeControl {
             let request_digest = self
                 .master
                 .digest_api(&context(owner, id, session, "action", cid), &request_text);
+            // Set only by creation, for a Slack request on a runtime that
+            // reads Slack session commands.
+            let slack: Option<zuse_protocol::slack::MessageSource> = intent
+                .get(wire::LAUNCH_SLACK_SOURCE)
+                .map(|source| serde_json::from_value(source.clone()))
+                .transpose()
+                .map_err(|_| error("cloud_task_command_invalid"))?;
             let native = CloudSessionCommand {
                 command_id: cid.into(),
                 session_id: session.into(),
@@ -173,6 +218,7 @@ impl RuntimeControl {
                 based_on: None,
                 expires_at: None,
                 author: None,
+                source: slack.clone(),
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
@@ -211,7 +257,15 @@ impl RuntimeControl {
                 iv: String::new(),
                 ciphertext: String::new(),
                 dependencies: vec![],
-                actor: authorized_actor(access),
+                actor: match slack {
+                    Some(_) => Some(
+                        zuse_protocol::cloud_commands::CommandActor::Slack {
+                            member: access.command_principal(),
+                        }
+                        .to_value(),
+                    ),
+                    None => authorized_actor(access),
+                },
                 author: row["request_config"]["automationAuthor"]
                     .as_str()
                     .map(|name| json!({"name":name})),

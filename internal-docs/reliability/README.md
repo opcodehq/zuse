@@ -21,27 +21,39 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 25 | 13 | 9 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 26 | 13 | 10 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 15 | 6 | 5 | 4 (ROLL-2, 3, 10, 14) |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 14 | 1 | 3 (SLACK-8, 17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
-| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 3 | 0 | 5 (VER-4, 5, 6, 7, 8) |
+| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 3 | 1 | 4 (VER-5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 5 | 1 | 0 |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 5 | 0 | 4 | 1 (INF-5) |
+| Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **163** | **87** | **38** | **38** |
+| **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
+| **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
+| **Total (excluding reconnect)** | | **163** | **87** | **39** | **37** |
+| **Total (excluding reconnect)** | | **164** | **87** | **39** | **38** |
+| **Total (excluding reconnect)** | | **165** | **89** | **39** | **37** |
+| **Total (excluding reconnect)** | | **166** | **89** | **39** | **38** |
+| **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
+| **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
+| **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
+| **Total (excluding reconnect)** | | **167** | **87** | **41** | **39** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
-- `swarajbachu/slack-command-delivery` (#1044): Slack chats move to `server-admitted-v2` with the Slack label carried on task commands (SLACK-8).
+- `swarajbachu/slack-command-delivery` (#1044): Slack chats launch like desktop chats (`server-admitted-v2`, start alongside checkout, request as first turn) and keep their Slack label on task commands (SLACK-8, SLACK-19).
 
 When one of these lands, update the Status column in the same PR.
 

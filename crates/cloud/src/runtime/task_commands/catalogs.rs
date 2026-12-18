@@ -19,6 +19,19 @@ impl Policy {
         catalogs
             .entry(key.into())
             .or_insert_with(|| self.catalog.clone());
+        // A computer refuses every message while any catalog it holds lacks a
+        // valid default (`cloud_command_agent_catalog_invalid`). Live discovery
+        // can produce one: subscription models merged into the credits-only
+        // Zuse catalog, whose empty default is valid only while every model is
+        // a credit model. Never send such a catalog; this also repairs saved
+        // policies, so old runtimes keep working.
+        for catalog in catalogs.values_mut() {
+            if !catalog.has_models_and_valid_default()
+                && let Some(first) = catalog.models.first()
+            {
+                catalog.default_model = first.id.clone();
+            }
+        }
         catalogs
     }
     fn picker_catalog(&self, support: &CliSupport) -> CloudAgentCatalog {
@@ -228,5 +241,31 @@ mod tests {
         assert_eq!(after.providers[0].models[1].id, "future");
         assert_eq!(after.providers[0].models[0].label, "Certified");
         assert_eq!(policy.installed_catalogs().len(), 1);
+    }
+
+    /// Prod 2026-12-18 06:12Z: discovering Codex models for an account with
+    /// credits merged `chatgpt/…` models into the Zuse credits catalog (empty
+    /// default), and the computer refused every message after that.
+    #[test]
+    fn discovery_into_the_credits_catalog_never_sends_an_invalid_catalog() {
+        let support = CliSupport::default();
+        let codex = json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[{"id":"gpt-6.1-sol","label":"Sol"}]});
+        let credits = json!({"id":"zuse","name":"Zuse","defaultModel":"","models":[{"id":"managed/kimi-k3","label":"Kimi"}]});
+        let mut policy: Policy = serde_json::from_value(json!({"agent":"codex","connectionId":"c","connectionOwnerId":"owner","runtimeMode":"approval-required","initialModel":"gpt-6.1-sol","reasoning":null,"modelOptions":{},"catalog":codex,"catalogs":{"zuse":credits}})).unwrap();
+        assert!(
+            policy
+                .installed_catalogs()
+                .values()
+                .all(|c| c.has_models_and_valid_default())
+        );
+        let discovered: Model =
+            serde_json::from_value(json!({"id":"gpt-6.3-astra","label":"Astra"})).unwrap();
+        assert!(policy.extend_models("codex", vec![discovered], &support));
+        // The saved Zuse catalog is now mixed with no default...
+        assert!(!policy.catalogs["zuse"].has_models_and_valid_default());
+        // ...but no computer ever receives it that way.
+        let sent = RuntimeControl::catalog_update(&policy, 2).catalogs;
+        assert!(sent.values().all(|c| c.has_models_and_valid_default()));
+        assert_eq!(sent["zuse"].default_model, "managed/kimi-k3");
     }
 }

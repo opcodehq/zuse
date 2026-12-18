@@ -160,24 +160,7 @@ fn linked_pr_matches(pr: &OwnedPullRequest, row: &RowId) -> bool {
     }
 }
 
-fn sum_linked_pr_counts<'a>(
-    details: impl Iterator<Item = Option<&'a zuse_protocol::ChangeRequestDetail>>,
-) -> Option<(u32, u32)> {
-    let mut total = None;
-    for detail in details {
-        let detail = detail?;
-        let (additions, deletions) = total.get_or_insert((0u32, 0u32));
-        *additions = additions.saturating_add(detail.additions.min(u32::MAX as u64) as u32);
-        *deletions = deletions.saturating_add(detail.deletions.min(u32::MAX as u64) as u32);
-    }
-    total
-}
-
 impl Shell {
-    pub(super) fn linked_pr_rows(&self, row: &str, cx: &App) -> Vec<LinkedPrRow> {
-        linked_pr_rows(&self.pull_request_links.owned, self.state.read(cx), row)
-    }
-
     /// What a chat area shows of the pull requests linked to its chats.
     pub(super) fn linked_pr_snapshot(&self) -> LinkedPrSnapshot {
         LinkedPrSnapshot {
@@ -189,20 +172,6 @@ impl Shell {
                 .filter_map(|(url, entry)| Some((url.clone(), entry.detail.clone()?)))
                 .collect(),
         }
-    }
-
-    pub(super) fn linked_pr_diff_stat(&self, row: &str, cx: &App) -> Option<(u32, u32)> {
-        let rows = self.linked_pr_rows(row, cx);
-        if rows.is_empty() {
-            return None;
-        }
-        sum_linked_pr_counts(rows.iter().map(|row| {
-            self.pull_request_links
-                .metadata
-                .get(&row.url)?
-                .detail
-                .as_ref()
-        }))
     }
 
     fn sync_linked_pr_metadata(&mut self, cx: &mut Context<Self>) {
@@ -560,29 +529,5 @@ mod tests {
         assert!(linked_pr_matches(&pr, &RowId::Cloud("cloud".into())));
         assert!(!linked_pr_matches(&pr, &RowId::Chat("one".into())));
         assert!(!linked_pr_matches(&pr, &RowId::Cloud("other".into())));
-    }
-
-    #[test]
-    fn sidebar_counts_all_prs_and_never_uses_partial_totals() {
-        let first = zuse_protocol::ChangeRequestDetail {
-            additions: 800,
-            deletions: 100,
-            ..Default::default()
-        };
-        let second = zuse_protocol::ChangeRequestDetail {
-            additions: 50,
-            deletions: 20,
-            ..Default::default()
-        };
-        assert_eq!(
-            sum_linked_pr_counts([Some(&first)].into_iter()),
-            Some((800, 100))
-        );
-        assert_eq!(
-            sum_linked_pr_counts([Some(&first), Some(&second)].into_iter()),
-            Some((850, 120))
-        );
-        assert_eq!(sum_linked_pr_counts([Some(&first), None].into_iter()), None);
-        assert_eq!(sum_linked_pr_counts(std::iter::empty()), None);
     }
 }

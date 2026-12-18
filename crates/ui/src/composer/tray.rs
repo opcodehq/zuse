@@ -772,6 +772,34 @@ pub(crate) fn sleeping_computer_row(
     Some(pill)
 }
 
+/// A sleeping computer whose wake failed: the reason, and Try again.
+pub(crate) fn failed_wake_row(
+    state: &Entity<crate::state::AppState>,
+    cx: &App,
+) -> Option<TrayPill> {
+    let computer = state.read(cx);
+    let error = computer.computer_wake_error()?;
+    if !computer.computer_asleep() || computer.connecting_now() {
+        return None;
+    }
+    let theme = Theme::of(cx);
+    let target = state.downgrade();
+    let action = tray_text_action("tray-computer-wake-retry", "Try again", None, theme)
+        .debug_selector(|| "tray-computer-wake-retry".into())
+        .on_click(move |_, _, cx| {
+            if let Some(target) = target.upgrade() {
+                crate::state::AppState::wake_computer(target, cx)
+            }
+        })
+        .into_any_element();
+    Some(
+        TrayPill::new("tray-computer-wake-failed", "Couldn't wake this computer")
+            .glyph(icons::MOON)
+            .subtitle(error.to_owned())
+            .action(action),
+    )
+}
+
 /// The tray surface: the context tray's tonal fill and a faint hairline
 /// with rounded top corners. The card overlaps its lower edge, so it pads
 /// that strip clear. While a drag is in flight it stops occluding so drops
@@ -1297,7 +1325,9 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
-        if let Some(row) = sleeping_computer_row(&self.state, cx) {
+        // A sleeping computer needs no row here: typing or sending wakes it.
+        // Only a wake that failed says so.
+        if let Some(row) = failed_wake_row(&self.state, cx) {
             return Some(row);
         }
         if state.remote_computer_connecting() {
@@ -1308,7 +1338,8 @@ impl Composer {
             );
         }
         // A remote computer this workspace can't reach: its cached chats stay
-        // readable, and Retry tries it once more. Nothing retries on its own.
+        // readable, it is tried again on its own (`AppState::retry_boot_later`)
+        // and Retry tries it now.
         // A held message's row already says the computer is away.
         if state.computer_offline() && self.pending_held_send(cx).is_some() {
             return None;

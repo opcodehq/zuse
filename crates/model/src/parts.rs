@@ -582,6 +582,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                         .and_then(|output| computer_result_label(call, output));
                     if let Some(output) = output.as_deref() {
                         merge_child_chat_result(call, output);
+                        if !*is_error {
+                            merge_automation_result(call, output);
+                        }
                     }
                     *out_slot = None;
                     *output_bytes = None;
@@ -819,6 +822,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             server: server.clone(),
             tool: tool.clone(),
             input: zapper_badge(call)
+                .or_else(|| automation_badge(call))
                 .or_else(|| computer_badge(call))
                 .or_else(|| child_chat_badge(call))
                 .or_else(|| spawn_badge(call)),
@@ -829,7 +833,8 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         },
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
             name: name.clone(),
-            input: computer_badge(call)
+            input: automation_badge(call)
+                .or_else(|| computer_badge(call))
                 .or_else(|| child_chat_badge(call))
                 .or_else(|| spawn_badge(call)),
         },
@@ -865,6 +870,126 @@ fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
         | "messageWorker" | "writeFile" => Some(serde_json::json!({"action":{"type":kind}})),
         _ => None,
     }
+}
+
+/// Whether `call` is a Zapper's `zapper_automation` tool, under any
+/// harness's naming.
+fn is_automation_call(call: &ToolCall) -> bool {
+    match call {
+        ToolCall::Mcp { server, tool, .. } => {
+            server == "zuse" && tool.rsplit("__").next() == Some("zapper_automation")
+        }
+        ToolCall::Unknown { name, .. } => matches!(
+            name.as_str(),
+            "mcp__zuse__zapper_automation" | "zuse_zapper_automation"
+        ),
+        _ => false,
+    }
+}
+
+fn automation_input(call: &ToolCall) -> Option<&serde_json::Value> {
+    match call {
+        ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. } => input.as_ref(),
+        _ => None,
+    }
+}
+
+/// A short display string: trimmed, bounded, no control characters.
+fn display_field(value: &serde_json::Value, max_len: usize) -> Option<serde_json::Value> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty() && text.len() <= max_len && !text.chars().any(char::is_control))
+        .then(|| serde_json::Value::from(text))
+}
+
+/// Keep only what the transcript's "Created automation" row shows from a
+/// `zapper_automation` save: the action and the saved automation's id, name,
+/// revision and whether it is on. The prompt, triggers and description never
+/// stay in the transcript. Idempotent.
+fn automation_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    if !is_automation_call(call) {
+        return None;
+    }
+    let input = automation_input(call)?;
+    if input.get("action")?.as_str()? != "save" {
+        return None;
+    }
+    let mut kept = serde_json::Map::new();
+    kept.insert("action".into(), "save".into());
+    if let Some(saved) = input.get("saved") {
+        let mut clean = serde_json::Map::new();
+        for (key, max_len) in [("id", 256), ("name", 256)] {
+            if let Some(value) = saved.get(key).and_then(|v| display_field(v, max_len)) {
+                clean.insert(key.into(), value);
+            }
+        }
+        for key in ["enabled", "needsApproval"] {
+            if let Some(flag) = saved.get(key).and_then(serde_json::Value::as_bool) {
+                clean.insert(key.into(), flag.into());
+            }
+        }
+        if let Some(revision) = saved.get("revision").and_then(serde_json::Value::as_u64) {
+            clean.insert("revision".into(), revision.into());
+        }
+        if clean.contains_key("id") && clean.contains_key("name") {
+            kept.insert("saved".into(), clean.into());
+        }
+    }
+    Some(kept.into())
+}
+
+/// Stamp the automation a successful `zapper_automation` save returned onto
+/// the call's badge (see [`automation_badge`]).
+fn merge_automation_result(call: &mut ToolCall, output: &str) {
+    if automation_badge(call).is_none() {
+        return;
+    }
+    let Some(result) = decode_mcp_json_output(output) else {
+        return;
+    };
+    let saved = serde_json::json!({
+        "id": result["id"],
+        "name": result["config"]["name"],
+        "enabled": result["config"]["enabled"],
+        "needsApproval": result["needsApproval"].as_bool().unwrap_or(false),
+        "revision": result["revision"],
+    });
+    let next = automation_badge(&ToolCall::Mcp {
+        server: "zuse".into(),
+        tool: "zapper_automation".into(),
+        input: Some(serde_json::json!({"action": "save", "saved": saved})),
+    });
+    if let (Some(next), ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. }) =
+        (next.filter(|n| n.get("saved").is_some()), call)
+    {
+        *input = Some(next);
+    }
+}
+
+/// An automation a Zapper saved with its `zapper_automation` tool, as the
+/// transcript shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedAutomation {
+    pub id: String,
+    pub name: String,
+    /// On when saved. What a Zapper creates is on unless its cloud server
+    /// can't run automations yet.
+    pub enabled: bool,
+    pub revision: Option<u64>,
+}
+
+/// The automation a resolved `zapper_automation` save created or changed;
+/// `None` for any other call, a failed save, or a save without its result.
+pub fn saved_automation(call: &ToolCall) -> Option<SavedAutomation> {
+    if !is_automation_call(call) {
+        return None;
+    }
+    let saved = automation_input(call)?.get("saved")?;
+    Some(SavedAutomation {
+        id: saved.get("id")?.as_str()?.to_owned(),
+        name: saved.get("name")?.as_str()?.to_owned(),
+        enabled: saved.get("enabled").and_then(serde_json::Value::as_bool) == Some(true),
+        revision: saved.get("revision").and_then(serde_json::Value::as_u64),
+    })
 }
 
 /// Decode a JSON payload from a tool result, unwrapping optional markdown
@@ -1393,6 +1518,103 @@ mod tests {
                 ToolCall::Mcp { input: None, .. }
             ));
         }
+    }
+
+    #[test]
+    fn a_saved_automation_keeps_its_name_and_state_and_never_its_prompt() {
+        let save = |id: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "zapper_automation".into(),
+                input: Some(serde_json::json!({
+                    "zapperId": "z1",
+                    "action": "save",
+                    "automation": {
+                        "name": "Hourly SEO check",
+                        "prompt": "secret prompt",
+                        "triggers": [{"_tag":"schedule","cron":"0 * * * *"}]
+                    }
+                })),
+            },
+        };
+        let automation = serde_json::json!({
+            "id": "auto-1", "revision": 1, "createdAt": 1, "updatedAt": 1,
+            "nextRunAt": null, "needsApproval": true,
+            "config": {"name": "Hourly SEO check", "enabled": false, "prompt": "secret prompt"}
+        });
+        // As an MCP server returns it.
+        let output = serde_json::json!({"content":[{"type":"text","text":automation.to_string()}]})
+            .to_string();
+        let mut parts = Vec::new();
+        fold_event_into_parts(&mut parts, &save("t1"));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                is_error: false,
+                output: Some(output.clone()),
+                diff: None,
+            },
+        );
+        let MessagePart::Tool { call, .. } = &parts[0] else {
+            panic!("tool part");
+        };
+        let clean = sanitize_tool_call(call);
+        assert_eq!(sanitize_tool_call(&clean), clean);
+        assert!(!serde_json::to_string(&clean).unwrap().contains("secret"));
+        assert_eq!(
+            saved_automation(&clean),
+            Some(SavedAutomation {
+                id: "auto-1".into(),
+                name: "Hourly SEO check".into(),
+                enabled: false,
+                revision: Some(1),
+            })
+        );
+        // Under the Claude name too.
+        let ToolCall::Mcp { input, .. } = &clean else {
+            panic!("mcp call");
+        };
+        let claude = ToolCall::Unknown {
+            name: "mcp__zuse__zapper_automation".into(),
+            input: input.clone(),
+        };
+        assert_eq!(
+            saved_automation(&claude).map(|a| a.id),
+            Some("auto-1".into())
+        );
+
+        // Before its result, or when the save failed, there is nothing to show.
+        let mut failed = Vec::new();
+        fold_event_into_parts(&mut failed, &save("t2"));
+        let MessagePart::Tool { call, .. } = &failed[0] else {
+            panic!("tool part");
+        };
+        assert_eq!(saved_automation(&sanitize_tool_call(call)), None);
+        fold_event_into_parts(
+            &mut failed,
+            &AgentEvent::ToolResult {
+                id: "t2".into(),
+                is_error: true,
+                output: Some(output),
+                diff: None,
+            },
+        );
+        let MessagePart::Tool { call, .. } = &failed[0] else {
+            panic!("tool part");
+        };
+        assert_eq!(saved_automation(call), None);
+        // Other actions keep no badge.
+        let list = ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "zapper_automation".into(),
+            input: Some(serde_json::json!({"zapperId":"z1","action":"list"})),
+        };
+        assert!(matches!(
+            sanitize_tool_call(&list),
+            ToolCall::Mcp { input: None, .. }
+        ));
     }
 
     #[test]

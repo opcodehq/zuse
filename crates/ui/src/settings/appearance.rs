@@ -3639,8 +3639,9 @@ impl AppearancePage {
             let size = source.size(0);
             (size.width.0 as f32, size.height.0 as f32)
         });
-        // The frame is the hero: the main area beside the sidebar.
+        // The frame is the hero: the main area beside the rail and the list.
         let hero_width = (f32::from(viewport.width)
+            - crate::shell::RAIL_WIDTH
             - if settings.sidebar_collapsed {
                 0.0
             } else {

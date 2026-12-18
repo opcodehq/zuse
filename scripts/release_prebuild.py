@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Reuse a complete exact-commit prebuild, waiting for work already in flight."""
+"""Reuse an exact-commit prebuild, waiting only for the platform being released.
+
+With just --commit, record the prebuild run for that commit without waiting.
+With --run-id, --platform and --arch, wait for that platform's artifacts in
+that run; print an empty run id when its build failed, so the release
+compiles that platform itself.
+"""
 import argparse
 import json
 import os
@@ -10,25 +16,26 @@ from urllib.parse import urlencode
 
 EXPECTED = {'web-assets', 'unsigned-linux-x86_64', 'unsigned-linux-aarch64',
             'unsigned-macos-aarch64', 'unsigned-macos-x86_64', 'unsigned-windows-x86_64'}
+PENDING = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 
 
 def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', path], text=True))
 
 
-def complete_artifacts(repository, run_id, request):
+def complete_artifacts(repository, run_id, request, expected=EXPECTED):
     names = set()
     page = 1
     while True:
         result = request(f'repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100&page={page}')
         names.update(item['name'] for item in result['artifacts'] if not item['expired'])
         if len(result['artifacts']) < 100:
-            return EXPECTED <= names
+            return expected <= names
         page += 1
 
 
-def find_prebuild(repository, commit, request=api, sleep=time.sleep,
-                  clock=time.monotonic, timeout=7200):
+def find_prebuild(repository, commit, request=api):
+    """Return (run id, complete) for the exact-commit prebuild, without waiting."""
     query = urlencode({'head_sha': commit, 'event': 'push', 'branch': 'main', 'per_page': 100})
     runs = request(f'repos/{repository}/actions/workflows/prebuild.yml/runs?{query}')['workflow_runs']
     # A successful rerun may exist alongside a failed or pending attempt.
@@ -36,38 +43,80 @@ def find_prebuild(repository, commit, request=api, sleep=time.sleep,
                 and run['event'] == 'push']
     for run in matching:
         if run['conclusion'] == 'success' and complete_artifacts(repository, run['id'], request):
-            return str(run['id'])
-    pending = next((run for run in matching if run['status'] in
-                    ('queued', 'in_progress', 'waiting', 'pending', 'requested')), None)
-    if pending is None:
+            return str(run['id']), True
+    # An unfinished or partly failed run still has some platforms worth reusing.
+    partial = [run for run in matching if run['status'] in PENDING] or matching
+    return (str(partial[0]['id']) if partial else ''), False
+
+
+def platform_jobs(repository, run_id, platform, arch, request):
+    """The prebuild's web job and its compile job for this platform."""
+    jobs = []
+    page = 1
+    while True:
+        result = request(f'repos/{repository}/actions/runs/{run_id}/jobs?per_page=100&page={page}')
+        jobs += result['jobs']
+        if len(result['jobs']) < 100:
+            break
+        page += 1
+    # Matrix job names list os, platform, arch and target in that order.
+    return [job for job in jobs if job['name'].startswith('binaries / web /') or
+            (job['name'].startswith('binaries / build (') and f', {platform}, {arch}, ' in job['name'])]
+
+
+def wait_for_platform(repository, commit, run_id, platform, arch, request=api,
+                      sleep=time.sleep, clock=time.monotonic, timeout=7200):
+    """Return run_id once this platform's artifacts exist, or '' if it must compile."""
+    if not run_id:
         return ''
-    run_id = pending['id']
-    print(f'Waiting for exact-commit prebuild {run_id}', flush=True)
+    expected = {'web-assets', f'unsigned-{platform}-{arch}'}
     deadline = clock() + timeout
+    announced = False
     while True:
         run = request(f'repos/{repository}/actions/runs/{run_id}')
         # Never accept a different commit, even if the API response changes.
         if run['head_sha'] != commit:
             raise ValueError('Prebuild commit changed while waiting')
-        if run['status'] == 'completed':
-            if run['conclusion'] == 'success' and complete_artifacts(repository, run_id, request):
-                return str(run_id)
-            print(f'Prebuild {run_id} did not produce usable artifacts; compiling in this release', flush=True)
+        if complete_artifacts(repository, run_id, request, expected):
+            return str(run_id)
+        failed = [job['name'] for job in platform_jobs(repository, run_id, platform, arch, request)
+                  if job['status'] == 'completed' and job['conclusion'] != 'success']
+        if failed or run['status'] == 'completed':
+            print(f'Prebuild {run_id} has no usable {platform}-{arch} artifacts'
+                  f'{" (" + ", ".join(failed) + ")" if failed else ""}; compiling in this release', flush=True)
             return ''
         if clock() >= deadline:
             # Fail rather than silently starting a second multi-hour build.
-            raise TimeoutError(f'Prebuild {run_id} is still running after {timeout}s; retry after it finishes')
+            raise TimeoutError(f'Prebuild {run_id} is still building {platform}-{arch} after {timeout}s; '
+                               'retry after it finishes')
+        if not announced:
+            print(f'Waiting for {platform}-{arch} in exact-commit prebuild {run_id}', flush=True)
+            announced = True
         sleep(30)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--commit', required=True)
+    parser.add_argument('--run-id')
+    parser.add_argument('--platform')
+    parser.add_argument('--arch')
     args = parser.parse_args()
-    run_id = find_prebuild(os.environ['GITHUB_REPOSITORY'], args.commit)
+    repository = os.environ['GITHUB_REPOSITORY']
+    if args.run_id is None:
+        run_id, complete = find_prebuild(repository, args.commit)
+        lines = [f'run_id={run_id}', f'complete={str(complete).lower()}']
+        print(f'Prebuild run for {args.commit}: {run_id or "none, compiling now"}'
+              f'{"" if complete or not run_id else " (still building or partly failed)"}')
+    else:
+        if not (args.platform and args.arch):
+            parser.error('--run-id needs --platform and --arch')
+        run_id = wait_for_platform(repository, args.commit, args.run_id, args.platform, args.arch)
+        lines = [f'run_id={run_id}']
+        print(f'{args.platform}-{args.arch} for {args.commit}: '
+              f'{"prebuild run " + run_id if run_id else "compiling in this release"}')
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
-        output.write(f'run_id={run_id}\n')
-    print(f'Prebuilt run for {args.commit}: {run_id or "none, compiling now"}')
+        output.write(''.join(line + '\n' for line in lines))
 
 
 if __name__ == '__main__':

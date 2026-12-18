@@ -44,6 +44,8 @@ macro_rules! icon_assets {
 icon_assets![
     // Slack's full-colour mark; render with `img`, not `icon`.
     (SLACK_MARK, "slack-mark"),
+    // Discord's, likewise.
+    (DISCORD_MARK, "discord-mark"),
     (PROJECT_DEFAULT, "project-default"),
     (REMOTE_SERVER, "remote-server"),
     (FAST_TIER, "fast-tier"),

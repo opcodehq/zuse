@@ -4,14 +4,13 @@ mod channel;
 mod formatting;
 mod http;
 mod links;
-mod questions;
+mod mentions;
 #[cfg(test)]
 mod tests;
 mod worker;
 mod zappers;
 use crate::{
     access::{Access, AccessKind},
-    auth::Principal,
     crypto::MasterKey,
     error::ApiError,
     routes::AppState,
@@ -105,6 +104,9 @@ impl Config {
 pub struct Slack {
     app: AppState,
     pool: PgPool,
+    /// Holds the worker's advisory-lock transaction, so a delivery step never
+    /// keeps a shared connection busy (see `crate::db`).
+    locks: PgPool,
     master: Arc<MasterKey>,
     config: Arc<Config>,
     http: reqwest::Client,
@@ -112,7 +114,12 @@ pub struct Slack {
     retry_after: Arc<std::sync::atomic::AtomicI64>,
 }
 impl Slack {
-    pub async fn connect(app: AppState, config: Config, pool: PgPool) -> anyhow::Result<Self> {
+    pub async fn connect(
+        app: AppState,
+        config: Config,
+        pool: PgPool,
+        locks: PgPool,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             app.store.transcripts_enabled(),
             "Slack result delivery requires encrypted transcript storage"
@@ -173,6 +180,7 @@ impl Slack {
         Ok(Self {
             app,
             pool,
+            locks,
             master: Arc::new(master),
             config: Arc::new(config),
             http: reqwest::Client::builder()
@@ -213,7 +221,11 @@ impl Slack {
             )
             .route("/v1/cloud/slack/inbox", get(links::inbox))
             .route("/v1/cloud/slack/inbox/ack", post(links::ack))
-            .route("/slack/avatars/{mascot}/{file}", get(links::avatar))
+            .route(
+                "/slack/avatars/{mascot}/{file}",
+                get(crate::zapper_chat::avatars::avatar),
+            )
+            .route("/slack/pictures/{workspace}/{zapper}/{file}", get(picture))
             .layer(DefaultBodyLimit::max(256 * 1024))
             .with_state(self)
     }
@@ -322,38 +334,14 @@ impl Slack {
         .await
     }
     async fn member_access(&self, member: &Member) -> Result<Access, ApiError> {
-        let (scope, membership) = match &member.organization_id {
-            None if member.account_id == member.actor_id => (crate::access::Scope::Personal, None),
-            Some(id)
-                if self.app.organizations_enabled && self.app.organization_ids.contains(id) =>
-            {
-                let m = self.app.identity.membership(&member.actor_id, id).await?;
-                if m.status != "active"
-                    || m.user_id != member.actor_id
-                    || m.organization_id != *id
-                    || !zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
-                        .is_some_and(|role| role.can_run())
-                    || member.account_id != format!("organization:{id}")
-                {
-                    return Err(ApiError::forbidden("slack_workspace_access_denied"));
-                }
-                (
-                    crate::access::Scope::Organization {
-                        organization_id: id.clone(),
-                    },
-                    Some(m),
-                )
-            }
-            _ => return Err(ApiError::forbidden("slack_workspace_access_denied")),
-        };
-        Ok(Access {
-            actor: Principal {
-                account_id: member.actor_id.clone(),
-            },
-            scope,
-            owner_id: member.account_id.clone(),
-            membership,
-        })
+        crate::access::for_member(
+            &self.app,
+            &member.account_id,
+            &member.actor_id,
+            member.organization_id.as_deref(),
+            "slack_workspace_access_denied",
+        )
+        .await
     }
     fn seal<T: Serialize>(&self, context: &str, value: &T) -> Result<String, ApiError> {
         self.master
@@ -483,6 +471,10 @@ fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preferen
 struct Event {
     #[serde(default)]
     result_message: Option<String>,
+    /// The task command tracking `result_message` when it isn't
+    /// `<message>` without its `-message` suffix (a chat's launch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_command: Option<String>,
     #[serde(default)]
     zapper: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -536,6 +528,11 @@ struct Event {
     /// The agent's question already posted in the thread, by input request.
     #[serde(default)]
     asked: Option<String>,
+    /// The install granted `chat:write.customize`, so posts and the loading
+    /// status may carry a Zapper's name and icon. Read from the install on
+    /// every pass, never stored.
+    #[serde(skip)]
+    customize: bool,
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -558,4 +555,11 @@ fn unavailable() -> ApiError {
 }
 fn job_context(team: &str, id: &str) -> String {
     format!("zuse-slack-job-v1\n{team}\n{id}")
+}
+
+async fn picture(
+    axum::extract::State(slack): axum::extract::State<Slack>,
+    axum::extract::Path((workspace, zapper, file)): axum::extract::Path<(String, String, String)>,
+) -> axum::response::Response {
+    crate::zapper_chat::avatars::picture(&slack.app, &workspace, &zapper, &file).await
 }

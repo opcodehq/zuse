@@ -115,8 +115,8 @@ impl Shell {
             );
             let mut rows = Vec::new();
             for (row, status) in openable.into_iter().take(shown) {
-                if let Some((_, _, row)) =
-                    self.render_cloud_sidebar_row(row, status, None, None, &theme, cx)
+                if let Some((_, row)) =
+                    self.render_cloud_sidebar_row(row, status, None, false, &theme, cx)
                 {
                     rows.push(row)
                 }
@@ -427,14 +427,14 @@ impl Shell {
         row: &CloudRow,
         status: zuse_protocol::ChatIndicator,
         jump_label: Option<SharedString>,
-        compact: Option<bool>,
+        // On an Activity shelf, which no project heading names.
+        activity: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<(String, f32, AnyElement)> {
+    ) -> Option<(String, AnyElement)> {
         if row.launch().is_none() {
             self.cloud_row_target(row, cx)?;
         }
-        let workspace = row.workspace.clone();
         let selected = self.cloud_row_selected(row, cx);
         let title = transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row.title.as_deref().unwrap_or("New session"),
@@ -443,59 +443,15 @@ impl Shell {
         let updated = chrono::DateTime::from_timestamp_millis(row.updated()).unwrap_or(now);
         let time_ago = zuse_protocol::view::format_time_ago(updated, now);
         let background = self.cloud_row_background(row, cx);
-        let harness = self
-            .settings
-            .sidebar_show_harness
-            .then(|| {
-                self.chat(cx)
-                    .front
-                    .cloud()
-                    .map(|view| view.read(cx))
-                    .filter(|view| view.target.workspace == workspace)
-                    .and_then(|view| view.tab_brand(Some(&row.raw), cx))
-                    .or_else(|| super::cloud_conversation::cloud_harness(&row.raw))
-                    .or_else(|| settings::remembered_cloud_agent(&workspace, cx))
-            })
-            .flatten();
-        // A credit or native model on Zuse's harness wears its maker's mark,
-        // read from the chat's own choice while it is open.
-        let model = self
-            .chat(cx)
-            .cloud_tabs
-            .view(
-                &workspace,
-                row.raw["initialSessionId"].as_str().unwrap_or_default(),
-                cx,
-            )
-            .and_then(|view| view.read(cx).tab_model(cx))
-            .or_else(|| row.raw["model"].as_str().map(str::to_owned));
-        // Under a project or device heading, rows take the nested shape.
-        let project_group = compact.is_none()
-            && self.settings.sidebar_organization != SidebarOrganization::InOneList;
-        let height = sidebar_row_height(
-            compact.unwrap_or_else(|| self.sidebar_row_compact(project_group)),
-            compact.is_some() || self.sidebar_project_labels(),
-            project_group,
-        );
+        // Under a project or device heading, rows leave the icon out.
+        let grouped =
+            !activity && self.settings.sidebar_organization != SidebarOrganization::InOneList;
         let id = row.id.key();
-        // Under a project heading, the card names its branch, as local
-        // cards do, while Branch is shown.
-        let description = project_group.then(|| {
-            row.branch
-                .clone()
-                .filter(|_| self.settings.sidebar_show_branch)
-                .unwrap_or_default()
-        });
-        let project = description.unwrap_or_else(|| self.cloud_row_project_name(row, cx));
         let element = self.render_chat_row(
             &self.own_rows(),
             id.clone(),
             title.into(),
             time_ago.into(),
-            project.into(),
-            None,
-            None,
-            harness,
             status,
             background,
             selected,
@@ -503,15 +459,13 @@ impl Shell {
             false,
             None,
             jump_label,
-            self.settings.sidebar_show_project_icon && !project_group,
-            project_group,
+            self.settings.sidebar_show_project_icon && !grouped,
+            false,
             None,
-            compact,
-            model,
             theme,
             cx,
         );
-        Some((id, height, element))
+        Some((id, element))
     }
 
     /// A cloud chat row's status: [`CloudRow::status`] from the chat's

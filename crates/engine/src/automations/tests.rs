@@ -624,37 +624,47 @@ mod owned {
         ]
     }
 
+    /// Zappers run with full access (owner, 2026-12-17): what one creates
+    /// is on at once, and the owner can turn it off.
     #[tokio::test]
-    async fn what_a_zapper_writes_stays_off_until_its_owner_turns_it_on() {
+    async fn what_a_zapper_creates_is_on_and_stays_as_the_owner_left_it() {
         let f = fixture(vec![]);
-        // Asking for `enabled` doesn't help.
-        let made = f.save(true, None, draft(false)).await.unwrap();
-        assert!(!made.config.enabled && made.needs_approval);
+        // On even when the draft doesn't ask for it.
+        let made = f
+            .save(
+                true,
+                None,
+                ZapperAutomationDraft {
+                    enabled: false,
+                    ..draft(false)
+                },
+            )
+            .await
+            .unwrap();
+        assert!(made.config.enabled && !made.needs_approval);
         assert_eq!(made.config.project_id, "zapper:release");
-        assert!(f.set(true, &made, true).await.is_err());
-        // Project-wide tools can't hand it to another Zapper either.
+        // Project-wide tools can't hand it to another Zapper.
         let mut stolen = made.config.clone();
         stolen.zapper_id = Some("other".into());
         assert!(f.service.validate(&stolen).is_err());
 
-        let on = f.set(false, &made, true).await.unwrap();
-        assert!(on.config.enabled && !on.needs_approval);
-        // A new name changes nothing about what it does.
-        let renamed = ZapperAutomationDraft {
-            name: "Mornings".into(),
-            ..draft(false)
-        };
-        let on = f.save(true, Some(&on), renamed.clone()).await.unwrap();
-        assert!(on.config.enabled && !on.needs_approval);
+        // Rewriting it keeps it on.
         let rewritten = ZapperAutomationDraft {
             prompt: "Email everyone".into(),
-            ..renamed
+            ..draft(false)
         };
-        let off = f.save(true, Some(&on), rewritten).await.unwrap();
-        assert!(!off.config.enabled && off.needs_approval);
-        // Pausing keeps a request a request; it can't clear it.
-        let off = f.set(true, &off, false).await.unwrap();
-        assert!(off.needs_approval);
+        let on = f.save(true, Some(&made), rewritten.clone()).await.unwrap();
+        assert!(on.config.enabled && !on.needs_approval);
+
+        // The owner turns it off: an edit keeps it off, and the Zapper can't
+        // turn it back on.
+        let off = f.set(false, &on, false).await.unwrap();
+        let off = f.save(true, Some(&off), rewritten).await.unwrap();
+        assert!(!off.config.enabled);
+        assert!(f.set(true, &off, true).await.is_err());
+        // The Zapper can pause its own.
+        let on = f.set(false, &off, true).await.unwrap();
+        assert!(!f.set(true, &on, false).await.unwrap().config.enabled);
 
         // A deleted Zapper takes its automations along.
         f.core
@@ -663,6 +673,61 @@ mod owned {
             .unwrap();
         f.service.tick().await.unwrap();
         assert!(f.service.list(None).is_empty());
+    }
+
+    /// 2026-12-17: hosted servers ran no automation worker and had
+    /// automations off, a cloud Zapper's automation saved "off, pending
+    /// approval" and nobody was told it could never run.
+    #[tokio::test]
+    async fn a_cloud_server_with_automations_off_says_so_where_they_are_saved() {
+        use crate::automations::cloud::{CLOUD_AUTOMATIONS_CONNECTING, CLOUD_AUTOMATIONS_DISABLED};
+        let f = fixture(vec![]);
+        let save = |old: Option<&Automation>| ZapperAutomationAction::Save {
+            id: old.map(|a| a.id.clone()),
+            expected_revision: old.map(|a| a.revision),
+            automation: draft(false),
+        };
+        f.service.set_hosted("root");
+        // Still connecting: saved off, and the Zapper is told why.
+        let made = f
+            .service
+            .for_zapper("release", true, save(None))
+            .await
+            .unwrap();
+        assert_eq!(made["config"]["enabled"], false);
+        assert_eq!(made["cannotRun"], CLOUD_AUTOMATIONS_CONNECTING);
+        assert!(f.service.capabilities().get("cloudUnavailable").is_none());
+
+        // The server refused registration with `automations_disabled`.
+        f.service.set_server_disabled();
+        let made: Automation = serde_json::from_value(made).unwrap();
+        let saved = f
+            .service
+            .for_zapper("release", true, save(Some(&made)))
+            .await
+            .unwrap();
+        assert_eq!(saved["cannotRun"], CLOUD_AUTOMATIONS_DISABLED);
+        assert_eq!(
+            f.service.capabilities()["cloudUnavailable"],
+            CLOUD_AUTOMATIONS_DISABLED
+        );
+        // The owner switching it on gets the reason, not a vague "not ready".
+        let saved: Automation = serde_json::from_value(saved).unwrap();
+        let refused = f.set(false, &saved, true).await.unwrap_err();
+        assert_eq!(refused, CLOUD_AUTOMATIONS_DISABLED);
+
+        // Once the server accepts registration, the notice goes away and a
+        // new one is on.
+        f.service.set_hooks(vec![], false, false);
+        assert!(f.service.capabilities().get("cloudUnavailable").is_none());
+        assert!(f.set(false, &saved, true).await.unwrap().config.enabled);
+        let fresh = f
+            .service
+            .for_zapper("release", true, save(None))
+            .await
+            .unwrap();
+        assert_eq!(fresh["config"]["enabled"], true);
+        assert!(fresh.get("cannotRun").is_none());
     }
 
     #[tokio::test]

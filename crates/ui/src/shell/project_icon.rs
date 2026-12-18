@@ -54,35 +54,6 @@ fn load_local_icon(root: &std::path::Path) -> Option<MediaImage> {
     None
 }
 
-// Curated badge tones: (dark appearance, light appearance). Keep the ordering
-// stable so projects retain their assigned color. These are explicit colors,
-// independent of the selected theme accent; only their appearance variant changes.
-const MONOGRAM_PALETTE: [(u32, u32); 8] = [
-    (0x94a3b8, 0x475569), // slate
-    (0x93c5fd, 0x2563eb), // blue
-    (0xc4b5fd, 0x7c3aed), // violet
-    (0xfda4af, 0xbe123c), // rose
-    (0xfcd34d, 0xa16207), // amber
-    (0x6ee7b7, 0x047857), // emerald
-    (0x5eead4, 0x0f766e), // teal
-    (0xfdba74, 0xc2410c), // orange
-];
-
-/// A stable tone from the monogram palette for `seed`, in the current
-/// appearance (the workspace switcher's square avatar).
-pub(super) fn monogram_tone(seed: &str, theme: &Theme) -> gpui::Hsla {
-    let hash = seed.bytes().fold(2166136261u32, |hash, byte| {
-        (hash ^ u32::from(byte)).wrapping_mul(16777619)
-    });
-    let (dark, light) = MONOGRAM_PALETTE[hash as usize % MONOGRAM_PALETTE.len()];
-    gpui::rgb(if theme.appearance.is_dark() {
-        dark
-    } else {
-        light
-    })
-    .into()
-}
-
 /// Two-letter initials for a monogram tile: the first letters of the first
 /// two words (`twitter-articles` → `TA`), else the name's first two letters.
 fn initials(name: &str) -> String {

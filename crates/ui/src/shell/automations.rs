@@ -122,7 +122,6 @@ impl Shell {
         // project chosen earlier from another project's menu.
         self.automations.requested = project;
         self.set_route(Route::Automations, cx);
-        self.close_user_menu(cx);
         self.close_chat_menu(cx);
         if self.nav.current() != &NavEntry::Automations {
             self.nav.push(NavEntry::Automations);
@@ -875,13 +874,9 @@ impl Shell {
             )
         });
         // Same column, gutter and top inset as the Plugins page.
-        let prefs = crate::settings::current(cx);
-        let sidebar = if prefs.sidebar_collapsed {
-            0.0
-        } else {
-            prefs.sidebar_width
-        };
-        let padding = catalog_ui::page_padding(f32::from(window.viewport_size().width) - sidebar);
+        let padding = catalog_ui::page_padding(
+            f32::from(window.viewport_size().width) - crate::shell::RAIL_WIDTH,
+        );
         div()
             .id("automations-page")
             .flex_1()

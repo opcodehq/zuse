@@ -1,0 +1,236 @@
+//! Shared coordinator turn delivery, projection polling, question answering,
+//! refusal copy, and mascot avatar rendering for external chat adapters (Slack, Discord).
+pub(crate) mod avatars;
+pub(crate) mod questions;
+
+use crate::{access::Access, error::ApiError, routes::AppState};
+use serde_json::Value;
+use zuse_protocol::{
+    chat_bridges::MessageSource, cloud_task_commands as wire,
+    session_commands::SessionCommandPayload, zappers::Zapper,
+};
+
+pub(crate) const ACCESS_CHANGED: &str = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
+pub(crate) const TRY_AGAIN: &str = "Zuse couldn't start this task. Try again in a moment.";
+
+fn unavailable() -> ApiError {
+    ApiError::unavailable("zapper_chat_unavailable")
+}
+
+/// Look up one cloud Zapper visible to `access` on `workspace`.
+pub(crate) async fn cloud_zapper(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    zapper: &str,
+) -> Result<Zapper, ApiError> {
+    app.runtime
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .workspace_zappers(workspace, access)
+        .await?
+        .into_iter()
+        .find(|s| s.zapper.id == zapper)
+        .map(|s| s.zapper)
+        .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
+}
+
+/// Verify workspace billing and team-computer sender admission before creating
+/// any thread or queuing work.
+pub(crate) async fn admit_sender(
+    app: &AppState,
+    access: &Access,
+    workspace: Option<&str>,
+    now: i64,
+) -> Result<(), ApiError> {
+    app.runtime
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .admit_slack_sender(access, workspace, now)
+        .await
+}
+
+/// Queue a new turn on a Zapper's coordinator chat.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn queue_turn(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    command: &str,
+    message: &str,
+    text: String,
+    source: Option<MessageSource>,
+    now: i64,
+) -> Result<(), ApiError> {
+    let request = wire::Request {
+        command_id: command.to_owned(),
+        session_id: session.to_owned(),
+        wake: wire::WakePolicy::ExplicitResume,
+        action: wire::Action::Queue {
+            queue_id: command.to_owned(),
+            message_id: message.to_owned(),
+            input: wire::Input {
+                run_selection: None,
+                text,
+                attachments: vec![],
+                computer_files: vec![],
+                file_refs: vec![],
+                skill_refs: vec![],
+                annotations: vec![],
+                as_goal: false,
+                source,
+            },
+            hold_for_turn_end: false,
+        },
+    };
+    app.runtime
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .task_command_submit(workspace, access, request, now)
+        .await?;
+    Ok(())
+}
+
+/// Answer an agent's pending input question with a thread reply.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn answer_question(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    command: &str,
+    message: &str,
+    pending: questions::Pending,
+    reply: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    let request = wire::Request {
+        command_id: command.to_owned(),
+        session_id: session.to_owned(),
+        wake: wire::WakePolicy::PreserveSleep,
+        action: wire::Action::Submit {
+            message_id: message.to_owned(),
+            payload: SessionCommandPayload::RespondInput {
+                answers: questions::answers(&pending.questions, reply),
+                request_id: pending.request_id,
+            },
+            attachments: vec![],
+            based_on: None,
+        },
+    };
+    app.runtime
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .task_command_submit(workspace, access, request, now)
+        .await?;
+    Ok(())
+}
+
+/// The newest saved projection of a chat, if its cloud computer published one.
+/// Reading saved projections never wakes compute.
+pub(crate) async fn read_head(
+    store: &crate::store::Store,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
+    let query = crate::transcript::ReadQuery {
+        format: Some(zuse_cloud_projection::FORMAT.into()),
+        ..Default::default()
+    };
+    let read = store
+        .transcript_read(access, workspace, session, query, false)
+        .await?;
+    let checkpoint = &read["checkpoint"];
+    if checkpoint.is_null() {
+        return Ok(None);
+    }
+    let cursor = serde_json::from_value(checkpoint["metadata"]["cursor"].clone())
+        .map_err(|_| unavailable())?;
+    let key = zuse_cloud_projection::TranscriptKey::parse(
+        checkpoint["transcriptKey"]
+            .as_str()
+            .ok_or_else(unavailable)?,
+    )
+    .map_err(|_| unavailable())?;
+    let head: zuse_cloud_projection::Head = key
+        .open(
+            workspace,
+            session,
+            &cursor,
+            None,
+            checkpoint["ciphertext"].as_str().ok_or_else(unavailable)?,
+        )
+        .map_err(|_| unavailable())?;
+    if head.schema_version != 1
+        || head.payload_format != zuse_cloud_projection::FORMAT
+        || head.chat.id != session
+        || Some(head.runtime_generation) != checkpoint["metadata"]["runtimeGeneration"].as_i64()
+        || head.workspace_id != workspace
+        || head.session_id != session
+        || head.cursor != cursor
+    {
+        return Err(unavailable());
+    }
+    Ok(Some(head))
+}
+
+/// Extract the finished reply and success flag for `message` from a projection head.
+pub(crate) fn turn_result(
+    head: &zuse_cloud_projection::Head,
+    message: &str,
+) -> Option<(String, bool)> {
+    let result = head.slack_results.get(message)?;
+    let suffix = match result.status {
+        zuse_protocol::DoneStatus::Completed => "",
+        zuse_protocol::DoneStatus::Errored => {
+            "\n\nThe agent reported an error. Open Zuse for details."
+        }
+        zuse_protocol::DoneStatus::Interrupted => "\n\nThe task was interrupted.",
+    };
+    Some((
+        zuse_protocol::chat_bridges::result_text(&result.text) + suffix,
+        matches!(result.status, zuse_protocol::DoneStatus::Completed),
+    ))
+}
+
+/// A task command that will not produce the request's result.
+pub(crate) fn task_failed(status: &Value) -> bool {
+    matches!(
+        status["executionState"].as_str(),
+        Some("failed" | "cancelled" | "outcome-unknown")
+    ) || matches!(
+        status["deliveryState"].as_str(),
+        Some("rejected" | "expired" | "cancelled")
+    )
+}
+
+/// What a chat member reads when a request is refused: what's wrong and what
+/// to do, never an internal code.
+pub(crate) fn refusal_text(code: &str) -> String {
+    use zuse_protocol::cloud_launch::{Purpose, Refusal};
+    if let Some(refusal) = Refusal::from_code(code) {
+        return refusal.message(Purpose::Slack);
+    }
+    match code {
+        crate::runtime::mailbox::SENDER_REVOKED
+        | "organization_access_denied"
+        | "organization_access_revoked"
+        | "organization_workspaces_disabled"
+        | "workspace_access_denied"
+        | "slack_workspace_access_denied"
+        | "discord_workspace_access_denied" => ACCESS_CHANGED,
+        zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED => {
+            "This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."
+        }
+        "slack_project_not_ready" => {
+            "Your Slack repository isn't ready. Choose one in Zuse → Settings → Cloud → Slack, then send this again."
+        }
+        "slack_request_too_large" | "slack_thread_context_too_large" => {
+            "This request is too long. Shorten it, or continue in Zuse."
+        }
+        _ => TRY_AGAIN,
+    }
+    .into()
+}

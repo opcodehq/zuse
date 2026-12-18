@@ -113,6 +113,7 @@ fn continuation(
                     skill_refs: Vec::new(),
                     annotations: Vec::new(),
                     as_goal: false,
+                    source: None,
                 },
                 hold_for_turn_end: false,
             },

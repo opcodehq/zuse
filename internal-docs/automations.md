@@ -103,8 +103,16 @@ zuse-cloud-api automation-worker
 The worker uses persisted deadlines and PostgreSQL LISTEN/NOTIFY, with bounded
 retry leases. It is independent of the existing lifecycle worker; keep that
 worker running for normal workspace operations. `automation-worker --once` runs
-one delivery pass for operator diagnostics. No deployment or credential migration
-is performed by checking out this branch.
+one delivery pass for operator diagnostics.
+
+On the single host (`infra/cloud/single-host`), put `ZUSE_AUTOMATIONS_ENABLED=true`
+in the environment's `runtime.env` and run `deploy.py up <environment>`. That one
+line turns on the API's routes and starts the `automation-worker` service
+(compose profile `automations`). Slack signing and automation email settings
+go in `api.env`, which the API and the worker both read. While the flag is off,
+the server answers `automations_disabled`: a cloud Zapper's save returns
+`cannotRun`, capabilities report `cloudUnavailable`, and switching an
+automation on fails with that reason.
 
 Configuration (API and automation worker):
 

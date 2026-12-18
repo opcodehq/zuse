@@ -20,7 +20,8 @@ pub(in crate::shell) struct ZapperAutomations {
     /// The rows are old enough to read again when next shown.
     stale: bool,
     pending: HashSet<String>,
-    open: Option<String>,
+    /// The automation shown expanded, with its review and switch.
+    pub(in crate::shell) open: Option<String>,
     confirm_delete: Option<String>,
 }
 
@@ -173,6 +174,38 @@ impl Shell {
             }
             shell.load_zapper_automations(&target, cx);
         });
+        cx.notify();
+    }
+
+    /// A "Created automation" row in the coordinator chat: show the
+    /// Zapper's Overview with that automation open, read fresh, so its
+    /// review and switch are one click away. The same call for a local and
+    /// a cloud Zapper (`zapper_automation_call` routes to where it lives).
+    pub(in crate::shell) fn open_zapper_automation(
+        &mut self,
+        automation_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(zapper) = self.selected_zapper(cx) else {
+            return;
+        };
+        self.show_in_zapper_panel(
+            zuse_protocol::presentation::zapper_panel::ZapperPage::Section(
+                zuse_protocol::presentation::zapper_panel::ZapperTab::Overview,
+            ),
+            cx,
+        );
+        let ui = &mut self.zapper_ui.automations;
+        if ui.zapper.as_deref() != Some(zapper.id.as_str()) {
+            *ui = ZapperAutomations {
+                zapper: Some(zapper.id.clone()),
+                ..Default::default()
+            };
+        }
+        ui.open = Some(automation_id.to_owned());
+        // The list may predate the automation; asked for, so read it now
+        // even where only a visit would wake the computer.
+        self.load_zapper_automations(&zapper, cx);
         cx.notify();
     }
 
