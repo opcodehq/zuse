@@ -1783,7 +1783,7 @@ fn departing_transcript(has_selection: bool, cloud_starting: bool, transcript: f
     !has_selection && !cloud_starting && transcript > 0.0
 }
 
-impl Shell {
+impl ChatSurface {
     /// Whether the conversation in front shows the session composer: a
     /// project (this computer's or a cloud one), no project at all, staged
     /// captures, or a Zapper's coordinator (whose cloud computer may list no
@@ -14613,6 +14613,9 @@ impl ChatSurface {
             || self.source().read(cx).has_cloud_sidebar_projects(cx);
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
+        let no_project = self.source().read(cx).no_project;
+        let zapper_coordinator = self.front_is_zapper_coordinator(cx);
+        // The same answer the transcript's bottom clearance reads.
         let show_composer = self.shows_session_composer(cx);
         let sleeping_without_composer = (!show_composer)
             .then(|| {

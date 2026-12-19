@@ -3968,8 +3968,7 @@ impl AppState {
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             self.cloud_wake_failed()
-                || (now.signed_duration_since(p.started).num_milliseconds()
-                    > UNDELIVERED_GRACE_MS
+                || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
                     && !self.cloud_computer_coming_up())
         })
     }
@@ -5141,6 +5140,12 @@ impl AppState {
             .startup
             .begin(std::time::Instant::now(), false);
         self.connection = ConnectionStatus::Connecting;
+    }
+
+    /// This cloud computer's wake failed with `error`.
+    #[cfg(test)]
+    pub(crate) fn test_cloud_wake_failed(&mut self, error: Option<&str>) {
+        self.boot_attempt.wake_error = error.map(str::to_owned);
     }
 
     /// A connection to this cloud computer lasted: it has been up.

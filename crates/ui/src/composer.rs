@@ -72,8 +72,8 @@ mod moved;
 pub use editing::StashedPrompt;
 mod project_creation;
 mod send_plan;
-mod waiting_send;
 pub(crate) mod tray;
+mod waiting_send;
 pub use chip::ChipKind;
 use chip::*;
 pub(crate) use chip::{

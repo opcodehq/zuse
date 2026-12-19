@@ -416,7 +416,7 @@ fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::
 
 /// A cloud Zapper's computer still coming up reads like a local Zapper
 /// starting: no offline row under its composer, and a message sent
-/// meanwhile waits for it ("Sends once … has started"), never "… is
+/// meanwhile is in the chat and waits for it, never "… is
 /// offline" with Retry (prod 0.28.2/0.28.3, 2026-12-18). Once it has been
 /// up, losing it shows its row again, with Retry. (ZAP-26)
 #[gpui::test]
@@ -461,18 +461,16 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
             local_row,
             "never offline while starting"
         );
-        // A message sent now waits for it.
+        // A message sent now is in the chat at once and waits for it
+        // (ZAP-27).
         c.input.update(cx, |input, cx| {
             input.set_text("Find our first ten leads", cx)
         });
         c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
         assert_eq!(c.visible_failure(), None);
-        assert!(c.pending_held_send(cx).is_some());
+        assert_eq!(c.waiting_sends.len(), 1);
+        assert_eq!(c.input.read(cx).text(), "", "sent, as a local chat's is");
     });
-    assert_eq!(
-        crate::composer::tray::held_until_started_note("GTM"),
-        "Sends once GTM has started"
-    );
 
     // It was up, then lost: its row (with Retry) is back.
     state.update(cx, |s, _| s.test_cloud_computer_was_up());
@@ -480,4 +478,140 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
         assert!(!state.read(cx).computer_starting());
         assert!(c.connection_row(cx).is_some(), "offline once it was up");
     });
+}
+
+/// Prod 0.28.5 (2026-12-19): a cloud Zapper on a sleeping computer showed
+/// "Couldn't connect: Cloud workspace is paused. Connect to resume." with
+/// Retry, and a message sent to it was held as a draft ("Sends when this
+/// computer is back"). Like a local chat now: no row about the computer
+/// (asleep or waking); the message shows in the chat at once with the
+/// working line (Sending, the Zapper loader), never Queued or Not delivered
+/// while the computer comes up, and it goes under the same id once the
+/// computer is up. A failed wake is the message's failure (Not delivered).
+/// (ZAP-27)
+#[gpui::test]
+fn a_message_to_a_sleeping_cloud_zapper_shows_at_once_and_goes_when_it_is_up(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::turn_activity::{Line, TurnActivity};
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, _requests, _replies) = cloud_composer(cx, false);
+    let (send, _receive) = tokio::sync::mpsc::channel(1);
+    let (_reply, replies) = tokio::sync::mpsc::channel(1);
+    let controller =
+        crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+    state.update(cx, |s, _| {
+        s.computer_label = Some("seo agent".into());
+        s.open_test_cloud_computer(crate::state::CloudTarget {
+            controller,
+            subject: "owner".into(),
+            organization: None,
+            workspace: "seo-computer".into(),
+            initial_session: "session".into(),
+        });
+        s.test_cloud_computer_was_up();
+        s.connection = crate::state::ConnectionStatus::Failed(
+            zuse_engine::cloud::environment::PAUSED_MESSAGE.into(),
+        );
+    });
+    composer.update(cx, |c, cx| {
+        let s = state.read(cx);
+        assert!(s.computer_asleep());
+        assert!(s.cloud_computer_coming_up());
+        assert!(
+            c.connection_row(cx).is_none(),
+            "no Couldn't connect, no Sleeping"
+        );
+    });
+
+    // Starting (as once its wake runs): still no row, and a message sent
+    // now is in the chat with the working line.
+    state.update(cx, |s, _| {
+        s.open_test_cloud_computer(crate::state::CloudTarget {
+            controller: crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+                tokio::sync::mpsc::channel(1).0,
+                tokio::sync::mpsc::channel(1).1,
+            )),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "seo-computer".into(),
+            initial_session: "session".into(),
+        });
+    });
+    composer.update(cx, |c, cx| {
+        assert_eq!(c.current_key, "session");
+        assert!(c.connection_row(cx).is_none());
+        c.input.update(cx, |input, cx| input.set_text("yoo", cx));
+        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        assert_eq!(c.visible_failure(), None);
+        assert!(c.pending_held_send(cx).is_none(), "never held as a draft");
+        assert_eq!(c.input.read(cx).text(), "");
+        assert_eq!(c.waiting_sends.len(), 1);
+    });
+    let message = composer.read_with(cx, |c, _| c.waiting_sends[0].message_id.clone());
+    state.read_with(cx, |s, _| {
+        assert!(
+            s.pending_echoes().iter().any(|echo| echo.id == message),
+            "the message is in the chat"
+        );
+        // Long after the grace window, still on its way while the computer
+        // comes up: never Queued, never Not delivered.
+        let later = chrono::Utc::now() + chrono::Duration::minutes(5);
+        let line = TurnActivity::local(s, "session", later).line;
+        assert!(matches!(line, Line::Sending { .. }), "{line:?}");
+        assert!(!s.send_undelivered("session", later));
+        assert!(c_line_is_not_a_computer_row(&line));
+    });
+
+    // Its wake failed: the message says it was not delivered.
+    state.update(cx, |s, _| {
+        s.test_cloud_wake_failed(Some("The computer didn't wake."))
+    });
+    state.read_with(cx, |s, _| {
+        assert!(s.send_undelivered("session", chrono::Utc::now()));
+        assert_eq!(
+            TurnActivity::local(s, "session", chrono::Utc::now()).line,
+            Line::NotDelivered
+        );
+    });
+    composer.read_with(cx, |c, cx| {
+        assert!(
+            c.connection_row(cx).is_none(),
+            "the message's failure, not a row"
+        );
+    });
+
+    // Retry woke it and it is up: the message goes, under the id its shown
+    // copy has.
+    let (engine_send, mut engine_requests) = tokio::sync::mpsc::channel(16);
+    let (_engine_reply, engine_replies) = tokio::sync::mpsc::channel(16);
+    let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+        engine_send,
+        engine_replies,
+    ));
+    state.update(cx, |s, cx| {
+        s.test_cloud_wake_failed(None);
+        s.set_test_engine(engine);
+        s.connection = crate::state::ConnectionStatus::Ready;
+        cx.notify();
+    });
+    settle(cx, &runtime);
+    composer.read_with(cx, |c, _| assert!(c.waiting_sends.is_empty(), "it went"));
+    let mut sent = Vec::new();
+    while let Ok(line) = engine_requests.try_recv() {
+        sent.push(line);
+    }
+    assert!(
+        sent.iter()
+            .any(|line| line.contains(&message) && line.contains("yoo")),
+        "sent under its shown id: {sent:?}"
+    );
+}
+
+fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
+    !matches!(
+        line,
+        crate::turn_activity::Line::Queued { .. } | crate::turn_activity::Line::NotDelivered
+    )
 }
