@@ -331,6 +331,10 @@ impl BillingControl {
             return Ok(json!({"ok":true,"prepaid":true}));
         };
         let host_owner = self.financial_host_owner(&purchase.owner).await?;
+        // Ownership and the linked customer are checked in a short
+        // transaction; nothing is held across the Stripe calls below.
+        // Exactly-once adjustments come from the delivery receipts and their
+        // idempotency keys (`deliver_stripe`), not from this lock.
         let mut tx = self.owned_transaction(&host_owner).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
             .bind(&host_owner)
@@ -342,6 +346,7 @@ impl BillingControl {
                 .fetch_optional(&mut *tx)
                 .await?
                 .flatten();
+        tx.commit().await?;
         if customer.as_deref() != Some(purchase.customer.as_str()) {
             return Err(reconcile());
         }
@@ -356,7 +361,6 @@ impl BillingControl {
             return Err(reconcile());
         }
         if !purchase.paid {
-            tx.commit().await?;
             return Ok(json!({"ok":true,"prepaid":true}));
         }
         let sum = purchase
@@ -419,7 +423,6 @@ impl BillingControl {
                 .await?;
             }
         }
-        tx.commit().await?;
         Ok(json!({"ok":true,"prepaid":true}))
     }
     async fn credit_provider(&self, owner: &str) -> Result<Arc<dyn PortalProvider>, ApiError> {
@@ -467,11 +470,15 @@ impl BillingControl {
             .checkout
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("billing_approval_pending"))?;
+        // Ownership gate in a short transaction. Nothing is held across the
+        // provider calls: the customer reservation and the checkout session
+        // are idempotent on their own (see `checkout::stripe_customer`).
         let mut tx = self.owned_transaction(owner).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         let provider = self.credit_provider(owner).await?;
         if !provider.prepaid_available() {
             return Err(ApiError::unavailable("billing_approval_pending"));
@@ -483,7 +490,6 @@ impl BillingControl {
             .prepaid_checkout(owner, &customer, amount, &success)
             .await?;
         secure_url(&url)?;
-        tx.commit().await?;
         Ok(url)
     }
 }

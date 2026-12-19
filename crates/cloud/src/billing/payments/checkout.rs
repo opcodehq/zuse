@@ -252,6 +252,31 @@ pub(super) async fn stripe_customer(
     link_customer(pool, owner, &id).await?;
     Ok(id)
 }
+/// The owner's live plans in `offers`, locked, with each row's version
+/// (`xmin`) so a later read can tell whether any of them changed.
+async fn current_plans(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: &str,
+    offers: &[&str],
+) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
+    Ok(sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id,xmin::text AS version FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' ORDER BY entitlement_id FOR UPDATE").bind(owner).bind(offers).fetch_all(&mut **tx).await?)
+}
+fn same_plans(
+    before: &[sqlx::postgres::PgRow],
+    after: &[sqlx::postgres::PgRow],
+) -> Result<bool, ApiError> {
+    let versions = |rows: &[sqlx::postgres::PgRow]| {
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<String, _>("entitlement_id")?,
+                    row.try_get::<String, _>("version")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+    };
+    Ok(versions(before)? == versions(after)?)
+}
 async fn link_customer(pool: &PgPool, owner: &str, id: &str) -> Result<(), ApiError> {
     let owner:Option<String>=sqlx::query_scalar("UPDATE api_stripe_customers SET customer_id=$2 WHERE account_id=$1 AND (customer_id IS NULL OR customer_id=$2) RETURNING account_id").bind(owner).bind(id).fetch_optional(pool).await?;
     if owner.is_none() {
@@ -302,44 +327,73 @@ impl BillingControl {
         if !provider.supports_checkout(offer) {
             return Err(ApiError::unavailable("billing_approval_pending"));
         }
-        let mut tx = self.owned_transaction(owner).await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
-        if offer == plans::CLOUD_TRIAL_OFFER {
-            // One trial per account: never for an account that had a trial or a plan.
-            let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_trials WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1 AND kind='cloud-workspace')").bind(owner).fetch_one(&mut *tx).await?;
-            if used {
-                return Err(ApiError::conflict("cloud_trial_unavailable"));
-            }
-        }
         let scope_offers: &[&str] = if boundless {
             &plans::BOUNDLESS_OFFERS[..]
         } else {
             &plans::CLOUD_OFFERS[..]
         };
-        let existing=sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' FOR UPDATE").bind(owner).bind(scope_offers).fetch_all(&mut *tx).await?;
-        let mut subscribed = None;
-        for row in existing {
-            let id: Option<String> = row.try_get("provider_subscription_id")?;
-            let (status, through, current) = if let Some(id) = id {
-                let original_provider: String = row.try_get("provider")?;
-                let adapter = providers
-                    .providers
-                    .get(&original_provider)
-                    .ok_or_else(unavailable)?;
-                let sub = adapter.subscription(&id).await?;
-                let current: Option<String> = row.try_get("offer_id")?;
-                if sub.owner != owner || sub.id != id || Some(&sub.offer) != current.as_ref() {
-                    return Err(ApiError::unavailable("billing_subscription_mismatch"));
+        // Read the owner's plans in a short transaction, ask the provider
+        // about each with no connection held, then apply what it said in a
+        // second short transaction that refuses if any plan changed between
+        // the two (a webhook wrote it): never a transaction across a call.
+        let read = {
+            let mut tx = self.owned_transaction(owner).await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+            if offer == plans::CLOUD_TRIAL_OFFER {
+                // One trial per account: never for an account that had a trial or a plan.
+                let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_trials WHERE account_id=$1) OR EXISTS(SELECT 1 FROM api_entitlements WHERE account_id=$1 AND kind='cloud-workspace')").bind(owner).fetch_one(&mut *tx).await?;
+                if used {
+                    return Err(ApiError::conflict("cloud_trial_unavailable"));
                 }
+            }
+            let rows = current_plans(&mut tx, owner, scope_offers).await?;
+            tx.commit().await?;
+            rows
+        };
+        let mut fetched = Vec::with_capacity(read.len());
+        for row in &read {
+            let id: Option<String> = row.try_get("provider_subscription_id")?;
+            let Some(id) = id else {
+                fetched.push(None);
+                continue;
+            };
+            let original_provider: String = row.try_get("provider")?;
+            let adapter = providers
+                .providers
+                .get(&original_provider)
+                .ok_or_else(unavailable)?;
+            let sub = adapter.subscription(&id).await?;
+            let current: Option<String> = row.try_get("offer_id")?;
+            if sub.owner != owner || sub.id != id || Some(&sub.offer) != current.as_ref() {
+                return Err(ApiError::unavailable("billing_subscription_mismatch"));
+            }
+            fetched.push(Some((original_provider, id, sub)));
+        }
+        let mut subscribed = None;
+        let mut apply = None;
+        if fetched.iter().any(Option::is_some) {
+            let mut tx = self.owned_transaction(owner).await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+            if !same_plans(&read, &current_plans(&mut tx, owner, scope_offers).await?)? {
+                return Err(ApiError::unavailable("billing_checkout_busy"));
+            }
+            apply = Some(tx);
+        }
+        for (row, remote) in read.iter().zip(fetched) {
+            let (status, through, current) = if let Some((original_provider, id, sub)) = remote {
+                let tx = apply.as_mut().ok_or_else(unavailable)?;
                 if original_provider == "stripe" {
                     let customer: Option<String> = sqlx::query_scalar(
                         "SELECT customer_id FROM api_stripe_customers WHERE account_id=$1",
                     )
                     .bind(owner)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?
                     .flatten();
                     if customer.is_none() || customer != sub.customer {
@@ -347,7 +401,7 @@ impl BillingControl {
                     }
                 }
                 let entitlement: String = row.try_get("entitlement_id")?;
-                sqlx::query("UPDATE api_entitlements SET status=$2,period_start=$3,paid_through=$4,ended_at=CASE WHEN $2='ended' AND $4<=$5 THEN COALESCE(ended_at,$5) ELSE NULL END,updated_at=$5 WHERE entitlement_id=$1").bind(entitlement).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(now).execute(&mut *tx).await?;
+                sqlx::query("UPDATE api_entitlements SET status=$2,period_start=$3,paid_through=$4,ended_at=CASE WHEN $2='ended' AND $4<=$5 THEN COALESCE(ended_at,$5) ELSE NULL END,updated_at=$5 WHERE entitlement_id=$1").bind(entitlement).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(now).execute(&mut **tx).await?;
                 let current = (
                     sub.offer.clone(),
                     sub.trialing,
@@ -372,8 +426,10 @@ impl BillingControl {
                 subscribed = Some(current);
             }
         }
-        if let Some((current, trialing, remote)) = subscribed {
+        if let Some(tx) = apply {
             tx.commit().await?;
+        }
+        if let Some((current, trialing, remote)) = subscribed {
             if offer == plans::CLOUD_TRIAL_OFFER {
                 return Err(ApiError::conflict("cloud_trial_unavailable"));
             }
@@ -415,7 +471,6 @@ impl BillingControl {
             .checkout(owner, customer.as_deref(), offer, &success)
             .await?;
         secure_url(&url)?;
-        tx.commit().await?;
         Ok(CheckoutOutcome::Url(url))
     }
 }

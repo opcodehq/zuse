@@ -412,11 +412,14 @@ impl BillingControl {
         {
             return Err(invalid());
         }
-        let mut tx = self.pool.begin().await?;
         // Serialize before fetching canonical state, so old/parallel notifications cannot rewind it.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68129))")
-            .bind(format!("{id}:{}", subscription_id))
-            .execute(&mut *tx)
+        // A session lock: no pool connection is held while the provider is asked.
+        let _serial = crate::db::session_lock::SessionLocks::shared(&self.pool)
+            .lock(
+                crate::db::session_lock::LockKey::new(format!("{id}:{}", subscription_id), 68129),
+                std::time::Duration::from_secs(10),
+                "billing_event_busy",
+            )
             .await?;
         let sub = match provider.subscription(&subscription_id).await {
             Err(e) if e.code == "subscription_unlinked" => {
@@ -431,6 +434,7 @@ impl BillingControl {
         if !self.accounts.contains(&sub.owner) {
             return Err(ApiError::forbidden("cloud_billing_writes_disabled"));
         }
+        let mut tx = self.pool.begin().await?;
         crate::access_policy::claim_rust_owner(
             &mut tx,
             &self.accounts,

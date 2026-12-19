@@ -11,6 +11,9 @@ use zuse_protocol::pull_request_links::PullRequestMention;
 
 /// Jobs not started within this long are dropped.
 const JOB_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long a claimed job is held before another pass may retry it; longer
+/// than resolving and starting a cloud chat can take.
+const JOB_LEASE_MS: i64 = 10 * 60 * 1000;
 /// A pull request mention waits this long for a desktop to start a chat for
 /// it before a cloud computer takes it.
 const DESKTOP_GRACE_MS: i64 = 10 * 60 * 1000;
@@ -89,7 +92,14 @@ impl PullRequestWorker {
     }
 
     /// Run the next due job. True when one was handled.
+    ///
+    /// A short transaction claims the job by moving `next_at` to a lease;
+    /// it runs with no connection held (starting a chat calls the runtime
+    /// and the computer provider), and its outcome is written only while the
+    /// job still carries this lease. Starting is idempotent (command ids and
+    /// the workspace idempotency key), and each reply posts once per key.
     async fn run_mention_job(&self) -> Result<bool, ApiError> {
+        let lease = now() + JOB_LEASE_MS;
         let mut tx = self.github.pool.begin().await?;
         let row = sqlx::query("SELECT job_id,payload,attempts,created_at FROM zuse_rust_github_mention_jobs WHERE next_at<=$1 ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED")
             .bind(now())
@@ -106,8 +116,9 @@ impl PullRequestWorker {
         let attempts: i32 = row.try_get("attempts")?;
         let delay = (2i64.pow((attempts.min(8) + 1) as u32) * 1000).min(300_000);
         sqlx::query("UPDATE zuse_rust_github_mention_jobs SET attempts=attempts+1,next_at=$2 WHERE job_id=$1")
-            .bind(&job).bind(now() + delay)
+            .bind(&job).bind(lease)
             .execute(&mut *tx).await?;
+        tx.commit().await?;
         let mention = self
             .github
             .open_mention(&job, &row.try_get::<String, _>("payload")?)?;
@@ -124,33 +135,46 @@ impl PullRequestWorker {
                     mention.repository
                 );
                 self.github
-                    .queue_reply(&mut *tx, &job, &mention, Reply::Comment(text.trim()))
+                    .queue_reply(
+                        &self.github.pool,
+                        &job,
+                        &mention,
+                        Reply::Comment(text.trim()),
+                    )
                     .await
             }
-            Ok(Resolved::Run(target)) => {
-                match self.dispatch(&mut tx, &job, &mention, &target).await {
-                    Err(error) if error.status.is_client_error() => {
-                        tracing::warn!(code = error.code, "GitHub mention could not start");
-                        let text = format!(
-                            "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
-                            error.code
-                        );
-                        self.github
-                            .queue_reply(&mut *tx, &job, &mention, Reply::Comment(&text))
-                            .await
-                    }
-                    other => other,
+            Ok(Resolved::Run(target)) => match self.dispatch(&job, &mention, &target).await {
+                Err(error) if error.status.is_client_error() => {
+                    tracing::warn!(code = error.code, "GitHub mention could not start");
+                    let text = format!(
+                        "I couldn't start on this ({}). Open Zuse to check your cloud setup, then mention me again.",
+                        error.code
+                    );
+                    self.github
+                        .queue_reply(&self.github.pool, &job, &mention, Reply::Comment(&text))
+                        .await
                 }
-            }
+                other => other,
+            },
             Err(error) => Err(error),
         };
         match outcome {
-            Ok(()) => delete_job(&mut tx, &job).await?,
+            Ok(()) => {
+                sqlx::query(
+                    "DELETE FROM zuse_rust_github_mention_jobs WHERE job_id=$1 AND next_at=$2",
+                )
+                .bind(&job)
+                .bind(lease)
+                .execute(&self.github.pool)
+                .await?;
+            }
             Err(error) => {
-                tracing::debug!(code = error.code, "GitHub mention deferred")
+                tracing::debug!(code = error.code, "GitHub mention deferred");
+                sqlx::query("UPDATE zuse_rust_github_mention_jobs SET next_at=$3 WHERE job_id=$1 AND next_at=$2")
+                    .bind(&job).bind(lease).bind(now() + delay)
+                    .execute(&self.github.pool).await?;
             }
         }
-        tx.commit().await?;
         Ok(true)
     }
 
@@ -207,7 +231,6 @@ impl PullRequestWorker {
     /// Continue the issue's chat, or start one on a new cloud computer.
     async fn dispatch(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         job: &str,
         mention: &Mention,
         target: &Target,
@@ -216,7 +239,7 @@ impl PullRequestWorker {
         let owner = &target.access.owner_id;
         let existing: Option<(String, String)> = sqlx::query_as("SELECT t.workspace_id,t.session_id FROM zuse_rust_github_threads t JOIN api_cloud_workspaces w ON w.workspace_id=t.workspace_id AND w.account_id=t.account_id WHERE t.repository_id=$1 AND t.number=$2 AND t.account_id=$3 AND w.desired_state NOT IN ('archived','deleted') AND w.state NOT IN ('deleting','deleted')")
             .bind(mention.repository_id).bind(mention.number).bind(owner)
-            .fetch_optional(&mut **tx).await?;
+            .fetch_optional(&self.github.pool).await?;
         if let Some((workspace, session)) = existing {
             let command = format!("github-mention-{}", hash(job));
             let request = wire::Request {
@@ -247,14 +270,14 @@ impl PullRequestWorker {
                 Ok(_) => {
                     return self
                         .github
-                        .queue_reply(&mut **tx, job, mention, Reply::Seen)
+                        .queue_reply(&self.github.pool, job, mention, Reply::Seen)
                         .await;
                 }
                 // The chat is gone: start a new one below.
                 Err(error) if error.status.as_u16() == 404 => {
                     sqlx::query("DELETE FROM zuse_rust_github_threads WHERE repository_id=$1 AND number=$2 AND account_id=$3")
                         .bind(mention.repository_id).bind(mention.number).bind(owner)
-                        .execute(&mut **tx).await?;
+                        .execute(&self.github.pool).await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -284,9 +307,9 @@ impl PullRequestWorker {
         sqlx::query("INSERT INTO zuse_rust_github_threads(repository_id,number,account_id,actor_id,workspace_id,session_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(repository_id,number,account_id) DO UPDATE SET actor_id=EXCLUDED.actor_id,workspace_id=EXCLUDED.workspace_id,session_id=EXCLUDED.session_id,created_at=EXCLUDED.created_at")
             .bind(mention.repository_id).bind(mention.number).bind(owner)
             .bind(&target.access.actor.account_id).bind(workspace).bind(session).bind(now())
-            .execute(&mut **tx).await?;
+            .execute(&self.github.pool).await?;
         self.github
-            .queue_reply(&mut **tx, job, mention, Reply::Seen)
+            .queue_reply(&self.github.pool, job, mention, Reply::Seen)
             .await?;
         let text = if mention.pull_request {
             "On it. I'm working on this in a Zuse cloud chat."
@@ -294,7 +317,7 @@ impl PullRequestWorker {
             "On it. I'm working on this in a Zuse cloud chat and will link the pull request here."
         };
         self.github
-            .queue_reply(&mut **tx, job, mention, Reply::Comment(text))
+            .queue_reply(&self.github.pool, job, mention, Reply::Comment(text))
             .await
     }
 

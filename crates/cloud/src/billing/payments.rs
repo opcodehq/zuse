@@ -972,9 +972,10 @@ impl BillingControl {
         } else {
             None
         };
+        // The portal session is created with no connection held.
+        tx.commit().await?;
         let url = provider.portal(owner, customer.as_deref()).await?;
         secure_url(&url)?;
-        tx.commit().await?;
         Ok(url)
     }
 }

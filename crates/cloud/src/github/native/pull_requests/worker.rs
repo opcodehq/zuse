@@ -21,6 +21,11 @@ const CONFLICT_ATTEMPTS: i32 = 4;
 /// Comments and reviews arriving together wait until none has come for this long.
 const FEEDBACK_QUIET_MS: i64 = 20_000;
 const BATCH: i64 = 20;
+/// How long claimed conflict checks are held before another pass may retry
+/// them; longer than a batch of GitHub requests can take.
+const CONFLICT_LEASE_MS: i64 = 10 * 60 * 1000;
+/// Deliveries to cloud chats run on one replica at a time.
+const HOSTED_DELIVERY_LOCK: &str = ":zuse-pull-request-hosted-delivery";
 
 pub fn wake() {
     WAKE.notify_one();
@@ -91,11 +96,26 @@ impl PullRequestWorker {
     }
 
     /// Ask GitHub whether each due pull request still merges cleanly.
+    ///
+    /// A short transaction claims the due rows by moving `conflict_due_at`
+    /// to a lease; GitHub is asked with no connection held, and each answer
+    /// is written only while the row still carries this lease (a push in
+    /// between schedules a fresh check instead).
     pub(super) async fn check_conflicts(&self) -> Result<bool, ApiError> {
+        let lease = now() + CONFLICT_LEASE_MS;
         let mut tx = self.github.pool.begin().await?;
-        let rows = sqlx::query("SELECT account_id,repository_id,number,installation_id,repository,base_ref,conflict_attempts,conflict_sha,policy FROM zuse_rust_pull_request_owners WHERE conflict_due_at<=$1 AND state='open' ORDER BY conflict_due_at LIMIT $2 FOR UPDATE SKIP LOCKED")
+        let rows = sqlx::query("SELECT account_id,repository_id,number,installation_id,repository,conflict_attempts FROM zuse_rust_pull_request_owners WHERE conflict_due_at<=$1 AND state='open' ORDER BY conflict_due_at LIMIT $2 FOR UPDATE SKIP LOCKED")
             .bind(now()).bind(BATCH)
             .fetch_all(&mut *tx).await?;
+        for row in &rows {
+            sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_due_at=$4 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
+                .bind(row.try_get::<String, _>("account_id")?)
+                .bind(row.try_get::<i64, _>("repository_id")?)
+                .bind(row.try_get::<i64, _>("number")?)
+                .bind(lease)
+                .execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         let full = rows.len() as i64 == BATCH;
         let mut tokens: HashMap<(i64, String), Option<Zeroizing<String>>> = HashMap::new();
         for row in rows {
@@ -122,18 +142,43 @@ impl PullRequestWorker {
                     .ok(),
                 None => None,
             };
-            let mergeable = pr.as_ref().map(|pr| pr["mergeable"].as_bool());
-            // GitHub computes mergeability in the background: ask again shortly.
-            if matches!(mergeable, None | Some(None)) && attempts + 1 < CONFLICT_ATTEMPTS {
-                sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_due_at=$4,conflict_attempts=conflict_attempts+1 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
-                    .bind(&account).bind(repository_id).bind(number).bind(now() + CONFLICT_DELAY_MS)
-                    .execute(&mut *tx).await?;
-                continue;
-            }
-            sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_due_at=NULL,conflict_attempts=0 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
-                .bind(&account).bind(repository_id).bind(number)
+            self.apply_conflict_check(&account, repository_id, number, attempts, lease, pr)
+                .await?;
+        }
+        Ok(full)
+    }
+
+    /// Writes one conflict check's answer, if the row is still claimed by
+    /// `lease`.
+    async fn apply_conflict_check(
+        &self,
+        account: &str,
+        repository_id: i64,
+        number: i64,
+        attempts: i32,
+        lease: i64,
+        pr: Option<Value>,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.github.pool.begin().await?;
+        let Some(row) = sqlx::query("SELECT base_ref,conflict_sha,policy FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND repository_id=$2 AND number=$3 AND conflict_due_at=$4 AND state='open' FOR UPDATE")
+            .bind(account).bind(repository_id).bind(number).bind(lease)
+            .fetch_optional(&mut *tx).await?
+        else {
+            return Ok(());
+        };
+        let mergeable = pr.as_ref().map(|pr| pr["mergeable"].as_bool());
+        // GitHub computes mergeability in the background: ask again shortly.
+        if matches!(mergeable, None | Some(None)) && attempts + 1 < CONFLICT_ATTEMPTS {
+            sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_due_at=$4,conflict_attempts=conflict_attempts+1 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
+                .bind(account).bind(repository_id).bind(number).bind(now() + CONFLICT_DELAY_MS)
                 .execute(&mut *tx).await?;
-            let Some(pr) = pr else { continue };
+            tx.commit().await?;
+            return Ok(());
+        }
+        sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_due_at=NULL,conflict_attempts=0 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
+            .bind(account).bind(repository_id).bind(number)
+            .execute(&mut *tx).await?;
+        if let Some(pr) = pr {
             match mergeable.flatten() {
                 Some(false) => {
                     let pair = format!(
@@ -142,56 +187,54 @@ impl PullRequestWorker {
                         pr["base"]["sha"].as_str().unwrap_or("")
                     );
                     let previous: Option<String> = row.try_get("conflict_sha")?;
-                    if previous.as_deref() == Some(pair.as_str()) {
-                        continue;
+                    if previous.as_deref() != Some(pair.as_str()) {
+                        sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_sha=$4 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
+                            .bind(account).bind(repository_id).bind(number).bind(&pair)
+                            .execute(&mut *tx).await?;
+                        let policy: EventPolicy =
+                            serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
+                        let action = policy.action(PullRequestEventKind::Conflict, false);
+                        if action != EventAction::Ignore {
+                            let base = row
+                                .try_get::<Option<String>, _>("base_ref")?
+                                .unwrap_or_else(|| "its base branch".into());
+                            let draft = Draft {
+                                kind: PullRequestEventKind::Conflict,
+                                event_id: format!("conflict:{}", hash(&pair)),
+                                url: pr["html_url"].as_str().unwrap_or("").to_owned(),
+                                author: None,
+                                author_id: None,
+                                bot: false,
+                                body: format!(
+                                    "It has merge conflicts with {base}. Merge or rebase onto {base}, resolve them, and push."
+                                ),
+                                location: None,
+                            };
+                            let event_id = format!("{repository_id}:{number}:{}", draft.event_id);
+                            self.github
+                                .record(
+                                    &mut tx,
+                                    account,
+                                    repository_id,
+                                    number,
+                                    &event_id,
+                                    &draft,
+                                    action,
+                                )
+                                .await?;
+                        }
                     }
-                    sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_sha=$4 WHERE account_id=$1 AND repository_id=$2 AND number=$3")
-                        .bind(&account).bind(repository_id).bind(number).bind(&pair)
-                        .execute(&mut *tx).await?;
-                    let policy: EventPolicy =
-                        serde_json::from_value(row.try_get("policy")?).unwrap_or_default();
-                    let action = policy.action(PullRequestEventKind::Conflict, false);
-                    if action == EventAction::Ignore {
-                        continue;
-                    }
-                    let base = row
-                        .try_get::<Option<String>, _>("base_ref")?
-                        .unwrap_or_else(|| "its base branch".into());
-                    let draft = Draft {
-                        kind: PullRequestEventKind::Conflict,
-                        event_id: format!("conflict:{}", hash(&pair)),
-                        url: pr["html_url"].as_str().unwrap_or("").to_owned(),
-                        author: None,
-                        author_id: None,
-                        bot: false,
-                        body: format!(
-                            "It has merge conflicts with {base}. Merge or rebase onto {base}, resolve them, and push."
-                        ),
-                        location: None,
-                    };
-                    let event_id = format!("{repository_id}:{number}:{}", draft.event_id);
-                    self.github
-                        .record(
-                            &mut tx,
-                            &account,
-                            repository_id,
-                            number,
-                            &event_id,
-                            &draft,
-                            action,
-                        )
-                        .await?;
                 }
                 Some(true) => {
                     sqlx::query("UPDATE zuse_rust_pull_request_owners SET conflict_sha=NULL WHERE account_id=$1 AND repository_id=$2 AND number=$3")
-                        .bind(&account).bind(repository_id).bind(number)
+                        .bind(account).bind(repository_id).bind(number)
                         .execute(&mut *tx).await?;
                 }
                 None => {}
             }
         }
         tx.commit().await?;
-        Ok(full)
+        Ok(())
     }
 
     /// Queue events for chats on cloud computers into their conversations.
@@ -199,12 +242,28 @@ impl PullRequestWorker {
         let Some(runtime) = self.runtime.clone() else {
             return Ok(false);
         };
-        let mut tx = self.github.pool.begin().await?;
+        // One replica delivers at a time, under a session lock that holds no
+        // connection while commands are submitted (each submit takes its
+        // own). Delivered events are deleted afterwards.
+        let Some(_delivering) = crate::db::session_lock::SessionLocks::shared(&self.github.pool)
+            .try_lock(
+                crate::db::session_lock::LockKey::in_schema(
+                    &self.github.pool,
+                    HOSTED_DELIVERY_LOCK,
+                    0,
+                )
+                .await?,
+                "pull_request_delivery_busy",
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
         sqlx::query("DELETE FROM zuse_rust_pull_request_inbox q USING zuse_rust_pull_request_owners o WHERE o.account_id=q.account_id AND o.repository_id=q.repository_id AND o.number=q.number AND o.workspace_id IS NOT NULL AND q.created_at<$1")
             .bind(now() - INBOX_RETENTION_MS)
-            .execute(&mut *tx).await?;
-        let rows = sqlx::query("SELECT q.sequence,q.event_id,q.payload,q.created_at,o.account_id,o.actor_id,o.chat_key,o.workspace_id,o.repository,o.number FROM zuse_rust_pull_request_inbox q JOIN zuse_rust_pull_request_owners o USING(account_id,repository_id,number) WHERE o.workspace_id IS NOT NULL ORDER BY q.sequence LIMIT 100 FOR UPDATE OF q SKIP LOCKED")
-            .fetch_all(&mut *tx).await?;
+            .execute(&self.github.pool).await?;
+        let rows = sqlx::query("SELECT q.sequence,q.event_id,q.payload,q.created_at,o.account_id,o.actor_id,o.chat_key,o.workspace_id,o.repository,o.number FROM zuse_rust_pull_request_inbox q JOIN zuse_rust_pull_request_owners o USING(account_id,repository_id,number) WHERE o.workspace_id IS NOT NULL ORDER BY q.sequence LIMIT 100")
+            .fetch_all(&self.github.pool).await?;
         let mut groups: BTreeMap<(String, String, String, String), Vec<InboxEvent>> =
             BTreeMap::new();
         for row in &rows {
@@ -305,10 +364,9 @@ impl PullRequestWorker {
         if !handled.is_empty() {
             sqlx::query("DELETE FROM zuse_rust_pull_request_inbox WHERE sequence=ANY($1)")
                 .bind(&handled)
-                .execute(&mut *tx)
+                .execute(&self.github.pool)
                 .await?;
         }
-        tx.commit().await?;
         Ok(false)
     }
 

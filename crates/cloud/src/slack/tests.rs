@@ -168,7 +168,8 @@ async fn fixture() -> (
     let slack = Slack {
         app,
         pool: pool.clone(),
-        locks: pool.clone(),
+        locks: crate::db::session_lock::SessionLocks::shared(&pool),
+        lock_key: Default::default(),
         master: Arc::new(MasterKey::parse(&key).unwrap()),
         config: Arc::new(Config {
             signing_secret: "signing-fixture".into(),

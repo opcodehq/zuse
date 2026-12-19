@@ -89,12 +89,20 @@ impl Discord {
     }
     /// Run one due step. Returns whether there was one.
     pub(super) async fn work_once(&self) -> Result<bool, ApiError> {
-        let mut lock = self.locks.begin().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':zuse-discord-worker',0))")
-            .fetch_one(&mut *lock).await?;
-        if !acquired {
+        // One replica works at a time. The lock holds no connection while
+        // the step calls Discord and the runtime.
+        let Some(lock) = self
+            .locks
+            .try_lock(
+                self.lock_key
+                    .get(&self.pool, ":zuse-discord-worker", 0)
+                    .await?,
+                "discord_worker_busy",
+            )
+            .await?
+        else {
             return Ok(false);
-        }
+        };
         let time = now();
         sqlx::query("DELETE FROM zuse_rust_discord_pairings WHERE expires_at<$1")
             .bind(time)
@@ -162,11 +170,11 @@ impl Discord {
                 self.notice(&link.bot, &mut event, &text).await?;
             }
             Err(Stop::Zuse(error)) => {
-                lock.commit().await?;
+                drop(lock);
                 return Err(error);
             }
         }
-        lock.commit().await?;
+        drop(lock);
         Ok(true)
     }
     pub(super) async fn set_phase(&self, bot: &str, id: &str, phase: &str) -> Result<(), ApiError> {

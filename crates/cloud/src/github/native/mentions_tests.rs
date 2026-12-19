@@ -13,6 +13,29 @@ use std::sync::Mutex;
 
 type Posts = Arc<Mutex<Vec<(String, Value)>>>;
 
+/// What the fake GitHub sees: the posts, and whether the worker held a pool
+/// connection while it called GitHub (DB-6, ZUSE-78).
+#[derive(Clone)]
+struct Fake {
+    posts: Posts,
+    pool: PgPool,
+    held: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Fake {
+    /// Every connection is back in the pool within a second: a connection
+    /// held across this call never comes back while the call is pending.
+    async fn probe(&self) {
+        for _ in 0..100 {
+            if self.pool.num_idle() as u32 == self.pool.size() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 struct Fixture {
     admin: PgPool,
     schema: String,
@@ -20,6 +43,7 @@ struct Fixture {
     github: Arc<NativeGithub>,
     worker: PullRequestWorker,
     posts: Posts,
+    held: Arc<std::sync::atomic::AtomicUsize>,
     _server: tokio_util::task::AbortOnDropHandle<()>,
 }
 
@@ -69,24 +93,32 @@ impl Fixture {
         }
 
         let posts: Posts = Arc::default();
+        let held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake = Fake {
+            posts: posts.clone(),
+            pool: pool.clone(),
+            held: held.clone(),
+        };
         let app = Router::new()
             .route(
                 "/app/installations/{id}/access_tokens",
                 post(
-                    |State(posts): State<Posts>, Path(id): Path<String>, Json(body): Json<Value>| async move {
-                        posts.lock().unwrap().push((format!("token:{id}"), body));
+                    |State(fake): State<Fake>, Path(id): Path<String>, Json(body): Json<Value>| async move {
+                        fake.probe().await;
+                        fake.posts.lock().unwrap().push((format!("token:{id}"), body));
                         (StatusCode::CREATED, Json(json!({"token":"installation-token"})))
                     },
                 ),
             )
             .fallback(
-                |State(posts): State<Posts>, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+                |State(fake): State<Fake>, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+                    fake.probe().await;
                     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    posts.lock().unwrap().push((uri.path().to_owned(), body));
+                    fake.posts.lock().unwrap().push((uri.path().to_owned(), body));
                     (StatusCode::CREATED, Json(json!({})))
                 },
             )
-            .with_state(posts.clone());
+            .with_state(fake);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint =
             reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -145,6 +177,7 @@ impl Fixture {
             github,
             worker,
             posts,
+            held,
             _server: server,
         }
     }
@@ -188,6 +221,11 @@ impl Fixture {
     }
 
     async fn close(self) {
+        assert_eq!(
+            self.held.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a pool connection was held while GitHub was called"
+        );
         self.pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .execute(&self.admin)
