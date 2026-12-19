@@ -532,6 +532,10 @@ pub const CLAUDE_COMPUTER_CONNECTION: &str = "computer";
 /// Saved device account selected for this chat; never contains credentials.
 pub const AGENT_ACCOUNT_OPTION: &str = "zuseAgentAccount";
 
+/// Client opt-in for predicting the next composer prompt after a completed turn.
+/// Engine-internal runs (titles, side chats, automations) never set it.
+pub const PROMPT_SUGGESTIONS_OPTION: &str = "zusePromptSuggestions";
+
 pub fn claude_connection_options(
     options: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
@@ -759,6 +763,15 @@ impl RunRequest {
     /// and plan mode never approves tools on the agent's behalf.
     pub fn auto_approves_tools(&self) -> bool {
         self.auto_approve && !self.plan && self.sandbox == SandboxLevel::DangerFullAccess
+    }
+
+    /// Whether the caller asked this turn's provider to predict a follow-up prompt
+    /// once the turn completes.
+    pub fn prompt_suggestions_enabled(&self) -> bool {
+        self.model_options
+            .get(PROMPT_SUGGESTIONS_OPTION)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -1355,6 +1368,12 @@ pub enum AgentEvent {
     /// the turn ends; it never reaches the transcript. `None` clears it.
     Notice {
         message: Option<String>,
+    },
+    /// A predicted next user prompt emitted by the provider after a completed
+    /// turn (Tab-complete ghost text in the empty composer). Transient: rides
+    /// the session row and never enters the transcript.
+    PromptSuggestion {
+        text: String,
     },
     #[serde(rename_all = "camelCase")]
     InputRequested {

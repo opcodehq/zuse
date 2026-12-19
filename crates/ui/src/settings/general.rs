@@ -187,12 +187,52 @@ impl ShortcutsPage {
                         .child(crate::icons::icon(crate::icons::VOLUME_LOUD).size(px(16.)).text_color(theme.text_muted))
                         .child(selector)
                         .child(widgets::text_action(theme,widgets::ActionTone::Outlined,tr(cx, msg::settings::settings_page_preview)).id("general-preview-sound").tab_index(0).tab_stop(sound).when(!sound, |button| button.opacity(0.64)).on_click(move|_,_,_|{if sound{crate::sound::play_with_completion_preset(crate::sound::Sound::Done, preset);}})))));
+        let prompt_suggestions = preferences.prompt_suggestions_enabled;
+        let prompt_suggestions_switch =
+            widgets::toggle_switch(theme, prompt_suggestions, "general-prompt-suggestions")
+                .id("general-prompt-suggestions")
+                .role(gpui::Role::Switch)
+                .tab_index(0)
+                .on_key_down(contain_activation)
+                .aria_label("Suggest next prompt")
+                .aria_toggled(if prompt_suggestions {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::settings::update(SavePolicy::Immediate, cx, |settings| {
+                        settings.prompt_suggestions_enabled = !settings.prompt_suggestions_enabled
+                    });
+                    cx.refresh_windows();
+                }));
+        let composer = widgets::group(theme, "Composer", "").child(
+            widgets::section_card(theme).mt_0().child(
+                widgets::card_row(theme, true)
+                    .items_start()
+                    .child(general_details(
+                        theme,
+                        "Suggest next prompt",
+                        "Show a predicted follow-up in the empty composer after a turn completes. Press Tab or Right Arrow to accept, or Escape to dismiss.",
+                    ))
+                    .child(
+                        div()
+                            .h(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(prompt_suggestions_switch),
+                    ),
+            ),
+        );
         div()
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(self.language_preferences(theme, cx))
             .child(appearance)
+            .child(composer)
             .child(notifications)
             .child(pull_request_preferences(theme, preferences.pr_auto_fix, cx))
             .child(tour_preferences(theme, cx))

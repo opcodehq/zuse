@@ -2043,6 +2043,7 @@ pub enum ComposerInputEvent {
     OpenFile(SharedString),
     /// The delete-row chord while the stash list is open.
     ListDelete,
+    PromptSuggestionAccept,
 }
 
 #[derive(Clone)]
@@ -2188,6 +2189,7 @@ pub struct ComposerInput {
     edit_revision: u64,
     pub(crate) read_only: bool,
     placeholder: SharedString,
+    prompt_suggestion: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     caret_affinity: CaretAffinity,
@@ -2325,6 +2327,7 @@ impl ComposerInput {
             edit_revision: 0,
             read_only: false,
             placeholder: placeholder.into(),
+            prompt_suggestion: None,
             selected_range: 0..0,
             selection_reversed: false,
             caret_affinity: CaretAffinity::Downstream,
@@ -2850,6 +2853,25 @@ impl ComposerInput {
     ) {
         self.placeholder = placeholder.into();
         cx.notify();
+    }
+
+    pub fn set_prompt_suggestion(
+        &mut self,
+        suggestion: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt_suggestion == suggestion {
+            return;
+        }
+        self.prompt_suggestion = suggestion;
+        self.needs_measure = true;
+        cx.notify();
+    }
+
+    fn effective_placeholder(&self) -> SharedString {
+        self.prompt_suggestion
+            .clone()
+            .unwrap_or_else(|| self.placeholder.clone())
     }
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -3546,6 +3568,15 @@ impl ComposerInput {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty()
+            && !self.mention_open
+            && self.marked_range.is_none()
+            && !self.read_only
+            && self.prompt_suggestion.is_some()
+        {
+            cx.emit(ComposerInputEvent::PromptSuggestionAccept);
+            return;
+        }
         if self.selected_range.is_empty() {
             let next = self.next_boundary(self.selected_range.end);
             self.move_to(next, cx);
@@ -4096,6 +4127,13 @@ impl ComposerInput {
     fn mention_tab(&mut self, _: &MentionTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.mention_has_selection {
             cx.emit(ComposerInputEvent::MentionAccept);
+        } else if self.content.is_empty()
+            && !self.mention_open
+            && self.marked_range.is_none()
+            && !self.read_only
+            && self.prompt_suggestion.is_some()
+        {
+            cx.emit(ComposerInputEvent::PromptSuggestionAccept);
         } else if !self.indent_list(false, window, cx) {
             cx.propagate();
         }
@@ -4720,7 +4758,7 @@ impl ComposerInput {
             chip_color: theme.code_text,
             syntax: theme.syntax.clone(),
             marked_range: self.marked_range.clone(),
-            placeholder: self.placeholder.clone(),
+            placeholder: self.effective_placeholder(),
             mentions_enabled: self.mentions_enabled,
             active_line: self.mentions_enabled.then(|| self.editing_source_range()),
             caret_link: self
@@ -4745,7 +4783,7 @@ impl ComposerInput {
         // frame (or longer when no subsequent layout is requested).
         self.refresh_projection();
         let (display, is_placeholder) = if self.content.is_empty() {
-            (self.placeholder.clone(), true)
+            (self.effective_placeholder(), true)
         } else {
             (SharedString::from(self.projection.display.clone()), false)
         };
@@ -6963,6 +7001,8 @@ pub struct Composer {
     unarchiving: Option<String>,
     /// The editor's own placeholder while a moved chat's replaces it.
     moved_placeholder: Option<SharedString>,
+    /// Prompt suggestions dismissed with Escape, keyed by `(chat_id, turn_id)`.
+    dismissed_prompt_suggestions: HashSet<(String, String)>,
     /// The queued message being edited in the composer (see
     /// [`Composer::begin_queue_edit`]).
     pub(crate) editing_queued: Option<String>,
@@ -7795,6 +7835,7 @@ impl Composer {
             ComposerInputEvent::OpenAttachment(index) => this.open_attachment(*index, cx),
             ComposerInputEvent::OpenFile(path) => cx.emit(ComposerEvent::OpenFile(path.clone())),
             ComposerInputEvent::ListDelete => this.delete_stash_row(cx),
+            ComposerInputEvent::PromptSuggestionAccept => this.accept_prompt_suggestion(cx),
             ComposerInputEvent::PastedImages(images) => {
                 let images = images.clone();
                 this.stage_in_background(
@@ -7925,6 +7966,7 @@ impl Composer {
             unarchive_task: None,
             unarchiving: None,
             moved_placeholder: None,
+            dismissed_prompt_suggestions: HashSet::new(),
             interrupting: HashSet::new(),
             interrupt_tasks: HashMap::new(),
             editing_queued: None,
@@ -9707,8 +9749,115 @@ impl Composer {
         )
     }
 
-    fn render_input_with_completion(&self) -> gpui::Div {
-        div().relative().child(self.input.clone())
+    fn active_prompt_suggestion(&self, cx: &App) -> Option<(String, String, String)> {
+        if !crate::settings::current(cx).prompt_suggestions_enabled {
+            return None;
+        }
+        if self.sending
+            || self.run_live(cx)
+            || self.computers_running()
+            || self.has_draft(cx)
+            || self.moved_placeholder.is_some()
+            || self.wizard.is_some()
+            || self.list.is_some()
+            || self.editing_queued.is_some()
+            || self.permission_open
+            || self.input.read(cx).read_only
+            || self.input.read(cx).dictation.phase.active()
+        {
+            return None;
+        }
+        let state = self.state.read(cx);
+        let chat_id = state.selected_chat.as_deref()?;
+        let session = state.sessions.iter().find(|s| s.chat_id == chat_id)?;
+        if session.status != zuse_protocol::SessionStatus::Idle {
+            return None;
+        }
+        let suggestion = session.prompt_suggestion.as_ref()?;
+        if session.last_completed_turn.as_deref() != Some(suggestion.turn_id.as_str()) {
+            return None;
+        }
+        if self
+            .dismissed_prompt_suggestions
+            .contains(&(chat_id.to_owned(), suggestion.turn_id.clone()))
+        {
+            return None;
+        }
+        Some((
+            chat_id.to_owned(),
+            suggestion.turn_id.clone(),
+            suggestion.text.clone(),
+        ))
+    }
+
+    fn accept_prompt_suggestion(&mut self, cx: &mut Context<Self>) {
+        let Some((_, _, text)) = self.active_prompt_suggestion(cx) else {
+            return;
+        };
+        self.input.update(cx, |input, cx| {
+            input.set_prompt_suggestion(None, cx);
+            input.set_text(text, cx);
+        });
+        cx.notify();
+    }
+
+    fn dismiss_prompt_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((chat_id, turn_id, _)) = self.active_prompt_suggestion(cx) else {
+            return false;
+        };
+        self.dismissed_prompt_suggestions
+            .insert((chat_id, turn_id));
+        self.input.update(cx, |input, cx| {
+            input.set_prompt_suggestion(None, cx);
+        });
+        cx.notify();
+        true
+    }
+
+    fn render_input_with_completion(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let suggestion = self.active_prompt_suggestion(cx);
+        let ghost = suggestion.as_ref().map(|(_, _, text)| SharedString::from(text.clone()));
+        self.input.update(cx, |input, cx| {
+            input.set_prompt_suggestion(ghost, cx);
+        });
+        let tab_hint = suggestion.is_some().then(|| {
+            div()
+                .id("composer-prompt-suggestion-tab")
+                .role(gpui::Role::Button)
+                .aria_label("Use suggested prompt")
+                .cursor_pointer()
+                .flex_none()
+                .h(px(20.))
+                .px(px(6.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(theme.border.opacity(0.8))
+                .bg(theme.surface_card.opacity(0.9))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .text_color(theme.text_muted)
+                .hover(|s| s.text_color(theme.text).border_color(theme.border))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.accept_prompt_suggestion(cx);
+                    window.focus(&this.input.focus_handle(cx), cx);
+                }))
+                .child("⇥ Tab")
+        });
+        div()
+            .relative()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .children(tab_hint)
     }
 
     // ---- slash commands ---------------------------------------------------
@@ -11916,6 +12065,13 @@ impl Composer {
                     .as_ref()
                     .and_then(|spec| spec.space_id.as_ref())
                     .is_some();
+                let mut model_options = resolved.model_options.clone();
+                if crate::settings::current(cx).prompt_suggestions_enabled {
+                    model_options.insert(
+                        zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
+                        serde_json::Value::Bool(true),
+                    );
+                }
                 let command = SessionCommandPayload::Run {
                     request: RunRequest {
                         plan: resolved.plan,
@@ -11924,7 +12080,7 @@ impl Composer {
                         harness: resolved.harness,
                         model: resolved.model.clone(),
                         reasoning: resolved.reasoning,
-                        model_options: resolved.model_options.clone(),
+                        model_options,
                         cwd,
                         sandbox: resolved.sandbox,
                         auto_approve: resolved.sandbox == SandboxLevel::DangerFullAccess,
@@ -13170,6 +13326,10 @@ impl Composer {
     ) {
         if !self.interrupt_available(cx) {
             self.escape_presses.reset();
+            if self.escape_unclaimed(cx) && self.dismiss_prompt_suggestion(cx) {
+                self.clear_presses.reset();
+                return;
+            }
             if action.double_press && self.clear_available(cx) {
                 let revision = self.input.read(cx).edit_revision;
                 if self.clear_presses.press_within(
@@ -15112,7 +15272,7 @@ impl Render for Composer {
                         TEXTAREA_PAD_V - TEXT_TOP_PAD,
                         expansion,
                     )))
-                    .child(self.render_input_with_completion()),
+                    .child(self.render_input_with_completion(&theme, cx)),
             )
             .child(
                 div()

@@ -2290,6 +2290,7 @@ mod tests {
                     awaiting_input: None,
                     background_tasks: Vec::new(),
                     notice: None,
+                    prompt_suggestion: None,
                     chat_id: coordinator.clone(),
                     device_id: "cloud-device".into(),
                     status: zuse_protocol::SessionStatus::Working,

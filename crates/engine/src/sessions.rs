@@ -3349,6 +3349,31 @@ impl Inner {
         );
     }
 
+    /// Publish (or clear, with `None`) a predicted next prompt on `chat_id`'s
+    /// session row. Only accepted while idle after a non-automatic completed
+    /// turn so a late prediction never outlives a new turn.
+    fn set_prompt_suggestion(&self, chat_id: &str, text: Option<String>) {
+        let resolve = |entry: &Session| {
+            let t = text.as_ref()?;
+            if entry.status != SessionStatus::Idle || entry.last_completed_turn_automatic {
+                return None;
+            }
+            let turn_id = entry.last_completed_turn.as_ref()?;
+            Some(zuse_protocol::PromptSuggestion {
+                turn_id: turn_id.clone(),
+                text: t.clone(),
+            })
+        };
+        self.publish_session_change(
+            chat_id,
+            |entry| entry.prompt_suggestion != resolve(entry),
+            |entry| {
+                entry.prompt_suggestion = resolve(entry);
+                entry.updated_at = Utc::now();
+            },
+        );
+    }
+
     /// Publish the background tasks of `chat_id`'s runtime, mirrored like
     /// [`Self::set_running_subagents`]: a change is a status transition, an
     /// unchanged list is a no-op.
@@ -3438,6 +3463,7 @@ impl Inner {
                     awaiting_input: None,
                     background_tasks: Vec::new(),
                     notice: None,
+                    prompt_suggestion: None,
                 });
             match awaiting_input {
                 // An explicit request carries its approval kind.
@@ -3451,6 +3477,12 @@ impl Inner {
             // turn, a question or a settled run never inherits it.
             if status != SessionStatus::Working || fresh_start {
                 entry.notice = None;
+            }
+            // A predicted next prompt belongs only to the idle moment after its
+            // own completed turn; starting a new turn or settling a new one
+            // clears any older prediction.
+            if status != SessionStatus::Idle || fresh_start || completed_turn.is_some() {
+                entry.prompt_suggestion = None;
             }
             // `started_at` is the elapsed-timer base and must only ever mean
             // "this turn". Entering Working from a settled state always
@@ -5112,6 +5144,7 @@ async fn drive_run(
     });
     let mut idle_since: Option<tokio::time::Instant> =
         resume_state.idle.then(tokio::time::Instant::now);
+    let mut pending_prompt_suggestion: Option<String> = None;
     if resume_state.idle {
         inner.enforce_parked_budget(&chat_id);
     }
@@ -5877,6 +5910,14 @@ async fn drive_run(
             continue;
         }
 
+        if let AgentEvent::PromptSuggestion { text } = &event {
+            if idle_since.is_some() {
+                inner.set_prompt_suggestion(&chat_id, Some(text.clone()));
+            } else {
+                pending_prompt_suggestion = Some(text.clone());
+            }
+            continue;
+        }
         // Any stream activity proves the run is alive — keep the session's
         // freshness inside the UI's 45s staleness window (throttled), and
         // push the quiesce watchdog's window out.
@@ -6752,6 +6793,13 @@ async fn drive_run(
                     false,
                     completed_turn,
                 );
+                if *status == DoneStatus::Completed && !pending_steer {
+                    if let Some(text) = pending_prompt_suggestion.take() {
+                        inner.set_prompt_suggestion(&chat_id, Some(text));
+                    }
+                } else {
+                    pending_prompt_suggestion = None;
+                }
                 if stopped_in_place {
                     turn.settle_stop();
                 }

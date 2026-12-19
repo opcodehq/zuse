@@ -455,6 +455,7 @@ pub(crate) fn seed(
                 awaiting_input: None,
                 background_tasks: Vec::new(),
                 notice: None,
+                prompt_suggestion: None,
                 chat_id: demo.id.into(),
                 device_id: demo.device.into(),
                 status,

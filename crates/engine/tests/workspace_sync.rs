@@ -468,6 +468,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 awaiting_input: None,
                 background_tasks: Vec::new(),
                 notice: None,
+                prompt_suggestion: None,
                 chat_id: "chat-legacy".into(),
                 device_id: "dev-a".into(),
                 status: SessionStatus::Idle,

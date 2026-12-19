@@ -22,6 +22,7 @@ export interface SettingsPrefs {
   providerUpdateNotifications: boolean;
   reduceMotion: ReduceMotion;
   enterKey: EnterKeyMode;
+  promptSuggestions: boolean;
 }
 
 const DEFAULTS: SettingsPrefs = {
@@ -35,6 +36,7 @@ const DEFAULTS: SettingsPrefs = {
   providerUpdateNotifications: false,
   reduceMotion: "system",
   enterKey: "auto",
+  promptSuggestions: true,
 };
 
 const CHOICES: Partial<Record<keyof SettingsPrefs, readonly string[]>> = {

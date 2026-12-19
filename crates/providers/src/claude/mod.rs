@@ -359,6 +359,9 @@ impl ClaudeHarness {
         ]
         .map(str::to_owned)
         .into();
+        if request.prompt_suggestions_enabled() {
+            args.push("--prompt-suggestions".into());
+        }
         if let Some(model) = model_arg(request) {
             args.push("--model".into());
             args.push(model);
@@ -839,6 +842,7 @@ impl ClaudeHarness {
         if isolated.is_none() {
             let _ = stdin_tx.send(StdinMsg::Line(wire::initialize_request_line(
                 "zuse_initialize",
+                request.prompt_suggestions_enabled(),
             )));
         }
 
@@ -1123,6 +1127,29 @@ async fn run_session(session: Session) {
                         )
                     {
                         turn.note_background_outcome(id, outcome);
+                    }
+                    if let Frame::PromptSuggestion(ps) = frame {
+                        if !title_only
+                            && config.prompt_suggestions_enabled()
+                            && !interrupted
+                            && stopping.is_none()
+                            && pending_steers.is_empty()
+                            && !commands.waiting()
+                            && let Some(text) = crate::prompt_suggestion::offerable_prompt_suggestion(
+                                &ps.suggestion,
+                                &config.prompt,
+                                !config.attachments.is_empty(),
+                            )
+                        {
+                            if event_tx
+                                .send(Ok(AgentEvent::PromptSuggestion { text }))
+                                .await
+                                .is_err()
+                            {
+                                break 'main;
+                            }
+                        }
+                        continue;
                     }
                     if let Frame::ControlRequest(req) = frame {
                         if title_only {

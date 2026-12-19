@@ -1345,6 +1345,9 @@ pub struct UiSettings {
     /// Desktop banners for newly discovered agent CLI releases. In-app chips
     /// remain enabled independently of this preference.
     pub agent_update_notifications: bool,
+    /// Show predicted next prompts as Tab-complete ghost text in an empty composer
+    /// after a turn completes. On by default.
+    pub prompt_suggestions_enabled: bool,
     /// Which of a chat's pull requests get auto-fix without being asked;
     /// pushed to every connected host as its default for new watches.
     pub pr_auto_fix: zuse_protocol::pr_watch::PrAutoFixScope,
@@ -1555,6 +1558,7 @@ impl Default for UiSettings {
             notifications_background_only: true,
             files_panel_width: FILES_PANEL_DEFAULT,
             agent_update_notifications: false,
+            prompt_suggestions_enabled: true,
             pr_auto_fix: Default::default(),
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
@@ -2501,6 +2505,7 @@ impl UiSettings {
             notifications_background_only,
             files_panel_width,
             agent_update_notifications,
+            prompt_suggestions_enabled,
             pr_auto_fix,
             pull_requests,
             cloud_desktop_enabled,

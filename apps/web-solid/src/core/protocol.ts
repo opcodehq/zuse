@@ -64,6 +64,8 @@ export interface Repo {
 export interface Session {
   chatId: string;
   status?: "idle" | "working" | "awaitingInput" | "error" | string;
+  lastCompletedTurn?: string | null;
+  promptSuggestion?: { turnId: string; text: string } | null;
   [key: string]: unknown;
 }
 

@@ -157,6 +157,7 @@ fn main() -> anyhow::Result<()> {
                             awaiting_input: None,
                             background_tasks: Vec::new(),
                             notice: None,
+                            prompt_suggestion: None,
                             chat_id: "profile".into(),
                             device_id: "local".into(),
                             status: if streaming {

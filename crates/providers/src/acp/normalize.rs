@@ -1703,6 +1703,24 @@ impl UpdateNormalizer {
                 let commands = parse_commands(update.get("availableCommands"));
                 vec![AgentEvent::AvailableCommands { commands }]
             }
+            "prompt_suggestions_update" => {
+                let text = update
+                    .get("suggestions")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| first.get("prompt"))
+                    .and_then(Value::as_array)
+                    .map(|blocks| {
+                        blocks
+                            .iter()
+                            .filter_map(|b| b.get("text").and_then(Value::as_str))
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default();
+                crate::prompt_suggestion::offerable_prompt_suggestion(&text, "", false)
+                    .map(|text| vec![AgentEvent::PromptSuggestion { text }])
+                    .unwrap_or_default()
+            }
             "usage_update" => {
                 let tokens = update.get("used").and_then(Value::as_u64);
                 let window = ["max", "limit", "size", "contextWindow", "context_window"]
