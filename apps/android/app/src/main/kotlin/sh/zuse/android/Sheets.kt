@@ -175,6 +175,7 @@ internal fun settingsTitle(page: String): String =
         "home" -> "Settings"
         "account" -> "Account"
         "workspace" -> "Workspace"
+        "tailscale" -> "Built-in Tailscale"
         "privacy" -> "Privacy"
         "delete-account" -> "Delete account"
         else -> "Help"
@@ -193,9 +194,84 @@ internal fun SettingsPage(
     when (page) {
         "account" -> AccountPage(workspace, openUri, onCloud) { deleteAccount("account") }
         "workspace" -> WorkspacePage(workspace)
+        "tailscale" -> TailscaleSettingsPage(openUri)
         "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
         "delete-account" -> DeleteAccountPage(workspace)
         else -> HelpPage(openUri, onComputers)
+    }
+}
+
+@Composable
+internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
+    Text(
+        "Connect directly over your tailnet without installing the Tailscale app. Runs in-app so your normal VPN can stay on.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Group {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Built-in Tailscale", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    when {
+                        !TailnetController.enabled -> "Off"
+                        TailnetController.useSystemTailscale -> "Using system Tailscale app"
+                        TailnetController.status.isRunning ->
+                            listOfNotNull(
+                                TailnetController.status.loginName,
+                                TailnetController.status.dnsName
+                                    ?: TailnetController.status.ips.firstOrNull(),
+                            ).joinToString(" · ").ifBlank { "Connected" }
+                        TailnetController.status.needsLogin -> "Sign in required"
+                        else -> "Starting…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = TailnetController.enabled,
+                enabled = !TailnetController.busy,
+                onCheckedChange = { TailnetController.updateEnabled(it) },
+            )
+        }
+        if (TailnetController.enabled) {
+            InsetDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Use system Tailscale app", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Route through the standalone Tailscale app instead of Zuse's built-in node.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = TailnetController.useSystemTailscale,
+                    enabled = !TailnetController.busy,
+                    onCheckedChange = { TailnetController.updateUseSystemTailscale(it) },
+                )
+            }
+        }
+    }
+    TailnetController.status.authUrl?.takeIf { it.isNotBlank() }?.let { authUrl ->
+        Button(onClick = { openUri(Uri.parse(authUrl)) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Sign in to Tailscale")
+        }
+    }
+    if (TailnetController.enabled && !TailnetController.useSystemTailscale && TailnetController.status.isRunning) {
+        OutlinedButton(onClick = { TailnetController.logout() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Sign out of Tailscale")
+        }
+    }
+    TailnetController.error?.let { err ->
+        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -289,6 +365,23 @@ internal fun SettingsHome(
             else if (computers.size > 3) "${computers.size} computers" else null,
             onClick = onComputers,
         )
+        InsetDivider()
+        NavRow(
+            Icons.Outlined.VpnKey,
+            "Built-in Tailscale",
+            when {
+                !TailnetController.enabled -> "Off · no separate app needed"
+                TailnetController.useSystemTailscale -> "Using system Tailscale app"
+                TailnetController.status.isRunning ->
+                    TailnetController.status.dnsName
+                        ?: TailnetController.status.ips.firstOrNull()
+                        ?: "Connected"
+                TailnetController.status.needsLogin -> "Sign in required"
+                else -> "Starting…"
+            },
+        ) {
+            go("tailscale")
+        }
     }
 
     SectionHeader("About")

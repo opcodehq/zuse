@@ -147,7 +147,40 @@ async fn serve(
         "{}",
         remote::plain(m::open(l10n, format!("{origin}/#token={token}")))
     );
-    if args.lan {
+    if args.tailscale {
+        let ts = runtime.core().tailscale_access.control();
+        match ts
+            .start(zuse_engine::tailscale_access::Start {
+                hostname: args.tailscale_hostname.clone(),
+                auth_key: args.tailscale_authkey.clone(),
+                use_system_tailscale: Some(false),
+            })
+            .await
+        {
+            Ok(mut status) => {
+                for _ in 0..20 {
+                    if status.auth_url.is_some() || status.state == "running" {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    status = ts.status().await;
+                }
+                println!("Built-in Tailscale: {}", status.state);
+                if let Some(url) = status.auth_url {
+                    println!("Sign in to Tailscale: {url}");
+                }
+                if let Some(dns) = status.dns_name {
+                    println!("Tailscale DNS: {dns}");
+                }
+            }
+            Err(error) => {
+                ipc_task.abort();
+                host.shutdown().await;
+                return Err(error);
+            }
+        }
+    }
+    if args.lan || args.tailscale {
         // The LAN and Tailscale listeners serve the same app as this one.
         runtime
             .core()
@@ -162,8 +195,8 @@ async fn serve(
                 zuse_engine::direct_access::Start {
                     port: args.lan_port,
                     tailscale_serve: Some(args.tailscale_serve),
-                    // `--lan` offers every private network this host is on.
-                    lan: Some(true),
+                    // `--lan` offers LAN + tailnet; `--tailscale` alone offers only tailnet.
+                    lan: Some(args.lan),
                     tailnet: Some(true),
                 },
                 host.clone(),

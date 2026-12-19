@@ -50,6 +50,7 @@ members = [
     "crates/model",
     "crates/serve",
     "crates/remote",
+    "crates/tailnet",
     "crates/web-link",
     "crates/plugins",
     "crates/harness",
@@ -74,6 +75,7 @@ zuse-usage = { path = "crates/usage" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }
+zuse-tailnet = { path = "crates/tailnet" }
 zuse-harness = { path = "crates/harness" }
 zuse-model-accounts = { path = "crates/model-accounts" }
 zuse-voice-session = { path = "crates/voice-session" }

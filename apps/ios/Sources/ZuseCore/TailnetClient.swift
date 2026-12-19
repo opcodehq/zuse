@@ -1,0 +1,279 @@
+import Foundation
+
+#if canImport(ZuseTailnet)
+  import ZuseTailnet
+#endif
+
+/// Snapshot returned by Zuse's embedded Go `tsnet` node (`StatusJSON`).
+public struct TailnetStatus: Codable, Sendable, Equatable {
+  public var state: String
+  public var authUrl: String?
+  public var dnsName: String?
+  public var ips: [String]
+  public var loginName: String?
+  public var tailnetName: String?
+  public var proxyAddr: String?
+  public var proxyUser: String?
+  public var proxyPass: String?
+  public var error: String?
+
+  public init(
+    state: String = "stopped",
+    authUrl: String? = nil,
+    dnsName: String? = nil,
+    ips: [String] = [],
+    loginName: String? = nil,
+    tailnetName: String? = nil,
+    proxyAddr: String? = nil,
+    proxyUser: String? = nil,
+    proxyPass: String? = nil,
+    error: String? = nil
+  ) {
+    self.state = state
+    self.authUrl = authUrl
+    self.dnsName = dnsName
+    self.ips = ips
+    self.loginName = loginName
+    self.tailnetName = tailnetName
+    self.proxyAddr = proxyAddr
+    self.proxyUser = proxyUser
+    self.proxyPass = proxyPass
+    self.error = error
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = try c.decodeIfPresent(String.self, forKey: .state) ?? "stopped"
+    authUrl = try c.decodeIfPresent(String.self, forKey: .authUrl)
+    dnsName = try c.decodeIfPresent(String.self, forKey: .dnsName)
+    ips = try c.decodeIfPresent([String].self, forKey: .ips) ?? []
+    loginName = try c.decodeIfPresent(String.self, forKey: .loginName)
+    tailnetName = try c.decodeIfPresent(String.self, forKey: .tailnetName)
+    proxyAddr = try c.decodeIfPresent(String.self, forKey: .proxyAddr)
+    proxyUser = try c.decodeIfPresent(String.self, forKey: .proxyUser)
+    proxyPass = try c.decodeIfPresent(String.self, forKey: .proxyPass)
+    error = try c.decodeIfPresent(String.self, forKey: .error)
+  }
+
+  public var isRunning: Bool { state == "running" }
+  public var needsLogin: Bool { state == "needs_login" }
+}
+
+/// Host classification helpers matching `zuse_remote::routes::is_tailnet_host`.
+public enum TailnetRouting {
+  public static func isTailnetHost(_ rawHost: String) -> Bool {
+    let host = rawHost
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+      .lowercased()
+    if host.hasSuffix(".ts.net") { return true }
+    let parts = host.split(separator: ".")
+    if parts.count == 4 {
+      let octets = parts.compactMap { Int($0) }
+      if octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) {
+        return octets[0] == 100 && (64...127).contains(octets[1])
+      }
+    }
+    if host.hasPrefix("fd7a:115c:a1e0:") { return true }
+    return false
+  }
+}
+
+/// Manages Zuse's embedded userspace `tsnet` node on iOS and macOS.
+/// Runs inside the app process so the standalone Tailscale app is not required
+/// and the device's single system VPN slot remains free for any other VPN.
+public final class TailnetManager: @unchecked Sendable {
+  public static let shared = TailnetManager()
+
+  private static let enabledKey = "zuse.tailnet.enabled"
+  private static let useSystemKey = "zuse.tailnet.useSystem"
+
+  private let lock = NSLock()
+  private var enabledFlag: Bool
+  private var useSystemFlag: Bool
+  private var stateDir: String?
+  #if canImport(ZuseTailnet)
+    private var node: ZusetailnetNode?
+  #endif
+
+  private init() {
+    enabledFlag = UserDefaults.standard.bool(forKey: Self.enabledKey)
+    useSystemFlag = UserDefaults.standard.bool(forKey: Self.useSystemKey)
+  }
+
+  public static var isSupported: Bool {
+    #if canImport(ZuseTailnet)
+      return true
+    #else
+      return false
+    #endif
+  }
+
+  public var enabled: Bool { lock.withLock { enabledFlag } }
+  public var useSystemTailscale: Bool { lock.withLock { useSystemFlag } }
+
+  public func setStateDirectory(_ path: String) {
+    lock.withLock { stateDir = path }
+  }
+
+  /// Restores the embedded Tailscale node on app launch if it was previously enabled.
+  public func restoreIfEnabled(stateDirectory: String) {
+    setStateDirectory(stateDirectory)
+    guard enabled && !useSystemTailscale && Self.isSupported else { return }
+    Task.detached(priority: .utility) { [self] in
+      try? self.start()
+    }
+  }
+
+  public func setUseSystemTailscale(_ value: Bool) {
+    let shouldStop = lock.withLock { () -> Bool in
+      useSystemFlag = value
+      UserDefaults.standard.set(value, forKey: Self.useSystemKey)
+      return value
+    }
+    if shouldStop {
+      stopNodeOnly()
+    } else if enabled {
+      Task.detached(priority: .userInitiated) { [self] in
+        try? self.start()
+      }
+    }
+    PairedNetwork.changed()
+  }
+
+  public func start(hostname: String = "", authKey: String = "") throws {
+    let dir = lock.withLock { () -> String? in
+      enabledFlag = true
+      UserDefaults.standard.set(true, forKey: Self.enabledKey)
+      if useSystemFlag { return nil }
+      return stateDir
+    }
+    guard let dir else {
+      PairedNetwork.changed()
+      return
+    }
+    #if canImport(ZuseTailnet)
+      let current = lock.withLock { () -> ZusetailnetNode in
+        if let existing = node { return existing }
+        let created = ZusetailnetNewNode()!
+        node = created
+        return created
+      }
+      let resolvedHost = hostname.isEmpty ? "zuse-apple" : hostname
+      do {
+        try current.start(dir, hostname: resolvedHost, authKey: authKey)
+      } catch {
+        lock.withLock {
+          enabledFlag = false
+          UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        }
+        throw error
+      }
+      PairedNetwork.changed()
+    #else
+      _ = (dir, hostname, authKey)
+      lock.withLock {
+        enabledFlag = false
+        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+      }
+      throw ClientError(
+        "Built-in Tailscale (ZuseTailnet.xcframework) is not linked in this build. Run apps/ios/scripts/build-tailnet-apple.py on macOS."
+      )
+    #endif
+  }
+
+  public func stop() {
+    lock.withLock {
+      enabledFlag = false
+      UserDefaults.standard.set(false, forKey: Self.enabledKey)
+    }
+    stopNodeOnly()
+    PairedNetwork.changed()
+  }
+
+  public func logout() throws {
+    let dir = lock.withLock { () -> String? in
+      enabledFlag = false
+      UserDefaults.standard.set(false, forKey: Self.enabledKey)
+      return stateDir
+    }
+    var logoutError: Error?
+    #if canImport(ZuseTailnet)
+      let existing = lock.withLock { () -> ZusetailnetNode? in
+        let n = node
+        node = nil
+        return n
+      }
+      if let existing {
+        do {
+          try existing.logout()
+        } catch {
+          logoutError = error
+        }
+      }
+    #endif
+    // Always remove local keys even when offline so re-enabling starts fresh.
+    if let dir {
+      try? FileManager.default.removeItem(atPath: dir)
+    }
+    PairedNetwork.changed()
+    if let logoutError { throw logoutError }
+  }
+
+  public func status() -> TailnetStatus {
+    #if canImport(ZuseTailnet)
+      let existing = lock.withLock { node }
+      guard let existing else { return TailnetStatus() }
+      let raw = existing.statusJSON()
+      guard let data = raw.data(using: .utf8),
+        let parsed = try? JSONDecoder().decode(TailnetStatus.self, from: data)
+      else {
+        return TailnetStatus()
+      }
+      return parsed
+    #else
+      return TailnetStatus()
+    #endif
+  }
+
+  /// Rewrites a `ws://` tailnet URL to a local loopback TCP forwarder backed
+  /// by `tsnet.Server.Dial` when the embedded node is running, allowing
+  /// `URLSessionWebSocketTask` to reach the tailnet without claiming iOS's
+  /// system VPN slot.
+  public func routeWebSocketURL(_ url: URL) -> URL {
+    guard let host = url.host, TailnetRouting.isTailnetHost(host) else { return url }
+    guard url.scheme == "ws" else { return url }
+    let active = lock.withLock { enabledFlag && !useSystemFlag }
+    guard active && status().isRunning else { return url }
+
+    #if canImport(ZuseTailnet)
+      guard let existing = lock.withLock({ node }) else { return url }
+      let port = url.port ?? 80
+      let target = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+      var localPort = 0
+      do {
+        try existing.forward(target, ret0_: &localPort)
+      } catch {
+        return url
+      }
+      guard localPort > 0 else { return url }
+      var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      components?.host = "127.0.0.1"
+      components?.port = localPort
+      return components?.url ?? url
+    #else
+      return url
+    #endif
+  }
+
+  private func stopNodeOnly() {
+    #if canImport(ZuseTailnet)
+      let existing = lock.withLock { () -> ZusetailnetNode? in
+        let n = node
+        node = nil
+        return n
+      }
+      try? existing?.stop()
+    #endif
+  }
+}
