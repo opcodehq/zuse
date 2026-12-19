@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pluginErrorCode, pluginErrorDetails } from "./errors.ts";
+import {
+	operationErrorCode,
+	pluginErrorCode,
+	pluginErrorDetails,
+} from "./errors.ts";
 
 const serialized = (error: unknown) =>
 	JSON.parse(JSON.stringify(pluginErrorDetails(error)));
@@ -75,4 +79,29 @@ test("protocol diagnostics retain codes and fixed messages without provider text
 		}),
 		{ mcp: { phase: "discover", reason: "network" } },
 	);
+});
+
+test("failures on Zuse's side are busy, provider failures keep their codes", () => {
+	const network = {
+		_tag: "AppEvaluationFailed",
+		mcp: { phase: "discover", reason: "network", message: "Network error" },
+	};
+	assert.equal(pluginErrorCode(network), "app_evaluation_failed");
+	assert.equal(operationErrorCode(network, false), "app_evaluation_failed");
+	assert.equal(operationErrorCode(network, true), "busy");
+	assert.equal(operationErrorCode(new Error("x"), true), "busy");
+	assert.equal(
+		pluginErrorCode({ _tag: "AppEvaluationFailed", failure: { source: "storage" } }),
+		"busy",
+	);
+	assert.equal(
+		pluginErrorCode({ _tag: "AppEvaluationFailed", failure: { source: "app" } }),
+		"app_evaluation_failed",
+	);
+	// Specific outcomes stay specific even if a request also failed.
+	assert.equal(
+		operationErrorCode({ _tag: "OAuthReconnectRequired" }, true),
+		"needs_auth",
+	);
+	assert.equal(operationErrorCode({ _tag: "InputInvalid" }, true), "invalid_input");
 });

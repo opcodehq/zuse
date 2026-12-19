@@ -165,7 +165,7 @@ mod tests {
         failed.runtime_credential = "database-error".into();
         updates.send_replace(failed);
         let error = client.tools(&PluginToolRequest::List).await.unwrap_err();
-        assert!(error.to_string().contains("server-side database problem"));
+        assert!(error.to_string().contains("Plugins are busy right now"));
         let failure = error.downcast_ref::<crate::authority::Failure>().unwrap();
         assert_eq!(failure.code, "cloud_database_unavailable");
         assert!(failure.retryable);
