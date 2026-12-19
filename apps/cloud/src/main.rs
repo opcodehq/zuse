@@ -2294,15 +2294,11 @@ async fn main() -> Result<()> {
             };
             let mut app = app;
             let slack_worker = if let Some(slack_config) = zuse_cloud::slack::Config::from_env()? {
-                // Its advisory-lock transaction lives on the worker lock pool,
-                // never on a shared connection.
-                let slack = zuse_cloud::slack::Slack::connect(
-                    state.clone(),
-                    slack_config,
-                    db.pool.clone(),
-                    db.worker_lock_pool(),
-                )
-                .await?;
+                // Its worker lock is a session lock on the process's lock
+                // connection, never a shared connection.
+                let slack =
+                    zuse_cloud::slack::Slack::connect(state.clone(), slack_config, db.pool.clone())
+                        .await?;
                 let worker = slack.start_worker();
                 app = app.merge(slack.router());
                 Some(worker)
@@ -2310,14 +2306,8 @@ async fn main() -> Result<()> {
                 None
             };
             let discord_worker = if zuse_cloud::discord::enabled() {
-                // Its advisory-lock transaction lives on the worker lock pool,
-                // as Slack's does.
-                let discord = zuse_cloud::discord::Discord::connect(
-                    state,
-                    db.pool.clone(),
-                    db.worker_lock_pool(),
-                )
-                .await?;
+                // Its worker lock is a session lock, as Slack's is.
+                let discord = zuse_cloud::discord::Discord::connect(state, db.pool.clone()).await?;
                 let worker = discord.start();
                 app = app.merge(discord.router());
                 Some(worker)

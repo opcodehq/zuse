@@ -27,6 +27,23 @@ struct Provider {
     fail_create: AtomicBool,
     receipt_reads: AtomicUsize,
     list_mode: AtomicUsize,
+    /// Billing's single control connection: free while Stripe is called
+    /// (DB-6). Probed from inside the fake Stripe.
+    probe: Mutex<Option<PgPool>>,
+    probes: AtomicUsize,
+    held: AtomicUsize,
+}
+/// Takes billing's only control connection from inside a Stripe call; fails
+/// when the caller holds it across the call (ZUSE-78).
+async fn probe(f: &Provider) {
+    let Some(pool) = f.probe.lock().unwrap().clone() else {
+        return;
+    };
+    f.probes.fetch_add(1, Ordering::SeqCst);
+    let free = tokio::time::timeout(Duration::from_secs(1), pool.acquire()).await;
+    if !matches!(free, Ok(Ok(_))) {
+        f.held.fetch_add(1, Ordering::SeqCst);
+    }
 }
 fn authorized(headers: &HeaderMap) {
     assert_eq!(headers["authorization"], "Bearer fixture-key");
@@ -99,6 +116,7 @@ async fn checkout(
     Form(form): Form<HashMap<String, String>>,
 ) -> Json<Value> {
     authorized(&h);
+    probe(&f).await;
     assert_eq!(form["mode"], "subscription");
     assert_eq!(form["line_items[0][price]"], "price_cloud");
     assert_eq!(form["line_items[0][quantity]"], "1");
@@ -131,8 +149,13 @@ async fn receipt(
         json!({"id":id,"client_reference_id":if id=="cs_original"{"user-alice"}else{"foreign"},"amount_total":4000,"currency":"usd","created":1800000000,"payment_status":"paid","status":"complete"}),
     )
 }
-async fn subscription(h: HeaderMap, Path(id): Path<String>) -> Json<Value> {
+async fn subscription(
+    State(f): State<Arc<Provider>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
     authorized(&h);
+    probe(&f).await;
     let now = chrono::Utc::now().timestamp();
     let (owner, customer) = if id == "sub-ui" {
         ("user-ui", "cus_user-ui")
@@ -306,6 +329,9 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         fail_create: AtomicBool::new(false),
         receipt_reads: AtomicUsize::new(0),
         list_mode: AtomicUsize::new(0),
+        probe: Mutex::new(None),
+        probes: AtomicUsize::new(0),
+        held: AtomicUsize::new(0),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -343,9 +369,31 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     let providers = PaymentProviders::new("stripe".into(), vec![stripe.clone()])
         .unwrap()
         .with_checkout(signer());
+    // Billing runs on one control connection (and one for receipts), as
+    // small as serve's pools get: a transaction held across a Stripe call or
+    // across another acquire shows up as a failed probe or a timeout.
+    let single = |schema: String| {
+        PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .after_connect(move |conn, _| {
+                let schema = schema.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={schema}"))
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_lazy(&url)
+            .unwrap()
+    };
+    let control = single(schema.clone());
+    *fixture.probe.lock().unwrap() = Some(control.clone());
     let store = Store::from_pool(pool.clone()).with_billing_control(
-        BillingControl::from_pool(
-            pool.clone(),
+        BillingControl::from_pools(
+            control,
+            single(schema.clone()),
             vec![
                 "user-alice".into(),
                 "user-bob".into(),
@@ -535,6 +583,12 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     );
     assert_eq!(fixture.creates.load(Ordering::SeqCst), creates);
     fixture.list_mode.store(0, Ordering::SeqCst);
+    assert!(fixture.probes.load(Ordering::SeqCst) >= 3);
+    assert_eq!(
+        fixture.held.load(Ordering::SeqCst),
+        0,
+        "billing held its control connection across a Stripe call"
+    );
     if let Ok(path) = std::env::var("ZUSE_CLOUD_CHECKOUT_UI_FIXTURE_FILE") {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());

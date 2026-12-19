@@ -30,13 +30,20 @@ impl Slack {
         if self.retry_after.load(std::sync::atomic::Ordering::Relaxed) > now() {
             return Ok(false);
         }
-        let mut lock = self.locks.begin().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':zuse-slack-worker',0))")
-            .fetch_one(&mut *lock)
-            .await?;
-        if !acquired {
+        // One replica works at a time. The lock holds no connection while
+        // the step calls Slack and the runtime.
+        let Some(lock) = self
+            .locks
+            .try_lock(
+                self.lock_key
+                    .get(&self.pool, ":zuse-slack-worker", 0)
+                    .await?,
+                "slack_worker_busy",
+            )
+            .await?
+        else {
             return Ok(false);
-        }
+        };
         sqlx::query("DELETE FROM zuse_rust_slack_oauth WHERE ctid IN (SELECT ctid FROM zuse_rust_slack_oauth WHERE expires_at<$1 LIMIT 100)")
             .bind(now())
             .execute(&self.pool)
@@ -103,7 +110,7 @@ impl Slack {
                 self.save(&event, "finish", 0).await?;
             }
         }
-        lock.commit().await?;
+        drop(lock);
         result.map(|_| true)
     }
     async fn post_reply(&self, e: &Event, token: &str, text: &str) -> Result<Value, ApiError> {

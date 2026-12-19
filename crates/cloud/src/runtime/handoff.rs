@@ -255,6 +255,8 @@ impl RuntimeControl {
             &format!("chat-handoff:{}", access.owner_id),
             &request.idempotency_key,
         );
+        // Checked before the transaction: it may take its own connection.
+        let carry_schema = crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?;
         let mut tx = self.pool.begin().await?;
         let row = self
             .workspace_asset_locked(id, access, fence, &mut tx)
@@ -292,7 +294,7 @@ impl RuntimeControl {
                 .capabilities
                 .iter()
                 .any(|c| c == wire::CARRY_QUEUE_CAPABILITY)
-                && crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?)
+                && carry_schema)
         {
             return Err(ApiError::conflict(wire::MESSAGES_QUEUED));
         }
@@ -572,13 +574,15 @@ impl RuntimeControl {
         let Some(workspace) = workspace else {
             return Ok(None);
         };
+        // Checked before the transaction: it may take its own connection.
+        let carry_schema = crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?;
         let mut tx = self.pool.begin().await?;
         let computer = Self::lock_queue(&mut tx, &workspace).await?;
         let deadline = if expired { " AND deadline_at<=$3" } else { "" };
         let expires = now + if expired { 0 } else { wire::FAILED_TTL_MS };
         let failed_row: Option<Value> = sqlx::query_scalar(&format!("UPDATE zuse_rust_chat_handoffs SET state='failed',error=$2,updated_at=$3,checkpoint_expires_at=$4 WHERE handoff_id=$1 AND state IN {ACTIVE}{deadline} RETURNING to_jsonb(zuse_rust_chat_handoffs)")).bind(handoff).bind(reason).bind(now).bind(expires).fetch_optional(&mut *tx).await?;
         if let (Some(row), Some(computer)) = (&failed_row, &computer)
-            && crate::db::schema::present(&self.pool, CARRY_SCHEMA).await?
+            && carry_schema
         {
             let session = row["session_id"].as_str().ok_or_else(failed)?;
             let restored = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='queued',carried_handoff_id=NULL,revision=revision+1,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND carried_handoff_id=$3 AND state='carried'").bind(&workspace).bind(session).bind(handoff).bind(now).execute(&mut *tx).await?;

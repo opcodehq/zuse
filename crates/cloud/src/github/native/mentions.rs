@@ -16,6 +16,9 @@ const CONTEXT_LIMIT: usize = 16_000;
 /// Replies not posted within this long are dropped.
 const REPLY_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 const REPLY_BATCH: i64 = 20;
+/// How long a claimed batch is held before another pass may retry it.
+/// Longer than a batch of posts can take (20 posts, 20 s timeouts each).
+const REPLY_LEASE_MS: i64 = 10 * 60 * 1000;
 
 /// One request to Zuse, sealed into a job.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,7 +259,12 @@ impl NativeGithub {
     }
 
     /// Post due replies. True when a full batch was handled.
+    ///
+    /// A short transaction claims the batch by moving its `next_at` to a
+    /// lease; the posts run with no connection held, and each outcome is
+    /// written only while the row still carries this lease.
     pub(crate) async fn deliver_replies(&self) -> Result<bool, ApiError> {
+        let lease = now() + REPLY_LEASE_MS;
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM zuse_rust_github_replies WHERE created_at<$1")
             .bind(now() - REPLY_RETENTION_MS)
@@ -265,6 +273,16 @@ impl NativeGithub {
         let rows = sqlx::query("SELECT reply_id,installation_id,repository,number,pull_request,comment_id,kind,body,attempts FROM zuse_rust_github_replies WHERE next_at<=$1 ORDER BY next_at LIMIT $2 FOR UPDATE SKIP LOCKED")
             .bind(now()).bind(REPLY_BATCH)
             .fetch_all(&mut *tx).await?;
+        let ids = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("reply_id"))
+            .collect::<Result<Vec<_>, _>>()?;
+        sqlx::query("UPDATE zuse_rust_github_replies SET next_at=$2 WHERE reply_id=ANY($1)")
+            .bind(&ids)
+            .bind(lease)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         let full = rows.len() as i64 == REPLY_BATCH;
         let mut tokens: std::collections::HashMap<(i64, String, bool), Option<Zeroizing<String>>> =
             std::collections::HashMap::new();
@@ -327,18 +345,18 @@ impl NativeGithub {
                 _ => {
                     let attempts: i32 = row.try_get("attempts")?;
                     let delay = (2i64.pow((attempts.min(8) + 1) as u32) * 1000).min(300_000);
-                    sqlx::query("UPDATE zuse_rust_github_replies SET attempts=attempts+1,next_at=$2 WHERE reply_id=$1")
-                        .bind(&id).bind(now() + delay)
-                        .execute(&mut *tx).await?;
+                    sqlx::query("UPDATE zuse_rust_github_replies SET attempts=attempts+1,next_at=$2 WHERE reply_id=$1 AND next_at=$3")
+                        .bind(&id).bind(now() + delay).bind(lease)
+                        .execute(&self.pool).await?;
                     continue;
                 }
             }
-            sqlx::query("DELETE FROM zuse_rust_github_replies WHERE reply_id=$1")
+            sqlx::query("DELETE FROM zuse_rust_github_replies WHERE reply_id=$1 AND next_at=$2")
                 .bind(&id)
-                .execute(&mut *tx)
+                .bind(lease)
+                .execute(&self.pool)
                 .await?;
         }
-        tx.commit().await?;
         Ok(full)
     }
 }

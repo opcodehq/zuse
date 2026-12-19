@@ -36,8 +36,7 @@ impl Authority {
         Ok(())
     }
     pub async fn link(&self, account: &str, body: &Value) -> Result<Value, ApiError> {
-        // Reserve pool capacity for verification/finalization while the advisory
-        // lock holds a connection. Waiting link requests must not hold pool slots.
+        // One link at a time in this process; waiting requests hold nothing.
         let _permit = self
             .link_gate
             .acquire()
@@ -79,14 +78,15 @@ impl Authority {
             .tunnels
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("managed_tunnel_disabled"))?;
-        // Serialize provision/finalize across API processes for this environment.
-        let mut gate = self.store.pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout = '15s'")
-            .execute(&mut *gate)
-            .await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37011))")
-            .bind(environment)
-            .execute(&mut *gate)
+        // Serialize provision/finalize across API processes for this
+        // environment. A session lock: provisioning calls the tunnel
+        // provider, and no pool connection may be held across that.
+        let gate = crate::db::session_lock::SessionLocks::shared(&self.store.pool)
+            .lock(
+                crate::db::session_lock::LockKey::new(environment, 37011),
+                std::time::Duration::from_secs(15),
+                "host_link_unavailable",
+            )
             .await?;
         let now = chrono::Utc::now().timestamp_millis();
         self.store

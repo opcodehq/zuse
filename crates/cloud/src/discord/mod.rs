@@ -44,9 +44,11 @@ pub fn enabled() -> bool {
 pub struct Discord {
     app: AppState,
     pool: PgPool,
-    /// Holds the worker's advisory-lock transaction, so a delivery step never
-    /// keeps a shared connection busy (see `crate::db`).
-    locks: PgPool,
+    /// The worker's cross-replica lock: a session lock held for a delivery
+    /// step without holding any connection (see `crate::db::session_lock`).
+    locks: Arc<crate::db::session_lock::SessionLocks>,
+    /// The worker lock's key in this pool's schema.
+    lock_key: crate::db::session_lock::SchemaKey,
     master: Arc<MasterKey>,
     http: reqwest::Client,
     api_origin: String,
@@ -57,7 +59,7 @@ pub struct Discord {
     holder: String,
 }
 impl Discord {
-    pub async fn connect(app: AppState, pool: PgPool, locks: PgPool) -> anyhow::Result<Self> {
+    pub async fn connect(app: AppState, pool: PgPool) -> anyhow::Result<Self> {
         anyhow::ensure!(
             app.store.transcripts_enabled(),
             "Discord result delivery requires encrypted transcript storage"
@@ -95,8 +97,9 @@ impl Discord {
         );
         Ok(Self {
             app,
+            locks: crate::db::session_lock::SessionLocks::shared(&pool),
+            lock_key: Default::default(),
             pool,
-            locks,
             master: Arc::new(master),
             http,
             api_origin,

@@ -75,3 +75,7 @@ rusqlite.workspace = true
 tower = { version = "0.5", features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }
 rand = "0.8"
+# The source check for database connections held across other awaits.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+quote = "1"
+proc-macro2 = "1"

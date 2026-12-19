@@ -305,18 +305,19 @@ impl Store {
             .bind(now() - lifecycle::RECOVERY_GRACE_MS).bind(now()).fetch_all(self.inference_pool()).await?;
         let ledger = Database(self.clone());
         for (owner, id) in candidates {
-            // A transaction-scoped advisory lock owns this one row until its work
-            // finishes, including slow billing calls. Cancellation rolls it back.
-            // Do not hold a row lock: ledger operations use their own transactions.
-            let mut claim = self.inference_pool().begin().await?;
-            let locked: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 87))")
-                    .bind(format!("{owner}/{id}"))
-                    .fetch_one(&mut *claim)
-                    .await?;
-            if !locked {
+            // A session advisory lock owns this one row until its work
+            // finishes, including slow billing calls, without holding a pool
+            // connection: ledger operations take their own. Cancellation
+            // drops (and so releases) it. Do not hold a row lock either.
+            let Some(claim) = crate::db::session_lock::SessionLocks::shared(self.inference_pool())
+                .try_lock(
+                    crate::db::session_lock::LockKey::new(format!("{owner}/{id}"), 87),
+                    "inference_recovery_busy",
+                )
+                .await?
+            else {
                 continue;
-            }
+            };
             let row: Option<(String, Option<i64>, i64, i64, bool)> = sqlx::query_as("UPDATE zuse_inference_requests SET next_attempt_at=$3 WHERE account_id=$1 AND request_id=$2 AND state NOT IN ('settled','released') AND next_attempt_at<=$4 RETURNING state,actual_micros,estimate_micros,created_at,plan_covered")
                 .bind(&owner).bind(&id).bind(now()+60_000).bind(now()).fetch_optional(self.inference_pool()).await?;
             let Some((state, actual, estimate, created, plan)) = row else {
@@ -369,7 +370,7 @@ impl Store {
             if let Err(error) = result {
                 tracing::warn!(code = error.code, "Inference billing recovery deferred");
             }
-            claim.commit().await?;
+            drop(claim);
         }
         Ok(())
     }
