@@ -166,11 +166,36 @@ async fn serve(
                     status = ts.status().await;
                 }
                 println!("Built-in Tailscale: {}", status.state);
+                let mut printed_auth = false;
                 if let Some(url) = status.auth_url {
                     println!("Sign in to Tailscale: {url}");
+                    printed_auth = true;
                 }
                 if let Some(dns) = status.dns_name {
                     println!("Tailscale DNS: {dns}");
+                }
+                if !printed_auth && status.state != "running" {
+                    let watcher_ts = ts.clone();
+                    let watcher_shutdown = shutdown.clone();
+                    tokio::spawn(async move {
+                        for _ in 0..150 {
+                            tokio::select! {
+                                _ = watcher_shutdown.cancelled() => return,
+                                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                            }
+                            let st = watcher_ts.status().await;
+                            if let Some(url) = st.auth_url {
+                                println!("Sign in to Tailscale: {url}");
+                                return;
+                            }
+                            if st.state == "running" || st.state == "stopped" {
+                                if let Some(dns) = st.dns_name {
+                                    println!("Tailscale DNS: {dns}");
+                                }
+                                return;
+                            }
+                        }
+                    });
                 }
             }
             Err(error) => {
@@ -238,8 +263,11 @@ async fn serve(
         }
     }
     let managed = runtime.core().managed_host.control().status();
-    let reachable =
-        args.lan || relayed || public_origin || (managed.enabled && managed.account_matches);
+    let reachable = args.lan
+        || args.tailscale
+        || relayed
+        || public_origin
+        || (managed.enabled && managed.account_matches);
     // Linking needs the listener below to be serving, so this cannot run first.
     let remote_setup = (reachable || args.account).then(|| {
         let client = zuse_rpc::memory_client(host.clone());
@@ -337,7 +365,11 @@ async fn reuse_engine(
     l10n: &Localizer,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !args.lan && !args.account && args.relay_origin.is_none() && args.token.is_none(),
+        !args.lan
+            && !args.tailscale
+            && !args.account
+            && args.relay_origin.is_none()
+            && args.token.is_none(),
         "This profile is already running. Use `zuse serve` to open its browser, configure remote access in Settings, or stop it before supplying remote access/token flags"
     );
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {

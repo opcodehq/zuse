@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -210,7 +211,14 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
     )
     Group {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth()
+                .toggleable(
+                    value = TailnetController.enabled,
+                    enabled = !TailnetController.busy,
+                    role = Role.Switch,
+                    onValueChange = { TailnetController.updateEnabled(it) },
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -226,6 +234,7 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
                                     ?: TailnetController.status.ips.firstOrNull(),
                             ).joinToString(" · ").ifBlank { "Connected" }
                         TailnetController.status.needsLogin -> "Sign in required"
+                        TailnetController.status.state == "needs_approval" -> "Admin approval required"
                         else -> "Starting…"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -235,13 +244,20 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
             Switch(
                 checked = TailnetController.enabled,
                 enabled = !TailnetController.busy,
-                onCheckedChange = { TailnetController.updateEnabled(it) },
+                onCheckedChange = null,
             )
         }
         if (TailnetController.enabled) {
             InsetDivider()
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth()
+                    .toggleable(
+                        value = TailnetController.useSystemTailscale,
+                        enabled = !TailnetController.busy,
+                        role = Role.Switch,
+                        onValueChange = { TailnetController.updateUseSystemTailscale(it) },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -255,7 +271,7 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
                 Switch(
                     checked = TailnetController.useSystemTailscale,
                     enabled = !TailnetController.busy,
-                    onCheckedChange = { TailnetController.updateUseSystemTailscale(it) },
+                    onCheckedChange = null,
                 )
             }
         }
@@ -377,6 +393,7 @@ internal fun SettingsHome(
                         ?: TailnetController.status.ips.firstOrNull()
                         ?: "Connected"
                 TailnetController.status.needsLogin -> "Sign in required"
+                TailnetController.status.state == "needs_approval" -> "Admin approval required"
                 else -> "Starting…"
             },
         ) {

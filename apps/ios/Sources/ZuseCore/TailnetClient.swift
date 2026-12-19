@@ -89,6 +89,7 @@ public final class TailnetManager: @unchecked Sendable {
   private static let useSystemKey = "zuse.tailnet.useSystem"
 
   private let lock = NSLock()
+  private let lifecycleLock = NSLock()
   private var enabledFlag: Bool
   private var useSystemFlag: Bool
   private var stateDir: String?
@@ -126,14 +127,19 @@ public final class TailnetManager: @unchecked Sendable {
   }
 
   public func setUseSystemTailscale(_ value: Bool) {
-    let shouldStop = lock.withLock { () -> Bool in
-      useSystemFlag = value
-      UserDefaults.standard.set(value, forKey: Self.useSystemKey)
-      return value
+    let shouldStart = lifecycleLock.withLock { () -> Bool in
+      let shouldStop = lock.withLock { () -> Bool in
+        useSystemFlag = value
+        UserDefaults.standard.set(value, forKey: Self.useSystemKey)
+        return value
+      }
+      if shouldStop {
+        stopNodeOnlyLocked()
+        return false
+      }
+      return lock.withLock { enabledFlag }
     }
-    if shouldStop {
-      stopNodeOnly()
-    } else if enabled {
+    if shouldStart {
       Task.detached(priority: .userInitiated) { [self] in
         try? self.start()
       }
@@ -142,79 +148,84 @@ public final class TailnetManager: @unchecked Sendable {
   }
 
   public func start(hostname: String = "", authKey: String = "") throws {
-    let dir = lock.withLock { () -> String? in
-      enabledFlag = true
-      UserDefaults.standard.set(true, forKey: Self.enabledKey)
-      if useSystemFlag { return nil }
-      return stateDir
-    }
-    guard let dir else {
-      PairedNetwork.changed()
-      return
-    }
-    #if canImport(ZuseTailnet)
-      let current = lock.withLock { () -> ZusetailnetNode in
-        if let existing = node { return existing }
-        let created = ZusetailnetNewNode()!
-        node = created
-        return created
+    try lifecycleLock.withLock {
+      let dir = lock.withLock { () -> String? in
+        enabledFlag = true
+        UserDefaults.standard.set(true, forKey: Self.enabledKey)
+        if useSystemFlag { return nil }
+        return stateDir
       }
-      let resolvedHost = hostname.isEmpty ? "zuse-apple" : hostname
-      do {
-        try current.start(dir, hostname: resolvedHost, authKey: authKey)
-      } catch {
+      guard let dir else { return }
+      #if canImport(ZuseTailnet)
+        let current = lock.withLock { () -> ZusetailnetNode in
+          if let existing = node { return existing }
+          let created = ZusetailnetNewNode()!
+          node = created
+          return created
+        }
+        let resolvedHost = hostname.isEmpty ? "zuse-apple" : hostname
+        do {
+          try current.start(dir, hostname: resolvedHost, authKey: authKey)
+        } catch {
+          lock.withLock {
+            if node === current { node = nil }
+            enabledFlag = false
+            UserDefaults.standard.set(false, forKey: Self.enabledKey)
+          }
+          try? current.stop()
+          throw error
+        }
+      #else
+        _ = (dir, hostname, authKey)
         lock.withLock {
           enabledFlag = false
           UserDefaults.standard.set(false, forKey: Self.enabledKey)
         }
-        throw error
-      }
-      PairedNetwork.changed()
-    #else
-      _ = (dir, hostname, authKey)
+        throw ClientError(
+          "Built-in Tailscale (ZuseTailnet.xcframework) is not linked in this build. Run apps/ios/scripts/build-tailnet-apple.py on macOS."
+        )
+      #endif
+    }
+    PairedNetwork.changed()
+  }
+
+  public func stop() {
+    lifecycleLock.withLock {
       lock.withLock {
         enabledFlag = false
         UserDefaults.standard.set(false, forKey: Self.enabledKey)
       }
-      throw ClientError(
-        "Built-in Tailscale (ZuseTailnet.xcframework) is not linked in this build. Run apps/ios/scripts/build-tailnet-apple.py on macOS."
-      )
-    #endif
-  }
-
-  public func stop() {
-    lock.withLock {
-      enabledFlag = false
-      UserDefaults.standard.set(false, forKey: Self.enabledKey)
+      stopNodeOnlyLocked()
     }
-    stopNodeOnly()
     PairedNetwork.changed()
   }
 
   public func logout() throws {
-    let dir = lock.withLock { () -> String? in
-      enabledFlag = false
-      UserDefaults.standard.set(false, forKey: Self.enabledKey)
-      return stateDir
-    }
     var logoutError: Error?
-    #if canImport(ZuseTailnet)
-      let existing = lock.withLock { () -> ZusetailnetNode? in
-        let n = node
-        node = nil
-        return n
+    lifecycleLock.withLock {
+      let dir = lock.withLock { () -> String? in
+        enabledFlag = false
+        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        return stateDir
       }
-      if let existing {
-        do {
-          try existing.logout()
-        } catch {
-          logoutError = error
+      #if canImport(ZuseTailnet)
+        let existing = lock.withLock { () -> ZusetailnetNode? in
+          let n = node
+          node = nil
+          return n
         }
+        if let existing {
+          do {
+            try existing.logout()
+          } catch {
+            logoutError = error
+          }
+        }
+      #endif
+      // Always remove local keys even when offline so re-enabling starts fresh.
+      if let dir {
+        try? FileManager.default.removeItem(atPath: dir)
       }
-    #endif
-    // Always remove local keys even when offline so re-enabling starts fresh.
-    if let dir {
-      try? FileManager.default.removeItem(atPath: dir)
     }
     PairedNetwork.changed()
     if let logoutError { throw logoutError }
@@ -266,7 +277,7 @@ public final class TailnetManager: @unchecked Sendable {
     #endif
   }
 
-  private func stopNodeOnly() {
+  private func stopNodeOnlyLocked() {
     #if canImport(ZuseTailnet)
       let existing = lock.withLock { () -> ZusetailnetNode? in
         let n = node

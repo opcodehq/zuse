@@ -256,9 +256,8 @@ impl TailnetNode {
             anyhow::ensure!(handle != 0, "tailnet node is stopped");
             let c_target = ffi::cstring(target_addr)?;
             let mut err_ptr = std::ptr::null_mut();
-            let port = unsafe {
-                ffi::zuse_tailnet_forward(handle, c_target.as_ptr(), &mut err_ptr)
-            };
+            let port =
+                unsafe { ffi::zuse_tailnet_forward(handle, c_target.as_ptr(), &mut err_ptr) };
             if port <= 0 {
                 let msg = ffi::take_string(err_ptr)
                     .unwrap_or_else(|| "failed to open tailnet forwarder".to_owned());
@@ -276,9 +275,7 @@ impl TailnetNode {
     pub fn logout(&self) -> anyhow::Result<()> {
         #[cfg(has_tsnet)]
         {
-            let handle = self
-                .handle
-                .swap(0, std::sync::atomic::Ordering::AcqRel);
+            let handle = self.handle.swap(0, std::sync::atomic::Ordering::AcqRel);
             if handle == 0 {
                 return Ok(());
             }
@@ -300,9 +297,7 @@ impl TailnetNode {
     pub fn stop(&self) {
         #[cfg(has_tsnet)]
         {
-            let handle = self
-                .handle
-                .swap(0, std::sync::atomic::Ordering::AcqRel);
+            let handle = self.handle.swap(0, std::sync::atomic::Ordering::AcqRel);
             if handle != 0 {
                 unsafe { ffi::zuse_tailnet_stop(handle) };
             }

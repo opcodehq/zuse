@@ -6,10 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import java.net.NetworkInterface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import sh.zuse.core.PairedNetwork
 import sh.zuse.core.TailnetProxy
 import sh.zuse.core.TailnetRouting
@@ -136,6 +140,7 @@ object TailnetController {
                         val factory = Class.forName("zusetailnet.Zusetailnet")
                         nodeHandle = factory.getMethod("newNode").invoke(null)
                     }
+                    pushAndroidInterfaces()
                     val node = requireNotNull(nodeHandle)
                     val stateDir = File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
                     val hostname =
@@ -201,9 +206,12 @@ object TailnetController {
 
     private suspend fun refreshLocked() {
         val node = nodeHandle ?: return
+        pushAndroidInterfaces()
         val raw = runCatching { invoke(node, "statusJSON") as? String }.getOrNull() ?: return
         val parsed = runCatching { json.decodeFromString<TailnetStatus>(raw) }.getOrNull() ?: return
-        if (!useSystemTailscale && parsed.isRunning) {
+        val wasRouted = TailnetRouting.activeProxy != null || TailnetRouting.forwarder != null
+        val shouldRoute = !useSystemTailscale && parsed.isRunning
+        if (shouldRoute) {
             TailnetRouting.activeProxy = TailnetProxy.fromStatus(parsed)
             TailnetRouting.forwarder = { target ->
                 runCatching {
@@ -216,6 +224,7 @@ object TailnetController {
         } else {
             clearRouting()
         }
+        val isRouted = TailnetRouting.activeProxy != null || TailnetRouting.forwarder != null
         withContext(Dispatchers.Main) {
             status = parsed
             if (!parsed.error.isNullOrBlank()) {
@@ -223,6 +232,40 @@ object TailnetController {
             } else if (parsed.isRunning || parsed.needsLogin) {
                 error = null
             }
+        }
+        if (isRouted && !wasRouted) {
+            PairedNetwork.changed()
+        }
+    }
+
+    private fun pushAndroidInterfaces() {
+        runCatching {
+            val entries = mutableListOf<JsonObject>()
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val addrs =
+                    iface.interfaceAddresses
+                        .mapNotNull { ia ->
+                            val ip = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                            JsonPrimitive("$ip/${ia.networkPrefixLength}")
+                        }
+                entries.add(
+                    JsonObject(
+                        mapOf(
+                            "index" to JsonPrimitive(iface.index),
+                            "name" to JsonPrimitive(iface.name),
+                            "mtu" to JsonPrimitive(iface.mtu),
+                            "up" to JsonPrimitive(iface.isUp),
+                            "loopback" to JsonPrimitive(iface.isLoopback),
+                            "addrs" to JsonArray(addrs),
+                        )
+                    )
+                )
+            }
+            val payload = JsonArray(entries).toString()
+            val factory = Class.forName("zusetailnet.Zusetailnet")
+            factory.getMethod("setAndroidInterfaces", String::class.java).invoke(null, payload)
         }
     }
 

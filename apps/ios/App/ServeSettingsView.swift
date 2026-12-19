@@ -142,6 +142,8 @@ struct ServeSettingsView: View {
               Text(tsStatus.dnsName ?? tsStatus.ips.first ?? "Connected")
             } else if tsStatus.needsLogin {
               Text("Sign in required")
+            } else if tsStatus.state == "needs_approval" {
+              Text("Admin approval required")
             } else {
               Text("Starting…")
             }

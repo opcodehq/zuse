@@ -177,9 +177,7 @@ impl PairingCard {
                 engine
                     .client()
                     .call(methods::DIRECT_ACCESS_STATUS, json!({})),
-                engine
-                    .client()
-                    .call(methods::TAILSCALE_STATUS, json!({}))
+                engine.client().call(methods::TAILSCALE_STATUS, json!({}))
             );
             let _ = this.update(cx, |card, cx| {
                 if card.epoch != epoch {
@@ -230,7 +228,10 @@ impl PairingCard {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
                     .await;
-                let Ok(status) = engine.client().call(methods::TAILSCALE_STATUS, json!({})).await
+                let Ok(status) = engine
+                    .client()
+                    .call(methods::TAILSCALE_STATUS, json!({}))
+                    .await
                 else {
                     break;
                 };
@@ -242,9 +243,14 @@ impl PairingCard {
                         let should_poll = status["enabled"] == true
                             && status["useSystemTailscale"] != true
                             && status["state"].as_str() != Some("running");
+                        let became_running = status["state"].as_str() == Some("running")
+                            && card.tailscale_status["state"].as_str() != Some("running");
                         card.tailscale_status = status;
                         if !should_poll {
                             card.tailscale_poll = None;
+                        }
+                        if became_running {
+                            card.refresh(cx);
                         }
                         cx.notify();
                         should_poll

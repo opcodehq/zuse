@@ -58,6 +58,8 @@ type Node struct {
 	cancel       context.CancelFunc
 	exposeCancel context.CancelFunc
 	status       Status
+	pollErr      string
+	exposeErr    string
 	proxyLn      net.Listener
 	proxyAuthHdr string
 	forwards     map[string]*forwarder
@@ -173,6 +175,11 @@ func (n *Node) Status() Status {
 	cp := n.status
 	cp.IPs = make([]string, len(n.status.IPs))
 	copy(cp.IPs, n.status.IPs)
+	if n.exposeErr != "" {
+		cp.Error = n.exposeErr
+	} else {
+		cp.Error = n.pollErr
+	}
 	return cp
 }
 
@@ -206,7 +213,7 @@ func (n *Node) refreshOnce() {
 	if err != nil {
 		n.mu.Lock()
 		if !n.closed {
-			n.status.Error = err.Error()
+			n.pollErr = err.Error()
 		}
 		n.mu.Unlock()
 		return
@@ -253,8 +260,8 @@ func (n *Node) refreshOnce() {
 		n.status.IPs = ips
 		n.status.LoginName = loginName
 		n.status.TailnetName = tailnetName
-		if state == "running" || state == "needs_login" {
-			n.status.Error = ""
+		if state == "running" || state == "needs_login" || state == "needs_approval" {
+			n.pollErr = ""
 		}
 	}
 	n.mu.Unlock()
@@ -360,7 +367,7 @@ func (n *Node) ExposeTCP(tailnetPort uint16, localTarget string) error {
 		if err != nil {
 			n.mu.Lock()
 			if !n.closed && ctx.Err() == nil {
-				n.status.Error = fmt.Sprintf("tsnet listen tcp :%d: %v", tailnetPort, err)
+				n.exposeErr = fmt.Sprintf("tsnet listen tcp :%d: %v", tailnetPort, err)
 			}
 			n.mu.Unlock()
 			return
@@ -373,6 +380,7 @@ func (n *Node) ExposeTCP(tailnetPort uint16, localTarget string) error {
 		}
 		n.exposed = append(n.exposed, ln)
 		n.status.TCPPort = tailnetPort
+		n.exposeErr = ""
 		n.mu.Unlock()
 		n.acceptForwardLoop(ln, localTarget)
 	}()
@@ -409,7 +417,7 @@ func (n *Node) ExposeHTTPS(tailnetPort uint16, localTarget string) error {
 		if err != nil {
 			n.mu.Lock()
 			if !n.closed && ctx.Err() == nil {
-				n.status.Error = fmt.Sprintf("tsnet listen tls :%d: %v", tailnetPort, err)
+				n.exposeErr = fmt.Sprintf("tsnet listen tls :%d: %v", tailnetPort, err)
 			}
 			n.mu.Unlock()
 			return
@@ -422,6 +430,7 @@ func (n *Node) ExposeHTTPS(tailnetPort uint16, localTarget string) error {
 		}
 		n.exposed = append(n.exposed, ln)
 		n.status.HTTPSPort = tailnetPort
+		n.exposeErr = ""
 		n.mu.Unlock()
 		n.acceptForwardLoop(ln, localTarget)
 	}()
@@ -434,14 +443,17 @@ func (n *Node) StopExpose() {
 	n.mu.Lock()
 	cancelExpose := n.exposeCancel
 	n.exposeCancel = nil
+	if cancelExpose != nil {
+		// Cancel while holding n.mu so no in-flight expose goroutine can pass
+		// ctx.Err() == nil and register a listener after StopExpose returns.
+		cancelExpose()
+	}
 	listeners := n.exposed
 	n.exposed = nil
 	n.status.TCPPort = 0
 	n.status.HTTPSPort = 0
+	n.exposeErr = ""
 	n.mu.Unlock()
-	if cancelExpose != nil {
-		cancelExpose()
-	}
 	for _, ln := range listeners {
 		_ = ln.Close()
 	}
