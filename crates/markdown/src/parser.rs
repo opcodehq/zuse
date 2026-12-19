@@ -1087,11 +1087,12 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
     }
 }
 
-/// Promote bare `http(s)://` URLs into link runs — GFM's autolink extension,
-/// which pulldown-cmark has no option for (agents paste naked PR/issue URLs
-/// constantly; user report: the link isn't clickable). Runs already inside a
-/// link or code span pass through untouched. Idempotent, so nested containers
-/// re-applying it on their merged output is harmless.
+/// Promote bare `http(s)://` and `file:///` URLs into link runs — GFM's
+/// autolink extension, which pulldown-cmark has no option for (agents paste
+/// naked PR/issue URLs and `file:///` paths constantly; user report: the link
+/// isn't clickable). Runs already inside a link or code span pass through
+/// untouched. Idempotent, so nested containers re-applying it on their merged
+/// output is harmless.
 fn autolink_runs(runs: Vec<InlineRun>) -> Vec<InlineRun> {
     let mut out = Vec::with_capacity(runs.len());
     for run in runs {
@@ -1114,45 +1115,56 @@ fn push_text_autolinked(runs: &mut Vec<InlineRun>, text: &str, style: &InlineSty
         }
     };
     let mut rest = text;
-    while let Some(at) = find_url_start(rest) {
+    while let Some((at, scheme)) = find_url_start(rest) {
         let from = &rest[at..];
-        let scheme = if from.starts_with("https://") {
-            "https://".len()
-        } else {
-            "http://".len()
-        };
         let len = bare_url_len(from);
-        if len <= scheme {
-            // A scheme with nothing after it stays text (don't re-find it).
-            push(runs, &rest[..at + scheme], style.clone());
-            rest = &from[scheme..];
+        let candidate = &from[..len];
+        let valid = len > scheme
+            && (!candidate.starts_with("file:///")
+                || (!candidate["file:///".len()..].starts_with('/')
+                    && !candidate.ends_with('/')
+                    && !candidate.contains('?')));
+        if !valid {
+            // A scheme with nothing usable after it stays text (don't re-find it).
+            let advance = len.max(scheme);
+            push(runs, &rest[..at + advance], style.clone());
+            rest = &from[advance..];
             continue;
         }
         push(runs, &rest[..at], style.clone());
         let mut linked = style.clone();
-        linked.link = Some(from[..len].to_string());
-        push(runs, &from[..len], linked);
+        linked.link = Some(candidate.to_string());
+        push(runs, candidate, linked);
         rest = &from[len..];
     }
     push(runs, rest, style.clone());
 }
 
-/// First viable `http(s)://` occurrence: not glued to a preceding
-/// alphanumeric (`foohttps://…` stays text, per GFM's boundary rule).
-fn find_url_start(text: &str) -> Option<usize> {
+/// First viable `http(s)://` or `file:///` occurrence: not glued to a
+/// preceding alphanumeric (`foohttps://…` / `foofile:///…` stay text, per
+/// GFM's boundary rule). Returns `(byte_offset, scheme_len)`.
+fn find_url_start(text: &str) -> Option<(usize, usize)> {
     let mut from = 0;
-    while let Some(rel) = text[from..].find("http") {
-        let at = from + rel;
-        let after = &text[at..];
-        let is_scheme = after.starts_with("http://") || after.starts_with("https://");
+    while from < text.len() {
+        let slice = &text[from..];
+        let next = [
+            slice.find("https://").map(|i| (i, "https://".len())),
+            slice.find("http://").map(|i| (i, "http://".len())),
+            slice.find("file:///").map(|i| (i, "file:///".len())),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|&(i, _)| i)?;
+        let at = from + next.0;
+        let scheme_len = next.1;
         let boundary = text[..at]
             .chars()
             .next_back()
             .is_none_or(|c| !c.is_alphanumeric());
-        if is_scheme && boundary {
-            return Some(at);
+        if boundary {
+            return Some((at, scheme_len));
         }
-        from = at + "http".len();
+        from = at + scheme_len;
     }
     None
 }
@@ -1490,6 +1502,27 @@ mod destination_rewrite_tests {
             let runs = paragraph(source);
             assert_eq!(link_of(&runs), None, "{source}");
             assert!(text(&runs).contains('('), "{source} should stay literal");
+        }
+    }
+
+    #[test]
+    fn bare_file_urls_autolink_and_leave_non_files_alone() {
+        assert_eq!(
+            link_of(&paragraph("Switch agent: file:///home/swaraj/clip.mp4")),
+            Some("file:///home/swaraj/clip.mp4")
+        );
+        assert_eq!(
+            link_of(&paragraph("See (file:///home/swaraj/a.rs:12), done.")),
+            Some("file:///home/swaraj/a.rs:12")
+        );
+        for non_link in [
+            "foofile:///tmp/a.mp4 is glued",
+            "the file:/// scheme alone",
+            "file://localhost/tmp/a.mp4 host",
+            "Folder: file:///tmp/out/",
+            "`file:///tmp/a.mp4` in code",
+        ] {
+            assert_eq!(link_of(&paragraph(non_link)), None, "{non_link}");
         }
     }
 }
