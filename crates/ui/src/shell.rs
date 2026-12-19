@@ -6612,11 +6612,7 @@ impl ChatSurface {
     /// focused bottom terminal drawer, right sidebar surface, or files column.
     /// Returns `false` when focus is in the main chat so the shell opens a new
     /// strip conversation tab.
-    fn new_tab_for_active_surface(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn new_tab_for_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.bottom_terminal_focused(window, cx)
             && let Some(panel) = self.chat.terminal().cloned()
         {

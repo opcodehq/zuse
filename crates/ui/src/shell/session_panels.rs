@@ -134,11 +134,14 @@ impl ChatSurface {
                                 .and_then(|t| t.read(cx).terminal_id_for_key(&key, tab_key));
                             Some(PersistedRightTab::Terminal { terminal_id })
                         }
-                        RightSurface::Browser(id) => self.chat.browsers.get(&id).map(|browser| {
-                            PersistedRightTab::Browser {
-                                url: browser.read(cx).page.url.clone(),
-                            }
-                        }),
+                        RightSurface::Browser(id) => {
+                            self.chat
+                                .browsers
+                                .get(&id)
+                                .map(|browser| PersistedRightTab::Browser {
+                                    url: browser.read(cx).page.url.clone(),
+                                })
+                        }
                         RightSurface::Picker
                         | RightSurface::Desktop
                         | RightSurface::File(_)
@@ -325,9 +328,7 @@ impl ChatSurface {
                         surface
                     })
                 }
-                PersistedRightTab::Browser { url } => {
-                    self.restore_browser_surface(url, window, cx)
-                }
+                PersistedRightTab::Browser { url } => self.restore_browser_surface(url, window, cx),
             };
             restored_surfaces.push(surface);
         }
@@ -404,8 +405,10 @@ impl ChatSurface {
             });
         }
         let owner = key.clone();
-        let sub = cx.subscribe_in(&browser, window, move |this, _, event, window, cx| {
-            match event {
+        let sub = cx.subscribe_in(
+            &browser,
+            window,
+            move |this, _, event, window, cx| match event {
                 crate::browser::BrowserEvent::Changed => {
                     this.schedule_session_panels_save(cx);
                     cx.notify();
@@ -446,8 +449,8 @@ impl ChatSurface {
                 crate::browser::BrowserEvent::Close => {
                     this.close_right_surface(RightSurface::Browser(id), window, cx)
                 }
-            }
-        });
+            },
+        );
         self.chat.browsers.insert(id, browser.clone());
         self.chat.browser_subs.insert(id, sub);
         let surface = RightSurface::Browser(id);
