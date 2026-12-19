@@ -362,6 +362,12 @@ pub(crate) struct TrayPill {
 }
 
 impl TrayPill {
+    /// Its id, title and subtitle, for a test's failure message.
+    #[cfg(test)]
+    pub(crate) fn debug_text(&self) -> String {
+        format!("{} {} {:?}", self.id, self.title, self.subtitle)
+    }
+
     pub(crate) fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -1342,7 +1348,7 @@ impl Composer {
 
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(crate) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1358,8 +1364,15 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
-        // A sleeping computer needs no row here: typing or sending wakes it.
-        // Only a wake that failed says so.
+        // A cloud computer (a cloud Zapper's) says nothing about itself
+        // here, as a local chat says nothing about its engine: asleep,
+        // waking, starting or reconnecting, its chat reads from what it has
+        // and a message sent meanwhile shows in the chat with the working
+        // line until the computer takes it. A wake that failed is that
+        // message's failure ("Not delivered", with Retry), never a row.
+        if state.cloud_computer_coming_up() || state.cloud_wake_failed() {
+            return saved_history_failed_row(&self.state, cx);
+        }
         if let Some(row) = failed_wake_row(&self.state, cx) {
             return Some(row);
         }

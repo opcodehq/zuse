@@ -73,6 +73,7 @@ pub use editing::StashedPrompt;
 mod project_creation;
 mod send_plan;
 pub(crate) mod tray;
+mod waiting_send;
 pub use chip::ChipKind;
 use chip::*;
 pub(crate) use chip::{
@@ -6926,6 +6927,13 @@ pub struct Composer {
     /// another computer's conversation an existing chat's held message is
     /// kept by that computer's source instead (see [`Self::held_in`]).
     pub(crate) held_send: Option<HeldSend>,
+    /// Messages sent to a cloud computer that is coming up (asleep, waking,
+    /// starting): already in the chat with the working line, they go, in
+    /// order, as soon as it is up (see [`waiting_send`]).
+    waiting_sends: std::collections::VecDeque<waiting_send::WaitingSend>,
+    /// The id the next send takes instead of a new one: a waiting message
+    /// keeps the id its shown copy already has.
+    next_message_id: Option<String>,
     /// Another computer's source, for this composer of its conversation:
     /// messages held for an existing chat are kept there, per `ChatRef`, and
     /// go when the computer is back even if the chat was left.
@@ -7720,6 +7728,7 @@ impl Composer {
         )
         .detach();
         let observe = cx.observe(&state, |this: &mut Self, _, cx| {
+            this.release_waiting_send(cx);
             this.release_held_send(cx);
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
@@ -7896,6 +7905,8 @@ impl Composer {
             answered_requests: HashSet::new(),
             failure_key: None,
             held_send: None,
+            waiting_sends: Default::default(),
+            next_message_id: None,
             held_in: None,
             attachment_limit_note: None,
             action_task: None,
@@ -10491,6 +10502,9 @@ impl Composer {
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
                 self.drop_edited_held(&old_text, cx);
+                // Messages waiting for this chat's cloud computer go from
+                // its source now, whichever chat is in front.
+                self.hand_waiting_to_source(cx);
                 self.drafts.swap(&self.current_key, old_text, &key)
             } else {
                 self.drafts.text(&key).to_owned()
@@ -11393,7 +11407,10 @@ impl Composer {
         let text = crate::comments::with_comments(&text, &take.comments);
         let text = crate::context_items::with_contexts(&text, &take.contexts);
         self.preview = None;
-        let message_id = uuid::Uuid::new_v4().to_string();
+        let message_id = self
+            .next_message_id
+            .take()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let created_at = chrono::Utc::now().timestamp_millis();
         // A steer is queued and then taken into the running turn.
         let queue = kind != SendKind::Run;

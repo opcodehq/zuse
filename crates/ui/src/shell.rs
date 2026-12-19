@@ -1783,6 +1783,24 @@ fn departing_transcript(has_selection: bool, cloud_starting: bool, transcript: f
     !has_selection && !cloud_starting && transcript > 0.0
 }
 
+impl ChatSurface {
+    /// Whether the conversation in front shows the session composer: a
+    /// project (this computer's or a cloud one), no project at all, staged
+    /// captures, or a Zapper's coordinator (whose cloud computer may list no
+    /// project). One answer for drawing the composer and for the
+    /// transcript's bottom clearance, so the last message never sits under
+    /// the composer (it did for cloud Zappers: the clearance read projects
+    /// only, and was never set).
+    pub(super) fn shows_session_composer(&self, cx: &App) -> bool {
+        let source = self.source().read(cx);
+        !source.spaces.is_empty()
+            || source.has_cloud_sidebar_projects(cx)
+            || source.no_project
+            || !self.chat.composer().read(cx).staged_appshots().is_empty()
+            || self.front_is_zapper_coordinator(cx)
+    }
+}
+
 fn bottom_stack_measurement_matches(
     measured_has_composer: bool,
     expected_has_composer: bool,
@@ -14595,10 +14613,10 @@ impl ChatSurface {
             || self.source().read(cx).has_cloud_sidebar_projects(cx);
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
-        let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
         let no_project = self.source().read(cx).no_project;
         let zapper_coordinator = self.front_is_zapper_coordinator(cx);
-        let show_composer = has_spaces || no_project || has_appshots || zapper_coordinator;
+        // The same answer the transcript's bottom clearance reads.
+        let show_composer = self.shows_session_composer(cx);
         let sleeping_without_composer = (!show_composer)
             .then(|| {
                 let client = self.source().client(cx);

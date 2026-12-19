@@ -1101,6 +1101,12 @@ struct PendingSend {
 /// no visible trace of the send at all — the exact hole the 2026-08-19
 /// incident fell into.
 pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
+/// How long a message to a cloud computer coming up (asleep, waking,
+/// starting) reads as on its way: the wake's own limit (150 s, see
+/// `wake_cloud_computer`) plus the grace every send gets once its computer
+/// can take it ([`UNDELIVERED_GRACE_MS`]). A wake that hangs past it reads
+/// as "Not delivered" with Retry, never "Sending" forever.
+pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
 #[derive(Default)]
@@ -3225,6 +3231,11 @@ impl AppState {
     /// dormancy while the global connection and remote host are healthy.
     pub fn chat_delivery_degraded(&self, chat_id: &str) -> bool {
         use zuse_protocol::ConnectivityState as S;
+        // A cloud computer coming up takes the message once it is up: the
+        // send is on its way, as a local chat's is.
+        if self.cloud_computer_coming_up() {
+            return false;
+        }
         if self.connectivity.state == S::Disabled {
             return false;
         }
@@ -3953,7 +3964,8 @@ impl AppState {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                 || self.chat_delivery_degraded(chat_id)
-        })
+                || self.waits_for_cloud_computer(p, now)
+        }) && !self.cloud_wake_failed()
     }
 
     /// The send has sat unadopted past the grace window: surface the
@@ -3961,8 +3973,20 @@ impl AppState {
     /// faking progress or silently forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
+            self.cloud_wake_failed()
+                || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
+                    && !self.waits_for_cloud_computer(p, now))
         })
+    }
+
+    /// A send still on its way to a cloud computer coming up, within
+    /// [`COMING_UP_GRACE_MS`].
+    fn waits_for_cloud_computer(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
+        self.cloud_computer_coming_up()
+            && now
+                .signed_duration_since(pending.started)
+                .num_milliseconds()
+                <= COMING_UP_GRACE_MS
     }
 
     /// Retry pressed: restart the grace clock so the overlay returns to its
@@ -3984,7 +4008,9 @@ impl AppState {
             .filter(|p| {
                 now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                     || self.chat_delivery_degraded(chat_id)
+                    || self.waits_for_cloud_computer(p, now)
             })
+            .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
     }
 
@@ -4694,8 +4720,9 @@ impl AppState {
                     crate::settings::devices::DEVICE_ONLINE_WINDOW_SECS + 1,
                 )
             });
-        let grace = self.pending_sends.values().map(|pending| {
-            pending.started + chrono::TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1)
+        let grace = self.pending_sends.values().flat_map(|pending| {
+            [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
+                .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
         });
         stale.chain(offline).chain(grace)
     }
@@ -5130,6 +5157,19 @@ impl AppState {
             .startup
             .begin(std::time::Instant::now(), false);
         self.connection = ConnectionStatus::Connecting;
+    }
+
+    /// This computer's last connection attempt failed on the network.
+    #[cfg(test)]
+    pub(crate) fn test_connection_failed_on_network(&mut self, error: &str) {
+        self.boot_attempt.unreachable = true;
+        self.connection = ConnectionStatus::Failed(error.into());
+    }
+
+    /// This cloud computer's wake failed with `error`.
+    #[cfg(test)]
+    pub(crate) fn test_cloud_wake_failed(&mut self, error: Option<&str>) {
+        self.boot_attempt.wake_error = error.map(str::to_owned);
     }
 
     /// A connection to this cloud computer lasted: it has been up.
@@ -5721,6 +5761,40 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// A cloud computer (a cloud Zapper's) that is not connected for a
+    /// reason it gets over by itself or on the user's message: asleep,
+    /// waking, starting, or reconnecting. It shows no row of its own: the
+    /// chat reads from what it has, and a message sent meanwhile shows in
+    /// the chat with the working line while the computer wakes, as a local
+    /// chat's does ([`crate::composer::Composer`]'s waiting sends). Not a
+    /// computer that refused this window for good (archived, deleted,
+    /// another account), and not one whose wake failed: that failure is
+    /// the waiting message's ("Not delivered").
+    pub(crate) fn cloud_computer_coming_up(&self) -> bool {
+        if self.boot_attempt.cloud.is_none() || self.boot_attempt.wake_error.is_some() {
+            return false;
+        }
+        let connected = self.connection == ConnectionStatus::Ready
+            && !self.remote_reconnecting
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| !engine.connection_stopped());
+        if connected {
+            return false;
+        }
+        self.computer_asleep()
+            || self.connecting_now()
+            || self.computer_starting()
+            || self.computer_refusal().is_none()
+    }
+
+    /// A cloud computer's wake failed: its waiting messages read as not
+    /// delivered (with Retry, which wakes it again).
+    pub(crate) fn cloud_wake_failed(&self) -> bool {
+        self.boot_attempt.cloud.is_some() && self.boot_attempt.wake_error.is_some()
     }
 
     /// Why an offline computer refused this window, when retrying alone

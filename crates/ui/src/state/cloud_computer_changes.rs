@@ -71,6 +71,9 @@ pub(super) struct SavedHistory {
     /// The last read of the chat in front failed: (chat, reason). Shown
     /// with Try again, never as a blank chat.
     failed: Option<(String, String)>,
+    /// Chats whose copy saved on this disk was read (or is being read) to
+    /// paint at once, before anything live or fresh arrives.
+    cached_read: HashSet<String>,
 }
 
 /// Where a session read from saved history shows.
@@ -156,6 +159,7 @@ impl AppState {
     /// ([`Self::saved_history_wanted`]). Once connected, its live watches
     /// show the chat in front; a later sleep reads what was saved since.
     pub(crate) fn show_saved_history_if_wanted(state: Entity<Self>, cx: &mut App) {
+        Self::paint_cached_history(state.clone(), cx);
         // Each read marks its chat read; the bound only guards a chat that
         // could not start one.
         for _ in 0..16 {
@@ -193,6 +197,87 @@ impl AppState {
                     .retain(|doc| open.contains_key(doc));
             });
         }
+    }
+
+    /// Paint the chat in front from the copy this disk saved, the way a
+    /// regular cloud chat opens (`CloudHistory` with `cacheOnly`: the
+    /// engine decrypts the page it saved for this account, never asking the
+    /// server or the computer). It runs as soon as the chat is opened, while
+    /// the computer is still connecting, asleep or waking, so a cloud Zapper
+    /// opened after a restart shows its history at once instead of a blank
+    /// chat or a loader. Once per chat; anything live or fresh replaces it.
+    fn paint_cached_history(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        let Some(chat) = s.selected_chat.clone() else {
+            return;
+        };
+        let live = s.engine.as_ref().is_some_and(|e| !e.connection_stopped())
+            && s.connection == ConnectionStatus::Ready
+            && s.transcript_replayed;
+        if s.boot_attempt.cloud.is_none()
+            || live
+            || !s.transcript.is_empty()
+            || s.boot_attempt.saved.cached_read.contains(&chat)
+        {
+            return;
+        }
+        let Some(RemoteTarget::Cloud(target)) = s
+            .boot_attempt
+            .cloud
+            .as_ref()
+            .and_then(|config| config.target.clone())
+        else {
+            return;
+        };
+        let controller =
+            crate::computers::local_engine(cx).unwrap_or_else(|| target.controller.clone());
+        let params = json!({
+            "workspaceId": target.workspace,
+            "sessionId": chat,
+            "cacheOnly": true,
+            "expectedAccountId": target.subject,
+            "expectedOrganizationId": target.organization,
+        });
+        state.update(cx, |s, _| {
+            s.boot_attempt.saved.cached_read.insert(chat.clone());
+        });
+        let state = state.downgrade();
+        cx.spawn(async move |cx| {
+            let result = controller
+                .client()
+                .call_scoped(methods::CLOUD_HISTORY, params)
+                .await;
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            state.update(cx, |s, cx| {
+                let Ok(value) = result else {
+                    return;
+                };
+                if value["provisional"] != true
+                    || value["accountId"] != target.subject
+                    || value["organizationId"].as_str() != target.organization.as_deref()
+                    || s.selected_chat.as_deref() != Some(chat.as_str())
+                    || !s.transcript.is_empty()
+                {
+                    return;
+                }
+                let Ok(head) =
+                    serde_json::from_value::<zuse_model::cloud::Head>(value["head"].clone())
+                else {
+                    return;
+                };
+                if head.workspace_id != target.workspace || head.session_id != chat {
+                    return;
+                }
+                s.show_saved_history(head, cx);
+                if !s.transcript.is_empty() {
+                    s.transcript_replayed = true;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Try again after a failed read of the chat in front's saved history.
