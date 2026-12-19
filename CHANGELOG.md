@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.28.5 - 2026-12-19
+
+### Fixed
+
+- macOS downloads are available again; 0.28.4 was published for Linux and Windows only.
+
 ## 0.28.4 - 2026-12-18
 
 ### Changed

@@ -1,4 +1,26 @@
 {
+	"0.28.5": {
+		"summary": "Zappers that start cleanly",
+		"scene": "zapper-ready",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "bot",
+				"title": "Starting, not offline",
+				"body": "A new cloud Zapper shows it is starting while its computer comes up."
+			},
+			{
+				"icon": "checklist",
+				"title": "Answers stay in the chat",
+				"body": "An answered question stays as a small card with your answer."
+			},
+			{
+				"icon": "laptop",
+				"title": "Team workspaces work locally",
+				"body": "A workspace without a plan still runs on members' own computers."
+			}
+		]
+	},
 	"0.28.4": {
 		"summary": "Zappers that start cleanly",
 		"scene": "zapper-ready",
