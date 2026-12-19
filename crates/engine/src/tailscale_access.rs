@@ -207,7 +207,7 @@ impl Owner {
 
     pub fn begin_close(&self) {
         self.0.0.closed.cancel();
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(&self.0.0.device, None);
     }
 
     pub async fn close(&self) {
@@ -216,13 +216,13 @@ impl Owner {
         if let Some(node) = state.node.take() {
             node.stop();
         }
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(&self.0.0.device, None);
     }
 }
 
-fn sync_proxy_for_status(st: &TailnetStatus, use_system: bool) {
+fn sync_proxy_for_status(profile_id: &str, st: &TailnetStatus, use_system: bool) {
     if use_system || !st.is_running() {
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(profile_id, None);
         return;
     }
     if let (Some(addr), Some(user), Some(pass)) = (&st.proxy_addr, &st.proxy_user, &st.proxy_pass)
@@ -230,13 +230,16 @@ fn sync_proxy_for_status(st: &TailnetStatus, use_system: bool) {
         && !user.is_empty()
         && !pass.is_empty()
     {
-        zuse_sync::dial::set_tailnet_proxy(Some(zuse_sync::dial::TailnetProxyConfig {
-            addr: addr.clone(),
-            user: user.clone(),
-            pass: pass.clone(),
-        }));
+        zuse_sync::dial::set_profile_tailnet_proxy(
+            profile_id,
+            Some(zuse_sync::dial::TailnetProxyConfig {
+                addr: addr.clone(),
+                user: user.clone(),
+                pass: pass.clone(),
+            }),
+        );
     } else {
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(profile_id, None);
     }
 }
 
@@ -272,9 +275,25 @@ impl TailscaleAccess {
         let use_system = state.saved.as_ref().is_some_and(|s| s.use_system_tailscale);
         if let Some(node) = &state.node {
             let raw = node.status();
-            sync_proxy_for_status(&raw, use_system);
+            sync_proxy_for_status(&self.0.device, &raw, use_system);
         }
         state.status()
+    }
+
+    pub async fn proxy_config(&self) -> Option<zuse_sync::dial::TailnetProxyConfig> {
+        let state = self.0.state.lock().await;
+        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
+            return None;
+        }
+        let st = state.node.as_ref()?.status();
+        if !st.is_running() {
+            return None;
+        }
+        Some(zuse_sync::dial::TailnetProxyConfig {
+            addr: st.proxy_addr.filter(|s| !s.is_empty())?,
+            user: st.proxy_user.filter(|s| !s.is_empty())?,
+            pass: st.proxy_pass.filter(|s| !s.is_empty())?,
+        })
     }
 
     pub async fn use_system_tailscale(&self) -> bool {
@@ -294,7 +313,7 @@ impl TailscaleAccess {
         }
         let node = state.node.as_ref()?;
         let st = node.status();
-        sync_proxy_for_status(&st, false);
+        sync_proxy_for_status(&self.0.device, &st, false);
         let addresses = st
             .ips
             .iter()
@@ -346,14 +365,14 @@ impl TailscaleAccess {
             if let Some(node) = state.node.take() {
                 node.stop();
             }
-            zuse_sync::dial::set_tailnet_proxy(None);
+            zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
             return Ok(state.status());
         }
 
         if let Some(node) = state.node.take() {
             node.stop();
         }
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
 
         let cfg = TailnetConfig {
             state_dir: self.0.profile.join(STATE_DIR),
@@ -365,7 +384,7 @@ impl TailscaleAccess {
         match TailnetNode::start(cfg) {
             Ok(node) => {
                 let raw = node.status();
-                sync_proxy_for_status(&raw, false);
+                sync_proxy_for_status(&self.0.device, &raw, false);
                 state.error = apply_exposed(&node, state.exposed);
                 state.node = Some(node);
             }
@@ -382,7 +401,7 @@ impl TailscaleAccess {
         if let Some(node) = state.node.take() {
             node.stop();
         }
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
         state.error = None;
         if let Some(mut saved) = state.saved.clone() {
             saved.enabled = false;
@@ -400,7 +419,7 @@ impl TailscaleAccess {
 
     pub async fn logout(&self) -> anyhow::Result<Status> {
         let mut state = self.0.state.lock().await;
-        zuse_sync::dial::set_tailnet_proxy(None);
+        zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
         let result = if let Some(node) = state.node.take() {
             node.logout()
         } else {

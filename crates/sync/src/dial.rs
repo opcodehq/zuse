@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures::stream::{FuturesUnordered, StreamExt};
+use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
 use std::sync::{OnceLock, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -73,19 +75,60 @@ pub struct TailnetProxyConfig {
     pub pass: String,
 }
 
-static TAILNET_PROXY: OnceLock<RwLock<Option<TailnetProxyConfig>>> = OnceLock::new();
+static TAILNET_PROXIES: OnceLock<RwLock<HashMap<String, TailnetProxyConfig>>> = OnceLock::new();
 
-pub fn set_tailnet_proxy(config: Option<TailnetProxyConfig>) {
-    let lock = TAILNET_PROXY.get_or_init(|| RwLock::new(None));
-    *lock.write().unwrap_or_else(|e| e.into_inner()) = config;
+tokio::task_local! {
+    static SCOPED_TAILNET_PROXY: Option<TailnetProxyConfig>;
 }
 
-pub fn tailnet_proxy() -> Option<TailnetProxyConfig> {
-    TAILNET_PROXY
+/// Runs `fut` with an explicit profile-scoped embedded Tailscale proxy.
+pub async fn with_tailnet_proxy<F: Future>(proxy: Option<TailnetProxyConfig>, fut: F) -> F::Output {
+    SCOPED_TAILNET_PROXY.scope(proxy, fut).await
+}
+
+/// Registers or removes the embedded Tailscale proxy for a specific profile ID.
+/// Multiple profiles running in the same process never overwrite or clear each other.
+pub fn set_profile_tailnet_proxy(profile_id: &str, config: Option<TailnetProxyConfig>) {
+    let lock = TAILNET_PROXIES.get_or_init(|| RwLock::new(HashMap::new()));
+    let mut map = lock.write().unwrap_or_else(|e| e.into_inner());
+    match config {
+        Some(cfg) => {
+            map.insert(profile_id.to_owned(), cfg);
+        }
+        None => {
+            map.remove(profile_id);
+        }
+    }
+}
+
+pub fn tailnet_proxy_for_profile(profile_id: &str) -> Option<TailnetProxyConfig> {
+    TAILNET_PROXIES
         .get()?
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+        .get(profile_id)
+        .cloned()
+}
+
+pub fn set_tailnet_proxy(config: Option<TailnetProxyConfig>) {
+    set_profile_tailnet_proxy("", config);
+}
+
+pub fn tailnet_proxy() -> Option<TailnetProxyConfig> {
+    if let Ok(scoped) = SCOPED_TAILNET_PROXY.try_with(Clone::clone) {
+        return scoped;
+    }
+    let map = TAILNET_PROXIES
+        .get()?
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    // When multiple profiles are on different tailnets without an explicit task
+    // scope, avoid guessing the wrong tailnet's proxy.
+    if map.len() == 1 {
+        map.values().next().cloned()
+    } else {
+        map.get("").cloned()
+    }
 }
 
 fn is_tailnet_host(host: &str) -> bool {

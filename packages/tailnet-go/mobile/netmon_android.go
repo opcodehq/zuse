@@ -75,7 +75,9 @@ func updateAndroidInterfaces(rawJSON string) {
 		}
 		addrs := make([]net.Addr, 0, len(item.Addrs))
 		for _, a := range item.Addrs {
-			if _, ipNet, err := net.ParseCIDR(a); err == nil {
+			if ip, ipNet, err := net.ParseCIDR(a); err == nil {
+				// Preserve the interface's actual host IP rather than the masked network address.
+				ipNet.IP = ip
 				addrs = append(addrs, ipNet)
 			} else if ip := net.ParseIP(a); ip != nil {
 				mask := net.CIDRMask(32, 32)

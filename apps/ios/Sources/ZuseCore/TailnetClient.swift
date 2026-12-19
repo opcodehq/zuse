@@ -1,5 +1,8 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
 #if canImport(ZuseTailnet)
   import ZuseTailnet
 #endif
@@ -79,6 +82,34 @@ public enum TailnetRouting {
   }
 }
 
+#if !os(Linux)
+  private final class TailnetProxyAuthDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate,
+    @unchecked Sendable
+  {
+    private let user: String
+    private let pass: String
+
+    init(user: String, pass: String) {
+      self.user = user
+      self.pass = pass
+    }
+
+    func urlSession(
+      _ session: URLSession,
+      task: URLSessionTask,
+      didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+      if challenge.protectionSpace.isProxy, challenge.previousFailureCount == 0 {
+        return (
+          .useCredential,
+          URLCredential(user: user, password: pass, persistence: .forSession)
+        )
+      }
+      return (.performDefaultHandling, nil)
+    }
+  }
+#endif
+
 /// Manages Zuse's embedded userspace `tsnet` node on iOS and macOS.
 /// Runs inside the app process so the standalone Tailscale app is not required
 /// and the device's single system VPN slot remains free for any other VPN.
@@ -93,6 +124,11 @@ public final class TailnetManager: @unchecked Sendable {
   private var enabledFlag: Bool
   private var useSystemFlag: Bool
   private var stateDir: String?
+  private var loginWatcher: Task<Void, Never>?
+  #if !os(Linux)
+    private var cachedProxyKey: String?
+    private var cachedProxySession: URLSession?
+  #endif
   #if canImport(ZuseTailnet)
     private var node: ZusetailnetNode?
   #endif
@@ -175,6 +211,7 @@ public final class TailnetManager: @unchecked Sendable {
           try? current.stop()
           throw error
         }
+        startLoginWatcherLocked()
       #else
         _ = (dir, hostname, authKey)
         lock.withLock {
@@ -203,6 +240,8 @@ public final class TailnetManager: @unchecked Sendable {
   public func logout() throws {
     var logoutError: Error?
     lifecycleLock.withLock {
+      cancelLoginWatcherLocked()
+      invalidateProxySessionLocked()
       let dir = lock.withLock { () -> String? in
         enabledFlag = false
         UserDefaults.standard.set(false, forKey: Self.enabledKey)
@@ -247,6 +286,40 @@ public final class TailnetManager: @unchecked Sendable {
     #endif
   }
 
+  /// Resolves the URL and `URLSession` to use for a WebSocket dial:
+  /// - `ws://` tailnet URLs rewrite to a loopback TCP forwarder backed by `tsnet.Dial`.
+  /// - `wss://` tailnet URLs keep the original hostname (preserving TLS SNI) and use a
+  ///   `URLSession` configured with `tsnet`'s authenticated loopback HTTP CONNECT proxy.
+  public func webSocketSession(for url: URL, fallback: URLSession) -> (URL, URLSession) {
+    guard let host = url.host, TailnetRouting.isTailnetHost(host) else { return (url, fallback) }
+    let active = lock.withLock { enabledFlag && !useSystemFlag }
+    let st = status()
+    guard active && st.isRunning else { return (url, fallback) }
+
+    if url.scheme == "ws" {
+      return (routeWebSocketURL(url), fallback)
+    }
+
+    #if !os(Linux)
+      if url.scheme == "wss",
+        let proxyAddr = st.proxyAddr, !proxyAddr.isEmpty,
+        let proxyUser = st.proxyUser, !proxyUser.isEmpty,
+        let proxyPass = st.proxyPass, !proxyPass.isEmpty,
+        let colon = proxyAddr.lastIndex(of: ":"),
+        let proxyPort = Int(proxyAddr[proxyAddr.index(after: colon)...]),
+        (1...65535).contains(proxyPort)
+      {
+        let proxyHost = String(proxyAddr[..<colon])
+          .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let session = proxiedURLSession(
+          host: proxyHost, port: proxyPort, user: proxyUser, pass: proxyPass)
+        return (url, session)
+      }
+    #endif
+
+    return (url, fallback)
+  }
+
   /// Rewrites a `ws://` tailnet URL to a local loopback TCP forwarder backed
   /// by `tsnet.Server.Dial` when the embedded node is running, allowing
   /// `URLSessionWebSocketTask` to reach the tailnet without claiming iOS's
@@ -277,7 +350,72 @@ public final class TailnetManager: @unchecked Sendable {
     #endif
   }
 
+  #if !os(Linux)
+    private func proxiedURLSession(
+      host: String, port: Int, user: String, pass: String
+    ) -> URLSession {
+      let key = "\(host):\(port):\(user)"
+      return lock.withLock {
+        if cachedProxyKey == key, let existing = cachedProxySession {
+          return existing
+        }
+        cachedProxySession?.invalidateAndCancel()
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [
+          "HTTPSEnable": 1,
+          "HTTPSProxy": host,
+          "HTTPSPort": port,
+          "HTTPEnable": 1,
+          "HTTPProxy": host,
+          "HTTPPort": port,
+        ]
+        let delegate = TailnetProxyAuthDelegate(user: user, pass: pass)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        cachedProxyKey = key
+        cachedProxySession = session
+        return session
+      }
+    }
+  #endif
+
+  private func invalidateProxySessionLocked() {
+    #if !os(Linux)
+      lock.withLock {
+        cachedProxySession?.invalidateAndCancel()
+        cachedProxySession = nil
+        cachedProxyKey = nil
+      }
+    #endif
+  }
+
+  private func startLoginWatcherLocked() {
+    cancelLoginWatcherLocked()
+    let task = Task.detached(priority: .utility) { [weak self] in
+      while !Task.isCancelled {
+        guard let self else { return }
+        if !self.enabled || self.useSystemTailscale { return }
+        if self.status().isRunning {
+          PairedNetwork.changed()
+          return
+        }
+        try? await Task.sleep(for: .milliseconds(1500))
+      }
+    }
+    lock.withLock { loginWatcher = task }
+  }
+
+  private func cancelLoginWatcherLocked() {
+    let existing = lock.withLock { () -> Task<Void, Never>? in
+      let t = loginWatcher
+      loginWatcher = nil
+      return t
+    }
+    existing?.cancel()
+  }
+
   private func stopNodeOnlyLocked() {
+    cancelLoginWatcherLocked()
+    invalidateProxySessionLocked()
     #if canImport(ZuseTailnet)
       let existing = lock.withLock { () -> ZusetailnetNode? in
         let n = node
