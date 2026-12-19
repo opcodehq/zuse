@@ -1,4 +1,26 @@
 {
+	"0.28.6": {
+		"summary": "Zappers that speak up",
+		"scene": "slack-zappers",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "chat",
+				"title": "Proactive in Slack and Discord",
+				"body": "Zappers greet a new channel, check in hourly and stay quiet when nothing changed."
+			},
+			{
+				"icon": "globe",
+				"title": "Tailscale built in",
+				"body": "Reach your computers over your tailnet without the separate Tailscale app."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Next prompt on Tab",
+				"body": "After a turn, press Tab to use the suggested next prompt."
+			}
+		]
+	},
 	"0.28.5": {
 		"summary": "Zappers that start cleanly",
 		"scene": "zapper-ready",

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.28.6 - 2026-12-19
+
+### Added
+
+- Zappers in Slack and Discord greet a channel when added, check in every hour and stay quiet when nothing changed; a cloud Zapper can follow several Slack channels and read and post in Discord.
+- Tailscale is built in: reach your computers over your tailnet without the separate Tailscale app, and your own devices connect without an extra approval.
+- After a turn, a suggested next prompt appears in the empty composer; press Tab to use it.
+- Add your own inference endpoints, including Vercel Token Pass, OpenRouter and local servers.
+- Cloud setup opens after you buy a plan, with a setup checklist in Settings; plan and workspace changes show without restarting.
+
+### Changed
+
+- Slack, Discord and GitHub connect from Plugins through their own app pages.
+- Fork actions say where the fork goes: same or new worktree, same or new machine.
+
+### Fixed
+
+- A new Zapper's first answer is accepted right away instead of the question coming back.
+- When cloud or plugins are briefly unreachable, Zuse says so and retries instead of asking you to set up again.
+- A cloud Zapper on a sleeping computer takes your message at once and wakes the computer in the background.
+- Plugins with large tool lists, such as PostHog, load again.
+- Browser focus, Cmd+T and Cmd+W follow the panel you are in.
+- Bare file:/// links in messages are clickable.
+
 ## 0.28.5 - 2026-12-19
 
 ### Fixed
