@@ -1833,6 +1833,10 @@ mod tests {
         /// row), and every read asked of it.
         history: std::sync::Mutex<Option<serde_json::Value>>,
         history_reads: std::sync::Mutex<Vec<serde_json::Value>>,
+        /// What this disk saved for the computer (`CloudHistory` with
+        /// `cacheOnly`), and how many times it was read.
+        cached: std::sync::Mutex<Option<serde_json::Value>>,
+        cached_reads: std::sync::atomic::AtomicUsize,
         /// Serve this computer's chats as a Zapper turn that saved an
         /// automation ([`automation_turn`]).
         zapper_transcript: bool,
@@ -1856,6 +1860,16 @@ mod tests {
             }
             if self.zapper_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
+            }
+            if method == methods::CLOUD_HISTORY && params["cacheOnly"] == true {
+                self.cached_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Ok(zuse_rpc::RpcReply::Value(
+                    self.cached.lock().unwrap().clone().unwrap_or_else(|| {
+                        json!({"accountId": "owner", "organizationId": null,
+                            "provisional": true, "head": null})
+                    }),
+                ));
             }
             if method == methods::CLOUD_HISTORY {
                 self.history_reads.lock().unwrap().push(params);
@@ -2709,6 +2723,55 @@ mod tests {
         });
         drop(entered);
         (controller, dir, runtime, state, client, coordinator, cx)
+    }
+
+    /// A cloud Zapper opened after a restart paints at once from the copy
+    /// this disk saved (`CloudHistory` with `cacheOnly`), the way a regular
+    /// cloud chat opens, before its computer answers or its saved history is
+    /// read fresh: never a blank chat or a loader. (ZAP-27)
+    #[gpui::test]
+    fn a_cloud_zapper_opened_after_a_restart_paints_its_saved_copy_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController {
+            paused: true.into(),
+            ..Default::default()
+        });
+        let coordinator = seo_zapper().coordinator_chat_id;
+        let mut cached = saved_zapper_history(&coordinator, "paused", "from this disk");
+        cached["provisional"] = serde_json::json!(true);
+        *controller.cached.lock().unwrap() = Some(cached);
+        // The fresh read never answers here: only the saved copy can paint.
+        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let client = root.read_with(cx, |shell, _| {
+            shell
+                .computers
+                .client_of(&crate::computers::cloud_key("seo-computer"))
+                .unwrap()
+        });
+        assert_eq!(
+            controller
+                .cached_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "read once"
+        );
+        client.read_with(cx, |client, _| {
+            assert!(client.transcript_replayed, "no loader");
+            assert!(
+                client
+                    .transcript
+                    .iter()
+                    .any(|entry| format!("{:?}", entry.parts).contains("from this disk")),
+                "its saved copy is on screen"
+            );
+        });
     }
 
     /// What `CloudHistory` answers for the Zapper's computer: its row in

@@ -66,6 +66,35 @@ impl Composer {
         true
     }
 
+    /// The chat in the editor is being left: its waiting messages go from
+    /// its computer's source instead, so they go whichever chat is in front
+    /// (`RemoteComputerSource::wait`). Without a source they stay here.
+    pub(super) fn hand_waiting_to_source(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.held_in.as_ref().map(|(source, _)| source.clone()) else {
+            return;
+        };
+        let chat = self.current_key.clone();
+        let (leaving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting_sends)
+            .into_iter()
+            .partition(|waiting| waiting.chat == chat);
+        self.waiting_sends = staying.into();
+        if leaving.is_empty() {
+            return;
+        }
+        source.update(cx, |source, cx| {
+            source.wait(
+                chat,
+                leaving
+                    .into_iter()
+                    .map(|waiting| crate::computers::WaitingMessage {
+                        text: waiting.text,
+                        message_id: waiting.message_id,
+                    }),
+                cx,
+            )
+        });
+    }
+
     /// The computer is up: send the first waiting message, under its id, as
     /// if Send were pressed with its text. The user's draft meanwhile stays.
     pub(super) fn release_waiting_send(&mut self, cx: &mut Context<Self>) {

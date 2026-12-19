@@ -18,7 +18,7 @@ pub(crate) mod run_on;
 pub(crate) mod saved;
 mod source;
 
-pub(crate) use source::{ChatSource, HeldEvent, RemoteComputerSource};
+pub(crate) use source::{ChatSource, HeldEvent, RemoteComputerSource, WaitingMessage};
 
 /// This computer's key.
 pub(crate) const LOCAL: &str = "local";

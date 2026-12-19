@@ -1101,6 +1101,12 @@ struct PendingSend {
 /// no visible trace of the send at all — the exact hole the 2026-08-19
 /// incident fell into.
 pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
+/// How long a message to a cloud computer coming up (asleep, waking,
+/// starting) reads as on its way: the wake's own limit (150 s, see
+/// `wake_cloud_computer`) plus the grace every send gets once its computer
+/// can take it ([`UNDELIVERED_GRACE_MS`]). A wake that hangs past it reads
+/// as "Not delivered" with Retry, never "Sending" forever.
+pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
 #[derive(Default)]
@@ -3958,7 +3964,7 @@ impl AppState {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                 || self.chat_delivery_degraded(chat_id)
-                || self.cloud_computer_coming_up()
+                || self.waits_for_cloud_computer(p, now)
         }) && !self.cloud_wake_failed()
     }
 
@@ -3969,8 +3975,18 @@ impl AppState {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             self.cloud_wake_failed()
                 || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
-                    && !self.cloud_computer_coming_up())
+                    && !self.waits_for_cloud_computer(p, now))
         })
+    }
+
+    /// A send still on its way to a cloud computer coming up, within
+    /// [`COMING_UP_GRACE_MS`].
+    fn waits_for_cloud_computer(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
+        self.cloud_computer_coming_up()
+            && now
+                .signed_duration_since(pending.started)
+                .num_milliseconds()
+                <= COMING_UP_GRACE_MS
     }
 
     /// Retry pressed: restart the grace clock so the overlay returns to its
@@ -3992,7 +4008,7 @@ impl AppState {
             .filter(|p| {
                 now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                     || self.chat_delivery_degraded(chat_id)
-                    || self.cloud_computer_coming_up()
+                    || self.waits_for_cloud_computer(p, now)
             })
             .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
@@ -4704,8 +4720,9 @@ impl AppState {
                     crate::settings::devices::DEVICE_ONLINE_WINDOW_SECS + 1,
                 )
             });
-        let grace = self.pending_sends.values().map(|pending| {
-            pending.started + chrono::TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1)
+        let grace = self.pending_sends.values().flat_map(|pending| {
+            [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
+                .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
         });
         stale.chain(offline).chain(grace)
     }

@@ -10502,6 +10502,9 @@ impl Composer {
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
                 self.drop_edited_held(&old_text, cx);
+                // Messages waiting for this chat's cloud computer go from
+                // its source now, whichever chat is in front.
+                self.hand_waiting_to_source(cx);
                 self.drafts.swap(&self.current_key, old_text, &key)
             } else {
                 self.drafts.text(&key).to_owned()

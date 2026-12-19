@@ -560,13 +560,21 @@ fn a_message_to_a_sleeping_cloud_zapper_shows_at_once_and_goes_when_it_is_up(
             s.pending_echoes().iter().any(|echo| echo.id == message),
             "the message is in the chat"
         );
-        // Long after the grace window, still on its way while the computer
+        // Past the usual grace window, still on its way while the computer
         // comes up: never Queued, never Not delivered.
-        let later = chrono::Utc::now() + chrono::Duration::minutes(5);
+        let later = chrono::Utc::now() + chrono::Duration::minutes(4);
         let line = TurnActivity::local(s, "session", later).line;
         assert!(matches!(line, Line::Sending { .. }), "{line:?}");
         assert!(!s.send_undelivered("session", later));
         assert!(c_line_is_not_a_computer_row(&line));
+        // A wake that hangs is bounded: then Not delivered, with Retry.
+        let hung = chrono::Utc::now()
+            + chrono::Duration::milliseconds(crate::state::COMING_UP_GRACE_MS + 1_000);
+        assert!(s.send_undelivered("session", hung));
+        assert_eq!(
+            TurnActivity::local(s, "session", hung).line,
+            Line::NotDelivered
+        );
     });
 
     // Its wake failed: the message says it was not delivered.
