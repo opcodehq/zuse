@@ -598,6 +598,7 @@ struct Shared {
     cloud_vm: tokio::sync::OnceCell<bool>,
     /// Web files chosen by the host process; otherwise the installed ones.
     app_assets: std::sync::Mutex<Option<PathBuf>>,
+    lifecycle: Mutex<()>,
     state: Mutex<State>,
     /// Devices on the tailnet asking to connect.
     requests: std::sync::Mutex<Vec<requests::Request>>,
@@ -646,6 +647,7 @@ impl Owner {
             refresh: Notify::new(),
             cloud_vm: Default::default(),
             app_assets: Default::default(),
+            lifecycle: Mutex::new(()),
             state: Mutex::new(state),
             requests: Default::default(),
             waiting_tx: watch::channel(Vec::new()).0,
@@ -744,6 +746,7 @@ impl DirectAccess {
         &self,
         service: &Arc<dyn zuse_rpc::RpcService>,
         stop: &CancellationToken,
+        lan: bool,
         tailscale: bool,
     ) -> anyhow::Result<BrowserApp> {
         let mut app = BrowserApp::default();
@@ -756,21 +759,24 @@ impl DirectAccess {
         let Some(assets) = chosen.or_else(crate::browser_access::discover_assets) else {
             return Ok(app);
         };
-        let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
-        let tls = lan_certificate(&self.0.profile, &certificate_addresses(&local_interfaces()))?;
-        let listener = match TcpListener::bind(any(LAN_HTTPS_PORT)).await {
-            Ok(listener) => listener,
-            Err(_) => TcpListener::bind(any(0)).await?,
-        };
-        app.https_port = Some(listener.local_addr()?.port());
-        app.tasks.push(tokio::spawn(
-            self.paired_server(service.clone(), stop)?.serve_paired_app(
-                listener,
-                assets.clone(),
-                Some(tls),
-                stop.clone().cancelled_owned(),
-            ),
-        ));
+        if lan {
+            let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
+            let tls =
+                lan_certificate(&self.0.profile, &certificate_addresses(&local_interfaces()))?;
+            let listener = match TcpListener::bind(any(LAN_HTTPS_PORT)).await {
+                Ok(listener) => listener,
+                Err(_) => TcpListener::bind(any(0)).await?,
+            };
+            app.https_port = Some(listener.local_addr()?.port());
+            app.tasks.push(tokio::spawn(
+                self.paired_server(service.clone(), stop)?.serve_paired_app(
+                    listener,
+                    assets.clone(),
+                    Some(tls),
+                    stop.clone().cancelled_owned(),
+                ),
+            ));
+        }
         if tailscale {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
             app.tailscale_target = Some(listener.local_addr()?.port());
@@ -842,7 +848,12 @@ impl DirectAccess {
             write_saved(&self.0.profile, &saved)?;
         }
         let app = self
-            .start_browser_app(&service, &stop, saved.tailscale_serve)
+            .start_browser_app(
+                &service,
+                &stop,
+                saved.lan,
+                saved.tailnet && saved.tailscale_serve,
+            )
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!("Browser access over the network is unavailable: {error:#}");
@@ -921,6 +932,7 @@ impl DirectAccess {
         options: Start,
         service: Arc<dyn zuse_rpc::RpcService>,
     ) -> anyhow::Result<Status> {
+        let _lifecycle = self.0.lifecycle.lock().await;
         let previous = self.0.state.lock().await.saved.clone();
         self.halt().await;
         let lan = options
@@ -949,6 +961,7 @@ impl DirectAccess {
         self.activate(saved, true, service).await
     }
     pub async fn notify_tailscale_changed(&self) {
+        let _lifecycle = self.0.lifecycle.lock().await;
         let embedded_tailscale = self.embedded_tailscale();
         let use_embedded = if let Some(ts) = &embedded_tailscale {
             !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
@@ -1049,6 +1062,7 @@ impl DirectAccess {
         }
     }
     pub async fn stop(&self) -> Status {
+        let _lifecycle = self.0.lifecycle.lock().await;
         self.halt().await;
         {
             let mut state = self.0.state.lock().await;

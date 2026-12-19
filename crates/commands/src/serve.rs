@@ -263,17 +263,27 @@ async fn serve(
         }
     }
     let managed = runtime.core().managed_host.control().status();
-    let reachable = args.lan
-        || args.tailscale
-        || relayed
-        || public_origin
-        || (managed.enabled && managed.account_matches);
+    let other_reachable =
+        args.lan || relayed || public_origin || (managed.enabled && managed.account_matches);
+    let reachable = other_reachable || args.tailscale;
     // Linking needs the listener below to be serving, so this cannot run first.
     let remote_setup = (reachable || args.account).then(|| {
         let client = zuse_rpc::memory_client(host.clone());
         let l10n = Localizer::new(l10n.locale());
         let account = args.account;
+        let wait_for_tailnet = args.tailscale && !other_reachable && !account;
+        let ts_wait = runtime.core().tailscale_access.control();
+        let direct_wait = runtime.core().direct_access.control();
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            if wait_for_tailnet {
+                for _ in 0..150 {
+                    if ts_wait.status().await.state == "running" {
+                        direct_wait.notify_tailscale_changed().await;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
             if account
                 && let Err(error) = async {
                     remote::sign_in(&client, &l10n).await?;

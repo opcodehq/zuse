@@ -208,8 +208,9 @@ actor PairedTransport {
       return
     }
     let endpoint = Self.formatEndpoint(rawURL)
-    let url = TailnetManager.shared.routeWebSocketURL(rawURL)
-    let socket = session.webSocketTask(with: url)
+    let (url, activeSession) = TailnetManager.shared.webSocketSession(
+      for: rawURL, fallback: session)
+    let socket = activeSession.webSocketTask(with: url)
     socket.maximumMessageSize = 65_535
     socket.resume()
     sockets[id] = socket
