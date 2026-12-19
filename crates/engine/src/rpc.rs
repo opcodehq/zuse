@@ -846,9 +846,17 @@ impl EngineRpc {
         agent_accounts: AgentAccounts,
         workspace_scope: WorkspaceScope,
     ) -> Self {
+        let device_name = gethostname::gethostname()
+            .to_string_lossy()
+            .split('.')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let engine_info = EngineInfo {
             profile_id: None,
             device_id: doc_host.device_id().to_string(),
+            device_name,
             workspace_scope,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
             capabilities: zuse_protocol::capabilities::current(),

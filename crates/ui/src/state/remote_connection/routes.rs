@@ -472,6 +472,7 @@ mod tests {
             self.replies.lock().unwrap().push(reply);
             let info = EngineInfo {
                 device_id: self.device.lock().unwrap().clone(),
+                device_name: None,
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
                 capabilities: vec![],

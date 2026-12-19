@@ -774,6 +774,9 @@ impl EngineCore {
         let browser_access =
             browser_access::Owner::new(profile.store_root(), device_id.clone(), pairings.clone())
                 .with_managed_authority(Arc::new(managed_host.control()));
+        managed_host
+            .control()
+            .set_advertised_routes(browser_access.control().advertised_routes().subscribe());
         let relay_access = relay_access::Owner::new(
             profile.store_root().into(),
             device_id.clone(),
@@ -1370,9 +1373,17 @@ impl Engine {
     /// Resolve the one-shot identity served before profile stores are available.
     pub fn engine_info(config: &EngineConfig) -> Result<EngineInfo, EngineError> {
         std::fs::create_dir_all(&config.data_dir)?;
+        let device_name = gethostname::gethostname()
+            .to_string_lossy()
+            .split('.')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Ok(EngineInfo {
             profile_id: None,
             device_id: load_or_create_device_id(&config.data_dir)?,
+            device_name,
             workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
             capabilities: zuse_protocol::capabilities::current(),

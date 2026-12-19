@@ -45,6 +45,7 @@ impl RpcService for CaptureRpc {
             methods::ENGINE_INFO => RpcReply::value(&zuse_protocol::EngineInfo {
                 profile_id: None,
                 device_id: "local".into(),
+                device_name: None,
                 workspace_scope: zuse_protocol::WorkspaceScope::Development,
                 cursor_sdk_version: None,
                 capabilities: vec![zuse_protocol::capabilities::PR_WATCH_V1.into()],
