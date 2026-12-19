@@ -46,12 +46,14 @@ fn error(code: &'static str) -> ApiError {
 /// The first model option that isn't an option id and choice `model`'s cloud
 /// catalog offers, so a refusal can name it in the log.
 /// Model options that only mean something on the sending device (its saved
-/// account, its Claude proxy). Desktops send them with every turn; a cloud
-/// computer runs on the workspace's own connections, so they are dropped here
-/// instead of failing the send.
-const DEVICE_MODEL_OPTIONS: [&str; 2] = [
+/// account, its Claude proxy, its next-prompt suggestions setting). Desktops
+/// send them with every turn; a cloud computer runs on the workspace's own
+/// connections and settings, so they are dropped here instead of failing the
+/// send.
+const DEVICE_MODEL_OPTIONS: [&str; 3] = [
     zuse_protocol::AGENT_ACCOUNT_OPTION,
     zuse_protocol::CLAUDE_CONNECTION_OPTION,
+    zuse_protocol::PROMPT_SUGGESTIONS_OPTION,
 ];
 pub(crate) fn drop_device_model_options(options: &mut serde_json::Map<String, Value>) {
     for name in DEVICE_MODEL_OPTIONS {
@@ -102,6 +104,8 @@ mod device_model_option_tests {
             json!("direct"),
         );
         options.insert(zuse_protocol::AGENT_ACCOUNT_OPTION.into(), json!("acct-1"));
+        // Sent as a bool by desktops since the next-prompt suggestions.
+        options.insert(zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(), json!(true));
         options.insert("contextWindow".into(), json!("200k"));
         drop_device_model_options(&mut options);
         assert_eq!(options.len(), 1);
