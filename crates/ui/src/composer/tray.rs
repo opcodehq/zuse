@@ -1358,8 +1358,15 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
-        // A sleeping computer needs no row here: typing or sending wakes it.
-        // Only a wake that failed says so.
+        // A cloud computer (a cloud Zapper's) says nothing about itself
+        // here, as a local chat says nothing about its engine: asleep,
+        // waking, starting or reconnecting, its chat reads from what it has
+        // and a message sent meanwhile shows in the chat with the working
+        // line until the computer takes it. A wake that failed is that
+        // message's failure ("Not delivered", with Retry), never a row.
+        if state.cloud_computer_coming_up() || state.cloud_wake_failed() {
+            return saved_history_failed_row(&self.state, cx);
+        }
         if let Some(row) = failed_wake_row(&self.state, cx) {
             return Some(row);
         }

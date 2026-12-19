@@ -3225,6 +3225,11 @@ impl AppState {
     /// dormancy while the global connection and remote host are healthy.
     pub fn chat_delivery_degraded(&self, chat_id: &str) -> bool {
         use zuse_protocol::ConnectivityState as S;
+        // A cloud computer coming up takes the message once it is up: the
+        // send is on its way, as a local chat's is.
+        if self.cloud_computer_coming_up() {
+            return false;
+        }
         if self.connectivity.state == S::Disabled {
             return false;
         }
@@ -3953,7 +3958,8 @@ impl AppState {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                 || self.chat_delivery_degraded(chat_id)
-        })
+                || self.cloud_computer_coming_up()
+        }) && !self.cloud_wake_failed()
     }
 
     /// The send has sat unadopted past the grace window: surface the
@@ -3961,7 +3967,10 @@ impl AppState {
     /// faking progress or silently forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
+            self.cloud_wake_failed()
+                || (now.signed_duration_since(p.started).num_milliseconds()
+                    > UNDELIVERED_GRACE_MS
+                    && !self.cloud_computer_coming_up())
         })
     }
 
@@ -3984,7 +3993,9 @@ impl AppState {
             .filter(|p| {
                 now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
                     || self.chat_delivery_degraded(chat_id)
+                    || self.cloud_computer_coming_up()
             })
+            .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
     }
 
@@ -5721,6 +5732,40 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// A cloud computer (a cloud Zapper's) that is not connected for a
+    /// reason it gets over by itself or on the user's message: asleep,
+    /// waking, starting, or reconnecting. It shows no row of its own: the
+    /// chat reads from what it has, and a message sent meanwhile shows in
+    /// the chat with the working line while the computer wakes, as a local
+    /// chat's does ([`crate::composer::Composer`]'s waiting sends). Not a
+    /// computer that refused this window for good (archived, deleted,
+    /// another account), and not one whose wake failed: that failure is
+    /// the waiting message's ("Not delivered").
+    pub(crate) fn cloud_computer_coming_up(&self) -> bool {
+        if self.boot_attempt.cloud.is_none() || self.boot_attempt.wake_error.is_some() {
+            return false;
+        }
+        let connected = self.connection == ConnectionStatus::Ready
+            && !self.remote_reconnecting
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| !engine.connection_stopped());
+        if connected {
+            return false;
+        }
+        self.computer_asleep()
+            || self.connecting_now()
+            || self.computer_starting()
+            || self.computer_refusal().is_none()
+    }
+
+    /// A cloud computer's wake failed: its waiting messages read as not
+    /// delivered (with Retry, which wakes it again).
+    pub(crate) fn cloud_wake_failed(&self) -> bool {
+        self.boot_attempt.cloud.is_some() && self.boot_attempt.wake_error.is_some()
     }
 
     /// Why an offline computer refused this window, when retrying alone

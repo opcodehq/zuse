@@ -10123,6 +10123,11 @@ impl Transcript {
             s.retry_pending_send(&chat_id, chrono::Utc::now());
             cx.notify();
         });
+        if engine.is_none() {
+            // A cloud computer whose wake failed: its waiting message asks
+            // again, the way the user's message first did.
+            crate::state::AppState::wake_computer(self.state.clone(), cx);
+        }
         if let Some(engine) = engine {
             cx.spawn(async move |_, _| {
                 let params = serde_json::json!({ "chatId": chat_id });

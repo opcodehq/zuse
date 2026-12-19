@@ -1,0 +1,101 @@
+//! A message sent to a cloud computer that is coming up (asleep, waking,
+//! starting): it reads as sent, the way a local chat's message does. It
+//! shows in the chat at once with the Zapper's working line, the computer
+//! wakes in the background, and the message goes, under the id its shown
+//! copy already has, as soon as the computer is up. Nothing on screen says
+//! the computer was away. A wake that fails is the message's failure ("Not
+//! delivered", with Retry), as any send's is.
+use super::*;
+
+/// A message in the chat, waiting for its cloud computer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WaitingSend {
+    pub(crate) chat: String,
+    pub(crate) text: String,
+    pub(crate) message_id: String,
+}
+
+impl Composer {
+    /// Take the draft as a waiting message when this conversation's cloud
+    /// computer is coming up. `false` when it isn't, or when the message
+    /// carries files or notes (those wait in the draft, as before).
+    pub(super) fn wait_for_cloud_computer(&mut self, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        if !(state.cloud_computer_coming_up() || state.cloud_wake_failed()) {
+            return false;
+        }
+        let Some(chat) = state.selected_chat.clone() else {
+            return false;
+        };
+        let text = self.input.read(cx).text().to_owned();
+        if chat != self.current_key
+            || text.trim().is_empty()
+            || !self.staged().is_empty()
+            || !self.staged_appshots().is_empty()
+            || self.staged_note_count(cx) > 0
+        {
+            return false;
+        }
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let echo = state.user_echo(
+            &message_id,
+            "t0".into(),
+            text.clone(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        self.state.update(cx, |s, cx| {
+            s.push_echo(&chat, echo);
+            s.begin_pending_send(&chat, &message_id, chrono::Utc::now());
+            cx.notify();
+        });
+        self.waiting_sends.push_back(WaitingSend {
+            chat: chat.clone(),
+            text,
+            message_id: message_id.clone(),
+        });
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.failure = None;
+        cx.emit(ComposerEvent::Sent {
+            chat_id: chat,
+            message_id,
+        });
+        // Asleep: the message asks it to wake. Starting or reconnecting, it
+        // comes up on its own.
+        crate::state::AppState::wake_computer(self.state.clone(), cx);
+        cx.notify();
+        true
+    }
+
+    /// The computer is up: send the first waiting message, under its id, as
+    /// if Send were pressed with its text. The user's draft meanwhile stays.
+    pub(super) fn release_waiting_send(&mut self, cx: &mut Context<Self>) {
+        let Some(waiting) = self.waiting_sends.front().cloned() else {
+            return;
+        };
+        let up = {
+            let state = self.state.read(cx);
+            state.engine().is_some()
+                && !state.computer_offline()
+                && !state.cloud_computer_coming_up()
+        };
+        if !up || self.sending || waiting.chat != self.current_key {
+            return;
+        }
+        // Its chat's configuration is read again after a reconnect: wait
+        // until the message can go as written.
+        if self.send_block(cx) == Some(None) {
+            return;
+        }
+        let draft = self.input.read(cx).text().to_owned();
+        self.input
+            .update(cx, |input, cx| input.set_text(waiting.text.clone(), cx));
+        self.next_message_id = Some(waiting.message_id.clone());
+        self.submit_with(SubmitIntent::Enter, cx);
+        let sent = self.next_message_id.take().is_none();
+        self.input.update(cx, |input, cx| input.set_text(draft, cx));
+        if sent {
+            self.waiting_sends.pop_front();
+        }
+        cx.notify();
+    }
+}

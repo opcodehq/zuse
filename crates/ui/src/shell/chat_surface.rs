@@ -589,10 +589,9 @@ impl ChatSurface {
         // the chrome above it overlaps.
         let term_h = self.chat.terminal_geometry.get().height;
         let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
-        let expected_has_composer = {
-            let state = self.source().read(cx);
-            (!state.spaces.is_empty() || state.no_project) && state.selected_chat.is_some()
-        };
+        // The same answer that draws the composer (`render_chat_main`).
+        let expected_has_composer = self.shows_session_composer(cx)
+            && self.source().read(cx).selected_chat.is_some();
         let bottom_stack_ready = bottom_stack_measurement_matches(
             self.chat.bottom_stack_has_composer.get(),
             expected_has_composer,
