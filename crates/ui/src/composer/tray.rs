@@ -362,6 +362,12 @@ pub(crate) struct TrayPill {
 }
 
 impl TrayPill {
+    /// Its id, title and subtitle, for a test's failure message.
+    #[cfg(test)]
+    pub(crate) fn debug_text(&self) -> String {
+        format!("{} {} {:?}", self.id, self.title, self.subtitle)
+    }
+
     pub(crate) fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -1342,7 +1348,7 @@ impl Composer {
 
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(crate) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {

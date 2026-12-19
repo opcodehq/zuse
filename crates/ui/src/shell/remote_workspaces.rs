@@ -2610,6 +2610,63 @@ mod tests {
         });
     }
 
+    /// Prod 0.28.5: a cloud Zapper on a sleeping computer read "Couldn't
+    /// connect: Cloud workspace is paused" and held "yoo" as a draft. Sent
+    /// from its composer now, the message is in the chat at once with the
+    /// working line, its computer is woken, and the composer shows no row
+    /// about the computer, as a regular chat. (ZAP-27)
+    #[gpui::test]
+    fn a_message_to_a_sleeping_cloud_zapper_shows_and_wakes_its_computer(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController {
+            paused: true.into(),
+            ..Default::default()
+        });
+        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        let coordinator = seo_zapper().coordinator_chat_id;
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let key = crate::computers::cloud_key("seo-computer");
+        let client = root.read_with(cx, |shell, _| shell.computers.client_of(&key).unwrap());
+        assert!(client.read_with(cx, |c, _| c.computer_asleep()));
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
+        // (This fake computer serves no saved history: that read's own
+        // failure may show; nothing about the computer does.)
+        let computer_row = |c: &crate::composer::Composer, cx: &App| {
+            c.connection_row(cx)
+                .map(|row| row.debug_text())
+                .filter(|row| !row.starts_with("tray-saved-history-failed"))
+        };
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.state_entity(), client, "its computer's composer");
+            assert_eq!(computer_row(c, cx), None, "no Couldn't connect");
+        });
+        set_prompt(&composer, "yoo", cx);
+        composer.update(cx, |composer, cx| composer.submit_for_test(cx));
+        pump_cloud(&runtime, cx);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.input.read(cx).text(), "", "sent");
+            assert!(c.pending_held_send(cx).is_none(), "never held as a draft");
+            assert_eq!(computer_row(c, cx), None);
+        });
+        client.read_with(cx, |c, _| {
+            assert!(
+                c.pending_echoes()
+                    .iter()
+                    .any(|echo| format!("{:?}", echo.parts).contains("yoo")),
+                "the message is in the chat"
+            );
+            assert!(c.send_pending(&coordinator, Utc::now()), "working line");
+        });
+        assert!(
+            controller.wakes.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "the message woke its computer"
+        );
+    }
+
     /// A cloud Zapper on `seo-computer`, opened after a fresh start (no
     /// local copy of its chat) while its computer sleeps, its saved history
     /// ending with `saved` (`None`: the read fails): the controller, the

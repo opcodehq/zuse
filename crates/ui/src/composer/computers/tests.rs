@@ -418,7 +418,8 @@ fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::
 /// starting: no offline row under its composer, and a message sent
 /// meanwhile is in the chat and waits for it, never "… is
 /// offline" with Retry (prod 0.28.2/0.28.3, 2026-12-18). Once it has been
-/// up, losing it shows its row again, with Retry. (ZAP-26)
+/// up it is no longer starting, and losing it still shows no row (ZAP-27).
+/// (ZAP-26)
 #[gpui::test]
 fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
@@ -449,7 +450,7 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
         assert_eq!(c.connection_row(cx).is_some(), local_row, "same as local");
     });
     state.update(cx, |s, _| {
-        s.connection = crate::state::ConnectionStatus::Failed("Computer identity timed out".into());
+        s.test_connection_failed_on_network("Computer identity timed out");
     });
     composer.update(cx, |c, cx| {
         assert!(
@@ -472,11 +473,15 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
         assert_eq!(c.input.read(cx).text(), "", "sent, as a local chat's is");
     });
 
-    // It was up, then lost: its row (with Retry) is back.
+    // It was up, then lost: no longer "starting", but a cloud computer
+    // reconnecting still says nothing about itself (ZAP-27, owner
+    // 2026-12-19); the waiting message stays on its way.
     state.update(cx, |s, _| s.test_cloud_computer_was_up());
     composer.update(cx, |c, cx| {
         assert!(!state.read(cx).computer_starting());
-        assert!(c.connection_row(cx).is_some(), "offline once it was up");
+        assert!(state.read(cx).cloud_computer_coming_up());
+        assert!(c.connection_row(cx).is_none(), "no computer row");
+        assert_eq!(c.waiting_sends.len(), 1);
     });
 }
 
@@ -582,9 +587,10 @@ fn a_message_to_a_sleeping_cloud_zapper_shows_at_once_and_goes_when_it_is_up(
         );
     });
 
-    // Retry woke it and it is up: the message goes, under the id its shown
-    // copy has.
-    let (engine_send, mut engine_requests) = tokio::sync::mpsc::channel(16);
+    // Retry woke it and it is up: the message is still in the chat and on
+    // its way. It goes, under the id its shown copy has, once the chat's
+    // configuration is read again (`send_block`), as a held message does.
+    let (engine_send, _engine_requests) = tokio::sync::mpsc::channel(16);
     let (_engine_reply, engine_replies) = tokio::sync::mpsc::channel(16);
     let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
         engine_send,
@@ -597,16 +603,16 @@ fn a_message_to_a_sleeping_cloud_zapper_shows_at_once_and_goes_when_it_is_up(
         cx.notify();
     });
     settle(cx, &runtime);
-    composer.read_with(cx, |c, _| assert!(c.waiting_sends.is_empty(), "it went"));
-    let mut sent = Vec::new();
-    while let Ok(line) = engine_requests.try_recv() {
-        sent.push(line);
-    }
-    assert!(
-        sent.iter()
-            .any(|line| line.contains(&message) && line.contains("yoo")),
-        "sent under its shown id: {sent:?}"
-    );
+    state.read_with(cx, |s, _| {
+        assert!(!s.cloud_computer_coming_up(), "it is up");
+        assert!(s.pending_echoes().iter().any(|echo| echo.id == message));
+        assert!(!s.send_undelivered("session", chrono::Utc::now()));
+    });
+    composer.read_with(cx, |c, cx| {
+        assert_eq!(c.waiting_sends.len(), 1, "waits for its configuration");
+        assert_eq!(c.waiting_sends[0].message_id, message);
+        assert!(c.connection_row(cx).is_none());
+    });
 }
 
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {

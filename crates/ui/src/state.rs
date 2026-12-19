@@ -5142,6 +5142,13 @@ impl AppState {
         self.connection = ConnectionStatus::Connecting;
     }
 
+    /// This computer's last connection attempt failed on the network.
+    #[cfg(test)]
+    pub(crate) fn test_connection_failed_on_network(&mut self, error: &str) {
+        self.boot_attempt.unreachable = true;
+        self.connection = ConnectionStatus::Failed(error.into());
+    }
+
     /// This cloud computer's wake failed with `error`.
     #[cfg(test)]
     pub(crate) fn test_cloud_wake_failed(&mut self, error: Option<&str>) {
