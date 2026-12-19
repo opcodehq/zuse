@@ -207,13 +207,13 @@ impl Authority {
             .json(request)
             .send()
             .await
-            .map_err(|_| anyhow::anyhow!("runtime_plugins_unavailable"))?;
+            .map_err(|_| plugins_busy("runtime_plugins_unavailable"))?;
         let status = response.status();
         let mut body = Vec::new();
         while let Some(part) = response
             .chunk()
             .await
-            .map_err(|_| anyhow::anyhow!("runtime_plugins_unavailable"))?
+            .map_err(|_| plugins_busy("runtime_plugins_unavailable"))?
         {
             ensure!(
                 body.len() + part.len() <= 8 * 1024 * 1024,
@@ -226,10 +226,15 @@ impl Authority {
                 code: plugin_failure_code(&body),
                 retryable: status.is_server_error() || status.as_u16() == 429,
             };
-            if failure.code == "cloud_database_unavailable" {
-                return Err(anyhow::Error::new(failure).context(
-                    "The cloud plugin service has a server-side database problem (cloud_database_unavailable). Please try again later; contact support if it persists.",
-                ));
+            // Our plugin service was busy or briefly down; the connection is
+            // fine, so the agent is told to retry, not to reconnect it.
+            if zuse_protocol::plugins::plugin_failure_is_transient(failure.code) {
+                let message = format!(
+                    "{} ({})",
+                    zuse_protocol::plugins::PLUGINS_BUSY_MESSAGE,
+                    failure.code
+                );
+                return Err(anyhow::Error::new(failure).context(message));
             }
             return Err(failure.into());
         }
@@ -1030,6 +1035,18 @@ impl Authority {
         );
         Ok(url)
     }
+}
+
+/// The API couldn't be reached or broke off mid-answer: retry later.
+fn plugins_busy(code: &'static str) -> anyhow::Error {
+    anyhow::Error::new(Failure {
+        code,
+        retryable: true,
+    })
+    .context(format!(
+        "{} ({code})",
+        zuse_protocol::plugins::PLUGINS_BUSY_MESSAGE
+    ))
 }
 
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.

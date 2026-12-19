@@ -53,7 +53,26 @@ struct Outbound {
     headers: Vec<(String, String)>,
     body: Option<String>,
 }
-async fn forward(
+/// Marks a response the proxy produced itself (it refused or failed the
+/// request) rather than one relayed from the provider, so the executor can
+/// tell "Zuse was busy" from "the provider answered 503".
+pub(super) const EGRESS_REFUSAL_HEADER: &str = "x-zuse-egress-refusal";
+async fn forward(state: State<Proxy>, headers: HeaderMap, input: Json<Outbound>) -> Response {
+    use axum::response::IntoResponse;
+    match relay(state, headers, input).await {
+        Ok(response) => response,
+        Err(error) => {
+            let code = error.code;
+            let mut response = error.into_response();
+            response.headers_mut().insert(
+                EGRESS_REFUSAL_HEADER,
+                axum::http::HeaderValue::from_static(code),
+            );
+            response
+        }
+    }
+}
+async fn relay(
     State(state): State<Proxy>,
     headers: HeaderMap,
     Json(input): Json<Outbound>,
@@ -366,20 +385,45 @@ impl Executor {
         if output["code"] == "needs_auth" {
             return Err(ApiError::bad_request("plugin_needs_auth"));
         }
-        let error = match output["code"].as_str() {
-            Some("client_registration_unsupported") => PluginFailure::ClientRegistrationUnsupported,
-            Some("auth_unsupported") => PluginFailure::AuthUnsupported,
-            Some("unreachable") => PluginFailure::Unreachable,
-            Some("invalid_input") => PluginFailure::InvalidInput,
-            Some("tool_not_found") => PluginFailure::ToolNotFound,
-            Some("tool_blocked") => PluginFailure::ToolBlocked,
-            Some("approval_required") => PluginFailure::ApprovalRequired,
-            Some("tool_policy_failed") => PluginFailure::ToolPolicyFailed,
-            Some("tool_execution_failed") => PluginFailure::ToolExecutionFailed,
-            Some("app_evaluation_failed") => PluginFailure::AppEvaluationFailed,
-            Some("protocol_failed") => PluginFailure::ProtocolFailed,
-            _ => PluginFailure::OperationFailed,
-        };
-        Err(error.into())
+        Err(failure_for(output["code"].as_str()).into())
+    }
+}
+/// The executor's fixed failure code as the API's. `busy` means the request
+/// failed on Zuse's side (egress refused or timed out, storage unavailable),
+/// not at the provider.
+fn failure_for(code: Option<&str>) -> PluginFailure {
+    match code {
+        Some("busy") => PluginFailure::Busy,
+        Some("client_registration_unsupported") => PluginFailure::ClientRegistrationUnsupported,
+        Some("auth_unsupported") => PluginFailure::AuthUnsupported,
+        Some("unreachable") => PluginFailure::Unreachable,
+        Some("invalid_input") => PluginFailure::InvalidInput,
+        Some("tool_not_found") => PluginFailure::ToolNotFound,
+        Some("tool_blocked") => PluginFailure::ToolBlocked,
+        Some("approval_required") => PluginFailure::ApprovalRequired,
+        Some("tool_policy_failed") => PluginFailure::ToolPolicyFailed,
+        Some("tool_execution_failed") => PluginFailure::ToolExecutionFailed,
+        Some("app_evaluation_failed") => PluginFailure::AppEvaluationFailed,
+        Some("protocol_failed") => PluginFailure::ProtocolFailed,
+        _ => PluginFailure::OperationFailed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stall on our side reached agents as "app evaluation failed … check
+    /// Plugins". It is a retryable 503 now; provider failures keep their codes.
+    #[test]
+    fn our_side_failures_are_busy_not_app_evaluation() {
+        let busy = ApiError::from(failure_for(Some("busy")));
+        assert_eq!(busy.code, "plugins_busy");
+        assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+        let evaluation = ApiError::from(failure_for(Some("app_evaluation_failed")));
+        assert_eq!(evaluation.code, "plugin_app_evaluation_failed");
+        assert_eq!(evaluation.status, StatusCode::BAD_REQUEST);
+        assert_eq!(failure_for(Some("unreachable")), PluginFailure::Unreachable);
+        assert_eq!(failure_for(None), PluginFailure::OperationFailed);
     }
 }

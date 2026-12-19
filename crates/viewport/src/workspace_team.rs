@@ -367,6 +367,11 @@ impl TeamCard {
     /// Select a workspace by its list id: `personal` or an organization id.
     /// Returns false while another workspace request is still in flight.
     pub fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) -> bool {
+        // Opening the switcher refreshes the list; a choice made while that
+        // read is in flight replaces it (its late reply no longer matches).
+        if matches!(self.pending, Some((_, Kind::List))) {
+            self.pending = None;
+        }
         if self.pending.is_some() {
             cx.notify();
             return false;

@@ -1402,7 +1402,7 @@ impl CloudBillingPage {
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text)
-            .hover(|s| s.bg(theme.surface_hover))
+            .hover(|s| s.bg(theme.surface_raised_hover))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(Navigate::StartOnboarding(Some("repositories")));
             }))

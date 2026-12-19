@@ -17864,8 +17864,10 @@ function pluginErrorCode(error2) {
       return "tool_policy_failed";
     case "ToolCallFailed":
       return "tool_execution_failed";
-    case "AppEvaluationFailed":
-      return "app_evaluation_failed";
+    case "AppEvaluationFailed": {
+      const failure2 = value.failure;
+      return failure2?.source === "storage" ? "busy" : "app_evaluation_failed";
+    }
     case "RuntimeProtocolFailed":
       return "protocol_failed";
   }
@@ -17878,6 +17880,17 @@ function pluginErrorCode(error2) {
     default:
       return "operation_failed";
   }
+}
+var UNATTRIBUTED = /* @__PURE__ */ new Set([
+  "app_evaluation_failed",
+  "operation_failed",
+  "unreachable",
+  "protocol_failed",
+  "tool_execution_failed"
+]);
+function operationErrorCode(error2, ourSide) {
+  const code = pluginErrorCode(error2);
+  return ourSide && UNATTRIBUTED.has(code) ? "busy" : code;
 }
 function pluginErrorDetails(error2) {
   const record3 = (value2) => typeof value2 === "object" && value2 !== null ? value2 : {};
@@ -18016,6 +18029,7 @@ if (!/^[0-9]+$/.test(rawMaxConnections) || maxConnections < 1 || maxConnections 
   throw new Error("Invalid executor connection limit");
 var key = Buffer.from(encryptionKey, "base64url");
 var nativeFetch = globalThis.fetch;
+var EGRESS_REFUSAL_HEADER = "x-zuse-egress-refusal";
 var budget = new AsyncLocalStorage();
 var MAX_BYTES = 8 * 1024 * 1024;
 var NETWORK_BYTES = 48 * 1024 * 1024;
@@ -18080,20 +18094,29 @@ globalThis.fetch = (async (input, init) => {
     }
     body = Buffer.concat(chunks, length).toString("base64");
   }
-  const response = await nativeFetch(proxy, {
-    method: "POST",
-    signal,
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json"
-    },
-    body: JSON.stringify({
-      url: request.url,
-      method: request.method,
-      headers,
-      body
-    })
-  });
+  let response;
+  try {
+    response = await nativeFetch(proxy, {
+      method: "POST",
+      signal,
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        url: request.url,
+        method: request.method,
+        headers,
+        body
+      })
+    });
+  } catch (error2) {
+    const cancelledByCaller = request.signal.aborted && !state2.signal.aborted;
+    if (request.method !== "DELETE" && !cancelledByCaller) state2.ourSide = true;
+    throw error2;
+  }
+  if (response.status === 503 && response.headers.has(EGRESS_REFUSAL_HEADER))
+    state2.ourSide = true;
   if (response.status === 401 && state2.adapterAuth === "header")
     state2.adapterAuth = "rejected";
   const reader = response.body?.getReader();
@@ -18381,13 +18404,14 @@ var server = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(output);
   } catch (error2) {
-    const code = scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error2);
+    const code = scope.adapterAuth === "rejected" ? "needs_auth" : operationErrorCode(error2, scope.ourSide === true);
     console.error(
       JSON.stringify({
         event: "executor_operation_failed",
         operation: typeof req.executorOperation === "string" ? req.executorOperation : "unknown",
         tag: typeof error2?._tag === "string" ? error2._tag : "unknown",
         code,
+        ourSide: scope.ourSide === true,
         ...pluginErrorDetails(error2)
       })
     );
