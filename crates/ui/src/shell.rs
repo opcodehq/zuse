@@ -112,6 +112,7 @@ mod pull_request_pane;
 mod search_warm;
 mod session_handoff;
 mod session_info;
+mod session_panels;
 mod settings_cloud;
 mod settings_computers;
 use computer_rows::{RowComputer, offline_dot};
@@ -1030,6 +1031,10 @@ fn panel_cache_prefix(profile: Option<&str>) -> String {
 impl SessionPanels {
     pub fn get(&self, key: &str) -> ChatPanels {
         self.map.get(key).copied().unwrap_or_default()
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.map.keys()
     }
 
     /// Flip the terminal flag for `key`; returns the new value.
@@ -2325,6 +2330,12 @@ pub struct ChatSurface {
     fit_exits: [Option<(WidthTween, f32)>; 3],
     /// The new chat canvas's artwork as it fades in.
     new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
+    /// Persisted per-chat panel/tab state loaded at startup and restored lazily
+    /// as each chat is visited.
+    persisted_panels: std::collections::HashMap<String, session_panels::PersistedChatPanel>,
+    session_panels_save_task: Option<Task<()>>,
+    restoring_session_panels: bool,
+    terminal_observe_sub: Option<Subscription>,
 }
 
 impl ChatSurface {
@@ -2366,6 +2377,7 @@ impl ChatSurface {
             frame: ChatFrame::default(),
             tab_row: None,
         });
+        let persisted_panels = session_panels::PersistedSessionPanels::load(&data_dir);
         let surface = cx.new(|cx| ChatSurface {
             chat: ChatArea::new(&state, cx),
             local_state: state,
@@ -2378,6 +2390,10 @@ impl ChatSurface {
             painted_columns: None,
             fit_exits: [None; 3],
             new_thread_artwork_ready: Default::default(),
+            persisted_panels,
+            session_panels_save_task: None,
+            restoring_session_panels: false,
+            terminal_observe_sub: None,
         });
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         surface
@@ -4765,6 +4781,7 @@ impl ChatSurface {
             p.changes_open = open;
             p.right_expanded = self.chat.right_pane_expanded;
         });
+        self.schedule_session_panels_save(cx);
         self.desktop_event(
             zuse_analytics::desktop::Event::PanelChanged {
                 panel: zuse_analytics::desktop::Panel::Surfaces,
@@ -5010,6 +5027,7 @@ impl ChatSurface {
         {
             let surface = tabs.remove(from);
             tabs.insert(to, surface);
+            self.schedule_session_panels_save(cx);
             cx.notify();
         }
     }
@@ -5184,6 +5202,7 @@ impl ChatSurface {
         }
         let key = self.panel_key(cx);
         self.chat.panels.update(&key, |p| p.right_active = surface);
+        self.schedule_session_panels_save(cx);
         match surface {
             RightSurface::File(id) => {
                 if let Some(file) = self.chat.file_surfaces.get(&id).cloned() {
@@ -5523,6 +5542,15 @@ impl ChatSurface {
         self.set_right_active(RightSurface::Simulator(id), cx);
     }
 
+    /// Return native OS keyboard focus from any embedded webview back to GPUI
+    /// when the user clicks GPUI chrome (composer, bottom terminal, etc.).
+    #[cfg(target_os = "macos")]
+    pub(super) fn release_browser_focus(&self, cx: &App) {
+        for browser in self.chat.browsers.values() {
+            browser.read(cx).release_native_focus();
+        }
+    }
+
     /// Browser tabs are independent instances owned by the current session.
     fn add_browser_surface(
         &mut self,
@@ -5560,7 +5588,10 @@ impl ChatSurface {
         let owner = key.clone();
         let sub = cx.subscribe_in(&browser, window, move |this, _, event, window, cx| {
             match event {
-                crate::browser::BrowserEvent::Changed => cx.notify(),
+                crate::browser::BrowserEvent::Changed => {
+                    this.schedule_session_panels_save(cx);
+                    cx.notify();
+                }
                 crate::browser::BrowserEvent::NewTab(url) => {
                     // A background page cannot open a tab in the wrong session.
                     if this.panel_key(cx) == owner
@@ -6514,6 +6545,7 @@ impl ChatSurface {
         if restore_focus {
             self.restore_right_focus_after_close(window, cx);
         }
+        self.schedule_session_panels_save(cx);
         cx.notify();
     }
 
@@ -6553,8 +6585,92 @@ impl ChatSurface {
     }
 }
 
+impl ChatSurface {
+    fn bottom_terminal_focused(&self, window: &Window, cx: &App) -> bool {
+        self.terminal_open(cx)
+            && self
+                .chat
+                .terminal()
+                .is_some_and(|panel| panel.read(cx).focus_handle().contains_focused(window, cx))
+    }
+
+    fn close_active_bottom_terminal_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.bottom_terminal_focused(window, cx) {
+            return false;
+        }
+        let Some(panel) = self.chat.terminal().cloned() else {
+            return false;
+        };
+        panel.update(cx, |panel, cx| panel.close_active_tab(window, cx))
+    }
+
+    /// Context-aware `Cmd+T` for the chat area: opens a matching tab in the
+    /// focused bottom terminal drawer, right sidebar surface, or files column.
+    /// Returns `false` when focus is in the main chat so the shell opens a new
+    /// strip conversation tab.
+    fn new_tab_for_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.bottom_terminal_focused(window, cx)
+            && let Some(panel) = self.chat.terminal().cloned()
+        {
+            panel.update(cx, |panel, cx| {
+                panel.open_tab_for_selected(cx);
+            });
+            self.schedule_session_panels_save(cx);
+            return true;
+        }
+        if self.right_pane_shown(cx) && self.chrome.navigation_focus.in_right(window, cx) {
+            match self.resolved_right_active(cx) {
+                RightSurface::Terminal(_) => self.add_terminal_surface(cx),
+                RightSurface::SideChat(_) => self.create_child_chat(None, cx),
+                RightSurface::Browser(_)
+                | RightSurface::Desktop
+                | RightSurface::Files
+                | RightSurface::File(_)
+                | RightSurface::Diff(_)
+                | RightSurface::Simulator(_)
+                | RightSurface::Subagent(_)
+                | RightSurface::PullRequest(_)
+                | RightSurface::PullRequestList
+                | RightSurface::Picker => self.add_browser_surface(None, window, cx),
+            }
+            return true;
+        }
+        let files_focused = self.files_column_open(cx)
+            && self
+                .chat
+                .files
+                .get(&self.panel_key(cx))
+                .is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx));
+        if files_focused && !self.chat.active_chat.is_empty() {
+            self.set_surfaces_open(true, cx);
+            self.add_browser_surface(None, window, cx);
+            return true;
+        }
+        false
+    }
+}
+
 impl Shell {
+    pub(super) fn new_tab_for_active_context(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.route, Route::Chat)
+            && self.with_chat(cx, |chat, cx| chat.new_tab_for_active_surface(window, cx))
+        {
+            return;
+        }
+        self.add_strip_tab(cx);
+    }
+
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.chat_surface
+            .update(cx, |chat, cx| chat.flush_session_panels_now(cx));
         let ready = self.prepare_exit(PendingExit::CloseWindow, cx);
         if ready && !self.flush_computers(cx) {
             return false;
@@ -6578,6 +6694,11 @@ impl Shell {
         // The Pull requests route's pane holds pull request tabs instead.
         if matches!(self.route, Route::PullRequests) {
             return self.close_active_pull_request_tab(cx);
+        }
+        if self.with_chat(cx, |chat, cx| {
+            chat.close_active_bottom_terminal_tab(window, cx)
+        }) {
+            return true;
         }
         let right = self.closable_right_surface(cx);
         // The focused side wins: the right pane's surface while focus is in
@@ -6613,6 +6734,8 @@ impl Shell {
     }
 
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.chat_surface
+            .update(cx, |chat, cx| chat.flush_session_panels_now(cx));
         let ready = self.prepare_exit(PendingExit::Quit, cx);
         if ready && !self.flush_computers(cx) {
             return false;
@@ -6720,6 +6843,9 @@ impl ChatSurface {
             return terminal.clone();
         }
         let terminal = cx.new(|cx| TerminalPanel::new(self.source().client(cx), cx));
+        self.terminal_observe_sub = Some(cx.observe(&terminal, |this, _, cx| {
+            this.schedule_session_panels_save(cx);
+        }));
         *self.chat.terminal_slot() = Some(terminal.clone());
         terminal
     }
@@ -6763,6 +6889,7 @@ impl ChatSurface {
         let from = self.chat.terminal_geometry.get().height;
         let key = self.panel_key(cx);
         let open = self.chat.panels.toggle_terminal(&key);
+        self.schedule_session_panels_save(cx);
         self.chat.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
         let panel = self.terminal_panel(cx);
         panel.update(cx, |panel, cx| panel.set_open(open, cx));
@@ -17016,6 +17143,9 @@ impl Render for Shell {
         #[cfg(debug_assertions)]
         one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);
+        self.with_chat(cx, |chat, cx| {
+            chat.restore_persisted_panels_for_active_chat(window, cx)
+        });
         // A local chat handed off elsewhere takes no messages here; read
         // once where the chat in front moved.
         let local_chat = {
@@ -17480,6 +17610,18 @@ impl Render for Shell {
             // splash and caption chrome, clips to the curve.
             .when(Self::linux_window_floating(window), |el| {
                 el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
+            })
+            .map(|el| {
+                #[cfg(target_os = "macos")]
+                {
+                    el.capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        this.chat_surface.read(cx).release_browser_focus(cx);
+                    }))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    el
+                }
             })
             .text_color(text)
             .font(gpui::Font {

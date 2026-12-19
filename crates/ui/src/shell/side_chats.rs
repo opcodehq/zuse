@@ -549,6 +549,7 @@ impl ChatSurface {
             self.chat
                 .panels
                 .update(&key, |p| p.right_active = RightSurface::SideChat(id));
+            self.schedule_session_panels_save(cx);
         }
         cx.notify();
     }
@@ -592,6 +593,7 @@ impl ChatSurface {
                 });
                 self.close_empty_right_pane(&key, cx);
             }
+            self.schedule_session_panels_save(cx);
         }
     }
 
