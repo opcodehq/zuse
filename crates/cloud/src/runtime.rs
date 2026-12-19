@@ -577,7 +577,8 @@ impl RuntimeControl {
         self.pool.clone()
     }
     /// Forwards mailbox changes committed by other processes (database
-    /// `NOTIFY`) to command long-polls waiting in this process.
+    /// `NOTIFY`) to command long-polls waiting in this process, and with
+    /// automations on, automation notifications as well.
     pub fn attach_wakeups(self: &Arc<Self>, wakeups: Arc<crate::db::wake::Wakeups>) {
         if !wakeups.enabled() {
             return;
@@ -588,12 +589,39 @@ impl RuntimeControl {
             .store(true, std::sync::atomic::Ordering::Release);
         self.bridge_push
             .store(true, std::sync::atomic::Ordering::Release);
+        // Automation payloads ride the same `LISTEN` connection; see
+        // `automation_notifications_listener` for the fallback without it.
+        let mut automation = self
+            .automations_enabled()
+            .then(|| wakeups.subscribe_automation());
         tokio::spawn(async move {
             let _wakeups = wakeups;
             use crate::db::wake::Work;
             use tokio::sync::broadcast::error::RecvError;
             loop {
-                let work = notifications.recv().await;
+                let work = tokio::select! {
+                    work = notifications.recv() => work,
+                    Some(payload) = async {
+                        match automation.as_mut() {
+                            Some(receiver) => Some(receiver.recv().await),
+                            None => None,
+                        }
+                    } => {
+                        let Some(control) = weak.upgrade() else { break };
+                        match payload {
+                            Ok(payload) => {
+                                let _ = control
+                                    .mailbox_changes
+                                    .send(automations::automation_workspace(&payload));
+                            }
+                            Err(RecvError::Lagged(_)) => {
+                                let _ = control.mailbox_changes.send(Arc::from(""));
+                            }
+                            Err(RecvError::Closed) => automation = None,
+                        }
+                        continue;
+                    }
+                };
                 let Some(control) = weak.upgrade() else { break };
                 match work {
                     Ok(Work::Mailbox) => {

@@ -8,6 +8,7 @@ mod ingress;
 #[cfg(test)]
 mod tests;
 mod worker;
+pub(crate) use worker::automation_workspace;
 pub(crate) mod workspace;
 pub const MIGRATION: &str = include_str!("../../../migrations/0062_automations.sql");
 pub const RETENTION: i64 = 7 * 24 * 60 * 60 * 1000;

@@ -15,6 +15,18 @@
 //! included. Those lock transactions get their own pool, one connection per
 //! enabled bridge, so they never take a connection from the shared pool.
 //!
+//! No code holds a shared-pool connection or transaction while it awaits
+//! another acquire, network I/O or a long-running operation. With a pool
+//! this small, two such holders deadlock it until the acquire timeout
+//! (2026-12-19: plugin operations holding their advisory lock transactions).
+//! Long-held connections get their own private pool instead:
+//!
+//! - `serve`'s `LISTEN` connection also carries automation notifications
+//!   (`zuse_automation_work`), so no listener holds a shared connection;
+//! - plugin operation locks are session advisory locks on one private
+//!   connection (`<role>-plugin-lock`), opened on the first plugin
+//!   operation and used only for each lock and unlock query.
+//!
 //! The app must connect to PostgreSQL directly: a transaction-pooling proxy
 //! cannot deliver `LISTEN` notifications and breaks prepared statements.
 use sqlx::{
@@ -134,6 +146,9 @@ pub struct Budget {
     /// Connections reserved for chat bridge worker locks (`serve` only): one
     /// per enabled bridge, outside the shared pool.
     pub worker_locks: u32,
+    /// The plugin operation lock connection (`serve` with plugins enabled),
+    /// opened lazily on the first plugin operation.
+    pub plugin_lock: u32,
     pub acquire_timeout: Duration,
 }
 
@@ -185,6 +200,7 @@ impl Budget {
                 .count() as u32,
             _ => 0,
         };
+        let plugin_lock = u32::from(executor > 0);
         let acquire_timeout = match value("ZUSE_CLOUD_DB_ACQUIRE_TIMEOUT_MS") {
             None => Duration::from_secs(5),
             Some(raw) => raw
@@ -200,6 +216,7 @@ impl Budget {
             listen,
             executor,
             worker_locks,
+            plugin_lock,
             acquire_timeout,
         })
     }
@@ -223,10 +240,10 @@ impl Budget {
     pub fn shared_connections(&self) -> u32 {
         self.connections - self.read_only_connections() - self.receipt_connections()
     }
-    /// Every connection this process can open, including `LISTEN` and
-    /// worker locks.
+    /// Every connection this process can open, including `LISTEN`, worker
+    /// locks and the plugin lock.
     pub fn total(&self) -> u32 {
-        self.connections + u32::from(self.listen) + self.worker_locks
+        self.connections + u32::from(self.listen) + self.worker_locks + self.plugin_lock
     }
     /// [`Self::total`] plus the plugin executor child's connections.
     pub fn total_with_executor(&self) -> u32 {
@@ -270,6 +287,7 @@ impl ProcessDb {
             read_only = budget.read_only_connections(),
             receipts = budget.receipt_connections(),
             worker_locks = budget.worker_locks,
+            plugin_lock = budget.plugin_lock,
             listen = budget.listen,
             total = budget.total(),
             executor = budget.executor,
@@ -446,5 +464,18 @@ mod tests {
         // Only `serve` runs the bridge workers.
         let worker = budget(Role::Worker, &[("ZUSE_SLACK_ENABLED", "true")]);
         assert_eq!(worker.worker_locks, 0);
+    }
+
+    #[test]
+    fn plugin_operation_locks_never_come_from_the_shared_pool() {
+        let plain = budget(Role::Serve, &[]);
+        let plugins = budget(
+            Role::Serve,
+            &[("ZUSE_CLOUD_PLUGIN_ENCRYPTION_KEY", "configured")],
+        );
+        assert_eq!(plain.plugin_lock, 0);
+        assert_eq!(plugins.plugin_lock, 1);
+        assert_eq!(plugins.shared_connections(), plain.shared_connections());
+        assert_eq!(plugins.total(), plain.total() + 1);
     }
 }

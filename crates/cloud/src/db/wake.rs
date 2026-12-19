@@ -17,6 +17,9 @@
 //! [`Heartbeat::timeout`] (for example on a half-open TCP connection the
 //! client cannot otherwise detect) replaces the connection and wakes every
 //! loop with [`Work::All`].
+//!
+//! The same connection also listens on [`AUTOMATION_CHANNEL`], so `serve`
+//! hears automation work without holding a pool connection for it.
 use super::Budget;
 use sqlx::{
     PgPool,
@@ -115,6 +118,10 @@ pub fn channel(schema: &str) -> String {
     name
 }
 
+/// Global channel of the automation tables (not per schema). `serve` hears it
+/// on this same connection; see [`Wakeups::subscribe_automation`].
+pub const AUTOMATION_CHANNEL: &str = "zuse_automation_work";
+
 /// Payload prefix of the listener's own liveness notifications. Every
 /// listener ignores heartbeats; each one only waits for its own token.
 pub const HEARTBEAT_PREFIX: &str = "heartbeat:";
@@ -153,6 +160,8 @@ impl Heartbeat {
 /// Fan-out of database notifications to the loops of one process.
 pub struct Wakeups {
     sender: broadcast::Sender<Work>,
+    /// Raw payloads of [`AUTOMATION_CHANNEL`].
+    automation: broadcast::Sender<Arc<str>>,
     enabled: bool,
     /// The listener is stale or reconnecting; loops should not rely on it.
     degraded: AtomicBool,
@@ -162,6 +171,7 @@ impl Wakeups {
     fn new(enabled: bool, capacity: usize) -> Self {
         Self {
             sender: broadcast::channel(capacity).0,
+            automation: broadcast::channel(capacity).0,
             enabled,
             degraded: AtomicBool::new(false),
         }
@@ -187,6 +197,13 @@ impl Wakeups {
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Work> {
         self.sender.subscribe()
+    }
+    /// Payloads sent on [`AUTOMATION_CHANNEL`] by any process, from the same
+    /// `LISTEN` connection (no pool connection). Missed ones are signalled
+    /// like every other wakeup: [`Work::All`] on [`Self::subscribe`] after a
+    /// reconnect, or `Lagged` here.
+    pub fn subscribe_automation(&self) -> broadcast::Receiver<Arc<str>> {
+        self.automation.subscribe()
     }
     /// In-process wake for loops of this process (also used by tests).
     pub fn notify(&self, work: Work) {
@@ -307,7 +324,9 @@ impl Source {
                     .fetch_one(&mut listener)
                     .await?;
             let channel = channel(&schema);
-            listener.listen(&channel).await?;
+            listener
+                .listen_all([channel.as_str(), AUTOMATION_CHANNEL])
+                .await?;
             Ok::<_, sqlx::Error>((listener, channel, pid))
         };
         match tokio::time::timeout(acquire_timeout + heartbeat.timeout, subscribe).await {
@@ -464,6 +483,10 @@ impl Listener {
                     match received {
                         Ok(Some(notification)) => {
                             let payload = notification.payload();
+                            if notification.channel() == AUTOMATION_CHANNEL {
+                                let _ = wakeups.automation.send(Arc::from(payload));
+                                continue;
+                            }
                             if payload.starts_with(HEARTBEAT_PREFIX) {
                                 if awaiting.as_ref().is_some_and(|(sent, _)| sent == payload) {
                                     awaiting = None;
@@ -686,5 +709,66 @@ pub async fn sleep_or_notify(
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-19: `serve` heard automation work on a `PgListener` that held
+    /// one of its 3 shared-pool connections forever. It now arrives on the
+    /// wakeups `LISTEN` connection, beside the schema's work channel.
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn automation_notifications_arrive_on_the_listen_connection() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let listen = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let wakeups = Wakeups::listen_with(listen).await.unwrap();
+        let mut automation = wakeups.subscribe_automation();
+        let mut work = wakeups.subscribe();
+        let sender = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let workspace = format!("ws-{}", uuid::Uuid::new_v4().simple());
+        sqlx::query("SELECT pg_notify($1,$2)")
+            .bind(AUTOMATION_CHANNEL)
+            .bind(&workspace)
+            .execute(&sender)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // The channel is global: other tests may notify it too.
+            while automation.recv().await.unwrap().as_ref() != workspace {}
+        })
+        .await
+        .expect("automation notification forwarded");
+        // Schema work still arrives on the same connection.
+        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(&sender)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_notify($1,'mailbox')")
+            .bind(channel(&schema))
+            .execute(&sender)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while work.recv().await.unwrap() != Work::Mailbox {}
+        })
+        .await
+        .expect("schema work forwarded");
+
+        use crate::runtime::automations::automation_workspace;
+        assert_eq!(automation_workspace("outbox").as_ref(), "");
+        assert_eq!(automation_workspace("ingress").as_ref(), "");
+        assert_eq!(automation_workspace("cancel-launch").as_ref(), "");
+        assert_eq!(automation_workspace("ws-1").as_ref(), "ws-1");
     }
 }
