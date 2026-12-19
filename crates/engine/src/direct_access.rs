@@ -505,6 +505,7 @@ struct Running {
     stop: CancellationToken,
     task: JoinHandle<anyhow::Result<()>>,
     app: BrowserApp,
+    used_system_serve_port: Option<u16>,
 }
 /// Listeners that carry the browser app. Missing web files or a failed
 /// certificate only cost browser access; paired apps keep working without them.
@@ -580,6 +581,7 @@ pub struct OtherRoutes {
     pub relay: Option<crate::relay_access::RelayAccess>,
     pub browser: Option<crate::browser_access::BrowserAccess>,
     pub managed: Option<crate::managed_access::host::Host>,
+    pub tailscale: Option<crate::tailscale_access::TailscaleAccess>,
 }
 struct Shared {
     services:
@@ -596,6 +598,7 @@ struct Shared {
     cloud_vm: tokio::sync::OnceCell<bool>,
     /// Web files chosen by the host process; otherwise the installed ones.
     app_assets: std::sync::Mutex<Option<PathBuf>>,
+    lifecycle: Mutex<()>,
     state: Mutex<State>,
     /// Devices on the tailnet asking to connect.
     requests: std::sync::Mutex<Vec<requests::Request>>,
@@ -644,6 +647,7 @@ impl Owner {
             refresh: Notify::new(),
             cloud_vm: Default::default(),
             app_assets: Default::default(),
+            lifecycle: Mutex::new(()),
             state: Mutex::new(state),
             requests: Default::default(),
             waiting_tx: watch::channel(Vec::new()).0,
@@ -696,7 +700,7 @@ impl DirectAccess {
             state.running.is_none() || state.tailscale.state != TailscaleState::Running
         };
         if check {
-            let found = read_tailscale().await;
+            let found = self.read_active_tailscale().await;
             let mut state = self.0.state.lock().await;
             let came_up = state.running.is_some()
                 && found.state == TailscaleState::Running
@@ -742,6 +746,7 @@ impl DirectAccess {
         &self,
         service: &Arc<dyn zuse_rpc::RpcService>,
         stop: &CancellationToken,
+        lan: bool,
         tailscale: bool,
     ) -> anyhow::Result<BrowserApp> {
         let mut app = BrowserApp::default();
@@ -754,21 +759,24 @@ impl DirectAccess {
         let Some(assets) = chosen.or_else(crate::browser_access::discover_assets) else {
             return Ok(app);
         };
-        let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
-        let tls = lan_certificate(&self.0.profile, &certificate_addresses(&local_interfaces()))?;
-        let listener = match TcpListener::bind(any(LAN_HTTPS_PORT)).await {
-            Ok(listener) => listener,
-            Err(_) => TcpListener::bind(any(0)).await?,
-        };
-        app.https_port = Some(listener.local_addr()?.port());
-        app.tasks.push(tokio::spawn(
-            self.paired_server(service.clone(), stop)?.serve_paired_app(
-                listener,
-                assets.clone(),
-                Some(tls),
-                stop.clone().cancelled_owned(),
-            ),
-        ));
+        if lan {
+            let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
+            let tls =
+                lan_certificate(&self.0.profile, &certificate_addresses(&local_interfaces()))?;
+            let listener = match TcpListener::bind(any(LAN_HTTPS_PORT)).await {
+                Ok(listener) => listener,
+                Err(_) => TcpListener::bind(any(0)).await?,
+            };
+            app.https_port = Some(listener.local_addr()?.port());
+            app.tasks.push(tokio::spawn(
+                self.paired_server(service.clone(), stop)?.serve_paired_app(
+                    listener,
+                    assets.clone(),
+                    Some(tls),
+                    stop.clone().cancelled_owned(),
+                ),
+            ));
+        }
         if tailscale {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
             app.tailscale_target = Some(listener.local_addr()?.port());
@@ -840,7 +848,12 @@ impl DirectAccess {
             write_saved(&self.0.profile, &saved)?;
         }
         let app = self
-            .start_browser_app(&service, &stop, saved.tailscale_serve)
+            .start_browser_app(
+                &service,
+                &stop,
+                saved.lan,
+                saved.tailnet && saved.tailscale_serve,
+            )
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!("Browser access over the network is unavailable: {error:#}");
@@ -853,17 +866,51 @@ impl DirectAccess {
             Arc::new(move |ip| admitted.admits(ip)),
             signal.cancelled_owned(),
         ));
-        let serve_failed = match saved.serve_port.filter(|_| saved.tailscale_serve) {
-            Some(https_port) => {
-                !enable_tailscale_serve(https_port, app.tailscale_target.unwrap_or(port)).await
+        let embedded_tailscale = self.embedded_tailscale();
+        // Record active ports on TailscaleAccess only when tailnet access is allowed.
+        if let Some(ts) = &embedded_tailscale {
+            ts.sync_exposed(
+                saved.tailnet.then_some(port),
+                (saved.tailnet && saved.tailscale_serve)
+                    .then_some(app.tailscale_target.unwrap_or(port)),
+            )
+            .await;
+        }
+        let use_embedded = if let Some(ts) = &embedded_tailscale {
+            !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
+        } else {
+            false
+        };
+        let mut used_system_serve_port = None;
+        let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
+            false
+        } else if use_embedded {
+            if let Some(ts) = &embedded_tailscale {
+                ts.status().await.error.is_some()
+            } else {
+                false
             }
-            None => false,
+        } else {
+            match saved.serve_port {
+                Some(https_port) => {
+                    if enable_tailscale_serve(https_port, app.tailscale_target.unwrap_or(port))
+                        .await
+                    {
+                        used_system_serve_port = Some(https_port);
+                        false
+                    } else {
+                        true
+                    }
+                }
+                None => false,
+            }
         };
         state.running = Some(Running {
             port,
             stop,
             task,
             app,
+            used_system_serve_port,
         });
         state.error = None;
         // Paired apps work without it, so this is a hint rather than an error.
@@ -885,6 +932,7 @@ impl DirectAccess {
         options: Start,
         service: Arc<dyn zuse_rpc::RpcService>,
     ) -> anyhow::Result<Status> {
+        let _lifecycle = self.0.lifecycle.lock().await;
         let previous = self.0.state.lock().await.saved.clone();
         self.halt().await;
         let lan = options
@@ -912,16 +960,88 @@ impl DirectAccess {
         };
         self.activate(saved, true, service).await
     }
-    async fn halt(&self) {
-        let (running, serve) = {
+    pub async fn notify_tailscale_changed(&self) {
+        let _lifecycle = self.0.lifecycle.lock().await;
+        let embedded_tailscale = self.embedded_tailscale();
+        let use_embedded = if let Some(ts) = &embedded_tailscale {
+            !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
+        } else {
+            false
+        };
+
+        let snapshot = {
+            let state = self.0.state.lock().await;
+            state.running.as_ref().map(|r| {
+                (
+                    r.port,
+                    r.app.tailscale_target,
+                    r.used_system_serve_port,
+                    state.saved.clone(),
+                )
+            })
+        };
+
+        if let Some((port, tailscale_target, prev_system_port, Some(saved))) = snapshot {
+            if let Some(ts) = &embedded_tailscale {
+                ts.sync_exposed(
+                    saved.tailnet.then_some(port),
+                    (saved.tailnet && saved.tailscale_serve)
+                        .then_some(tailscale_target.unwrap_or(port)),
+                )
+                .await;
+            }
+            let mut next_system_port = prev_system_port;
+            let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
+                if let Some(old_port) = next_system_port.take() {
+                    disable_tailscale_serve(old_port).await;
+                }
+                false
+            } else if use_embedded {
+                if let Some(old_port) = next_system_port.take() {
+                    disable_tailscale_serve(old_port).await;
+                }
+                if let Some(ts) = &embedded_tailscale {
+                    ts.status().await.error.is_some()
+                } else {
+                    false
+                }
+            } else {
+                match saved.serve_port {
+                    Some(https_port) => {
+                        if next_system_port == Some(https_port) {
+                            false
+                        } else {
+                            if let Some(old_port) = next_system_port.take() {
+                                disable_tailscale_serve(old_port).await;
+                            }
+                            if enable_tailscale_serve(https_port, tailscale_target.unwrap_or(port))
+                                .await
+                            {
+                                next_system_port = Some(https_port);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                    None => false,
+                }
+            };
             let mut state = self.0.state.lock().await;
-            let serve = state
-                .saved
-                .as_ref()
-                .filter(|saved| saved.tailscale_serve)
-                .and_then(|saved| saved.serve_port.or(Some(SERVE_HTTPS_PORT)));
+            if let Some(running) = state.running.as_mut() {
+                running.used_system_serve_port = next_system_port;
+            }
+            state.serve_problem = serve_failed.then(|| {
+                "Turn on HTTPS certificates in your Tailscale admin console to open Zuse in a phone browser.".to_owned()
+            });
+        }
+        self.refresh_routes().await;
+    }
+    async fn halt(&self) {
+        let running = {
+            let mut state = self.0.state.lock().await;
             state.serve_problem = None;
-            (state.running.take(), serve)
+            state.running.take()
         };
         let Some(running) = running else { return };
         running.stop.cancel();
@@ -934,11 +1054,15 @@ impl DirectAccess {
                 let _ = task.await;
             }
         }
-        if let Some(https_port) = serve {
+        if let Some(ts) = self.embedded_tailscale() {
+            ts.sync_exposed(None, None).await;
+        }
+        if let Some(https_port) = running.used_system_serve_port {
             disable_tailscale_serve(https_port).await;
         }
     }
     pub async fn stop(&self) -> Status {
+        let _lifecycle = self.0.lifecycle.lock().await;
         self.halt().await;
         {
             let mut state = self.0.state.lock().await;
@@ -1021,10 +1145,53 @@ impl DirectAccess {
         }
         routes
     }
+    fn embedded_tailscale(&self) -> Option<crate::tailscale_access::TailscaleAccess> {
+        self.0
+            .other
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tailscale
+            .clone()
+    }
+    async fn read_active_tailscale(&self) -> Tailscale {
+        if let Some(ts) = self.embedded_tailscale()
+            && !ts.use_system_tailscale().await
+            && let Some(emb) = ts.embedded_self().await
+        {
+            if emb.running {
+                return Tailscale {
+                    state: TailscaleState::Running,
+                    me: Some(TailscaleSelf {
+                        dns_name: emb.dns_name,
+                        addresses: emb.addresses,
+                    }),
+                    login_url: None,
+                };
+            }
+            let st = ts.status().await;
+            return Tailscale {
+                state: if st.state == "needs_approval" {
+                    TailscaleState::NeedsApproval
+                } else if st.auth_url.is_some() || st.state == "needs_login" {
+                    TailscaleState::SignedOut
+                } else {
+                    TailscaleState::Stopped
+                },
+                me: None,
+                login_url: st.auth_url,
+            };
+        }
+        read_tailscale().await
+    }
     async fn refresh_routes(&self) {
         let serving = self.0.state.lock().await.running.is_some();
+        let embedded = if let Some(ts) = self.embedded_tailscale() {
+            ts.embedded_self().await
+        } else {
+            None
+        };
         let tailscale = if serving {
-            read_tailscale().await
+            self.read_active_tailscale().await
         } else {
             Tailscale::default()
         };
@@ -1048,6 +1215,19 @@ impl DirectAccess {
                         .unwrap_or_default();
                     let mut routes =
                         interface_routes(&local_interfaces(), &addresses, running.port, cloud);
+                    // Embedded tsnet nodes do not create an OS interface, so advertise their IPs directly.
+                    if let Some(emb) = embedded.as_ref().filter(|e| e.running) {
+                        for ip in &emb.addresses {
+                            let origin = match ip {
+                                IpAddr::V4(v4) => format!("http://{v4}:{}", running.port),
+                                IpAddr::V6(v6) => format!("http://[{v6}]:{}", running.port),
+                            };
+                            routes.push(Route {
+                                kind: RouteKind::Tailnet,
+                                origin,
+                            });
+                        }
+                    }
                     if let Some(saved) = &state.saved {
                         routes.retain(|route| saved.offers(route.kind));
                     }
@@ -1055,7 +1235,13 @@ impl DirectAccess {
                         .saved
                         .as_ref()
                         .filter(|saved| saved.tailscale_serve)
-                        .and_then(|saved| saved.serve_port);
+                        .and_then(|saved| {
+                            if embedded.as_ref().is_some_and(|e| e.running) {
+                                Some(crate::tailscale_access::EMBEDDED_HTTPS_PORT)
+                            } else {
+                                saved.serve_port
+                            }
+                        });
                     if let Some(https_port) = serve
                         && state.serve_problem.is_none()
                         && let Some(name) = tailscale.running().and_then(|me| me.dns_name.as_ref())

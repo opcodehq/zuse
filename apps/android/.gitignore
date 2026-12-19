@@ -4,3 +4,5 @@ local.properties
 **/build/
 *.jks
 *.keystore
+app/libs/*.aar
+app/libs/*.jar

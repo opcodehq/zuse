@@ -11,6 +11,7 @@ class ZuseApplication : Application() {
         registerPullRequestPanes()
         registerZapperPanes()
         sh.zuse.core.PairedNetwork.routesDirectory = filesDir.resolve("paired-routes").path
+        TailnetController.init(this)
     }
 
     val uiParser by lazy { NativeUiParser(this) }

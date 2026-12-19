@@ -5,9 +5,17 @@ import ZuseCore
 @main struct ZuseApp: App {
   @State private var workspace = WorkspaceModel()
   @AppStorage("native.appearance") private var appearance = "system"
-  #if os(iOS)
-    init() { HangReports.shared.start() }
-  #endif
+  init() {
+    #if os(iOS)
+      HangReports.shared.start()
+    #endif
+    if let supportDir = FileManager.default.urls(
+      for: .applicationSupportDirectory, in: .userDomainMask
+    ).first {
+      TailnetManager.shared.restoreIfEnabled(
+        stateDirectory: supportDir.appendingPathComponent("zuse-tailscale").path)
+    }
+  }
   var body: some Scene {
     WindowGroup {
       WorkspaceView(workspace: workspace).tint(AppTheme.accent)

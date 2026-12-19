@@ -203,12 +203,14 @@ actor PairedTransport {
   private func tick() { request("linkTick") }
 
   private func open(_ id: Int, _ address: String) {
-    guard let url = URL(string: address) else {
+    guard let rawURL = URL(string: address) else {
       request("linkSocketClosed", fields: ["socket": .number(Double(id))])
       return
     }
-    let endpoint = Self.formatEndpoint(url)
-    let socket = session.webSocketTask(with: url)
+    let endpoint = Self.formatEndpoint(rawURL)
+    let (url, activeSession) = TailnetManager.shared.webSocketSession(
+      for: rawURL, fallback: session)
+    let socket = activeSession.webSocketTask(with: url)
     socket.maximumMessageSize = 65_535
     socket.resume()
     sockets[id] = socket

@@ -20,7 +20,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use base64::Engine as _;
 use futures::stream::{FuturesUnordered, StreamExt};
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::IpAddr;
+use std::sync::{OnceLock, RwLock};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -59,6 +65,137 @@ pub async fn connect_ws_with_config<R: IntoClientRequest>(
         })?
 }
 
+/// Loopback HTTP CONNECT proxy exposed by Zuse's embedded `tsnet` node.
+/// When configured, WebSocket dials targeting tailnet hosts tunnel through
+/// this proxy instead of relying on a system-wide Tailscale daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetProxyConfig {
+    pub addr: String,
+    pub user: String,
+    pub pass: String,
+}
+
+static TAILNET_PROXIES: OnceLock<RwLock<HashMap<String, TailnetProxyConfig>>> = OnceLock::new();
+
+tokio::task_local! {
+    static SCOPED_TAILNET_PROXY: Option<TailnetProxyConfig>;
+}
+
+/// Runs `fut` with an explicit profile-scoped embedded Tailscale proxy.
+pub async fn with_tailnet_proxy<F: Future>(proxy: Option<TailnetProxyConfig>, fut: F) -> F::Output {
+    SCOPED_TAILNET_PROXY.scope(proxy, fut).await
+}
+
+/// Registers or removes the embedded Tailscale proxy for a specific profile ID.
+/// Multiple profiles running in the same process never overwrite or clear each other.
+pub fn set_profile_tailnet_proxy(profile_id: &str, config: Option<TailnetProxyConfig>) {
+    let lock = TAILNET_PROXIES.get_or_init(|| RwLock::new(HashMap::new()));
+    let mut map = lock.write().unwrap_or_else(|e| e.into_inner());
+    match config {
+        Some(cfg) => {
+            map.insert(profile_id.to_owned(), cfg);
+        }
+        None => {
+            map.remove(profile_id);
+        }
+    }
+}
+
+pub fn tailnet_proxy_for_profile(profile_id: &str) -> Option<TailnetProxyConfig> {
+    TAILNET_PROXIES
+        .get()?
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(profile_id)
+        .cloned()
+}
+
+pub fn set_tailnet_proxy(config: Option<TailnetProxyConfig>) {
+    set_profile_tailnet_proxy("", config);
+}
+
+pub fn tailnet_proxy() -> Option<TailnetProxyConfig> {
+    if let Ok(scoped) = SCOPED_TAILNET_PROXY.try_with(Clone::clone) {
+        return scoped;
+    }
+    let map = TAILNET_PROXIES
+        .get()?
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    // When multiple profiles are on different tailnets without an explicit task
+    // scope, avoid guessing the wrong tailnet's proxy.
+    if map.len() == 1 {
+        map.values().next().cloned()
+    } else {
+        map.get("").cloned()
+    }
+}
+
+fn is_tailnet_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.to_ascii_lowercase().ends_with(".ts.net") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let [a, b, c, ..] = ip.segments();
+            (a, b, c) == (0xfd7a, 0x115c, 0xa1e0)
+        }
+        Err(_) => false,
+    }
+}
+
+async fn connect_via_tailnet_proxy(
+    proxy: &TailnetProxyConfig,
+    host: &str,
+    port: u16,
+) -> io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(&proxy.addr).await?;
+    let _ = stream.set_nodelay(true);
+    let authority = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let credentials =
+        base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", proxy.user, proxy.pass));
+    let req = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {credentials}\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await?;
+
+    let mut buf = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    while buf.len() < 4096 {
+        let n = stream.read(&mut byte).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "tailnet proxy closed during CONNECT",
+            ));
+        }
+        buf.push(byte[0]);
+        if buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let header = std::str::from_utf8(&buf).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "invalid tailnet proxy response")
+    })?;
+    let status_line = header.lines().next().unwrap_or_default();
+    if !status_line.contains(" 200 ") {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            format!("tailnet proxy CONNECT failed: {status_line}"),
+        ));
+    }
+    Ok(stream)
+}
+
 async fn connect_ws_inner(
     request: tokio_tungstenite::tungstenite::handshake::client::Request,
     config: Option<WebSocketConfig>,
@@ -74,12 +211,20 @@ async fn connect_ws_inner(
         Some("wss") => 443,
         _ => 80,
     });
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-        .await?
-        .collect();
-    let stream = race_connect(interleave_families(addrs))
-        .await
-        .map_err(|err| io::Error::new(err.kind(), format!("{host}:{port}: {err}")))?;
+    let stream = if is_tailnet_host(&host)
+        && let Some(proxy) = tailnet_proxy()
+    {
+        connect_via_tailnet_proxy(&proxy, &host, port)
+            .await
+            .map_err(|err| io::Error::new(err.kind(), format!("{host}:{port} via tsnet: {err}")))?
+    } else {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await?
+            .collect();
+        race_connect(interleave_families(addrs))
+            .await
+            .map_err(|err| io::Error::new(err.kind(), format!("{host}:{port}: {err}")))?
+    };
     // Best-effort: a socket that works without NODELAY beats no socket.
     let _ = stream.set_nodelay(true);
     let (stream, progress) = crate::socket::ProgressIo::new(stream);
