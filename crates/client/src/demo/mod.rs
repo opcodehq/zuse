@@ -467,6 +467,7 @@ impl DemoHost {
                 awaiting_input: None,
                 background_tasks: Vec::new(),
                 notice: None,
+                prompt_suggestion: None,
                 chat_id: chat_id.to_owned(),
                 device_id: host,
                 status,

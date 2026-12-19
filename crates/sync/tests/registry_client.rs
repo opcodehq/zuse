@@ -125,6 +125,7 @@ async fn two_clients_converge_and_stream_live_updates() {
             awaiting_input: None,
             background_tasks: Vec::new(),
             notice: None,
+            prompt_suggestion: None,
             chat_id: "chat-1".into(),
             device_id: "dev-a".into(),
             status: SessionStatus::Working,

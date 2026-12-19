@@ -1692,6 +1692,7 @@ async fn run_session(session: Session) {
     }
 
     let mut router = TurnRouter::default();
+    let mut suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
     let _voice_bridge = realtime.map(|controls| {
         realtime::attach(
             client.clone(),
@@ -2112,6 +2113,36 @@ async fn run_session(session: Session) {
                             }
                         } else if !steering_open {
                             break 'main;
+                        } else if status == DoneStatus::Completed && live.prompt_suggestions_enabled() {
+                            if let Some(handle) = suggestion_task.take() {
+                                handle.abort();
+                            }
+                            let client = client.clone();
+                            let event_tx = event_tx.clone();
+                            let thread_id = thread_id.clone();
+                            let expected_turn_id = id.clone();
+                            let user_prompt = live.prompt.clone();
+                            let has_attachments = !live.attachments.is_empty();
+                            suggestion_task = Some(tokio::spawn(async move {
+                                let params = json!({
+                                    "threadId": thread_id,
+                                    "expectedTurnId": expected_turn_id,
+                                    "turnTrigger": "automation",
+                                    "prompt": crate::prompt_suggestion::PROMPT_SUGGESTION_INSTRUCTION,
+                                    "effort": "low",
+                                });
+                                let Ok(response) = client.request("thread/sample", params).await else {
+                                    return;
+                                };
+                                let raw = response.get("text").and_then(Value::as_str).unwrap_or("");
+                                if let Some(text) = crate::prompt_suggestion::offerable_prompt_suggestion(
+                                    raw,
+                                    &user_prompt,
+                                    has_attachments,
+                                ) {
+                                    let _ = send(&event_tx, AgentEvent::PromptSuggestion { text }).await;
+                                }
+                            }));
                         }
                     }
 
@@ -2277,6 +2308,9 @@ async fn run_session(session: Session) {
 
             steer = crate::receive_steer(&mut steering, &turn), if steering_open && !interrupted => match steer {
                 Some(msg) => {
+                    if let Some(handle) = suggestion_task.take() {
+                        handle.abort();
+                    }
                     let text = msg.prompt;
                     if capacity_retry.at.is_some() {
                         queued_steers.push_back((text, msg.config));
@@ -2464,6 +2498,10 @@ async fn run_session(session: Session) {
 
             _ = event_tx.closed() => break 'main,
         }
+    }
+
+    if let Some(handle) = suggestion_task.take() {
+        handle.abort();
     }
 
     // Terminal bookkeeping: never end the stream without a Done unless the

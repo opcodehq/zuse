@@ -834,6 +834,7 @@ impl ChatSurface {
                     running_subagents: 0,
                     background_tasks: Vec::new(),
                     notice: None,
+                    prompt_suggestion: None,
                     chat_id: chat.clone(),
                     device_id: row.device_id.clone(),
                     status: zuse_protocol::SessionStatus::Working,

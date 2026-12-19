@@ -7,9 +7,10 @@ import { pref } from "../settings/prefs";
 import { Glyph } from "./assets";
 import { draftSpace, resolve, targetDeviceId } from "./catalog";
 import { completionScope, searchFiles, slashCatalog, slashRows, tokenAt, type FileMatch, type SlashRow, type Token } from "./completion";
-import { draftFor, setDraft } from "./drafts";
+import { attachmentsFor, composer, draftFor, setDraft } from "./drafts";
 import { completeShortcode, emojiSuggestions, emojiTrigger, type EmojiTrigger } from "./emoji";
 import { coarsePointer, enterHint, enterInput, enterSends, forgetKeys, noteKey, notePointer } from "./enterKey";
+import { dismissPromptSuggestion, resolvePromptSuggestion } from "./promptSuggestion";
 
 export interface EditorApi {
   focus(): void;
@@ -20,6 +21,7 @@ export interface EditorProps {
   draftKey: string;
   placeholder: string;
   disabled?: boolean;
+  suppressSuggestion?: boolean;
   onSubmit: (steer: boolean) => void;
   onModifiedSubmit: () => void;
   onKeyDown?: (event: KeyboardEvent) => boolean;
@@ -44,6 +46,25 @@ export function Editor(props: EditorProps) {
   const [focused, setFocused] = createSignal(false);
   const text = () => draftFor(props.draftKey).text;
   const listId = `composer-completion-${Math.random().toString(36).slice(2)}`;
+  const promptSuggestion = createMemo(() => {
+    const draft = draftFor(props.draftKey);
+    const chatId = view.selectedChatId;
+    return resolvePromptSuggestion({
+      enabled: pref("promptSuggestions"),
+      suppressed: !!props.disabled || !!props.suppressSuggestion || composer.sending,
+      chatId,
+      session: chatId ? state.sessions[chatId] : undefined,
+      draftText: draft.text,
+      hasAttachments: attachmentsFor(props.draftKey).length > 0,
+      hasAnnotations: !!draft.annotations?.length,
+    });
+  });
+  const acceptPromptSuggestion = () => {
+    const suggestion = promptSuggestion();
+    if (!suggestion || text().length > 0) return;
+    setDraft(props.draftKey, { text: suggestion.text });
+    setCaretAfter(suggestion.text.length);
+  };
 
   onSettled(() => { void (props.ref?.({ focus: () => textarea?.focus(), textarea: () => textarea })); });
 
@@ -215,6 +236,26 @@ export function Editor(props: EditorProps) {
       }
     }
     if (props.onKeyDown?.(event)) return;
+    const suggestion = promptSuggestion();
+    if (suggestion && !event.isComposing && event.keyCode !== 229) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissPromptSuggestion(suggestion.chatId, suggestion.turnId);
+        return;
+      }
+      if (
+        (event.key === "Tab" || event.key === "ArrowRight") &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey
+      ) {
+        event.preventDefault();
+        acceptPromptSuggestion();
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
       const mod = event.metaKey || event.ctrlKey;
       if (mod) {
@@ -239,13 +280,13 @@ export function Editor(props: EditorProps) {
   };
 
   return (
-    <div class="cmp-editor">
+    <div class="cmp-editor" data-has-suggestion={promptSuggestion() ? "true" : undefined}>
       <textarea
         ref={textarea}
         class="cmp-input"
         rows={1}
         value={text()}
-        placeholder={props.placeholder}
+        placeholder={promptSuggestion()?.text ?? props.placeholder}
         aria-label={props.placeholder}
         aria-autocomplete="list"
         aria-expanded={(!!completion() || emojiRows().length > 0) ? "true" : "false"}
@@ -282,6 +323,18 @@ export function Editor(props: EditorProps) {
         }}
         onPaste={onPaste}
       />
+      <Show when={promptSuggestion()}>
+        <button
+          type="button"
+          class="cmp-suggestion-tab"
+          tabindex={-1}
+          aria-label="Use suggested prompt"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={acceptPromptSuggestion}
+        >
+          ⇥ Tab
+        </button>
+      </Show>
       <Show when={emojiRows().length}>
         <div class="cmp-popup cmp-emoji" onMouseDown={(event) => event.preventDefault()}>
           <div class="cmp-popup-list" role="listbox" id={`${listId}-emoji`} aria-label="Emoji">

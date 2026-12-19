@@ -19630,6 +19630,7 @@ impl Shell {
                         awaiting_input: None,
                         background_tasks: Vec::new(),
                         notice: None,
+                        prompt_suggestion: None,
                         chat_id: "browser-fixture".into(),
                         device_id: "local".into(),
                         status: zuse_protocol::SessionStatus::Working,
@@ -19671,6 +19672,7 @@ impl Shell {
                         last_completed_turn: None,
                         running_subagents: 0,
                         notice: None,
+                        prompt_suggestion: None,
                         awaiting_input: None,
                         background_tasks: vec![
                             task(

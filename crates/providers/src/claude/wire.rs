@@ -21,8 +21,16 @@ pub(crate) enum Frame {
     ControlResponse(ControlResponseFrame),
     /// Where the CLI has taken one of our stdin user messages.
     CommandLifecycle(CommandLifecycleFrame),
+    /// Predicted next user prompt emitted after a completed turn.
+    PromptSuggestion(PromptSuggestionFrame),
     /// control_cancel_request / anything unknown.
     Other,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct PromptSuggestionFrame {
+    #[serde(default)]
+    pub suggestion: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -307,6 +315,7 @@ pub(crate) fn parse_frame(line: &str) -> Result<Frame, serde_json::Error> {
         "control_request" => Frame::ControlRequest(serde_json::from_value(value)?),
         "control_response" => Frame::ControlResponse(serde_json::from_value(value)?),
         "command_lifecycle" => Frame::CommandLifecycle(serde_json::from_value(value)?),
+        "prompt_suggestion" => Frame::PromptSuggestion(serde_json::from_value(value)?),
         _ => Frame::Other,
     };
     Ok(frame)
@@ -408,11 +417,15 @@ fn content_blocks(text: &str, images: &[ImageBlock]) -> Vec<Value> {
 /// spares background agents — without it the CLI stops every background
 /// agent on interrupt (verified live against 2.1.285; background shells
 /// survive either way).
-pub(crate) fn initialize_request_line(request_id: &str) -> String {
+pub(crate) fn initialize_request_line(request_id: &str, prompt_suggestions: bool) -> String {
+    let mut request = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
+    if prompt_suggestions {
+        request["promptSuggestions"] = Value::Bool(true);
+    }
     json!({
         "type": "control_request",
         "request_id": request_id,
-        "request": { "subtype": "initialize", "perTaskStopAffordance": true },
+        "request": request,
     })
     .to_string()
 }

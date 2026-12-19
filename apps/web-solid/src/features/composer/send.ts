@@ -6,6 +6,7 @@ import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
+import { pref } from "@/features/settings/prefs";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
@@ -285,7 +286,9 @@ async function run(key: string, draft: Draft) {
           harness: config.harness,
           model: config.model,
           reasoning: config.reasoning,
-          modelOptions: config.modelOptions,
+          modelOptions: pref("promptSuggestions")
+            ? { ...config.modelOptions, zusePromptSuggestions: true }
+            : config.modelOptions,
           cwd,
           sandbox: config.sandbox,
           plan: config.plan,

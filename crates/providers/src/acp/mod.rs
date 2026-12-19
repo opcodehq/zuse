@@ -3048,6 +3048,10 @@ struct ConfigRules {
 }
 
 fn initialize_params(harness: HarnessId) -> Value {
+    initialize_params_with_suggestions(harness, false)
+}
+
+fn initialize_params_with_suggestions(harness: HarnessId, prompt_suggestions: bool) -> Value {
     // Antigravity benefits from client-served `fs/read_text_file` (faster
     // workspace-confined reads without round-tripping through its sandbox);
     // `writeTextFile` stays false everywhere so native edit diffs stay intact.
@@ -3061,6 +3065,9 @@ fn initialize_params(harness: HarnessId) -> Value {
         // through `elicitation/create` into Zuse's question tray instead of
         // falling back to plain numbered text in chat.
         capabilities["elicitation"] = json!({ "form": {} });
+    }
+    if prompt_suggestions {
+        capabilities["session"] = json!({ "promptSuggestions": {} });
     }
     if harness == HarnessId::Devin {
         // Devin otherwise exposes only the parent's run_subagent call. This
@@ -5691,7 +5698,10 @@ async fn run_session(session: Session) {
     // ---- handshake + session (interruptible) ------------------------------
     let setup = async {
         let init = client
-            .request("initialize", initialize_params(harness))
+            .request(
+                "initialize",
+                initialize_params_with_suggestions(harness, request.prompt_suggestions_enabled()),
+            )
             .await?;
         authenticate_external(&client, &init, external_auth).await?;
         let steer_ext = steering_supported(&init);

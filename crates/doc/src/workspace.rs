@@ -519,6 +519,12 @@ impl WorkspaceDoc {
             .transpose()?;
         set_opt_str(&row, "backgroundTasks", background.as_deref())?;
         set_opt_str(&row, "notice", session.notice.as_deref())?;
+        let prompt_suggestion = session
+            .prompt_suggestion
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        set_opt_str(&row, "promptSuggestion", prompt_suggestion.as_deref())?;
         self.doc.commit();
         Ok(())
     }
@@ -833,6 +839,8 @@ pub(crate) struct RawSession {
     background_tasks: Option<String>,
     #[serde(default)]
     notice: Option<String>,
+    #[serde(default)]
+    prompt_suggestion: Option<String>,
 }
 
 impl From<RawSession> for Session {
@@ -854,6 +862,9 @@ impl From<RawSession> for Session {
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_default(),
             notice: raw.notice,
+            prompt_suggestion: raw
+                .prompt_suggestion
+                .and_then(|json| serde_json::from_str(&json).ok()),
         }
     }
 }

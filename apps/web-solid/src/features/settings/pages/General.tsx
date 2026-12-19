@@ -354,6 +354,13 @@ function EnterKey() {
         >
           <Segmented label={title()} value={pref("enterKey")} options={options()} onChange={(value) => setPref("enterKey", value)} />
         </Row>
+        <Row
+          title="Suggest next prompt"
+          description="Show a predicted follow-up in the empty composer after a turn completes. Press Tab or Right Arrow to accept, or Escape to dismiss."
+          top
+        >
+          <Switch checked={pref("promptSuggestions")} label="Suggest next prompt" onChange={(value) => setPref("promptSuggestions", value)} />
+        </Row>
       </Card>
     </Group>
   );

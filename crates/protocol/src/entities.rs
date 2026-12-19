@@ -411,6 +411,18 @@ pub struct Session {
     /// turn settles. Never an error. Absent from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Predicted next prompt emitted after the latest completed turn for
+    /// empty-composer Tab-complete. Cleared when a new turn starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<PromptSuggestion>,
+}
+
+/// A predicted follow-up prompt tied to the completed turn that produced it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSuggestion {
+    pub turn_id: String,
+    pub text: String,
 }
 
 /// What kind of work a background task is.
@@ -1987,6 +1999,7 @@ mod mutation_contract_tests {
                 awaiting_input: None,
                 background_tasks: vec![],
                 notice: None,
+                prompt_suggestion: None,
             })
             .collect();
         let spaces: Vec<Space> = (0..5)

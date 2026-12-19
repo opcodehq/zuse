@@ -310,6 +310,7 @@ function Live() {
             <Editor
               draftKey={key()}
               placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : zapper() ? "Message your Zapper…" : "Do anything…"}
+              suppressSuggestion={editing() || !!composerList()}
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}
               onKeyDown={onKeyDown}

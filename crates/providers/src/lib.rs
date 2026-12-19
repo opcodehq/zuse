@@ -1070,6 +1070,7 @@ mod steering_control_tests {
 mod tool_output;
 
 pub mod credentials;
+pub mod prompt_suggestion;
 
 /// Bundled vendor model IDs safe for anonymous product analytics. Configured/custom
 /// rows and arbitrary ACP/OpenCode/Pi model names are intentionally excluded.
