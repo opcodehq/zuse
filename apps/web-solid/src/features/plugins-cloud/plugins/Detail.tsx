@@ -6,7 +6,10 @@ import { Menu, toast, Toggle } from "@/ui/primitives";
 import { createMemo, For, Show } from "solid-js";
 import { openExternal } from "../account";
 import { formatDate, Logo } from "../ui";
-import type { PluginConnection, PluginDefinition } from "./catalog";
+import { Setup as GithubSetup } from "../cloud/Setup";
+import { DiscordSettings } from "@/features/team/Discord";
+import { SlackSettings } from "@/features/team/Slack";
+import { isNativeConnector, type PluginConnection, type PluginDefinition } from "./catalog";
 import { InlineKey } from "./parts";
 import { activeAttempt, askRemoval, canManage, connect, disconnect, openDetail, plugins, reconnect, setEnabled } from "./state";
 
@@ -39,6 +42,25 @@ function connectionStatus(connection: PluginConnection) {
 }
 
 export function Detail(props: { plugin: PluginDefinition }) {
+  if (isNativeConnector(props.plugin.id)) {
+    return (
+      <article class="pc-detail">
+        <nav class="pc-crumbs" aria-label="Breadcrumb">
+          <button type="button" class="pc-crumb" aria-label="Back to plugins" onClick={() => openDetail(null)}>
+            <Icon name="alt-arrow-left" size={14} />
+            Plugins
+          </button>
+          <span aria-hidden="true">/</span>
+          <span class="pc-truncate" aria-current="page">
+            {props.plugin.name}
+          </span>
+        </nav>
+        <Show when={props.plugin.id === "slack"}><SlackSettings /></Show>
+        <Show when={props.plugin.id === "discord"}><DiscordSettings /></Show>
+        <Show when={props.plugin.id === "github"}><GithubSetup /></Show>
+      </article>
+    );
+  }
   const busy = () => plugins.busy || activeAttempt();
   const available = () => canManage() && !busy();
   const connections = createMemo(() => plugins.snapshot?.connections.filter((row) => row.pluginId === props.plugin.id) ?? []);

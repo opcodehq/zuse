@@ -47,7 +47,8 @@ public enum ComputerStatusText {
   /// What to do about an unreachable computer, from every route this device knows to it and
   /// whether this device's own Tailscale is on.
   public static func unreachableTip(
-    routes: Set<RouteKind>, name: String, tailscale: Bool, usesSSH: Bool = false
+    routes: Set<RouteKind>, name: String, tailscale: Bool, usesSSH: Bool = false,
+    onWiFi: Bool? = nil, onCellular: Bool? = nil
   ) -> String? {
     if usesSSH {
       return "Check that \(name) is on and that SSH (Remote Login) is allowed, then reconnect."
@@ -63,8 +64,16 @@ public enum ComputerStatusText {
         : "Check that \(name) is awake with Zuse and Tailscale on."
     }
     if routes.contains(.lan) || routes.contains(.loopback) {
+      if onWiFi == false && onCellular == true {
+        return
+          "This device is on cellular data. Join the same Wi‑Fi as \(name) (or turn off mobile data briefly), or use Tailscale."
+      }
+      if onWiFi == true && onCellular == true {
+        return
+          "Join the same Wi‑Fi as \(name), try temporarily turning off cellular data or VPN, and allow Settings → Privacy & Security → Local Network → Zuse."
+      }
       return
-        "Join the same Wi‑Fi as \(name). To reach it from anywhere, set up Tailscale on both devices."
+        "Join the same Wi‑Fi as \(name) (check VPN and Settings → Privacy & Security → Local Network → Zuse), or use Tailscale to reach it from anywhere."
     }
     return routes.isEmpty ? nil : "Check that \(name) is on and Zuse is running, then reconnect."
   }

@@ -83,16 +83,24 @@ function sameOwner(value: { accountId?: unknown; organizationId?: unknown }, exp
   return value.accountId === expected.accountId && (value.organizationId ?? null) === expected.organizationId;
 }
 
-function loadPlan() {
+const PLAN_FOCUS_COOLDOWN_MS = 20_000;
+let lastPlanRefreshAt = 0;
+
+export function loadPlan(force = false) {
   const expected = owner();
   if (!expected || !available() || account.pending.plan) return;
+  const now = Date.now();
+  if (!force && lastPlanRefreshAt > 0 && now - lastPlanRefreshAt < PLAN_FOCUS_COOLDOWN_MS) return;
+  lastPlanRefreshAt = now;
   const key = ownerKey();
   setAccount(draft => { draft["pending"]!["plan"] = true; });
+  const params: Record<string, unknown> = {
+    expectedAccountId: expected.accountId,
+    expectedOrganizationId: expected.organizationId,
+  };
+  if (expected.organizationId) params.subscriptionStatusOnly = true;
   rpc
-    .call<{ accountId?: string; organizationId?: string | null; data?: unknown }>(M.CLOUD_BILLING_ENTITLEMENTS, {
-      expectedAccountId: expected.accountId,
-      expectedOrganizationId: expected.organizationId,
-    })
+    .call<{ accountId?: string; organizationId?: string | null; data?: unknown }>(M.CLOUD_BILLING_ENTITLEMENTS, params)
     .then(
       (value) => {
         if (key !== ownerKey()) return;
@@ -114,11 +122,13 @@ const usageVisible = () => typeof document === "undefined" || document.visibilit
 
 /** An automatic refresh. A hidden tab waits: `visibilitychange` refreshes it when it shows. */
 const loadUsageInBackground = (force = false) => { if (usageVisible()) loadUsage(force); };
+const refreshPlanInBackground = () => { if (usageVisible()) loadPlan(false); };
 
 createRoot(() => {
   createEffect(() => [(ownerKey)(), (() => state.epoch)(), (available)()] as const, () => {
+    lastPlanRefreshAt = 0;
     setAccount(draft => { Object.assign(draft, { subscribed: null, planError: null, accountError: null, accounts: [], usageLoadedAt: 0, usageError: null }); });
-    loadPlan();
+    loadPlan(true);
     loadUsageInBackground(true);
   });
 
@@ -133,8 +143,15 @@ createRoot(() => {
 
 // Keep an open tab current. A hidden tab, or a dropped connection, makes no call.
 if (typeof window !== "undefined") {
-  setInterval(() => loadUsageInBackground(), POLL_MS);
-  document.addEventListener("visibilitychange", () => loadUsageInBackground());
+  setInterval(() => {
+    loadUsageInBackground();
+    refreshPlanInBackground();
+  }, POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    loadUsageInBackground();
+    refreshPlanInBackground();
+  });
+  window.addEventListener("focus", () => refreshPlanInBackground());
 }
 
 export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Free" | "Checking plan";

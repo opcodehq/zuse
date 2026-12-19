@@ -58,6 +58,11 @@ impl WorkspaceView {
                         this.connect_plugin(linear, window, cx);
                     }
                 }
+                Event::ConnectDiscord => {
+                    if this.connected {
+                        this.call(methods::DISCORD_CONNECT, json!({ "install": true }));
+                    }
+                }
                 Event::Finished { pair_phone } => {
                     this.onboarding_route.open = false;
                     this.onboarding_route.done = true;

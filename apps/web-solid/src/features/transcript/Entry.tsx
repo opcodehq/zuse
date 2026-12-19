@@ -11,7 +11,8 @@ import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
-import { FORK_MENU, forkChat } from "./actions";
+import { inCloudComputer } from "@/features/zappers/cloud";
+import { forkChat, forkMenu } from "./actions";
 import { copyText } from "./clipboard";
 import { frameThrottled } from "./frame";
 import { buildItems, foldsTurn, type Item } from "./layout";
@@ -243,9 +244,9 @@ function ForkMenu(props: { chatId: string }) {
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content class="menu">
-          <For each={FORK_MENU}>
+          <For each={forkMenu(inCloudComputer())}>
             {(option) => (
-              <DropdownMenu.Item class="menu-item" onSelect={() => void forkChat(props.chatId, option.target)}>
+              <DropdownMenu.Item class="menu-item" title={option.detail} onSelect={() => void forkChat(props.chatId, option.target)}>
                 <Icon name={option.target === "thread" ? "fork-split" : "fork"} size={14} />
                 {option.label}
               </DropdownMenu.Item>

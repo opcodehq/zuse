@@ -400,6 +400,8 @@ private struct CloudLaunch {
   private var sessionGeneration: UUID { sessionActivity.generation }
   private var foreground = true
   private var networkAvailable = true
+  private var networkOnWiFi = false
+  private var networkOnCellular = false
   private let network = NWPathMonitor()
   var linkRoute: PairedRouteStatus? { focused?.route }
   var showsLinkInterruption: Bool { focused?.interrupted == true && connectionState == "Connected" }
@@ -429,7 +431,8 @@ private struct CloudLaunch {
   /// What to say about a computer that can't be reached.
   func unreachableTip(for connection: RemoteConnection) -> String? {
     let saved = savedConnections.first { $0.id == connection.id } ?? connection
-    return saved.unreachableTip(tailscale: tailscaleOn)
+    return saved.unreachableTip(
+      tailscale: tailscaleOn, onWiFi: networkOnWiFi, onCellular: networkOnCellular)
   }
   /// The connection state, plus the route it is using once there is one.
   var connectionSummary: String {
@@ -710,15 +713,19 @@ private struct CloudLaunch {
     } catch { self.error = error.localizedDescription }
     network.pathUpdateHandler = { [weak self] path in
       let available = path.status == .satisfied
+      let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+      let cellular = path.usesInterfaceType(.cellular)
       ZuseTrace.log(
         "network",
-        "path \(path.status) wifi=\(path.usesInterfaceType(.wifi)) cell=\(path.usesInterfaceType(.cellular))"
+        "path \(path.status) wifi=\(wifi) cell=\(cellular)"
           + " expensive=\(path.isExpensive)")
       // Fires for Wi-Fi to cellular too, where the old socket is silently dead.
       PairedNetwork.changed()
       Task { @MainActor in
         guard let self else { return }
         self.networkAvailable = available
+        self.networkOnWiFi = wifi
+        self.networkOnCellular = cellular
         for place in self.places.values {
           place.drive { $0.networkChanged(available: available) }
         }

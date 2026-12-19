@@ -32,6 +32,8 @@ pub enum Event {
     AddFolder,
     /// Start connecting the Linear plugin.
     ConnectLinear,
+    /// Start connecting the Discord OAuth app.
+    ConnectDiscord,
     /// Sign the account out (`CLOUD_ACCOUNT_SIGN_OUT`).
     SignOut,
     /// The flow is done (finished or skipped through). `pair_phone` asks the
@@ -190,6 +192,7 @@ pub struct Onboarding {
     /// "Add N repositories" was pressed: move on once they are added.
     advance_after_adding: bool,
     slack_open: bool,
+    discord_started: bool,
     linear_started: bool,
     pair_phone: bool,
     task: usize,
@@ -228,6 +231,7 @@ impl Onboarding {
             create_own: false,
             advance_after_adding: false,
             slack_open: false,
+            discord_started: false,
             linear_started: false,
             pair_phone: false,
             task: 0,
@@ -1120,6 +1124,27 @@ impl Onboarding {
                 .into_any_element(),
             );
         }
+        let discord = if self.discord_started {
+            look::note("Finish in your browser").into_any_element()
+        } else {
+            row_button("onboarding-discord", "Connect")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.discord_started = true;
+                    cx.emit(Event::ConnectDiscord);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        list.push(
+            look::list_row(
+                list.is_empty(),
+                Some(look::tile(img("icons/discord-mark.svg").size(px(16.))).into_any_element()),
+                "Discord",
+                "Install the Discord app in your server",
+                Some(discord),
+            )
+            .into_any_element(),
+        );
         let linear = if self.linear_started {
             look::note("Finish in your browser").into_any_element()
         } else {

@@ -4,6 +4,8 @@ import { useUsageResume } from "@/features/composer/usageResume";
 import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { startTour } from "@/features/tour/Tour";
+import { openOnboarding } from "@/features/plugins-cloud/cloud/onboarding";
+import { signedIn } from "@/features/plugins-cloud/account";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/core/analytics";
@@ -42,8 +44,19 @@ export function General() {
           <Worktrees />
           <About />
         </Show>
-        <Show when={hostedBrowser()}>
-          <Group title="Help"><Card><Row title="Tour" description="A quick look at where things are."><ActionButton onClick={() => startTour()}>Replay tour</ActionButton></Row></Card></Group>
+        <Show when={hostedBrowser() || signedIn()}>
+          <Group title="Help">
+            <Card>
+              <Show when={signedIn()}>
+                <Row title="Cloud setup guide" description="Walk through repositories, AI agent accounts, connectors, and your base computer.">
+                  <ActionButton onClick={() => openOnboarding("repositories")}>Run setup guide</ActionButton>
+                </Row>
+              </Show>
+              <Show when={hostedBrowser()}>
+                <Row title="Tour" description="A quick look at where things are."><ActionButton onClick={() => startTour()}>Replay tour</ActionButton></Row>
+              </Show>
+            </Card>
+          </Group>
         </Show>
       </div>
     </>

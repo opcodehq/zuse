@@ -11,10 +11,47 @@ export interface PluginDefinition {
   category?: string | null;
   featured?: boolean;
   custom?: boolean;
+  nativeConnector?: boolean;
   url?: string | null;
   apiKeyHeader?: string | null;
   command?: string | null;
 }
+
+export const NATIVE_CONNECTOR_IDS = new Set(["slack", "discord", "github"]);
+
+export function isNativeConnector(id: string): boolean {
+  return NATIVE_CONNECTOR_IDS.has(id);
+}
+
+const NATIVE_CONNECTORS: PluginDefinition[] = [
+  {
+    id: "slack",
+    name: "Slack",
+    description: "Connect your Slack workspace to start and follow cloud tasks from channels and threads.",
+    domain: "slack.com",
+    category: "Communication",
+    featured: true,
+    nativeConnector: true,
+  },
+  {
+    id: "discord",
+    name: "Discord",
+    description: "Install the Zuse Discord app in your server to start and follow cloud tasks from Discord.",
+    domain: "discord.com",
+    category: "Communication",
+    featured: true,
+    nativeConnector: true,
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    description: "Install the Zuse GitHub App to connect organizations and repositories for cloud machines.",
+    domain: "github.com",
+    category: "Developer tools",
+    featured: true,
+    nativeConnector: true,
+  },
+];
 
 export type ConnectionState = "connecting" | "connected" | "needs-auth" | "error";
 export interface PluginConnection {
@@ -60,13 +97,16 @@ function normalize(item: unknown): PluginDefinition | null {
 
 const fallback = (JSON.parse(bundled) as unknown[]).map(normalize).filter((row): row is PluginDefinition => !!row);
 
-export function catalog(snapshot: PluginSnapshot | null, query = "", connectedOnly = false): PluginDefinition[] {
-  const source = snapshot ? snapshot.catalog.map(normalize).filter((row): row is PluginDefinition => !!row) : fallback;
+export function catalog(snapshot: PluginSnapshot | null, query = "", connectedOnly = false, extraConnected?: Set<string>): PluginDefinition[] {
+  const remote = snapshot ? snapshot.catalog.map(normalize).filter((row): row is PluginDefinition => !!row) : fallback;
+  // Native OAuth app connectors (Slack, Discord, GitHub) take precedence over MCP entries of the same id.
+  const source = [...NATIVE_CONNECTORS, ...remote.filter((item) => !NATIVE_CONNECTOR_IDS.has(item.id))];
   const needle = query.trim().toLowerCase();
   const seen = new Set<string>();
   return source.filter((item) => {
     if (seen.has(item.id)) return false;
-    if (connectedOnly && !connected(snapshot, item.id)) return false;
+    const isConn = extraConnected ? extraConnected.has(item.id) || connected(snapshot, item.id) : connected(snapshot, item.id);
+    if (connectedOnly && !isConn) return false;
     if (needle && !`${item.name} ${item.description} ${item.domain} ${item.url ?? ""} ${item.command ?? ""}`.toLowerCase().includes(needle)) return false;
     seen.add(item.id);
     return true;
@@ -97,8 +137,8 @@ export interface Section {
   items: PluginDefinition[];
 }
 
-export function browse(snapshot: PluginSnapshot | null, query: string, connectedOnly: boolean, page: number) {
-  const items = catalog(snapshot, query, connectedOnly);
+export function browse(snapshot: PluginSnapshot | null, query: string, connectedOnly: boolean, page: number, extraConnected?: Set<string>) {
+  const items = catalog(snapshot, query, connectedOnly, extraConnected);
   const limit = (page + 1) * PAGE_SIZE;
   if (connectedOnly || query.trim()) {
     return {

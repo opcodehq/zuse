@@ -1,11 +1,14 @@
 // The main-area plugin catalog: title, toolbar, Browse / Connected tabs, then Featured and All plugins.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { goBack } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button } from "@/ui/primitives";
+import { discord, loadDiscord } from "@/features/team/discord-state";
+import { loadSlack, slack } from "@/features/team/slack-state";
+import { cloud, loadRepositories } from "../cloud/state";
 import { signedIn } from "../account";
 import { Logo, PageTitle, SearchField, Segmented } from "../ui";
-import { browse, connected, connectedCount, subtitle, type PluginDefinition } from "./catalog";
+import { browse, connected, connectedCount, isNativeConnector, subtitle, type PluginDefinition } from "./catalog";
 import { Detail } from "./Detail";
 import { PluginStatus, Refresh, SignedOut } from "./parts";
 import { canManage, connect, definition, locked, openDetail, openServerSetup, plugins, refresh, tenant } from "./state";
@@ -30,9 +33,24 @@ export function Browse() {
   );
 }
 
+function nativeConnectedIds(): Set<string> {
+  const ids = new Set<string>();
+  if (slack.connections.length > 0) ids.add("slack");
+  if (discord.servers.length > 0) ids.add("discord");
+  if (cloud.repos.github?.installations.some((install) => !install.suspended)) ids.add("github");
+  return ids;
+}
+
 function Catalog() {
-  const listing = createMemo(() => browse(plugins.snapshot, query(), connectedOnly(), page()));
-  const count = () => connectedCount(plugins.snapshot);
+  createEffect(() => signedIn(), (ok) => {
+    if (!ok) return;
+    if (!slack.loaded) void loadSlack();
+    if (!discord.loaded) void loadDiscord();
+    if (!cloud.repos.loaded) void loadRepositories();
+  });
+  const nativeConnected = createMemo(() => nativeConnectedIds());
+  const listing = createMemo(() => browse(plugins.snapshot, query(), connectedOnly(), page(), nativeConnected()));
+  const count = () => connectedCount(plugins.snapshot) + nativeConnected().size;
   return (
     <>
       <div class="pc-head">
@@ -109,7 +127,8 @@ function Catalog() {
 }
 
 function CatalogRow(props: { plugin: PluginDefinition }) {
-  const isConnected = () => connected(plugins.snapshot, props.plugin.id);
+  const isNative = () => isNativeConnector(props.plugin.id);
+  const isConnected = () => nativeConnectedIds().has(props.plugin.id) || connected(plugins.snapshot, props.plugin.id);
   return (
     <div class="pc-catalog-row">
       <button type="button" class="pc-catalog-open" aria-label={`Open ${props.plugin.name} details`} onClick={() => openDetail(props.plugin.id)}>
@@ -120,6 +139,9 @@ function CatalogRow(props: { plugin: PluginDefinition }) {
             <Show when={props.plugin.custom}>
               <span class="pc-tag">Custom</span>
             </Show>
+            <Show when={isNative()}>
+              <span class="pc-tag">App</span>
+            </Show>
           </span>
           <span class="pc-catalog-sub pc-truncate">{subtitle(props.plugin)}</span>
         </span>
@@ -128,10 +150,10 @@ function CatalogRow(props: { plugin: PluginDefinition }) {
         type="button"
         class="icon-btn"
         aria-label={isConnected() ? `${props.plugin.name} connected` : `Connect ${props.plugin.name}`}
-        title={isConnected() ? "Connected" : "Connect plugin"}
-        aria-disabled={!isConnected() && locked() ? "true" : undefined}
-        data-dim={!isConnected() && locked() ? "true" : undefined}
-        onClick={() => (isConnected() ? openDetail(props.plugin.id) : connect(props.plugin))}
+        title={isConnected() ? "Connected" : isNative() ? "Set up app connector" : "Connect plugin"}
+        aria-disabled={!isNative() && !isConnected() && locked() ? "true" : undefined}
+        data-dim={!isNative() && !isConnected() && locked() ? "true" : undefined}
+        onClick={() => (isNative() || isConnected() ? openDetail(props.plugin.id) : connect(props.plugin))}
       >
         <Icon name={isConnected() ? "check" : "plus"} size={15} />
       </button>

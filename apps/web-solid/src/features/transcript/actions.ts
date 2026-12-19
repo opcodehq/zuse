@@ -74,10 +74,25 @@ export function submitSecret(chatId: string, requestId: string, secretId: string
 
 export type ForkTarget = "conversation" | "thread";
 
-export const FORK_MENU: { target: ForkTarget; label: string; detail: string }[] = [
-  { target: "conversation", label: "Fork in new tab", detail: "Continue from here in a new tab of this thread, in the same checkout" },
-  { target: "thread", label: "Fork into new thread", detail: "Continue from here in a new thread with its own worktree" },
+export interface ForkMenuOption {
+  target: ForkTarget;
+  label: string;
+  detail: string;
+}
+
+export const LOCAL_FORK_MENU: ForkMenuOption[] = [
+  { target: "conversation", label: "Fork in same worktree", detail: "Continue from here in a new tab on these same files" },
+  { target: "thread", label: "Fork in new worktree", detail: "Continue from here in a new thread with its own isolated worktree" },
 ];
+
+export const CLOUD_FORK_MENU: ForkMenuOption[] = [
+  { target: "conversation", label: "Fork in same machine", detail: "Continue from here in a new tab inside this cloud machine" },
+  { target: "thread", label: "Fork in new machine", detail: "Continue from here in a fresh cloud machine" },
+];
+
+export function forkMenu(isCloud: boolean): ForkMenuOption[] {
+  return isCloud ? CLOUD_FORK_MENU : LOCAL_FORK_MENU;
+}
 
 let forking = false;
 

@@ -2,14 +2,15 @@
 import { hostedBrowser } from "@/core/auth";
 import { signedIn } from "@/features/plugins-cloud/account";
 import { FirstTask, Onboarding } from "@/features/plugins-cloud/cloud/Onboarding";
-import { firstTaskOpen, onboardingOpen } from "@/features/plugins-cloud/cloud/onboarding";
+import { firstTaskOpen, manualOnboarding, onboardingOpen } from "@/features/plugins-cloud/cloud/onboarding";
 import { Tour } from "@/features/tour/Tour";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
 export function WebOnboarding(props: { children: JSX.Element }) {
-  const hosted = () => hostedBrowser() && !location.hash.startsWith("#cloud=");
-  const visible = () => hosted() && (!signedIn() || onboardingOpen());
+  const inCloud = () => location.hash.startsWith("#cloud=");
+  const hosted = () => hostedBrowser() && !inCloud();
+  const visible = () => (!inCloud() && manualOnboarding()) || (hosted() && (!signedIn() || onboardingOpen()));
   return (
     <>
       <Show when={visible()} fallback={<>{props.children}<Show when={hosted() && firstTaskOpen()}><FirstTask /></Show></>}>

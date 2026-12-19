@@ -69,6 +69,24 @@ onConnected(() => {
   if (owner()) { void loadWorkspaceList(); void loadInvitations(); }
 });
 
+const FOCUS_REFRESH_COOLDOWN_MS = 20_000;
+let lastWorkspaceFocusRefresh = 0;
+function refreshWorkspacesOnFocus() {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+  const who = owner();
+  if (!who || team.busy) return;
+  const now = Date.now();
+  if (now - lastWorkspaceFocusRefresh < FOCUS_REFRESH_COOLDOWN_MS) return;
+  lastWorkspaceFocusRefresh = now;
+  void loadWorkspaceList();
+  void loadInvitations();
+  if (who.organizationId) void loadTeam(true);
+}
+if (typeof window !== "undefined") {
+  document.addEventListener("visibilitychange", refreshWorkspacesOnFocus);
+  window.addEventListener("focus", refreshWorkspacesOnFocus);
+}
+
 /** One account-bound request. Null means the account, workspace or connection changed before it answered. */
 export async function call<T>(method: string, params: Record<string, unknown>, who: Owner): Promise<{ value: T } | { error: string } | null> {
   const mine = generation;

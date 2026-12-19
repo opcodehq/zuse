@@ -52,6 +52,8 @@ class PairedSocket(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ready = CompletableDeferred<Unit>()
     private val sockets = HashMap<Long, WebSocket>()
+    private val socketEndpoints = HashMap<Long, String>()
+    @Volatile private var lastFailureDetail: String? = null
     private var handle: Long? = null
     private var wake: Job? = null
     private var stopObserving: (() -> Unit)? = null
@@ -105,6 +107,8 @@ class PairedSocket(
     }
 
     private fun open(id: Long, url: String) {
+        val endpoint = formatEndpoint(url)
+        socketEndpoints[id] = endpoint
         sockets[id] =
             http.newWebSocket(
                 Request.Builder().url(url).build(),
@@ -132,7 +136,11 @@ class PairedSocket(
                         webSocket: WebSocket,
                         t: Throwable,
                         response: Response?,
-                    ) = lost(id)
+                    ) {
+                        val reason = classifyFailure(t, response)
+                        lastFailureDetail = "$endpoint · $reason"
+                        lost(id)
+                    }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
                         lost(id)
@@ -144,8 +152,28 @@ class PairedSocket(
     }
 
     private fun lost(id: Long) = event {
+        socketEndpoints.remove(id)
         if (sockets.remove(id)?.also { it.cancel() } != null)
             apply(request("linkSocketClosed", "socket" to id.json()))
+    }
+
+    private fun formatEndpoint(url: String): String =
+        runCatching {
+            val uri = java.net.URI(url)
+            val host = uri.host ?: url
+            if (uri.port > 0) "$host:${uri.port}" else host
+        }.getOrDefault(url)
+
+    private fun classifyFailure(t: Throwable, response: Response?): String {
+        if (response != null) return "HTTP ${response.code}"
+        return when (t) {
+            is java.net.SocketTimeoutException -> "timed out"
+            is java.net.ConnectException -> "connection refused"
+            is java.net.NoRouteToHostException -> "no route to host"
+            is java.net.UnknownHostException -> "host not found"
+            is javax.net.ssl.SSLException -> "TLS handshake failed"
+            else -> t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        }
     }
 
     suspend fun connect() {
@@ -169,7 +197,11 @@ class PairedSocket(
             }
             withTimeout(30_000) { ready.await() }
         } catch (failure: Throwable) {
+            val detail = lastFailureDetail
             close()
+            if (detail != null && failure !is ClientException) {
+                throw ClientException("No answer on any saved route (tried $detail).")
+            }
             throw failure
         }
     }
@@ -198,7 +230,11 @@ class PairedSocket(
     }
 
     private fun fail() {
-        val error = ClientException("Paired connection lost. Reconnect with a valid invitation.")
+        val detail = lastFailureDetail
+        val message =
+            if (detail != null) "Paired connection lost (tried $detail)."
+            else "Paired connection lost. Reconnect with a valid invitation."
+        val error = ClientException(message)
         synchronized(lock) {
             if (closed) return
             ready.completeExceptionally(error)

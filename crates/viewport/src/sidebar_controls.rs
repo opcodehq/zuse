@@ -217,6 +217,30 @@ impl SidebarControls {
         }
         cx.notify();
     }
+    /// Sync live plan status pushed from the account event stream without waiting for a restart.
+    pub fn sync_subscribed(&mut self, subscribed: Option<bool>, cx: &mut Context<Self>) {
+        let Some(subscribed) = subscribed else {
+            return;
+        };
+        if self.owner.is_none() || !self.properties.available {
+            return;
+        }
+        if self.subscribed != Some(subscribed) || self.plan_error.is_some() {
+            self.subscribed = Some(subscribed);
+            self.plan_error = None;
+            cx.notify();
+        }
+    }
+    /// Re-read the active account's Cloud plan on demand (e.g. when the window regains focus).
+    pub fn refresh_plan(&mut self, cx: &mut Context<Self>) {
+        if crate::cloud_gate::enabled()
+            && self.owner.is_some()
+            && self.properties.available
+            && !self.pending("plan")
+        {
+            self.request("plan", methods::CLOUD_BILLING_ENTITLEMENTS, json!({}), cx);
+        }
+    }
     fn pending(&self, kind: &str) -> bool {
         self.requests.values().any(|(k, _)| *k == kind)
     }
@@ -236,6 +260,9 @@ impl SidebarControls {
             };
             params["expectedAccountId"] = json!(account);
             params["expectedOrganizationId"] = json!(organization);
+            if organization.is_some() {
+                params["subscriptionStatusOnly"] = json!(true);
+            }
         }
         self.next += 1;
         let id = self.next;

@@ -9,6 +9,7 @@ import { signOutOfAccount } from "@/features/connection/signin";
 import { InviteComposer, InviteResults, inviteReady } from "@/features/team/Invite";
 import { expiryLabel, roleLabel, validEmail } from "@/features/team/model";
 import { inviteMore, sendInvitations, team } from "@/features/team/state";
+import { DiscordConnect } from "@/features/team/Discord";
 import { SlackConnect } from "@/features/team/Slack";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
@@ -18,7 +19,7 @@ import { AgentDialog, AGENTS, GithubDialog, type CloudAgentKind } from "./Connec
 import { STARTER_TASKS, workspaceSuggestion } from "./flow";
 import { baseBuild, buildBaseComputer, loadMachine, machine, rebuildMachine, repositorySlug, setupChatPrompt } from "./machine";
 import { CLOUD_TRIAL_OFFER, dollars } from "./money";
-import { buyPlan, canGoBack, currentStep, goBack, joinWorkspace, leadsToBaseComputer, nameWorkspace, next, onboardingReady, otherPlan, planActive, skipStep } from "./onboarding";
+import { buyPlan, canGoBack, closeOnboarding, currentStep, goBack, joinWorkspace, leadsToBaseComputer, manualOnboarding, nameWorkspace, next, onboardingReady, otherPlan, planActive, skipStep } from "./onboarding";
 import { Connected, Dialog, ErrorLine, Footer, IconTile, ListRow, Note, Numbered, Primary, Step, Waiting } from "./OnboardingParts";
 import { FALLBACK_CATALOG, offerFeatures, SETUP_CALL_URL, vcpuHoursLabel } from "./plans";
 import {
@@ -49,6 +50,9 @@ export function Onboarding() {
           <Icon name="zuse-logo" size={18} />
           <span class="ob-brand">Zuse</span>
           <span class="ob-spacer" />
+          <Show when={manualOnboarding()}>
+            <button type="button" class="ob-quiet" onClick={() => closeOnboarding()}>Back to app</button>
+          </Show>
           <Show when={signedIn()}>
             <button type="button" class="ob-quiet" onClick={() => void signOutOfAccount()}>Sign out</button>
           </Show>
@@ -339,6 +343,7 @@ function AnywhereStep() {
     <Step title="Work from anywhere" sub="Agents get more done when they're where you already work." footer={footer()}>
       <div class="ob-list">
         <SlackConnect />
+        <DiscordConnect />
         <ListRow mark={<IconTile icon="site-linear" />} title="Linear" sub="Hand issues to agents"><span class="ob-row-meta">In Plugins after setup</span></ListRow>
         <ListRow mark={<IconTile icon="laptop" />} title="Desktop app" sub="Optional. Run agents on your own computer">
           <button type="button" class="ob-secondary" onClick={() => openExternal("https://www.zuse.sh/download")}>Download</button>

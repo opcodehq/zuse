@@ -21,8 +21,11 @@ export const facts = (): rules.Facts => ({
 });
 
 const [state, setState] = createStore({ account: "", started: false, elsewhere: false, flow: rules.newFlow() });
+const [manualOpen, setManualOpen] = createSignal(false);
+let postCheckoutTriggered = false;
 export const flow = () => state.flow;
 export const currentStep = () => state.flow.step;
+export const manualOnboarding = manualOpen;
 
 // A reload part-way continues where this tab was.
 const progressKey = (id: string) => `zuse.web.onboarding.progress:${id}`;
@@ -63,7 +66,34 @@ createRoot(() => {
     const next = rules.sync(current, now);
     if (next !== current) apply(next);
   });
+  // After buying a Cloud plan from Settings (outside onboarding), open Cloud setup automatically.
+  createEffect(() => checkoutPhase().kind, (phase) => {
+    if (phase !== "active") {
+      postCheckoutTriggered = false;
+      return;
+    }
+    if (postCheckoutTriggered || !signedIn() || onboardingOpen()) return;
+    postCheckoutTriggered = true;
+    openOnboarding("repositories");
+  });
 });
+
+/** Open or re-run the guided Cloud onboarding flow (from Settings or right after buying a plan). */
+export function openOnboarding(startStep: rules.StepId = "repositories") {
+  if (!signedIn()) return;
+  const fresh: rules.Flow = { ...rules.newFlow(), step: startStep, finished: false };
+  const synced = rules.sync(fresh, facts());
+  setState(draft => {
+    draft.started = true;
+    draft.elsewhere = false;
+    draft.flow = synced.finished ? fresh : synced;
+  });
+  setManualOpen(true);
+}
+
+export function closeOnboarding() {
+  setManualOpen(false);
+}
 
 export const next = () => apply(rules.advance(snapshot(state.flow), facts()));
 export const skipStep = () => { if (state.flow.step === "plan") cancelCheckout(); apply(rules.skip(snapshot(state.flow), facts())); };
@@ -110,6 +140,7 @@ export const onboardingFinished = () => {
 };
 
 export function finishOnboarding() {
+  setManualOpen(false);
   const id = account();
   if (!id) return;
   try { localStorage.setItem(storageKey(id), "done"); sessionStorage.removeItem(progressKey(id)); } catch { /* Kept for this tab below. */ }
@@ -118,7 +149,7 @@ export function finishOnboarding() {
 
 /** Someone who finished before still names a workspace when their account has none. */
 const needsWorkspace = () => teamReady() && !hasWorkspace();
-const running = () => signedIn() && !state.elsewhere && (!onboardingFinished() || needsWorkspace());
+const running = () => signedIn() && (manualOpen() || (!state.elsewhere && (!onboardingFinished() || needsWorkspace())));
 /** The first task is a dialog over the app; every step before it takes the whole window. */
 export const firstTaskOpen = () => running() && state.started && state.flow.step === "first-task" && !state.flow.finished;
 export const onboardingOpen = () => running() && !firstTaskOpen();

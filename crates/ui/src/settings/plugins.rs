@@ -81,7 +81,26 @@ pub struct PluginsCard {
     import_task: Option<Task<()>>,
     /// Review fixtures seed the account and snapshot without an engine.
     fixture: bool,
+    native_panels: Option<(
+        Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
+        Entity<zuse_viewport::slack_settings::SlackPanel>,
+    )>,
+    discord: DiscordConnectorState,
     _state: Subscription,
+}
+
+#[derive(Default)]
+struct DiscordConnectorState {
+    loaded: bool,
+    available: bool,
+    can_install: bool,
+    member: Option<String>,
+    servers: Vec<(String, String)>,
+    pending: Vec<(String, String, Option<String>)>,
+    busy: bool,
+    notice: Option<String>,
+    error: Option<String>,
+    task: Option<Task<()>>,
 }
 
 /// The local MCP import panel. Detected servers may carry env secrets, so the
@@ -177,10 +196,456 @@ impl PluginsCard {
             import_failed: 0,
             import_task: None,
             fixture: false,
+            native_panels: None,
+            discord: DiscordConnectorState::default(),
             _state: subscription,
         };
         card.attach(cx);
         card
+    }
+    pub fn set_native_panels(
+        &mut self,
+        panels: Option<(
+            Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
+            Entity<zuse_viewport::slack_settings::SlackPanel>,
+        )>,
+    ) {
+        self.native_panels = panels;
+    }
+    fn native_connected(&self, id: &str, cx: &App) -> bool {
+        match id {
+            "slack" => self
+                .native_panels
+                .as_ref()
+                .is_some_and(|(_, slack)| slack.read(cx).summary().connections > 0),
+            "discord" => !self.discord.servers.is_empty(),
+            "github" => self
+                .native_panels
+                .as_ref()
+                .is_some_and(|(repos, _)| repos.read(cx).setup_checklist_status().github_connected),
+            _ => false,
+        }
+    }
+    fn load_discord(&mut self, cx: &mut Context<Self>) {
+        if self.discord.busy || self.fixture {
+            return;
+        }
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        self.discord.busy = true;
+        self.discord.error = None;
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            engine
+                .client()
+                .call_scoped(zuse_rpc::methods::DISCORD_CONNECTIONS, json!({}))
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.discord.task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                this.discord.busy = false;
+                this.discord.loaded = true;
+                match result {
+                    Ok(value) => this.apply_discord_view(&value["data"]),
+                    Err(err) => this.discord.error = Some(err),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn apply_discord_view(&mut self, data: &Value) {
+        self.discord.available = data["available"].as_bool().unwrap_or(false);
+        self.discord.can_install = data["canInstall"].as_bool().unwrap_or(false);
+        self.discord.member = data["member"].as_str().map(str::to_owned);
+        self.discord.servers = data["servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some((
+                    row["guildId"].as_str()?.to_owned(),
+                    row["guildName"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        self.discord.pending = data["pending"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some((
+                    row["pendingId"].as_str()?.to_owned(),
+                    row["userName"].as_str()?.to_owned(),
+                    row["guildName"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect();
+        self.discord.error = None;
+    }
+    fn connect_discord(&mut self, cx: &mut Context<Self>) {
+        if self.discord.busy {
+            return;
+        }
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        let install = self.discord.can_install;
+        self.discord.busy = true;
+        self.discord.error = None;
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            engine
+                .client()
+                .call_scoped(
+                    zuse_rpc::methods::DISCORD_CONNECT,
+                    json!({ "install": install }),
+                )
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.discord.task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                this.discord.busy = false;
+                match result {
+                    Ok(value) => {
+                        if let Some(url) = value["data"]["url"].as_str() {
+                            cx.open_url(url);
+                            this.discord.notice = Some(
+                                "Finish installing Zuse in Discord, then click Refresh to confirm."
+                                    .into(),
+                            );
+                        } else {
+                            this.discord.error =
+                                Some("Discord did not return an authorization link.".into());
+                        }
+                    }
+                    Err(err) => this.discord.error = Some(err),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn confirm_discord(&mut self, pending_id: String, accept: bool, cx: &mut Context<Self>) {
+        if self.discord.busy {
+            return;
+        }
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        self.discord.busy = true;
+        self.discord.error = None;
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            engine
+                .client()
+                .call_scoped(
+                    zuse_rpc::methods::DISCORD_CONFIRM,
+                    json!({ "pendingId": pending_id, "accept": accept }),
+                )
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.discord.task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                this.discord.busy = false;
+                this.discord.notice = None;
+                match result {
+                    Ok(value) => this.apply_discord_view(&value["data"]),
+                    Err(err) => this.discord.error = Some(err),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn disconnect_discord(&mut self, guild_id: String, cx: &mut Context<Self>) {
+        if self.discord.busy {
+            return;
+        }
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        self.discord.busy = true;
+        self.discord.error = None;
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            engine
+                .client()
+                .call_scoped(
+                    zuse_rpc::methods::DISCORD_DISCONNECT,
+                    json!({ "guildId": guild_id }),
+                )
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.discord.task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                this.discord.busy = false;
+                match result {
+                    Ok(value) => this.apply_discord_view(&value["data"]),
+                    Err(err) => this.discord.error = Some(err),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn render_discord_connector(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if !self.discord.loaded && !self.discord.busy {
+            self.load_discord(cx);
+        }
+        let mut stack = div().flex().flex_col().gap(px(16.));
+        stack = stack.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("Discord"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_muted)
+                                .child("Install the Zuse Discord OAuth app in your server to start and follow cloud tasks."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("discord-connector-refresh")
+                        .cursor_pointer()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.text)
+                        .hover(|s| s.bg(theme.surface_raised_hover))
+                        .on_click(cx.listener(|this, _, _, cx| this.load_discord(cx)))
+                        .child(if self.discord.busy { "Refreshing…" } else { "Refresh" }),
+                ),
+        );
+        if !self.discord.pending.is_empty() {
+            let mut rows = div()
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface);
+            for (idx, (pending_id, user_name, guild_name)) in
+                self.discord.pending.clone().into_iter().enumerate()
+            {
+                let title = match guild_name {
+                    Some(guild) => format!("Confirm {user_name} in {guild}"),
+                    None => format!("Confirm {user_name}"),
+                };
+                let decline_id = pending_id.clone();
+                let accept_id = pending_id;
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .when(idx > 0, |d| d.border_t_1().border_color(theme.border))
+                        .child(div().text_sm().text_color(theme.text).child(title))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("discord-decline-{idx}")))
+                                        .cursor_pointer()
+                                        .px(px(10.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_discord(decline_id.clone(), false, cx);
+                                        }))
+                                        .child("Decline"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("discord-confirm-{idx}")))
+                                        .cursor_pointer()
+                                        .px(px(10.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .bg(theme.accent)
+                                        .text_xs()
+                                        .text_color(gpui::white())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_discord(accept_id.clone(), true, cx);
+                                        }))
+                                        .child("Confirm"),
+                                ),
+                        ),
+                );
+            }
+            stack = stack.child(rows);
+        }
+        if !self.discord.servers.is_empty() {
+            let mut rows = div()
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface);
+            for (idx, (guild_id, guild_name)) in
+                self.discord.servers.clone().into_iter().enumerate()
+            {
+                let can_install = self.discord.can_install;
+                let sub = self
+                    .discord
+                    .member
+                    .as_ref()
+                    .map(|m| format!("Linked as {m}"))
+                    .unwrap_or_else(|| "Discord server connected".into());
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .when(idx > 0, |d| d.border_t_1().border_color(theme.border))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(guild_name),
+                                )
+                                .child(div().text_xs().text_color(theme.text_muted).child(sub)),
+                        )
+                        .when(can_install, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("discord-disconnect-{idx}")))
+                                    .cursor_pointer()
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_xs()
+                                    .text_color(theme.text)
+                                    .hover(|s| s.bg(theme.surface_raised_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.disconnect_discord(guild_id.clone(), cx);
+                                    }))
+                                    .child("Disconnect"),
+                            )
+                        }),
+                );
+            }
+            stack = stack.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(format!(
+                                "Connected servers ({})",
+                                self.discord.servers.len()
+                            )),
+                    )
+                    .child(rows),
+            );
+        }
+        let connect_label = if self.discord.can_install {
+            if self.discord.servers.is_empty() {
+                "Connect Discord"
+            } else {
+                "Add another server"
+            }
+        } else {
+            "Link Discord account"
+        };
+        stack =
+            stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(connect_label),
+                            )
+                            .child(div().text_xs().text_color(theme.text_muted).child(
+                                self.discord.notice.clone().unwrap_or_else(|| {
+                                    "Opens Discord OAuth in your browser.".into()
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("discord-connector-install")
+                            .cursor_pointer()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(|this, _, _, cx| this.connect_discord(cx)))
+                            .child(connect_label),
+                    ),
+            );
+        if let Some(error) = &self.discord.error {
+            stack = stack.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(error.clone()),
+            );
+        }
+        stack.into_any_element()
     }
     /// The app's one plugins entity, shared by Settings and the browse page
     /// so a connection made on one shows on the other without a reload.
@@ -1501,8 +1966,12 @@ impl PluginsCard {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let connected =
-            zuse_viewport::plugin_catalog::connected(&self.plugins.snapshot, &definition.id);
+        let is_native = zuse_viewport::plugin_catalog::is_native_connector(&definition.id);
+        let connected = if is_native {
+            self.native_connected(&definition.id, cx)
+        } else {
+            zuse_viewport::plugin_catalog::connected(&self.plugins.snapshot, &definition.id)
+        };
         let selected = definition.id.clone();
         div()
             .id((section, index))
@@ -1567,7 +2036,7 @@ impl PluginsCard {
                     |v| v.opacity(0.5).cursor_default(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if connected {
+                    if connected || is_native {
                         this.browse_selected = Some(definition.id.clone());
                         this.detail_menu = Default::default();
                         cx.notify();
@@ -1814,6 +2283,63 @@ impl PluginsCard {
                 .into_iter()
                 .find(|p| &p.id == id)
         }) {
+            if catalog::is_native_connector(&definition.id) {
+                let back = div()
+                    .id("plugins-native-back")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_sm()
+                    .text_color(theme.text_muted)
+                    .hover(|s| s.text_color(theme.text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.browse_selected = None;
+                        cx.notify();
+                    }))
+                    .child("← Plugins")
+                    .child(div().text_color(theme.text_faint).child("/"))
+                    .child(div().text_color(theme.text).child(definition.name.clone()));
+                let native_body: AnyElement = match definition.id.as_str() {
+                    "slack" => match &self.native_panels {
+                        Some((_, slack)) => slack.clone().into_any_element(),
+                        None => div()
+                            .text_sm()
+                            .text_color(theme.text_muted)
+                            .child("Sign in to connect Slack workspaces.")
+                            .into_any_element(),
+                    },
+                    "github" => match &self.native_panels {
+                        Some((repos, _)) => repos.clone().into_any_element(),
+                        None => div()
+                            .text_sm()
+                            .text_color(theme.text_muted)
+                            .child("Sign in to connect GitHub organizations and repositories.")
+                            .into_any_element(),
+                    },
+                    "discord" => self.render_discord_connector(&theme, cx),
+                    _ => div().into_any_element(),
+                };
+                return div()
+                    .id("plugins-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(catalog_ui::PAGE_MAX_WIDTH))
+                            .mx_auto()
+                            .px(px(padding))
+                            .py(px(32.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(20.))
+                            .child(back)
+                            .child(native_body),
+                    )
+                    .into_any_element();
+            }
             let colors = SetupColors {
                 text: theme.text,
                 muted: theme.text_muted,

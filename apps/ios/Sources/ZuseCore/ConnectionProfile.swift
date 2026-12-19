@@ -50,10 +50,12 @@ public struct RemoteConnection: Codable, Identifiable, Equatable, Sendable {
     guard let host = URLComponents(string: address)?.host else { return [] }
     return [ComputerRoute(kind: RouteKind.classify(host: host), address: RouteKind.bare(host))]
   }
-  public func unreachableTip(tailscale: Bool) -> String? {
+  public func unreachableTip(
+    tailscale: Bool, onWiFi: Bool? = nil, onCellular: Bool? = nil
+  ) -> String? {
     ComputerStatusText.unreachableTip(
       routes: Set(knownRoutes.map(\.kind)), name: displayName, tailscale: tailscale,
-      usesSSH: ssh?.tunnel == true)
+      usesSSH: ssh?.tunnel == true, onWiFi: onWiFi, onCellular: onCellular)
   }
   /// How this device was introduced to the computer.
   public var connectedThrough: String {
