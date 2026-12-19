@@ -3,6 +3,7 @@
 //! this side says whether someone asked.
 use super::*;
 use futures::future::BoxFuture;
+use zuse_protocol::discord::{ZapperDiscordAction, ZapperDiscordRequest};
 use zuse_protocol::slack::{ZapperSlackAction, ZapperSlackRequest};
 
 /// Event ids of scheduled check-ins start with this.
@@ -25,7 +26,16 @@ pub trait RemoteSlack: Send + Sync {
     ) -> BoxFuture<'static, Result<serde_json::Value>>;
 }
 
-/// The coordinator turn a Slack post comes from.
+/// Calls the cloud service for a Zapper's Discord connection on a cloud computer.
+pub trait RemoteDiscord: Send + Sync {
+    fn call(
+        &self,
+        zapper: &Zapper,
+        request: ZapperDiscordRequest,
+    ) -> BoxFuture<'static, Result<serde_json::Value>>;
+}
+
+/// The coordinator turn a Slack or Discord post comes from.
 pub(crate) struct PostTurn {
     pub message_id: String,
     pub unprompted: bool,
@@ -39,6 +49,14 @@ impl Zappers {
             .slack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slack);
+    }
+
+    pub fn set_discord(&self, discord: Arc<dyn RemoteDiscord>) {
+        *self
+            .inner
+            .discord
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(discord);
     }
 
     /// The turn `chat` is in, from its transcript, and whether a person asked
@@ -88,10 +106,18 @@ impl Zappers {
                 supervision::event_id(&["slack-turn", &turn.message_id]),
                 true,
             ),
-            (ZapperSlackAction::Post { text, thread }, Some(turn)) => (
+            (
+                ZapperSlackAction::Post {
+                    channel,
+                    text,
+                    thread,
+                },
+                Some(turn),
+            ) => (
                 supervision::event_id(&[
                     "slack-post",
                     &turn.message_id,
+                    channel.as_deref().unwrap_or_default(),
                     thread.as_deref().unwrap_or_default(),
                     text,
                 ]),
@@ -111,6 +137,57 @@ impl Zappers {
             persona: None,
         };
         slack.call(zapper, request).await
+    }
+
+    pub(crate) async fn discord_call(
+        &self,
+        zapper: &Zapper,
+        action: ZapperDiscordAction,
+        turn: Option<PostTurn>,
+    ) -> Result<serde_json::Value> {
+        let discord = self
+            .inner
+            .discord
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(discord) = discord else {
+            return Ok(serde_json::json!({"linked":false}));
+        };
+        let (message_id, unprompted) = match (&action, turn) {
+            (ZapperDiscordAction::Post { .. }, Some(turn)) if turn.unprompted => (
+                supervision::event_id(&["discord-turn", &turn.message_id]),
+                true,
+            ),
+            (
+                ZapperDiscordAction::Post {
+                    channel,
+                    text,
+                    thread,
+                },
+                Some(turn),
+            ) => (
+                supervision::event_id(&[
+                    "discord-post",
+                    &turn.message_id,
+                    channel,
+                    thread.as_deref().unwrap_or_default(),
+                    text,
+                ]),
+                false,
+            ),
+            (ZapperDiscordAction::Post { .. }, None) => {
+                bail!("Discord posts need a running conversation")
+            }
+            _ => (String::new(), false),
+        };
+        let request = ZapperDiscordRequest {
+            zapper_id: None,
+            request: action,
+            message_id,
+            unprompted,
+        };
+        discord.call(zapper, request).await
     }
 }
 

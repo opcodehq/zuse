@@ -287,7 +287,7 @@ fn application_verdict(
         let routine = match name {
             "zapper_acknowledge" | pr_review::TOOL => true,
             // The owner turns automations on; the cloud bounds Slack posts.
-            "zapper_automation" | "zapper_slack" => true,
+            "zapper_automation" | "zapper_slack" | "zapper_discord" => true,
             "zapper_command" => {
                 serde_json::from_value::<ZapperCommand>(input.clone()).is_ok_and(|command| {
                     match command.action {

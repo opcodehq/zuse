@@ -155,6 +155,36 @@ impl EngineRpc {
         )
     }
 
+    pub(super) async fn zapper_discord(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let zappers = self
+            .zappers
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+        let zapper = params["zapperId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?;
+        let zapper = zappers.get(zapper).map_err(failed)?;
+        let chat = zapper.coordinator_chat_id.clone();
+        let turn = self
+            .doc_host
+            .open_local(&chat)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .and_then(|entries| zappers.post_turn(&chat, &entries));
+        let action =
+            serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
+        RpcReply::value(
+            &zappers
+                .discord_call(&zapper, action, turn)
+                .await
+                .map_err(failed)?,
+        )
+    }
+
     pub fn set_website_connector(
         &mut self,
         connector: std::sync::Arc<dyn crate::website::Connector>,
@@ -1353,7 +1383,10 @@ mod tests {
             .zappers
             .slack_call(
                 &zapper,
-                zuse_protocol::slack::ZapperSlackAction::Read { since: None },
+                zuse_protocol::slack::ZapperSlackAction::Read {
+                    channel: None,
+                    since: None,
+                },
                 None,
             )
             .await

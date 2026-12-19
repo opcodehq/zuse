@@ -92,6 +92,57 @@ pub(crate) async fn queue_turn(
     Ok(())
 }
 
+/// Wake a Zapper immediately when it is added to a Slack channel or Discord
+/// server so it reads recent context, ensures its 60-minute auto-wake is on,
+/// and posts a brief, value-adding greeting tailored to its job.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn wake_channel_joined(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    zapper: &Zapper,
+    platform: &str,
+    place_name: &str,
+    place_id: &str,
+    now: i64,
+) {
+    let tool = if platform == "Discord" {
+        "zapper_discord"
+    } else {
+        "zapper_slack"
+    };
+    let text = format!(
+        "You were just added to {platform} ({place_name}, id: {place_id}).\n\n\
+         1. Read the recent messages there using `{tool}` (and inspect your linked repositories/GitHub status if relevant to your job).\n\
+         2. Make sure you have an active hourly check-in automation via `zapper_automation` (`cron: \"0 * * * *\"`, `onlyWhenNew: true`) if you don't already have one.\n\
+         3. Post a short, natural greeting to {platform} using `{tool}` `post` that immediately adds value based on what people are actually discussing or working on right now, through the lens of your purpose and INSTRUCTIONS.md. Keep it concise and concrete — never a generic \"Hi, I'm a bot\" message. If the channel is completely empty, a one-line hello naming what you're here to help with is enough."
+    );
+    let command = format!("channel-joined-{platform}-{place_id}-{now}");
+    let message = format!("zapper-join-{platform}-{place_id}-{now}");
+    if let Err(error) = queue_turn(
+        app,
+        access,
+        workspace,
+        &zapper.coordinator_chat_id,
+        &command,
+        &message,
+        text,
+        None,
+        now,
+    )
+    .await
+    {
+        tracing::warn!(
+            workspace = %workspace,
+            zapper = %zapper.id,
+            platform,
+            place_id,
+            code = error.code,
+            "channel-joined wake skipped"
+        );
+    }
+}
+
 /// Answer an agent's pending input question with a thread reply.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn answer_question(

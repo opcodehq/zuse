@@ -1,6 +1,7 @@
-//! A Zapper reading and posting in the one channel it is linked to. The
-//! channel always comes from the link, never from the request, and posts no
-//! person asked for are bounded here rather than by the Zapper's judgment.
+//! A Zapper reading and posting in Slack. It can read any channel the Slack
+//! bot is in (subject to private-channel membership) and post in its linked
+//! channels, with posts no person asked for bounded here rather than by the
+//! Zapper's judgment.
 use super::*;
 use axum::{
     Json,
@@ -10,8 +11,8 @@ use axum::{
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{
-    Persona, UNPROMPTED_POSTS, ZapperSlackAction, ZapperSlackMessage, ZapperSlackMessages,
-    ZapperSlackRequest, mirror_text, ts_millis,
+    Persona, UNPROMPTED_POSTS, ZapperSlackAction, ZapperSlackChannel, ZapperSlackMessage,
+    ZapperSlackMessages, ZapperSlackRequest, mirror_text, ts_millis,
 };
 
 /// Slack itself returns fewer to apps it rate-limits more strictly.
@@ -89,7 +90,7 @@ pub(super) async fn for_desktop(
         zapper: None,
         persona: q.persona.clone(),
     };
-    s.channel_request(&access, place, q).await.map(Json)
+    s.channel_request(&access, vec![place], q).await.map(Json)
 }
 
 pub(super) async fn for_computer(
@@ -103,37 +104,189 @@ pub(super) async fn for_computer(
         .runtime_access(&workspace, crate::routes::runtime_bearer(&headers)?, now())
         .await?;
     let id = q.zapper_id.as_deref().ok_or_else(invalid)?;
-    let row = sqlx::query("SELECT team_id,channel_id,channel_name FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
+    let rows = sqlx::query("SELECT team_id,channel_id,channel_name FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 ORDER BY lower(channel_name), channel_id")
         .bind(&workspace).bind(id).bind(&access.owner_id)
-        .fetch_optional(&s.pool).await?;
-    let Some(row) = row else {
+        .fetch_all(&s.pool).await?;
+    if rows.is_empty() {
         return Ok(not_linked());
-    };
+    }
     let zapper = s.cloud_zapper(&access, &workspace, id).await?;
-    let place = Place {
-        owner_key: format!("zapper:{workspace}:{id}"),
-        team: row.get("team_id"),
-        channel: row.get("channel_id"),
-        channel_name: row.get("channel_name"),
-        home_thread: None,
-        link: None,
-        persona: Some(zappers::persona(&workspace, &zapper)),
-        zapper: Some((workspace, zapper)),
-    };
-    s.channel_request(&access, place, q).await.map(Json)
+    let persona = zappers::persona(&workspace, &zapper);
+    let places: Vec<Place> = rows
+        .into_iter()
+        .map(|row| {
+            let channel: String = row.get("channel_id");
+            Place {
+                owner_key: format!("zapper:{workspace}:{id}:{channel}"),
+                team: row.get("team_id"),
+                channel,
+                channel_name: row.get("channel_name"),
+                home_thread: None,
+                link: None,
+                persona: Some(persona.clone()),
+                zapper: Some((workspace.clone(), zapper.clone())),
+            }
+        })
+        .collect();
+    s.channel_request(&access, places, q).await.map(Json)
+}
+
+fn channel_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 impl Slack {
+    fn find_linked<'a>(places: &'a [Place], channel: Option<&str>) -> Result<&'a Place, ApiError> {
+        match channel {
+            Some(ch) => places
+                .iter()
+                .find(|p| p.channel == ch || p.channel_name.eq_ignore_ascii_case(ch))
+                .ok_or_else(|| ApiError::forbidden("slack_channel_not_linked")),
+            None if places.len() == 1 => Ok(&places[0]),
+            None => Err(ApiError::bad_request("slack_channel_required")),
+        }
+    }
+
+    async fn resolve_readable(
+        &self,
+        access: &Access,
+        places: &[Place],
+        channel: &str,
+    ) -> Result<(Place, links::Install), ApiError> {
+        if !channel_id_ok(channel) {
+            return Err(invalid());
+        }
+        if let Some(linked) = places
+            .iter()
+            .find(|p| p.channel == channel || p.channel_name.eq_ignore_ascii_case(channel))
+        {
+            let install = self.install(&linked.team).await?;
+            self.may_read(access, linked, &install.token).await?;
+            return Ok((
+                Place {
+                    owner_key: linked.owner_key.clone(),
+                    team: linked.team.clone(),
+                    channel: linked.channel.clone(),
+                    channel_name: linked.channel_name.clone(),
+                    home_thread: linked.home_thread.clone(),
+                    link: linked.link.clone(),
+                    zapper: linked.zapper.clone(),
+                    persona: linked.persona.clone(),
+                },
+                install,
+            ));
+        }
+        // Any other channel in a linked Slack team that the bot is a member of
+        // is readable on demand, still gated by `may_read` for private channels.
+        let team = &places[0].team;
+        let install = self.install(team).await?;
+        let info = self
+            .api(
+                &install.token,
+                "conversations.info",
+                json!({"channel": channel}),
+            )
+            .await?;
+        let c = &info["channel"];
+        if c["is_member"] != true || c["is_im"] == true || c["is_mpim"] == true {
+            return Err(ApiError::forbidden("slack_channel_access_unavailable"));
+        }
+        let place = Place {
+            owner_key: places[0].owner_key.clone(),
+            team: team.clone(),
+            channel: c["id"].as_str().unwrap_or(channel).to_owned(),
+            channel_name: c["name"].as_str().unwrap_or(channel).to_owned(),
+            home_thread: None,
+            link: None,
+            zapper: places[0].zapper.clone(),
+            persona: places[0].persona.clone(),
+        };
+        self.may_read(access, &place, &install.token).await?;
+        Ok((place, install))
+    }
+
     async fn channel_request(
         &self,
         access: &Access,
-        place: Place,
+        places: Vec<Place>,
         q: ZapperSlackRequest,
     ) -> Result<Value, ApiError> {
-        let install = self.install(&place.team).await?;
-        self.may_read(access, &place, &install.token).await?;
         match q.request {
-            ZapperSlackAction::Read { since } => {
+            ZapperSlackAction::Channels => {
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut channels: Vec<ZapperSlackChannel> = places
+                    .iter()
+                    .map(|p| {
+                        seen.insert(p.channel.clone());
+                        ZapperSlackChannel {
+                            id: p.channel.clone(),
+                            name: p.channel_name.clone(),
+                            private: false,
+                            linked: true,
+                        }
+                    })
+                    .collect();
+                let team = &places[0].team;
+                if let Ok(install) = self.install(team).await
+                    && let Ok(page) = self
+                        .api(
+                            &install.token,
+                            "users.conversations",
+                            json!({"types":"public_channel,private_channel","exclude_archived":true,"limit":100}),
+                        )
+                        .await
+                {
+                    for row in page["channels"].as_array().into_iter().flatten() {
+                        let Some(id) = row["id"].as_str() else {
+                            continue;
+                        };
+                        let name = row["name"].as_str().unwrap_or(id).to_owned();
+                        let private = row["is_private"] == true;
+                        if seen.contains(id) {
+                            if let Some(existing) = channels.iter_mut().find(|c| c.id == id) {
+                                existing.private = private;
+                            }
+                            continue;
+                        }
+                        // Only list private channels this user is actually in.
+                        if private {
+                            let probe = Place {
+                                owner_key: places[0].owner_key.clone(),
+                                team: team.clone(),
+                                channel: id.to_owned(),
+                                channel_name: name.clone(),
+                                home_thread: None,
+                                link: None,
+                                zapper: None,
+                                persona: None,
+                            };
+                            if self.may_read(access, &probe, &install.token).await.is_err() {
+                                continue;
+                            }
+                        }
+                        seen.insert(id.to_owned());
+                        channels.push(ZapperSlackChannel {
+                            id: id.to_owned(),
+                            name,
+                            private,
+                            linked: false,
+                        });
+                    }
+                }
+                Ok(json!({
+                    "linked": true,
+                    "channels": channels,
+                }))
+            }
+            ZapperSlackAction::Read {
+                channel: Some(channel),
+                since,
+            } => {
+                let (place, install) = self.resolve_readable(access, &places, &channel).await?;
                 let page = self
                     .api(
                         &install.token,
@@ -141,15 +294,90 @@ impl Slack {
                         json!({"channel":place.channel,"limit":PAGE}),
                     )
                     .await?;
-                // Slack lists history newest first.
                 let mut rows = page["messages"].as_array().cloned().unwrap_or_default();
                 rows.reverse();
                 self.messages(&place, &install.token, rows, since).await
             }
-            ZapperSlackAction::Thread { thread } => {
+            ZapperSlackAction::Read {
+                channel: None,
+                since,
+            } => {
+                if places.len() == 1 {
+                    let place = &places[0];
+                    let install = self.install(&place.team).await?;
+                    self.may_read(access, place, &install.token).await?;
+                    let page = self
+                        .api(
+                            &install.token,
+                            "conversations.history",
+                            json!({"channel":place.channel,"limit":PAGE}),
+                        )
+                        .await?;
+                    let mut rows = page["messages"].as_array().cloned().unwrap_or_default();
+                    rows.reverse();
+                    return self.messages(place, &install.token, rows, since).await;
+                }
+                let mut all_messages: Vec<ZapperSlackMessage> = Vec::new();
+                let mut listed: Vec<ZapperSlackChannel> = Vec::new();
+                for place in &places {
+                    let install = self.install(&place.team).await?;
+                    if self.may_read(access, place, &install.token).await.is_err() {
+                        continue;
+                    }
+                    listed.push(ZapperSlackChannel {
+                        id: place.channel.clone(),
+                        name: place.channel_name.clone(),
+                        private: false,
+                        linked: true,
+                    });
+                    let page = self
+                        .api(
+                            &install.token,
+                            "conversations.history",
+                            json!({"channel":place.channel,"limit":PAGE}),
+                        )
+                        .await?;
+                    let mut rows = page["messages"].as_array().cloned().unwrap_or_default();
+                    rows.reverse();
+                    let val = self.messages(place, &install.token, rows, since).await?;
+                    if let Ok(parsed) = serde_json::from_value::<ZapperSlackMessages>(val) {
+                        all_messages.extend(parsed.messages);
+                    }
+                }
+                all_messages.sort_by(|a, b| a.ts.cmp(&b.ts));
+                let primary = listed.first().map(|c| c.name.clone()).unwrap_or_default();
+                Ok(json!(ZapperSlackMessages {
+                    linked: true,
+                    channel: primary,
+                    channels: listed,
+                    messages: all_messages,
+                }))
+            }
+            ZapperSlackAction::Thread { channel, thread } => {
                 if !ts_ok(&thread) {
                     return Err(invalid());
                 }
+                let (place, install) = match channel {
+                    Some(ch) => self.resolve_readable(access, &places, &ch).await?,
+                    None => {
+                        let linked = Self::find_linked(&places, None)?;
+                        let install = self.install(&linked.team).await?;
+                        self.may_read(access, linked, &install.token).await?;
+                        (
+                            Place {
+                                owner_key: linked.owner_key.clone(),
+                                team: linked.team.clone(),
+                                channel: linked.channel.clone(),
+                                channel_name: linked.channel_name.clone(),
+                                home_thread: linked.home_thread.clone(),
+                                link: linked.link.clone(),
+                                zapper: linked.zapper.clone(),
+                                persona: linked.persona.clone(),
+                            },
+                            install,
+                        )
+                    }
+                };
                 let page = self
                     .api(
                         &install.token,
@@ -160,14 +388,21 @@ impl Slack {
                 let rows = page["messages"].as_array().cloned().unwrap_or_default();
                 self.messages(&place, &install.token, rows, None).await
             }
-            ZapperSlackAction::Post { text, thread } => {
+            ZapperSlackAction::Post {
+                channel,
+                text,
+                thread,
+            } => {
+                let place = Self::find_linked(&places, channel.as_deref())?;
+                let install = self.install(&place.team).await?;
+                self.may_read(access, place, &install.token).await?;
                 let message = PostMessage {
                     id: q.message_id,
                     text,
                     thread,
                     unprompted: q.unprompted,
                 };
-                self.channel_post(access, &place, &install.token, message)
+                self.channel_post(access, place, &install.token, message)
                     .await
             }
         }
@@ -297,6 +532,8 @@ impl Slack {
                         .or_else(|| user.map(|id| names.get(id).cloned().unwrap_or(id.into())))
                         .unwrap_or_else(|| "App".into()),
                     text: clip(&body),
+                    channel_id: Some(place.channel.clone()),
+                    channel: Some(place.channel_name.clone()),
                     from_app: m["bot_id"].as_str().is_some_and(|id| !id.is_empty()),
                     replies: m["reply_count"].as_u64().unwrap_or(0),
                     latest_reply: m["latest_reply"].as_str().map(str::to_owned),
@@ -306,6 +543,7 @@ impl Slack {
         Ok(json!(ZapperSlackMessages {
             linked: true,
             channel: place.channel_name.clone(),
+            channels: vec![],
             messages,
         }))
     }
