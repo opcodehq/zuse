@@ -215,6 +215,7 @@ pub struct BrowserSurface {
     #[cfg(any(target_os = "macos", windows))]
     right_occlusion: gpui::Pixels,
     _input_sub: Subscription,
+    _focus_blur_sub: Subscription,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     native: Option<native::NativePage>,
     #[cfg(target_os = "linux")]
@@ -260,6 +261,10 @@ impl BrowserSurface {
                 cx.notify();
             }
         });
+        let focus = cx.focus_handle();
+        let focus_blur_sub = cx.on_blur(&focus, window, |this, _, _| {
+            this.release_native_focus();
+        });
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let (native_tx, mut events) = tokio::sync::mpsc::channel(64);
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -288,7 +293,7 @@ impl BrowserSurface {
             hide_toolbar: false,
             context,
             address,
-            focus: cx.focus_handle(),
+            focus,
             page: PageState::default(),
             favicon: None,
             address_edited: false,
@@ -321,6 +326,7 @@ impl BrowserSurface {
             #[cfg(any(target_os = "macos", windows))]
             right_occlusion: gpui::px(0.0),
             _input_sub: input_sub,
+            _focus_blur_sub: focus_blur_sub,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             native: None,
             #[cfg(target_os = "linux")]
@@ -357,11 +363,16 @@ impl BrowserSurface {
         let _ = keymap;
     }
 
-    pub fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Return native OS keyboard focus from the embedded webview to GPUI.
+    pub fn release_native_focus(&self) {
         #[cfg(any(target_os = "macos", windows))]
         if let Some(native) = &self.native {
             native.focus_chrome();
         }
+    }
+
+    pub fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_native_focus();
         window.focus(&self.address.focus_handle(cx), cx);
         window.dispatch_action(Box::new(crate::composer::SelectAll), cx);
     }
@@ -913,6 +924,12 @@ impl BrowserSurface {
             },
             #[cfg(windows)]
             native::NativeEvent::ControlError(error) => crate::toast::error(cx, error),
+            #[cfg(target_os = "macos")]
+            native::NativeEvent::Focused => {
+                if self.presentation == Presentation::Live && native.has_focus() {
+                    window.focus(&self.focus, cx);
+                }
+            }
             native::NativeEvent::NewTab(url) => {
                 if self.presentation == Presentation::Live {
                     cx.emit(BrowserEvent::NewTab(Some(url)));

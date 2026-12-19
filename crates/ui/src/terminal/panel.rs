@@ -662,6 +662,178 @@ impl TerminalPanel {
         Some(self.tab_seq)
     }
 
+    /// Number of open tabs currently tracked for `chat`.
+    pub fn tab_count_for_chat(&self, chat: &str) -> usize {
+        self.chats.get(chat).map_or(0, |entry| entry.tabs.len())
+    }
+
+    /// Daemon terminal ID for a given tab `key` in `chat`, if attached.
+    pub fn terminal_id_for_key(&self, chat: &str, key: u64) -> Option<String> {
+        self.chats
+            .get(chat)?
+            .tabs
+            .iter()
+            .find(|tab| tab.key == key)?
+            .terminal_id
+            .clone()
+    }
+
+    /// Restore an embedded (right-pane) terminal tab for the selected chat
+    /// without stealing keyboard focus. Reattaches `preferred_terminal_id` if
+    /// the daemon still has it live; otherwise opens a fresh PTY.
+    pub fn restore_embedded_tab_for_selected(
+        &mut self,
+        preferred_terminal_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let chat = self.selected_chat(cx);
+        let engine = self.engine(cx)?;
+        let tab_no = self
+            .chats
+            .get(&chat)
+            .map_or(1, |entry| entry.tabs.len() + 1);
+        let key = self.reserve_tab_for_chat(chat.clone(), format!("Terminal {tab_no}"), cx);
+        let target = self.chat_target(&chat, cx);
+        let cwd = self.state.read(cx).terminal_open_cwd_for(&chat);
+        let Some(preferred) = preferred_terminal_id else {
+            let (geometry_ready, measured) = oneshot::channel();
+            if let Some(tab) = self.tab_mut(&chat, key) {
+                tab.geometry_ready = Some(geometry_ready);
+            }
+            let run = Self::spawn_session(
+                chat.clone(),
+                key,
+                engine,
+                target,
+                None,
+                cwd,
+                Some(measured),
+                cx,
+            );
+            if let Some(tab) = self.tab_mut(&chat, key) {
+                tab._run = Some(run);
+            }
+            return Some(key);
+        };
+        let chat_clone = chat.clone();
+        let run = cx.spawn(async move |this, cx| {
+            let existing = engine
+                .client()
+                .call_as::<Vec<TerminalSession>>(
+                    methods::LIST_TERMINALS,
+                    with_target(serde_json::json!({ "chatId": chat_clone }), &target),
+                )
+                .await
+                .ok()
+                .and_then(|sessions| sessions.into_iter().find(|s| s.id == preferred));
+            let _ = this.update(cx, |panel, cx| {
+                if panel.tab_mut(&chat_clone, key).is_none() {
+                    return;
+                }
+                if let Some(session) = existing {
+                    panel.attach_reserved_session(&chat_clone, key, session, target, cx);
+                } else {
+                    let (geometry_ready, measured) = oneshot::channel();
+                    if let Some(tab) = panel.tab_mut(&chat_clone, key) {
+                        tab.geometry_ready = Some(geometry_ready);
+                    }
+                    let run = Self::spawn_session(
+                        chat_clone.clone(),
+                        key,
+                        engine,
+                        target,
+                        None,
+                        cwd,
+                        Some(measured),
+                        cx,
+                    );
+                    if let Some(tab) = panel.tab_mut(&chat_clone, key) {
+                        tab._run = Some(run);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        if let Some(tab) = self.tab_mut(&chat, key) {
+            tab._run = Some(run);
+        }
+        Some(key)
+    }
+
+    /// Restore bottom-drawer terminal tabs for `chat`: reattach any live daemon
+    /// sessions not claimed by `excluded_ids`, then open fresh tabs up to
+    /// `min_tabs` (e.g. after a full daemon restart).
+    pub fn restore_tabs_for_chat(
+        &mut self,
+        chat: String,
+        min_tabs: usize,
+        excluded_ids: std::collections::HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.catalogs.contains_key(&chat) {
+            return;
+        }
+        let Some(engine) = self.engine(cx) else {
+            return;
+        };
+        let target_count = min_tabs.clamp(1, 16);
+        let target = self.chat_target(&chat, cx);
+        let key = chat.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<Vec<TerminalSession>>(
+                    methods::LIST_TERMINALS,
+                    with_target(serde_json::json!({ "chatId": chat }), &target),
+                )
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.catalogs.remove(&chat);
+                match result {
+                    Ok(sessions) => {
+                        for session in sessions {
+                            if excluded_ids.contains(&session.id) {
+                                continue;
+                            }
+                            if panel.chats.get(&chat).is_some_and(|tabs| {
+                                tabs.tabs.iter().any(|tab| {
+                                    tab.terminal_id.as_deref() == Some(session.id.as_str())
+                                })
+                            }) {
+                                continue;
+                            }
+                            let key =
+                                panel.reserve_tab_for_chat(chat.clone(), session.shell.clone(), cx);
+                            panel.attach_reserved_session(&chat, key, session, target.clone(), cx);
+                        }
+                        while panel
+                            .chats
+                            .get(&chat)
+                            .map_or(0, |tabs| tabs.tabs.len())
+                            < target_count
+                        {
+                            panel.open_tab(chat.clone(), cx);
+                        }
+                    }
+                    Err(error) => {
+                        let key =
+                            panel.reserve_tab_for_chat(chat.clone(), "Terminal unavailable", cx);
+                        panel.fail_reserved_tab(
+                            &chat,
+                            key,
+                            &format!(
+                                "Could not load retained terminals: {error}. Close this tab and reopen the terminal panel to retry."
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.catalogs.insert(key, task);
+    }
+
     /// Create a named placeholder tab without opening a PTY. Project Actions
     /// use this before their host-side run RPC completes.
     pub fn reserve_tab_for_chat(
@@ -749,6 +921,21 @@ impl TerminalPanel {
     pub fn close_tab_by_key(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.selected_chat(cx);
         self.close_tab(&chat, key, window, cx);
+    }
+
+    /// Close the selected chat's active tab (`Cmd+W` while the drawer has focus).
+    pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let chat = self.selected_chat(cx);
+        let Some(key) = self
+            .chats
+            .get(&chat)
+            .and_then(|tabs| tabs.tabs.get(tabs.active))
+            .map(|tab| tab.key)
+        else {
+            return false;
+        };
+        self.close_tab(&chat, key, window, cx);
+        true
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {

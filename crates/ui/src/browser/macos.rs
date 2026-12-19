@@ -8,7 +8,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
-    NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSView, NSWindowOrderingMode,
+    NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSObject,
@@ -255,6 +255,7 @@ const OBSERVED: [&str; 6] = [
 pub(super) enum NativeEvent {
     Changed,
     Finished,
+    Focused,
     NewTab(String),
     Key(gpui::Keystroke),
     Favicon {
@@ -555,10 +556,32 @@ impl NativePage {
         }
         let shortcuts = Rc::new(RefCell::new(Vec::<String>::new()));
         let monitor_view = view.clone();
+        let monitor_parent = parent.clone();
         let monitor_tx = tx.clone();
         let monitor_shortcuts = shortcuts.clone();
         let callback = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
             let e = unsafe { event.as_ref() };
+            let event_type = e.r#type();
+            if matches!(
+                event_type,
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown
+            ) {
+                if !monitor_view.isHidden() && e.window(mtm) == monitor_view.window() {
+                    let point = match unsafe { monitor_parent.superview() } {
+                        Some(superview) => {
+                            superview.convertPoint_fromView(e.locationInWindow(), None)
+                        }
+                        None => e.locationInWindow(),
+                    };
+                    if monitor_parent
+                        .hitTest(point)
+                        .is_some_and(|hit| hit.isDescendantOf(&monitor_view))
+                    {
+                        let _ = monitor_tx.try_send(NativeEvent::Focused);
+                    }
+                }
+                return event.as_ptr();
+            }
             if monitor_view.isHidden()
                 || !has_focus(&monitor_view)
                 || e.window(mtm) != monitor_view.window()
@@ -606,7 +629,10 @@ impl NativePage {
             }
         });
         let monitor = unsafe {
-            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &callback)
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
+                &callback,
+            )
         };
         Ok(Self(Rc::new(RefCell::new(Host {
             data: data.clone(),
@@ -633,8 +659,14 @@ impl NativePage {
     pub fn handle(&self) -> Rc<RefCell<Host>> {
         self.0.clone()
     }
+    pub fn has_focus(&self) -> bool {
+        has_focus(&self.0.borrow().view)
+    }
     pub fn focus_chrome(&self) {
-        let _ = self.0.borrow().web.focus_parent();
+        let host = self.0.borrow();
+        if has_focus(&host.view) {
+            let _ = host.web.focus_parent();
+        }
     }
     pub fn set_shortcuts(&self, shortcuts: Vec<String>) {
         *self.0.borrow().shortcuts.borrow_mut() = shortcuts;

@@ -168,7 +168,7 @@ impl Shell {
                     self.step_desktop_chat(command == Command::NextChat, cx);
                 }
             }
-            Command::NewTab => self.add_strip_tab(cx),
+            Command::NewTab => self.new_tab_for_active_context(window, cx),
             Command::NextTab | Command::PrevTab => {
                 let Some(front) = self.front_strip(cx) else {
                     return;
