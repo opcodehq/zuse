@@ -3,8 +3,9 @@
 //! right with its Accounts, Models and Settings.
 use super::*;
 use zuse_protocol::{
-    AgentAccountsSnapshot, ClaudeConnection, CustomModel, ModelApiKey, ProviderModel,
-    ProviderModelPrefs, ProxyHealth,
+    AgentAccountsSnapshot, ClaudeConnection, CustomModel, InferenceEndpoint,
+    InferenceEndpointModel, InferenceProtocol, ModelApiKey, ProviderModel, ProviderModelPrefs,
+    ProxyHealth, SaveInferenceEndpointRequest,
 };
 
 /// The selected provider's tabs.
@@ -54,6 +55,21 @@ pub(super) struct BrowserState {
     pub api_key_input: Entity<ComposerInput>,
     pub api_key_error: Option<String>,
     pub api_key_busy: bool,
+    /// User-configured custom inference endpoints (Vercel Token Pass, OpenRouter, custom URLs).
+    pub endpoints: Loadable<Vec<InferenceEndpoint>>,
+    pub endpoints_task: Option<Task<()>>,
+    pub endpoint_editing: bool,
+    pub endpoint_edit_id: Option<String>,
+    pub endpoint_preset: String,
+    pub endpoint_protocol: InferenceProtocol,
+    pub endpoint_cloud_sync: bool,
+    pub endpoint_advanced: bool,
+    pub endpoint_busy: bool,
+    pub endpoint_error: Option<String>,
+    pub endpoint_name_input: Entity<ComposerInput>,
+    pub endpoint_url_input: Entity<ComposerInput>,
+    pub endpoint_key_input: Entity<ComposerInput>,
+    pub endpoint_models_input: Entity<ComposerInput>,
     pub _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -63,12 +79,34 @@ impl BrowserState {
         let proxy_url_input = cx.new(|cx| ComposerInput::new("http://127.0.0.1:8317", cx));
         let proxy_key_input = cx.new(|cx| ComposerInput::new("Access key (optional)", cx));
         let api_key_input = cx.new(|cx| ComposerInput::new("Paste your API key", cx));
+        let endpoint_name_input = cx.new(|cx| ComposerInput::new("Vercel Token Pass", cx));
+        let endpoint_url_input =
+            cx.new(|cx| ComposerInput::new("https://ai-gateway.vercel.sh/v1", cx));
+        let endpoint_key_input = cx.new(|cx| ComposerInput::new("Paste API key", cx));
+        let endpoint_models_input = cx
+            .new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
         let subscriptions = vec![
             cx.subscribe(&api_key_input, |page: &mut HarnessesPage, _, event, cx| {
                 if matches!(event, ComposerInputEvent::Submitted) {
                     page.save_api_key(cx);
                 }
             }),
+            cx.subscribe(
+                &endpoint_key_input,
+                |page: &mut HarnessesPage, _, event, cx| {
+                    if matches!(event, ComposerInputEvent::Submitted) {
+                        page.save_endpoint(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &endpoint_url_input,
+                |page: &mut HarnessesPage, _, event, cx| {
+                    if matches!(event, ComposerInputEvent::Submitted) {
+                        page.save_endpoint(cx);
+                    }
+                },
+            ),
             cx.subscribe(&model_input, |page: &mut HarnessesPage, _, event, cx| {
                 if matches!(event, ComposerInputEvent::Submitted) {
                     page.add_model(cx);
@@ -112,6 +150,20 @@ impl BrowserState {
             api_key_input,
             api_key_error: None,
             api_key_busy: false,
+            endpoints: Loadable::Idle,
+            endpoints_task: None,
+            endpoint_editing: false,
+            endpoint_edit_id: None,
+            endpoint_preset: "vercel-token-pass".into(),
+            endpoint_protocol: InferenceProtocol::ChatCompletions,
+            endpoint_cloud_sync: true,
+            endpoint_advanced: false,
+            endpoint_busy: false,
+            endpoint_error: None,
+            endpoint_name_input,
+            endpoint_url_input,
+            endpoint_key_input,
+            endpoint_models_input,
             _subscriptions: subscriptions,
         }
     }
@@ -205,11 +257,13 @@ impl HarnessesPage {
             ProviderTab::Models if !self.browser.models.contains_key(&harness) => {
                 self.load_models(harness, false, cx)
             }
-            ProviderTab::Accounts
-                if harness == HarnessId::Zuse
-                    && matches!(self.browser.api_keys, Loadable::Idle) =>
-            {
-                self.load_api_keys(cx)
+            ProviderTab::Accounts if harness == HarnessId::Zuse => {
+                if matches!(self.browser.api_keys, Loadable::Idle) {
+                    self.load_api_keys(cx);
+                }
+                if matches!(self.browser.endpoints, Loadable::Idle) {
+                    self.load_endpoints(cx);
+                }
             }
             _ => {}
         }
@@ -537,6 +591,253 @@ impl HarnessesPage {
                         .api_key_input
                         .update(cx, |input, cx| input.set_text("", cx));
                     // New models appear in the composer without a restart.
+                    crate::pickers::bump_harness_catalog(cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn load_endpoints(&mut self, cx: &mut Context<Self>) {
+        self.browser.endpoints = Loadable::Loading;
+        self.browser.endpoints_task = self.browser_call(
+            methods::LIST_INFERENCE_ENDPOINTS,
+            serde_json::json!({}),
+            cx,
+            |page, result, _| page.apply_endpoints(result),
+        );
+    }
+
+    fn apply_endpoints(&mut self, result: Result<serde_json::Value, String>) {
+        match result.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())) {
+            Ok(rows) => {
+                self.browser.endpoints = Loadable::Ready(rows);
+                self.browser.endpoint_error = None;
+            }
+            Err(error) => {
+                if !matches!(self.browser.endpoints, Loadable::Ready(_)) {
+                    self.browser.endpoints = Loadable::Error(error.clone());
+                }
+                self.browser.endpoint_error = Some(error);
+            }
+        }
+    }
+
+    fn apply_endpoint_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        self.browser.endpoint_preset = preset.to_owned();
+        self.browser.endpoint_error = None;
+        let (name, url, protocol, cloud_sync) = match preset {
+            "vercel-token-pass" => (
+                "Vercel Token Pass",
+                "https://ai-gateway.vercel.sh/v1",
+                InferenceProtocol::ChatCompletions,
+                true,
+            ),
+            "openrouter" => (
+                "OpenRouter",
+                "https://openrouter.ai/api/v1",
+                InferenceProtocol::ChatCompletions,
+                true,
+            ),
+            "local" => (
+                "Local Ollama",
+                "http://127.0.0.1:11434/v1",
+                InferenceProtocol::ChatCompletions,
+                false,
+            ),
+            _ => ("", "", InferenceProtocol::ChatCompletions, true),
+        };
+        self.browser.endpoint_protocol = protocol;
+        self.browser.endpoint_cloud_sync = cloud_sync;
+        self.browser
+            .endpoint_name_input
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.browser
+            .endpoint_url_input
+            .update(cx, |input, cx| input.set_text(url, cx));
+        cx.notify();
+    }
+
+    fn start_add_endpoint(&mut self, cx: &mut Context<Self>) {
+        if self.browser.endpoint_busy {
+            return;
+        }
+        self.browser.endpoint_editing = true;
+        self.browser.endpoint_edit_id = None;
+        self.browser.endpoint_advanced = false;
+        self.browser
+            .endpoint_key_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.browser
+            .endpoint_models_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.apply_endpoint_preset("vercel-token-pass", cx);
+    }
+
+    fn start_edit_endpoint(&mut self, ep: &InferenceEndpoint, cx: &mut Context<Self>) {
+        if self.browser.endpoint_busy {
+            return;
+        }
+        self.browser.endpoint_editing = true;
+        self.browser.endpoint_edit_id = Some(ep.id.clone());
+        self.browser.endpoint_preset = ep.preset.clone().unwrap_or_else(|| "custom".to_owned());
+        self.browser.endpoint_protocol = ep.protocol;
+        self.browser.endpoint_cloud_sync = ep.cloud_sync;
+        self.browser.endpoint_advanced = true;
+        self.browser.endpoint_error = None;
+        let name = ep.label.clone();
+        let url = ep.endpoint.clone();
+        let models = ep
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.browser
+            .endpoint_name_input
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.browser
+            .endpoint_url_input
+            .update(cx, |input, cx| input.set_text(url, cx));
+        self.browser
+            .endpoint_key_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.browser
+            .endpoint_models_input
+            .update(cx, |input, cx| input.set_text(models, cx));
+        cx.notify();
+    }
+
+    fn cancel_endpoint_edit(&mut self, cx: &mut Context<Self>) {
+        if self.browser.endpoint_busy {
+            return;
+        }
+        self.browser.endpoint_editing = false;
+        self.browser.endpoint_edit_id = None;
+        self.browser.endpoint_error = None;
+        cx.notify();
+    }
+
+    fn save_endpoint(&mut self, cx: &mut Context<Self>) {
+        if self.browser.endpoint_busy {
+            return;
+        }
+        let label = self
+            .browser
+            .endpoint_name_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let endpoint = self
+            .browser
+            .endpoint_url_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let key_text = self
+            .browser
+            .endpoint_key_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let models_text = self
+            .browser
+            .endpoint_models_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let is_local = self.browser.endpoint_preset == "local"
+            || endpoint.starts_with("http://127.0.0.1")
+            || endpoint.starts_with("http://localhost");
+
+        if label.is_empty() {
+            self.browser.endpoint_error = Some("Enter a display name for this endpoint.".into());
+            cx.notify();
+            return;
+        }
+        if endpoint.is_empty() {
+            self.browser.endpoint_error = Some("Enter an inference endpoint URL.".into());
+            cx.notify();
+            return;
+        }
+        if self.browser.endpoint_edit_id.is_none() && key_text.is_empty() && !is_local {
+            self.browser.endpoint_error = Some("Paste an API key first.".into());
+            cx.notify();
+            return;
+        }
+
+        let models: Vec<InferenceEndpointModel> = models_text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| InferenceEndpointModel {
+                id: id.to_owned(),
+                label: id.rsplit('/').next().unwrap_or(id).to_owned(),
+                context_window_tokens: 128_000,
+            })
+            .collect();
+
+        let api_key = if key_text.is_empty() {
+            None
+        } else {
+            Some(key_text)
+        };
+
+        let req = SaveInferenceEndpointRequest {
+            id: self.browser.endpoint_edit_id.clone(),
+            label,
+            endpoint,
+            protocol: self.browser.endpoint_protocol,
+            api_key,
+            cloud_sync: self.browser.endpoint_cloud_sync && !is_local,
+            preset: Some(self.browser.endpoint_preset.clone()),
+            models,
+        };
+        let Ok(params) = serde_json::to_value(req) else {
+            return;
+        };
+
+        self.browser.endpoint_busy = true;
+        self.browser.endpoint_error = None;
+        self.browser.endpoints_task = self.browser_call(
+            methods::SAVE_INFERENCE_ENDPOINT,
+            params,
+            cx,
+            |page, result, cx| {
+                page.browser.endpoint_busy = false;
+                let ok = result.is_ok();
+                page.apply_endpoints(result);
+                if ok {
+                    page.browser.endpoint_editing = false;
+                    page.browser.endpoint_edit_id = None;
+                    page.browser
+                        .endpoint_key_input
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    crate::pickers::bump_harness_catalog(cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn delete_endpoint(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.browser.endpoint_busy {
+            return;
+        }
+        self.browser.endpoint_busy = true;
+        self.browser.endpoints_task = self.browser_call(
+            methods::DELETE_INFERENCE_ENDPOINT,
+            serde_json::json!({ "id": id }),
+            cx,
+            |page, result, cx| {
+                page.browser.endpoint_busy = false;
+                let ok = result.is_ok();
+                page.apply_endpoints(result);
+                if ok {
                     crate::pickers::bump_harness_catalog(cx);
                 }
             },
@@ -1180,7 +1481,8 @@ impl HarnessesPage {
                 el.child(self.connection_block(theme, cx))
             })
             .when(harness == HarnessId::Zuse, |el| {
-                el.child(self.api_keys_block(theme, cx))
+                el.child(self.inference_endpoints_block(theme, cx))
+                    .child(self.api_keys_block(theme, cx))
             })
             .child(
                 div()
@@ -1204,6 +1506,464 @@ impl HarnessesPage {
                     }),
             )
             .into_any_element()
+    }
+
+    fn inference_endpoints_block(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(Self::block_title(
+                theme,
+                "Inference endpoints",
+                "Run models from Vercel Token Pass, OpenRouter, or your own OpenAI / Anthropic-compatible URL locally and in Zuse Cloud.",
+            ))
+            .child(
+                widgets::text_action(theme, widgets::ActionTone::Outlined, "Add")
+                    .id("inference-endpoint-add")
+                    .on_click(cx.listener(|page, _, _, cx| page.start_add_endpoint(cx))),
+            );
+
+        let mut block = div().flex().flex_col().gap(px(12.)).child(header);
+
+        if let Loadable::Ready(rows) = &self.browser.endpoints {
+            if !rows.is_empty() {
+                let mut card = widgets::section_card(theme).mt_0();
+                for (ix, ep) in rows.iter().enumerate() {
+                    let ep_clone = ep.clone();
+                    let del_id = ep.id.clone();
+                    let scope = if ep.cloud_sync {
+                        "Local & Cloud"
+                    } else {
+                        "Local only"
+                    };
+                    let meta = format!(
+                        "{} · {} model{} · {scope}",
+                        ep.endpoint
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://"),
+                        ep.models.len(),
+                        if ep.models.len() == 1 { "" } else { "s" }
+                    );
+                    card = card.child(
+                        widgets::card_row(theme, ix == 0)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(theme.success),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(widgets::row_title(theme, ep.label.clone()))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(meta)),
+                                    ),
+                            )
+                            .child(
+                                widgets::text_action(theme, widgets::ActionTone::Quiet, "Edit")
+                                    .id(("endpoint-edit", ix))
+                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                        page.start_edit_endpoint(&ep_clone, cx);
+                                    })),
+                            )
+                            .child(
+                                widgets::text_action(theme, widgets::ActionTone::Quiet, "Remove")
+                                    .id(("endpoint-remove", ix))
+                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                        page.delete_endpoint(del_id.clone(), cx);
+                                    })),
+                            ),
+                    );
+                }
+                block = block.child(card);
+            }
+        }
+
+        block.into_any_element()
+    }
+
+    pub(super) fn inference_endpoint_dialog(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.browser.endpoint_editing {
+            return None;
+        }
+        let preset = self.browser.endpoint_preset.as_str();
+        let is_custom = matches!(preset, "custom" | "local");
+        let is_local = preset == "local";
+        let console_url: Option<&'static str> = match preset {
+            "vercel-token-pass" => Some("https://vercel.com/docs/ai-gateway/token-pass"),
+            "openrouter" => Some("https://openrouter.ai/keys"),
+            _ => None,
+        };
+        let preset_host = match preset {
+            "vercel-token-pass" => "ai-gateway.vercel.sh",
+            "openrouter" => "openrouter.ai",
+            _ => "",
+        };
+
+        let tile = |ix: usize, id: &'static str, title: &'static str, sub: &'static str| {
+            let active = preset == id;
+            div()
+                .id(("endpoint-preset", ix))
+                .flex_1()
+                .min_w_0()
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if active {
+                    theme.text_strong.opacity(0.32)
+                } else {
+                    theme.border
+                })
+                .bg(if active {
+                    theme.text_strong.opacity(0.06)
+                } else {
+                    theme.text_strong.opacity(0.02)
+                })
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.apply_endpoint_preset(id, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_strong)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted)
+                        .child(sub),
+                )
+        };
+
+        let presets_grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(tile(
+                        0,
+                        "vercel-token-pass",
+                        "Vercel Token Pass",
+                        "ai-gateway.vercel.sh",
+                    ))
+                    .child(tile(1, "openrouter", "OpenRouter", "openrouter.ai")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(tile(2, "custom", "Custom URL", "OpenAI / Anthropic"))
+                    .child(tile(3, "local", "Local", "Ollama / LM Studio")),
+            );
+
+        let protocol_chips = div().flex().flex_wrap().gap(px(6.)).children(
+            [
+                (InferenceProtocol::ChatCompletions, "OpenAI Chat"),
+                (InferenceProtocol::Responses, "Responses"),
+                (InferenceProtocol::Messages, "Anthropic"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (proto, label))| {
+                let active = self.browser.endpoint_protocol == proto;
+                let tone = if active {
+                    widgets::ActionTone::Outlined
+                } else {
+                    widgets::ActionTone::Quiet
+                };
+                widgets::text_action(theme, tone, label)
+                    .id(("endpoint-proto", ix))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.browser.endpoint_protocol = proto;
+                        cx.notify();
+                    }))
+            }),
+        );
+
+        let modal = div()
+            .id("inference-endpoint-modal")
+            .w(px(440.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(theme.text_strong.opacity(0.12))
+            .bg(theme.bg)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Header
+            .child(
+                div()
+                    .px(px(20.))
+                    .pt(px(20.))
+                    .pb(px(14.))
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_strong)
+                                    .child(if self.browser.endpoint_edit_id.is_some() {
+                                        "Edit inference endpoint"
+                                    } else {
+                                        "Add inference endpoint"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_muted)
+                                    .child("Use your own API key or inference URL locally and in Cloud."),
+                            ),
+                    )
+                    .child(
+                        widgets::text_action(theme, widgets::ActionTone::Quiet, "✕")
+                            .id("endpoint-dialog-close")
+                            .on_click(cx.listener(|page, _, _, cx| page.cancel_endpoint_edit(cx))),
+                    ),
+            )
+            // Body
+            .child(
+                div()
+                    .px(px(20.))
+                    .pb(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(presets_grid)
+                    .when(is_custom || self.browser.endpoint_advanced, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(widgets::field_label(theme, "Name"))
+                                .child(popover::dialog_field(
+                                    self.browser.endpoint_name_input.clone().into_any_element(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(widgets::field_label(theme, "Endpoint URL"))
+                                .child(popover::dialog_field(
+                                    self.browser.endpoint_url_input.clone().into_any_element(),
+                                )),
+                        )
+                    })
+                    .when(!is_local, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(widgets::field_label(
+                                            theme,
+                                            if self.browser.endpoint_edit_id.is_some() {
+                                                "API key (blank keeps saved key)"
+                                            } else {
+                                                "API key"
+                                            },
+                                        ))
+                                        .when_some(console_url, |row, url| {
+                                            row.child(
+                                                div()
+                                                    .id("endpoint-get-key")
+                                                    .text_size(px(11.5))
+                                                    .text_color(theme.text_muted)
+                                                    .cursor_pointer()
+                                                    .on_click(move |_, _, cx| cx.open_url(url))
+                                                    .child("Get a key ↗"),
+                                            )
+                                        }),
+                                )
+                                .child(popover::dialog_field(
+                                    self.browser.endpoint_key_input.clone().into_any_element(),
+                                ))
+                                .when(!is_custom && !self.browser.endpoint_advanced, |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(format!(
+                                                "Models are fetched automatically from {preset_host}."
+                                            ))),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(self.browser.endpoint_advanced, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(widgets::field_label(theme, "Protocol"))
+                                .child(protocol_chips),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(widgets::field_label(theme, "Manual model IDs (optional)"))
+                                .child(popover::dialog_field(
+                                    self.browser.endpoint_models_input.clone().into_any_element(),
+                                )),
+                        )
+                    })
+                    .when(!is_local, |el| {
+                        let on = self.browser.endpoint_cloud_sync;
+                        el.child(div().h(px(1.)).bg(theme.border)).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(widgets::row_title(theme, "Use in Zuse Cloud"))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(theme.text_muted)
+                                                .child("Deliver encrypted key to cloud workspaces"),
+                                        ),
+                                )
+                                .child(
+                                    widgets::toggle_switch(theme, on, "endpoint-cloud-toggle")
+                                        .id("endpoint-cloud-toggle")
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |page, _, _, cx| {
+                                            page.browser.endpoint_cloud_sync = !on;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(self.browser.endpoint_error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.danger_muted)
+                                .child(SharedString::from(error)),
+                        )
+                    }),
+            )
+            // Footer
+            .child(
+                div()
+                    .px(px(20.))
+                    .py(px(13.))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .bg(theme.text_strong.opacity(0.025))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        widgets::text_action(
+                            theme,
+                            widgets::ActionTone::Quiet,
+                            if self.browser.endpoint_advanced {
+                                "▾ Advanced"
+                            } else {
+                                "▸ Advanced"
+                            },
+                        )
+                        .id("endpoint-advanced-toggle")
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.browser.endpoint_advanced = !page.browser.endpoint_advanced;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                widgets::text_action(theme, widgets::ActionTone::Quiet, "Cancel")
+                                    .id("endpoint-cancel")
+                                    .on_click(
+                                        cx.listener(|page, _, _, cx| page.cancel_endpoint_edit(cx)),
+                                    ),
+                            )
+                            .child(
+                                widgets::text_action(
+                                    theme,
+                                    widgets::ActionTone::Filled,
+                                    if self.browser.endpoint_busy {
+                                        "Connecting…"
+                                    } else {
+                                        "Connect"
+                                    },
+                                )
+                                .id("endpoint-save")
+                                .on_click(cx.listener(|page, _, _, cx| page.save_endpoint(cx))),
+                            ),
+                    ),
+            );
+
+        Some(
+            div()
+                .id("inference-endpoint-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(gpui::black().opacity(0.52))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|page, _, _, cx| page.cancel_endpoint_edit(cx)),
+                )
+                .child(modal)
+                .into_any_element(),
+        )
     }
 
     fn api_keys_block(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

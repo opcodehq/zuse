@@ -407,6 +407,10 @@ pub const METHODS: &[Method] = &[
     m(SET_CLAUDE_CONNECTION).device(),
     m(GET_MODEL_API_KEYS).device().read(),
     m(SET_MODEL_API_KEY).device(),
+    m(LIST_INFERENCE_ENDPOINTS).device().read(),
+    m(SAVE_INFERENCE_ENDPOINT).device().deadline(45),
+    m(DELETE_INFERENCE_ENDPOINT).device(),
+    m(PROBE_INFERENCE_ENDPOINT).device().read().deadline(30),
     m(LIST_SKILLS).device(),
     // The GitHub download may take its full 40 seconds, then the checkout's
     // filesystem work and the relayed response follow.

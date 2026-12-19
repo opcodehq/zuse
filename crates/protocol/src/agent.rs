@@ -589,6 +589,83 @@ pub struct ModelApiKey {
     pub console_url: String,
 }
 
+/// Wire protocol spoken by a user-configured inference endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum InferenceProtocol {
+    #[default]
+    ChatCompletions,
+    Responses,
+    Messages,
+}
+
+/// One model exposed by a user-configured inference endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferenceEndpointModel {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_inference_context_window")]
+    pub context_window_tokens: u64,
+}
+
+fn default_inference_context_window() -> u64 {
+    128_000
+}
+
+/// Public metadata for one user-configured inference endpoint
+/// (`ListInferenceEndpoints` / `SaveInferenceEndpoint` / `DeleteInferenceEndpoint`).
+/// The API key never leaves the engine; `has_key` reports whether one is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferenceEndpoint {
+    pub id: String,
+    pub label: String,
+    /// Normalized base or full endpoint URL (e.g. `https://ai-gateway.vercel.sh/v1`).
+    pub endpoint: String,
+    pub protocol: InferenceProtocol,
+    #[serde(default)]
+    pub has_key: bool,
+    /// Whether this endpoint is synced to Zuse Cloud workspaces (always false for loopback HTTP).
+    #[serde(default)]
+    pub cloud_sync: bool,
+    /// Optional preset identifier (e.g. `"vercel-token-pass"`, `"openrouter"`, `"local"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub models: Vec<InferenceEndpointModel>,
+}
+
+/// Parameters for `SaveInferenceEndpoint`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveInferenceEndpointRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub label: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub protocol: InferenceProtocol,
+    /// `None` keeps an existing saved key on edit; `Some("")` clears it; `Some(k)` saves `k`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub cloud_sync: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// Optional explicit model list; when empty, the engine probes `GET <base>/models`.
+    #[serde(default)]
+    pub models: Vec<InferenceEndpointModel>,
+}
+
+/// Reply from `ProbeInferenceEndpoint`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeInferenceEndpointResult {
+    pub endpoint: String,
+    pub models: Vec<InferenceEndpointModel>,
+}
+
 /// `GetClaudeConnection` / `SetClaudeConnection` reply. The access key never
 /// leaves the engine; `has_key` says whether one is saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

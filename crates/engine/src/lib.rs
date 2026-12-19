@@ -102,6 +102,7 @@ pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
 pub mod github_skills;
 mod harness_api;
+pub(crate) mod harness_endpoints;
 mod harness_local;
 mod harness_managed;
 pub mod harness_models;
@@ -1095,6 +1096,7 @@ impl EngineCore {
         .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())
+        .with_custom_endpoints(self.harness_models.custom_endpoints())
         .with_account(self.account.clone(), self.plugins.clone())
         .with_workspace_account_profile(self.workspace_account_profile.clone())
         .with_managed_access(self.managed_access.clone())
