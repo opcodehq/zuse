@@ -17,6 +17,7 @@ fn info() -> EngineInfo {
     EngineInfo {
         profile_id: None,
         device_id: "account-test-host".into(),
+        device_name: None,
         workspace_scope: WorkspaceScope::Local,
         cursor_sdk_version: None,
         capabilities: vec![],

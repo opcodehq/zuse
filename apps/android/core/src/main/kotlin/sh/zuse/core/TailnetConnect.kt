@@ -237,7 +237,11 @@ object TailnetConnect {
     private suspend fun send(request: Request, base: String): Pair<Int, String> =
         withContext(Dispatchers.IO) {
             try {
-                http.newCall(request).execute().use { it.code to it.body?.string().orEmpty() }
+                val (resolvedUrl, client) = TailnetRouting.resolve(request.url.toString(), http)
+                val routed =
+                    if (resolvedUrl == request.url.toString()) request
+                    else request.newBuilder().url(resolvedUrl).build()
+                client.newCall(routed).execute().use { it.code to it.body?.string().orEmpty() }
             } catch (_: IOException) {
                 throw Unreachable(
                     "Couldn’t reach ${host(base) ?: "the computer"}. Check that Tailscale is on for both devices and Zuse is running on the computer."

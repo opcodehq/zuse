@@ -919,6 +919,7 @@ impl EngineHandle {
             engine_info: EngineInfo {
                 profile_id: None,
                 device_id: "local".into(),
+                device_name: None,
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
                 capabilities: Vec::new(),
@@ -1044,6 +1045,7 @@ async fn query_engine_info(client: &RpcClient) -> Result<EngineInfo, RpcError> {
             Ok(EngineInfo {
                 profile_id: None,
                 device_id: legacy.device_id,
+                device_name: None,
                 workspace_scope: WorkspaceScope::Synced,
                 cursor_sdk_version: None,
                 capabilities: Vec::new(),
@@ -8355,6 +8357,7 @@ mod tests {
             engine_info: EngineInfo {
                 profile_id: None,
                 device_id: "owner-device".into(),
+                device_name: None,
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
                 capabilities: zuse_protocol::capabilities::current(),

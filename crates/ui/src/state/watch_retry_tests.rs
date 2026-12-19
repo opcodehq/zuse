@@ -132,6 +132,7 @@ fn remote() -> (
         engine_info: EngineInfo {
             profile_id: None,
             device_id: "dev".into(),
+            device_name: None,
             workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: None,
             capabilities: vec![zuse_protocol::capabilities::MESSAGE_QUEUE_V1.into()],
@@ -506,6 +507,7 @@ impl WakeFixture {
                 "ok": EngineInfo {
                     profile_id: None,
                     device_id: "dev".into(),
+            device_name: None,
                     workspace_scope: WorkspaceScope::Local,
                     cursor_sdk_version: None,
                     capabilities: vec![zuse_protocol::capabilities::MESSAGE_QUEUE_V1.into()],

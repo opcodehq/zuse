@@ -115,6 +115,21 @@ func zuse_tailnet_forward(handle C.uint64_t, targetAddr *C.char, errOut **C.char
 	return C.int(port)
 }
 
+//export zuse_tailnet_whois
+func zuse_tailnet_whois(handle C.uint64_t, addr *C.char, errOut **C.char) *C.char {
+	node := getNode(uint64(handle))
+	if node == nil {
+		setErr(errOut, errMsg("tailnet node not found"))
+		return nil
+	}
+	raw, err := node.WhoIsJSON(C.GoString(addr))
+	if err != nil {
+		setErr(errOut, err)
+		return nil
+	}
+	return C.CString(raw)
+}
+
 //export zuse_tailnet_logout
 func zuse_tailnet_logout(handle C.uint64_t, errOut **C.char) C.int {
 	nodesMu.Lock()
