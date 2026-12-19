@@ -599,6 +599,11 @@ impl CloudApi {
         api.task_commands = task_commands::Manager::hosted();
         Ok(api)
     }
+    pub(crate) fn hosted_with_client(origin: &str, http: reqwest::Client) -> Result<Self> {
+        let mut api = Self::hosted(origin)?;
+        api.http = http;
+        Ok(api)
+    }
     pub(crate) fn shared() -> Result<Arc<Self>> {
         static API: OnceLock<Result<Arc<CloudApi>, String>> = OnceLock::new();
         API.get_or_init(|| {

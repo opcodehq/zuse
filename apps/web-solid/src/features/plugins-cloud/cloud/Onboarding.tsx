@@ -31,9 +31,9 @@ import "./onboarding.css";
 const footer = (skipLabel?: string) => <Footer back={canGoBack() ? goBack : undefined} skip={skipStep} skipLabel={skipLabel} />;
 
 export function Onboarding() {
-  // Account-bound sources reset when the workspace changes; load whatever this one hasn't answered yet.
-  createEffect(() => [ownerKey(owner()), cloud.billing.loaded, cloud.repos.loaded, agentState.loaded, cloud.context.loaded, cloud.workspaces.loaded, machine.loaded] as const, ([key, billing, repos, agents, context, workspaces, base]) => {
-    if (!key) return;
+  // Account-bound sources reset when the workspace changes; only load once onboarding is actually shown.
+  createEffect(() => [onboardingReady(), ownerKey(owner()), cloud.billing.loaded, cloud.repos.loaded, agentState.loaded, cloud.context.loaded, cloud.workspaces.loaded, machine.loaded] as const, ([ready, key, billing, repos, agents, context, workspaces, base]) => {
+    if (!ready || !key) return;
     if (!context) void loadContext();
     if (!workspaces) void loadWorkspaces();
     if (!billing) void loadBilling();
