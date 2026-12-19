@@ -233,6 +233,7 @@ async fn verify_identity(
                 Ok(EngineInfo {
                     profile_id: None,
                     device_id: device.into(),
+                    device_name: None,
                     workspace_scope: WorkspaceScope::Synced,
                     cursor_sdk_version: None,
                     capabilities: vec![],

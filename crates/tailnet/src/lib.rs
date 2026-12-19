@@ -42,6 +42,10 @@ pub struct TailnetStatus {
     #[serde(default)]
     pub tailnet_name: Option<String>,
     #[serde(default)]
+    pub user_id: Option<u64>,
+    #[serde(default)]
+    pub tagged: bool,
+    #[serde(default)]
     pub proxy_addr: Option<String>,
     #[serde(default)]
     pub proxy_user: Option<String>,
@@ -64,6 +68,8 @@ impl Default for TailnetStatus {
             ips: Vec::new(),
             login_name: None,
             tailnet_name: None,
+            user_id: None,
+            tagged: false,
             proxy_addr: None,
             proxy_user: None,
             proxy_pass: None,
@@ -115,6 +121,11 @@ mod ffi {
             target_addr: *const c_char,
             err_out: *mut *mut c_char,
         ) -> c_int;
+        pub fn zuse_tailnet_whois(
+            handle: u64,
+            addr: *const c_char,
+            err_out: *mut *mut c_char,
+        ) -> *mut c_char;
         pub fn zuse_tailnet_logout(handle: u64, err_out: *mut *mut c_char) -> c_int;
         pub fn zuse_tailnet_stop(handle: u64);
         pub fn zuse_tailnet_free_string(s: *mut c_char);
@@ -268,6 +279,28 @@ impl TailnetNode {
         #[cfg(not(has_tsnet))]
         {
             let _ = target_addr;
+            anyhow::bail!("Built-in Tailscale (tsnet) is not compiled into this binary")
+        }
+    }
+
+    pub fn whois_json(&self, addr: &str) -> anyhow::Result<serde_json::Value> {
+        #[cfg(has_tsnet)]
+        {
+            let handle = self.handle.load(std::sync::atomic::Ordering::Acquire);
+            anyhow::ensure!(handle != 0, "tailnet node is stopped");
+            let c_addr = ffi::cstring(addr)?;
+            let mut err_ptr = std::ptr::null_mut();
+            let ptr = unsafe { ffi::zuse_tailnet_whois(handle, c_addr.as_ptr(), &mut err_ptr) };
+            let Some(json) = ffi::take_string(ptr) else {
+                let msg = ffi::take_string(err_ptr)
+                    .unwrap_or_else(|| "tailnet whois lookup failed".to_owned());
+                anyhow::bail!("{msg}");
+            };
+            Ok(serde_json::from_str(&json)?)
+        }
+        #[cfg(not(has_tsnet))]
+        {
+            let _ = addr;
             anyhow::bail!("Built-in Tailscale (tsnet) is not compiled into this binary")
         }
     }

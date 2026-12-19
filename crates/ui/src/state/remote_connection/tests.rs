@@ -72,6 +72,7 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
         info: RwLock::new(EngineInfo {
             profile_id: None,
             device_id: "paired-host".into(),
+            device_name: None,
             workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: None,
             capabilities: vec![],

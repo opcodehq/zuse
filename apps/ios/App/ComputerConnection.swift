@@ -384,7 +384,19 @@ import ZuseCore
         guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
         var verified = connection
         verified.environmentID = identity ?? connection.environmentID
-        verified.label = connection.label ?? descriptor["label"].string
+        let nonEmpty: (String?) -> String? = { raw in
+          guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
+          else { return nil }
+          return trimmed
+        }
+        let currentLabel = nonEmpty(connection.label)
+        let isPlaceholder = currentLabel == nil || currentLabel == "Computer"
+        let discoveredName =
+          nonEmpty(descriptor["deviceName"].string)
+          ?? nonEmpty(descriptor["label"].string)
+          ?? nonEmpty(
+            workspace.environments.first(where: { $0.id == verified.environmentID })?.label)
+        verified.label = isPlaceholder ? (discoveredName ?? currentLabel) : currentLabel
         source = .remote(verified)
         name = verified.displayName
         try workspace.rememberComputer(verified, via: self)

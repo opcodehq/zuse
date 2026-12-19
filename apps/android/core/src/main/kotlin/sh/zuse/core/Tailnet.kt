@@ -108,7 +108,7 @@ object TailnetRouting {
         val host = uri.host ?: return url to base
         if (!isTailnetHost(host)) return url to base
 
-        if (uri.scheme.equals("ws", ignoreCase = true)) {
+        if (uri.scheme.equals("ws", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
             val fwd = forwarder ?: return url to base
             val port = if (uri.port > 0) uri.port else 80
             val bareHost = host.removePrefix("[").removeSuffix("]")
@@ -127,7 +127,7 @@ object TailnetRouting {
             return rewritten to base
         }
 
-        if (uri.scheme.equals("wss", ignoreCase = true)) {
+        if (uri.scheme.equals("wss", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)) {
             return url to proxyClientFor(base)
         }
 
