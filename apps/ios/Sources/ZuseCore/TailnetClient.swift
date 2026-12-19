@@ -99,7 +99,7 @@ public enum TailnetRouting {
       task: URLSessionTask,
       didReceive challenge: URLAuthenticationChallenge
     ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-      if challenge.protectionSpace.isProxy, challenge.previousFailureCount == 0 {
+      if challenge.protectionSpace.isProxy(), challenge.previousFailureCount == 0 {
         return (
           .useCredential,
           URLCredential(user: user, password: pass, persistence: .forSession)

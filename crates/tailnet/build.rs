@@ -146,6 +146,9 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=CoreFoundation");
             println!("cargo:rustc-link-lib=framework=Security");
             println!("cargo:rustc-link-lib=framework=SystemConfiguration");
+            if target_os == "macos" {
+                println!("cargo:rustc-link-lib=framework=IOKit");
+            }
             println!("cargo:rustc-link-lib=resolv");
         }
         "linux" => {
