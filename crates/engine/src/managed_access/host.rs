@@ -77,6 +77,7 @@ struct Shared {
     closed: CancellationToken,
     changed: tokio::sync::watch::Sender<()>,
     status_changed: tokio::sync::watch::Sender<()>,
+    advertised_routes: Mutex<Option<tokio::sync::watch::Receiver<Vec<zuse_remote::Route>>>>,
 }
 #[derive(Clone)]
 pub struct Host(Arc<Shared>);
@@ -216,6 +217,7 @@ impl Owner {
             closed: CancellationToken::new(),
             changed: tokio::sync::watch::channel(()).0,
             status_changed: tokio::sync::watch::channel(()).0,
+            advertised_routes: Mutex::new(None),
         })))
     }
     pub fn control(&self) -> Host {
@@ -240,6 +242,24 @@ impl Owner {
     }
 }
 impl Host {
+    pub fn set_advertised_routes(
+        &self,
+        routes: tokio::sync::watch::Receiver<Vec<zuse_remote::Route>>,
+    ) {
+        *lock(&self.0.advertised_routes) = Some(routes);
+    }
+    pub(super) fn tailnet_routes(&self) -> Vec<String> {
+        lock(&self.0.advertised_routes)
+            .as_ref()
+            .map(|rx| {
+                rx.borrow()
+                    .iter()
+                    .filter(|r| r.kind == zuse_remote::RouteKind::Tailnet)
+                    .map(|r| r.origin.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     fn notify_status(&self) {
         self.0.status_changed.send_replace(());
     }

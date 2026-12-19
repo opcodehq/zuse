@@ -122,8 +122,7 @@ fn own_person(status: &Value) -> Option<u64> {
     (!tagged).then_some(id)
 }
 /// Who is asking, and whether it is this computer's own Tailscale account.
-/// Only shown to the owner; it never allows anything by itself.
-async fn asking_account(peer: IpAddr) -> (Option<String>, bool) {
+async fn asking_account_system(peer: IpAddr) -> (Option<String>, bool) {
     let peer = peer.to_string();
     let whois_args = ["whois", "--json", peer.as_str()];
     let (whois, status) = futures::join!(tailscale(&whois_args), tailscale(&["status", "--json"]));
@@ -138,6 +137,18 @@ async fn asking_account(peer: IpAddr) -> (Option<String>, bool) {
 }
 
 impl DirectAccess {
+    async fn asking_account(&self, peer: IpAddr) -> (Option<String>, bool) {
+        if let Some(ts) = self.embedded_tailscale()
+            && let Some(whois) = ts.whois(peer).await
+        {
+            let mine = ts.own_person_id().await;
+            return match person(&whois) {
+                Some((id, login)) => (Some(login), mine == Some(id)),
+                None => (None, false),
+            };
+        }
+        asking_account_system(peer).await
+    }
     fn prune(requests: &mut Vec<Request>) {
         requests.retain(|request| request.created.elapsed() < REQUEST_LIFETIME);
     }
@@ -238,7 +249,22 @@ impl DirectAccess {
         }
         let name = clean(&body["name"], 64, "A device");
         let platform = clean(&body["platform"], 16, "");
-        let (account, same_account) = asking_account(peer).await;
+        let (account, same_account) = self.asking_account(peer).await;
+        // Same-person tailnet peers are cryptographically verified by Tailscale
+        // WhoIs (never tagged or shared nodes), so admit them directly without
+        // requiring a manual confirmation popup.
+        if same_account && let Ok(link) = self.link_for(&name).await {
+            return (
+                StatusCode::OK,
+                json!({
+                    "id": random_hex(16),
+                    "secret": random_hex(32),
+                    "code": confirmation_code(),
+                    "status": "approved",
+                    "link": link,
+                }),
+            );
+        }
         let request = {
             let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
             Self::prune(&mut requests);

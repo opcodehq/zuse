@@ -320,13 +320,23 @@ public final class TailnetManager: @unchecked Sendable {
     return (url, fallback)
   }
 
-  /// Rewrites a `ws://` tailnet URL to a local loopback TCP forwarder backed
-  /// by `tsnet.Server.Dial` when the embedded node is running, allowing
-  /// `URLSessionWebSocketTask` to reach the tailnet without claiming iOS's
-  /// system VPN slot.
+  /// Rewrites a `ws://` or `http://` tailnet URL to a local loopback TCP
+  /// forwarder backed by `tsnet.Server.Dial` when the embedded node is running,
+  /// allowing `URLSession` to reach the tailnet without claiming iOS's system
+  /// VPN slot.
   public func routeWebSocketURL(_ url: URL) -> URL {
+    routeLoopbackURL(url, allowedSchemes: ["ws"])
+  }
+
+  /// Rewrites an `http://` tailnet URL to a local loopback TCP forwarder backed
+  /// by `tsnet.Server.Dial` when the embedded node is running.
+  public func routeHTTPURL(_ url: URL) -> URL {
+    routeLoopbackURL(url, allowedSchemes: ["http"])
+  }
+
+  private func routeLoopbackURL(_ url: URL, allowedSchemes: Set<String>) -> URL {
     guard let host = url.host, TailnetRouting.isTailnetHost(host) else { return url }
-    guard url.scheme == "ws" else { return url }
+    guard let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme) else { return url }
     let active = lock.withLock { enabledFlag && !useSystemFlag }
     guard active && status().isRunning else { return url }
 

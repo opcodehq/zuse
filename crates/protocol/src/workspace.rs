@@ -83,6 +83,9 @@ pub struct EngineInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     pub device_id: String,
+    /// Human-readable hostname reported by the owning engine, absent on older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub workspace_scope: WorkspaceScope,
     /// SDK selected by the owning engine, absent on older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1247,7 +1247,7 @@ private struct CloudLaunch {
       defer { _ = try? bridge.request(["op": .string("close"), "handle": start["handle"]]) }
       guard let address = start["url"].string else { throw ClientError("Missing paired endpoint.") }
       let connection = RemoteConnection(
-        address: address, token: "", label: label ?? ssh?.target.host ?? "Computer",
+        address: address, token: "", label: label ?? ssh?.target.host,
         pairingLink: value, ssh: ssh)
       openRemote(connection)
       return

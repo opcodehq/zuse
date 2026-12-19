@@ -96,12 +96,16 @@ struct Heartbeat {
 async fn beat(host: &Host, config: &Config) -> Result<()> {
     let mut features = zuse_protocol::capabilities::current();
     features.push(zuse_serve::managed::PROTOCOL.into());
-    let body = json!({
+    let tailnet_routes = host.tailnet_routes();
+    let mut body = json!({
         "origin":{"localHttpHost":"127.0.0.1","localHttpPort":config.port},
         "runtimeVersion":env!("CARGO_PKG_VERSION"),
         "wireProtocolVersion":zuse_serve::managed::WIRE_VERSION,
         "capabilities":{"version":1,"features":features},"serviceState":"healthy"
     });
+    if !tailnet_routes.is_empty() {
+        body["tailnetRoutes"] = json!(tailnet_routes);
+    }
     let response: Heartbeat = host
         .0
         .client
