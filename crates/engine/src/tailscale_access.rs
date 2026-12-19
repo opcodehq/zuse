@@ -246,7 +246,9 @@ fn apply_exposed(node: &TailnetNode, exposed: ExposedPorts) -> Option<String> {
         let target = format!("127.0.0.1:{port}");
         if let Err(err) = node.expose_tcp(port, &target) {
             tracing::warn!(%err, port, "embedded tsnet TCP expose failed");
-            return Some(format!("Built-in Tailscale could not listen on port {port}."));
+            return Some(format!(
+                "Built-in Tailscale could not listen on port {port}."
+            ));
         }
     }
     if let Some(local_port) = exposed.https_local_port {
@@ -287,11 +289,7 @@ impl TailscaleAccess {
 
     pub async fn embedded_self(&self) -> Option<EmbeddedSelf> {
         let state = self.0.state.lock().await;
-        if state
-            .saved
-            .as_ref()
-            .is_some_and(|s| s.use_system_tailscale)
-        {
+        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
             return None;
         }
         let node = state.node.as_ref()?;
@@ -327,12 +325,9 @@ impl TailscaleAccess {
         let mut state = self.0.state.lock().await;
         anyhow::ensure!(!self.0.closed.is_cancelled(), "The engine is shutting down");
 
-        let use_system = options.use_system_tailscale.unwrap_or_else(|| {
-            state
-                .saved
-                .as_ref()
-                .is_some_and(|s| s.use_system_tailscale)
-        });
+        let use_system = options
+            .use_system_tailscale
+            .unwrap_or_else(|| state.saved.as_ref().is_some_and(|s| s.use_system_tailscale));
         let hostname = options
             .hostname
             .or_else(|| state.saved.as_ref().and_then(|s| s.hostname.clone()));
@@ -391,8 +386,13 @@ impl TailscaleAccess {
         state.error = None;
         if let Some(mut saved) = state.saved.clone() {
             saved.enabled = false;
-            if write_saved(&self.0.profile, &saved).is_ok() {
-                state.saved = Some(saved);
+            match write_saved(&self.0.profile, &saved) {
+                Ok(()) => state.saved = Some(saved),
+                Err(err) => {
+                    state.error = Some(format!(
+                        "Built-in Tailscale stopped, but settings could not be saved: {err}"
+                    ));
+                }
             }
         }
         state.status()
@@ -407,12 +407,17 @@ impl TailscaleAccess {
             Ok(())
         };
         state.error = None;
+        let _ = std::fs::remove_dir_all(self.0.profile.join(STATE_DIR));
         if let Some(mut saved) = state.saved.clone() {
             saved.enabled = false;
-            let _ = write_saved(&self.0.profile, &saved);
+            if let Err(err) = write_saved(&self.0.profile, &saved) {
+                state.error = Some(format!(
+                    "Signed out, but Tailscale settings could not be saved: {err}"
+                ));
+                return Err(err);
+            }
             state.saved = Some(saved);
         }
-        let _ = std::fs::remove_dir_all(self.0.profile.join(STATE_DIR));
         result?;
         Ok(state.status())
     }

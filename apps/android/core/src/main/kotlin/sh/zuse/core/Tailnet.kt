@@ -63,8 +63,13 @@ object TailnetRouting {
     @Volatile var activeProxy: TailnetProxy? = null
     @Volatile var forwarder: ((String) -> Int?)? = null
 
-    @Volatile private var cachedKey: Pair<OkHttpClient, TailnetProxy>? = null
-    @Volatile private var cachedClient: OkHttpClient? = null
+    private data class CachedProxyClient(
+        val base: OkHttpClient,
+        val proxy: TailnetProxy,
+        val client: OkHttpClient,
+    )
+
+    @Volatile private var cachedProxy: CachedProxyClient? = null
 
     fun isTailnetHost(rawHost: String): Boolean {
         val host = rawHost.trim().removePrefix("[").removeSuffix("]").lowercase()
@@ -131,8 +136,7 @@ object TailnetRouting {
 
     private fun proxyClientFor(base: OkHttpClient): OkHttpClient {
         val proxy = activeProxy ?: return base
-        val key = base to proxy
-        cachedClient?.takeIf { cachedKey == key }?.let { return it }
+        cachedProxy?.takeIf { it.base === base && it.proxy == proxy }?.let { return it.client }
         val auth = Credentials.basic(proxy.user, proxy.pass)
         val built =
             base
@@ -149,8 +153,7 @@ object TailnetRouting {
                     }
                 }
                 .build()
-        cachedKey = key
-        cachedClient = built
+        cachedProxy = CachedProxyClient(base, proxy, built)
         return built
     }
 }

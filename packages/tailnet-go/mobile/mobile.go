@@ -20,6 +20,12 @@ func NewNode() *Node {
 	return &Node{}
 }
 
+// SetAndroidInterfaces pushes the host's Java NetworkInterface snapshot into
+// tsnet's netmon on Android 11+ (no-op on other platforms).
+func SetAndroidInterfaces(interfacesJSON string) {
+	updateAndroidInterfaces(interfacesJSON)
+}
+
 // Start boots the embedded Tailscale node with state stored in stateDir.
 func (n *Node) Start(stateDir, hostname, authKey string) error {
 	n.mu.Lock()

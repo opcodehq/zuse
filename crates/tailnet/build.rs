@@ -93,8 +93,9 @@ fn main() {
         let Some((goos, goarch)) = go_target(&target_os, &target_arch) else {
             return;
         };
-        let same_os_macos_cross =
-            target_os == "macos" && host.contains("apple-darwin") && target.contains("apple-darwin");
+        let same_os_macos_cross = target_os == "macos"
+            && host.contains("apple-darwin")
+            && target.contains("apple-darwin");
         if target != host && !same_os_macos_cross {
             println!(
                 "cargo:warning=skipping embedded tsnet for cross target {target} on host {host} (set ZUSE_TAILNET_LIB_DIR to provide a prebuilt archive)"
@@ -102,9 +103,7 @@ fn main() {
             return;
         }
         let Some(go) = find_go() else {
-            println!(
-                "cargo:warning=go toolchain not found; building without embedded tsnet"
-            );
+            println!("cargo:warning=go toolchain not found; building without embedded tsnet");
             return;
         };
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());

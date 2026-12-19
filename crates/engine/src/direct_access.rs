@@ -698,7 +698,7 @@ impl DirectAccess {
             state.running.is_none() || state.tailscale.state != TailscaleState::Running
         };
         if check {
-            let found = read_tailscale().await;
+            let found = self.read_active_tailscale().await;
             let mut state = self.0.state.lock().await;
             let came_up = state.running.is_some()
                 && found.state == TailscaleState::Running
@@ -856,13 +856,11 @@ impl DirectAccess {
             signal.cancelled_owned(),
         ));
         let embedded_tailscale = self.embedded_tailscale();
-        // Always record active ports on TailscaleAccess so turning embedded
-        // Tailscale on later immediately exposes the running listeners.
+        // Record active ports on TailscaleAccess only when tailnet access is allowed.
         if let Some(ts) = &embedded_tailscale {
             ts.sync_exposed(
-                Some(port),
-                saved
-                    .tailscale_serve
+                saved.tailnet.then_some(port),
+                (saved.tailnet && saved.tailscale_serve)
                     .then_some(app.tailscale_target.unwrap_or(port)),
             )
             .await;
@@ -873,14 +871,16 @@ impl DirectAccess {
             false
         };
         let mut used_system_serve_port = None;
-        let serve_failed = if use_embedded {
+        let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
+            false
+        } else if use_embedded {
             if let Some(ts) = &embedded_tailscale {
-                saved.tailscale_serve && ts.status().await.error.is_some()
+                ts.status().await.error.is_some()
             } else {
                 false
             }
         } else {
-            match saved.serve_port.filter(|_| saved.tailscale_serve) {
+            match saved.serve_port {
                 Some(https_port) => {
                     if enable_tailscale_serve(https_port, app.tailscale_target.unwrap_or(port))
                         .await
@@ -949,6 +949,79 @@ impl DirectAccess {
         self.activate(saved, true, service).await
     }
     pub async fn notify_tailscale_changed(&self) {
+        let embedded_tailscale = self.embedded_tailscale();
+        let use_embedded = if let Some(ts) = &embedded_tailscale {
+            !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
+        } else {
+            false
+        };
+
+        let snapshot = {
+            let state = self.0.state.lock().await;
+            state.running.as_ref().map(|r| {
+                (
+                    r.port,
+                    r.app.tailscale_target,
+                    r.used_system_serve_port,
+                    state.saved.clone(),
+                )
+            })
+        };
+
+        if let Some((port, tailscale_target, prev_system_port, Some(saved))) = snapshot {
+            if let Some(ts) = &embedded_tailscale {
+                ts.sync_exposed(
+                    saved.tailnet.then_some(port),
+                    (saved.tailnet && saved.tailscale_serve)
+                        .then_some(tailscale_target.unwrap_or(port)),
+                )
+                .await;
+            }
+            let mut next_system_port = prev_system_port;
+            let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
+                if let Some(old_port) = next_system_port.take() {
+                    disable_tailscale_serve(old_port).await;
+                }
+                false
+            } else if use_embedded {
+                if let Some(old_port) = next_system_port.take() {
+                    disable_tailscale_serve(old_port).await;
+                }
+                if let Some(ts) = &embedded_tailscale {
+                    ts.status().await.error.is_some()
+                } else {
+                    false
+                }
+            } else {
+                match saved.serve_port {
+                    Some(https_port) => {
+                        if next_system_port == Some(https_port) {
+                            false
+                        } else {
+                            if let Some(old_port) = next_system_port.take() {
+                                disable_tailscale_serve(old_port).await;
+                            }
+                            if enable_tailscale_serve(https_port, tailscale_target.unwrap_or(port))
+                                .await
+                            {
+                                next_system_port = Some(https_port);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                    None => false,
+                }
+            };
+            let mut state = self.0.state.lock().await;
+            if let Some(running) = state.running.as_mut() {
+                running.used_system_serve_port = next_system_port;
+            }
+            state.serve_problem = serve_failed.then(|| {
+                "Turn on HTTPS certificates in your Tailscale admin console to open Zuse in a phone browser.".to_owned()
+            });
+        }
         self.refresh_routes().await;
     }
     async fn halt(&self) {
@@ -1066,6 +1139,36 @@ impl DirectAccess {
             .tailscale
             .clone()
     }
+    async fn read_active_tailscale(&self) -> Tailscale {
+        if let Some(ts) = self.embedded_tailscale()
+            && !ts.use_system_tailscale().await
+            && let Some(emb) = ts.embedded_self().await
+        {
+            if emb.running {
+                return Tailscale {
+                    state: TailscaleState::Running,
+                    me: Some(TailscaleSelf {
+                        dns_name: emb.dns_name,
+                        addresses: emb.addresses,
+                    }),
+                    login_url: None,
+                };
+            }
+            let st = ts.status().await;
+            return Tailscale {
+                state: if st.state == "needs_approval" {
+                    TailscaleState::NeedsApproval
+                } else if st.auth_url.is_some() || st.state == "needs_login" {
+                    TailscaleState::SignedOut
+                } else {
+                    TailscaleState::Stopped
+                },
+                me: None,
+                login_url: st.auth_url,
+            };
+        }
+        read_tailscale().await
+    }
     async fn refresh_routes(&self) {
         let serving = self.0.state.lock().await.running.is_some();
         let embedded = if let Some(ts) = self.embedded_tailscale() {
@@ -1074,18 +1177,7 @@ impl DirectAccess {
             None
         };
         let tailscale = if serving {
-            if let Some(emb) = embedded.as_ref().filter(|e| e.running) {
-                Tailscale {
-                    state: TailscaleState::Running,
-                    me: Some(TailscaleSelf {
-                        dns_name: emb.dns_name.clone(),
-                        addresses: emb.addresses.clone(),
-                    }),
-                    login_url: None,
-                }
-            } else {
-                read_tailscale().await
-            }
+            self.read_active_tailscale().await
         } else {
             Tailscale::default()
         };
