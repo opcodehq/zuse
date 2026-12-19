@@ -3056,6 +3056,12 @@ fn initialize_params(harness: HarnessId) -> Value {
         "fs": { "readTextFile": read_text_file, "writeTextFile": false },
         "terminal": false,
     });
+    if harness == HarnessId::Antigravity {
+        // Advertise ACP form elicitation so `agy acp` routes `ask_question`
+        // through `elicitation/create` into Zuse's question tray instead of
+        // falling back to plain numbered text in chat.
+        capabilities["elicitation"] = json!({ "form": {} });
+    }
     if harness == HarnessId::Devin {
         // Devin otherwise exposes only the parent's run_subagent call. This
         // unlocks lifecycle tags plus every nested message, thought, and tool
@@ -7917,6 +7923,17 @@ for line in sys.stdin:
         assert_eq!(err.0, -32002);
         let err = read_workspace_text_file(&cwd, &json!({ "path": "huge.txt" })).unwrap_err();
         assert_eq!(err.0, -32002);
+    }
+
+    #[test]
+    fn antigravity_initialize_advertises_form_elicitation() {
+        let agy = initialize_params(HarnessId::Antigravity);
+        assert_eq!(
+            agy["clientCapabilities"]["elicitation"],
+            json!({ "form": {} })
+        );
+        let grok = initialize_params(HarnessId::Grok);
+        assert!(grok["clientCapabilities"].get("elicitation").is_none());
     }
 
     #[test]
