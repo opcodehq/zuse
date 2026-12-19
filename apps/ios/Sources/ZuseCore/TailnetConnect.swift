@@ -207,11 +207,15 @@ public enum TailnetConnect {
   }
 
   private static func send(_ request: URLRequest, base: URL) async throws -> (Data, Int) {
+    var routed = request
+    if let url = request.url {
+      routed.url = TailnetManager.shared.routeHTTPURL(url)
+    }
     let session = URLSession(
       configuration: .ephemeral, delegate: PairingHTTPDelegate(), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
     do {
-      let (data, response) = try await session.data(for: request)
+      let (data, response) = try await session.data(for: routed)
       guard let response = response as? HTTPURLResponse else {
         throw ClientError("The computer sent an invalid response.")
       }

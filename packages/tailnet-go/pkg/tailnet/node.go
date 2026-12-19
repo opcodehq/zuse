@@ -39,6 +39,8 @@ type Status struct {
 	IPs         []string `json:"ips"`
 	LoginName   string   `json:"loginName,omitempty"`
 	TailnetName string   `json:"tailnetName,omitempty"`
+	UserID      uint64   `json:"userId,omitempty"`
+	Tagged      bool     `json:"tagged,omitempty"`
 	ProxyAddr   string   `json:"proxyAddr,omitempty"`
 	ProxyUser   string   `json:"proxyUser,omitempty"`
 	ProxyPass   string   `json:"proxyPass,omitempty"`
@@ -228,10 +230,17 @@ func (n *Node) refreshOnce() {
 	}
 
 	var dnsName, loginName, tailnetName string
+	var userID uint64
+	var tagged bool
 	if st.Self != nil {
 		dnsName = strings.TrimSuffix(st.Self.DNSName, ".")
+		userID = uint64(st.Self.UserID)
+		tagged = st.Self.Tags != nil && st.Self.Tags.Len() > 0
 		if profile, ok := st.User[st.Self.UserID]; ok {
 			loginName = profile.LoginName
+			if loginName == "tagged-devices" {
+				tagged = true
+			}
 		}
 	}
 	if st.CurrentTailnet != nil {
@@ -260,6 +269,8 @@ func (n *Node) refreshOnce() {
 		n.status.IPs = ips
 		n.status.LoginName = loginName
 		n.status.TailnetName = tailnetName
+		n.status.UserID = userID
+		n.status.Tagged = tagged
 		if state == "running" || state == "needs_login" || state == "needs_approval" {
 			n.pollErr = ""
 		}
@@ -270,6 +281,26 @@ func (n *Node) refreshOnce() {
 // Dial opens a TCP connection to a peer on the tailnet.
 func (n *Node) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	return n.server.Dial(ctx, network, addr)
+}
+
+// WhoIsJSON queries Tailscale's LocalClient WhoIs for a tailnet peer IP/addr
+// and returns the JSON-encoded WhoIsResponse.
+func (n *Node) WhoIsJSON(addr string) (string, error) {
+	lc, err := n.server.LocalClient()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 3*time.Second)
+	defer cancel()
+	who, err := lc.WhoIs(ctx, addr)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(who)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // Forward returns a loopback 127.0.0.1 port that forwards TCP connections to

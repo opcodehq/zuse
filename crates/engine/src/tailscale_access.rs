@@ -327,6 +327,29 @@ impl TailscaleAccess {
         })
     }
 
+    /// Queries the embedded `tsnet` node's `WhoIs` for a tailnet peer IP.
+    pub async fn whois(&self, peer_ip: std::net::IpAddr) -> Option<serde_json::Value> {
+        let state = self.0.state.lock().await;
+        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
+            return None;
+        }
+        let node = state.node.as_ref()?;
+        node.whois_json(&peer_ip.to_string()).ok()
+    }
+
+    /// Returns this embedded node's Tailscale person `UserID` (None if tagged or stopped).
+    pub async fn own_person_id(&self) -> Option<u64> {
+        let state = self.0.state.lock().await;
+        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
+            return None;
+        }
+        let st = state.node.as_ref()?.status();
+        if !st.is_running() || st.tagged {
+            return None;
+        }
+        st.user_id.filter(|&id| id != 0)
+    }
+
     /// Called by `DirectAccess` whenever the local paired RPC / browser
     /// listeners start or stop, so the embedded `tsnet` node mirrors them.
     pub async fn sync_exposed(&self, tcp_port: Option<u16>, https_local_port: Option<u16>) {
