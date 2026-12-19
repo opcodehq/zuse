@@ -7,8 +7,8 @@ use zuse_protocol::control::ZAPPER_AUTOMATIONS;
 use zuse_protocol::zappers::Zapper;
 
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
-const CHECK_IN_CRON: &str = "0 9,15 * * MON-FRI";
-const CHECK_IN_PROMPT: &str = "Check in on what's new and on your open work. Do what is useful within your responsibilities, or nothing.";
+const CHECK_IN_CRON: &str = "0 * * * *";
+const CHECK_IN_PROMPT: &str = "Check in on what's new across your Slack/Discord channels, open issues, and linked repositories (including GitHub PRs/CI if relevant to your job). Evaluate everything through your purpose and INSTRUCTIONS.md. Act on anything you can move forward, and post a short, concrete update or unblocker via zapper_slack/zapper_discord (in the right thread) only if you can genuinely add value — plain replies stay private. If nothing needs you, update your notes silently and stay quiet.";
 
 #[derive(Default)]
 pub(in crate::shell) struct ZapperAutomations {
@@ -520,11 +520,7 @@ mod tests {
     #[test]
     fn the_default_check_in_reads_as_people_say_it() {
         let draft = check_in();
-        // The clock follows the system's 12 or 24 hour setting.
-        assert!(matches!(
-            f::describe_triggers(&draft.triggers).as_str(),
-            "Weekdays at 9:00 AM and 3:00 PM" | "Weekdays at 09:00 and 15:00"
-        ));
+        assert_eq!(f::describe_triggers(&draft.triggers), "Every hour at :00");
         assert!(draft.only_when_new && draft.enabled);
         zuse_automations::schedule::next(&draft.triggers[0], 0).unwrap();
     }

@@ -3709,6 +3709,7 @@ impl EngineRpc {
             zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
             zuse_protocol::control::ZAPPER_AUTOMATIONS => self.zapper_automations(params).await,
             zuse_protocol::control::ZAPPER_SLACK => self.zapper_slack(params).await,
+            zuse_protocol::control::ZAPPER_DISCORD => self.zapper_discord(params).await,
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS
             | zuse_protocol::control::ZAPPER_ISSUE

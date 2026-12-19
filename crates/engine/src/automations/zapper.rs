@@ -3,6 +3,7 @@
 use super::cloud::CLOUD_AUTOMATIONS_CONNECTING;
 use super::*;
 use crate::zappers::Zappers;
+use zuse_protocol::discord::{ZapperDiscordAction, ZapperDiscordMessages};
 use zuse_protocol::slack::{ZapperSlackAction, ZapperSlackMessages, ts_millis};
 use zuse_protocol::zappers::{Zapper, ZapperIssueStatus, ZapperStatus};
 
@@ -512,18 +513,47 @@ impl Automations {
 
     /// What changed for this Zapper after `since`, or `None`. No model call.
     async fn whats_new(&self, zapper: &Zapper, since: i64) -> Result<Option<String>> {
-        let request = self.zappers()?.slack_call(
-            zapper,
-            ZapperSlackAction::Read { since: Some(since) },
-            None,
+        let zappers = self.zappers()?;
+        let slack_req = tokio::time::timeout(
+            NEWS_TIMEOUT,
+            zappers.slack_call(
+                zapper,
+                ZapperSlackAction::Read {
+                    channel: None,
+                    since: Some(since),
+                },
+                None,
+            ),
         );
-        let value = tokio::time::timeout(NEWS_TIMEOUT, request)
-            .await
-            .map_err(|_| "Slack didn't answer in time".to_owned())?
-            .map_err(|e| format!("Couldn't read Slack: {e}"))?;
-        let slack: ZapperSlackMessages =
-            serde_json::from_value(value).map_err(|e| e.to_string())?;
-        Ok(digest(zapper, &slack, since))
+        let discord_req = tokio::time::timeout(
+            NEWS_TIMEOUT,
+            zappers.discord_call(
+                zapper,
+                ZapperDiscordAction::Read {
+                    channel: None,
+                    since: Some(since),
+                },
+                None,
+            ),
+        );
+        let (slack_res, discord_res) = tokio::join!(slack_req, discord_req);
+        let slack: ZapperSlackMessages = match slack_res {
+            Ok(Ok(value)) => serde_json::from_value(value).map_err(|e| e.to_string())?,
+            Ok(Err(e)) => return Err(format!("Couldn't read Slack: {e}")),
+            Err(_) => return Err("Slack didn't answer in time".to_owned()),
+        };
+        let discord: ZapperDiscordMessages = match discord_res {
+            Ok(Ok(value)) => serde_json::from_value(value).unwrap_or_default(),
+            Ok(Err(e)) => {
+                tracing::warn!(zapper = %zapper.id, %e, "Couldn't read Discord during check-in");
+                ZapperDiscordMessages::default()
+            }
+            Err(_) => {
+                tracing::warn!(zapper = %zapper.id, "Discord didn't answer in time during check-in");
+                ZapperDiscordMessages::default()
+            }
+        };
+        Ok(digest(zapper, &slack, &discord, since))
     }
 
     /// Turn a schedule off after [`FAILURE_LIMIT`] failures in a row and say
@@ -623,7 +653,12 @@ fn new_config(zapper: &Zapper, scope: String) -> Result<AutomationConfig> {
     })
 }
 
-pub(super) fn digest(zapper: &Zapper, slack: &ZapperSlackMessages, since: i64) -> Option<String> {
+pub(super) fn digest(
+    zapper: &Zapper,
+    slack: &ZapperSlackMessages,
+    discord: &ZapperDiscordMessages,
+    since: i64,
+) -> Option<String> {
     // What the Zapper did itself is not news, or each check-in would be the
     // reason for the next one.
     let own = |actor: &str| {
@@ -646,15 +681,17 @@ pub(super) fn digest(zapper: &Zapper, slack: &ZapperSlackMessages, since: i64) -
         })
         .map(|i| serde_json::json!({"code":i.code(),"title":i.details.title,"status":i.details.status}))
         .collect();
-    if slack.messages.is_empty() && issues.is_empty() {
+    if slack.messages.is_empty() && discord.messages.is_empty() && issues.is_empty() {
         return None;
     }
     let mut value = serde_json::json!({});
+    let mut size = 0;
     if !slack.messages.is_empty() {
-        value["slackChannel"] = serde_json::json!(slack.channel);
+        if !slack.channel.is_empty() {
+            value["slackChannel"] = serde_json::json!(slack.channel);
+        }
         // The newest conversations matter most if the channel was busy.
         let mut messages = vec![];
-        let mut size = 0;
         for message in slack.messages.iter().rev() {
             let mut row = serde_json::json!(message);
             row["text"] = serde_json::json!(zuse_automations::bounded_text(&message.text, 1500));
@@ -672,6 +709,24 @@ pub(super) fn digest(zapper: &Zapper, slack: &ZapperSlackMessages, since: i64) -
         }
         messages.reverse();
         value["slackMessages"] = serde_json::json!(messages);
+    }
+    if !discord.messages.is_empty() {
+        let mut messages = vec![];
+        for message in discord.messages.iter().rev() {
+            let mut row = serde_json::json!(message);
+            row["text"] = serde_json::json!(zuse_automations::bounded_text(&message.text, 1500));
+            if let Some(at) = chrono::DateTime::from_timestamp_millis(message.created_at_ms) {
+                row["at"] = serde_json::json!(at.to_rfc3339());
+            }
+            size += row.to_string().len();
+            if size > NEWS_LIMIT {
+                value["olderMessagesLeftOut"] = serde_json::json!(true);
+                break;
+            }
+            messages.push(row);
+        }
+        messages.reverse();
+        value["discordMessages"] = serde_json::json!(messages);
     }
     if !issues.is_empty() {
         value["changedIssues"] = serde_json::json!(issues.into_iter().take(30).collect::<Vec<_>>());

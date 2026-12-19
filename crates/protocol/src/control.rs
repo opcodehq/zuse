@@ -19,8 +19,10 @@ pub const ACK_ZAPPER_EVENTS: &str = "AckZapperEvents";
 pub const ZAPPER_THREAD: &str = "ZapperThread";
 /// A Zapper's own automations (see `automation::ZapperAutomationAction`).
 pub const ZAPPER_AUTOMATIONS: &str = "ZapperAutomations";
-/// The Slack channel a Zapper is linked to (see `slack::ZapperSlackAction`).
+/// The Slack channels a Zapper is linked to (see `slack::ZapperSlackAction`).
 pub const ZAPPER_SLACK: &str = "ZapperSlack";
+/// The Discord channels a Zapper can read and post in (see `discord::ZapperDiscordAction`).
+pub const ZAPPER_DISCORD: &str = "ZapperDiscord";
 /// Engine-to-engine: place a worker on the device that hosts it.
 pub const BIND_ZAPPER_WORKER: &str = "BindZapperWorker";
 
@@ -36,6 +38,7 @@ pub const METHODS: &[&str] = &[
     ZAPPER_THREAD,
     ZAPPER_AUTOMATIONS,
     ZAPPER_SLACK,
+    ZAPPER_DISCORD,
     "ControlUpdateStatus",
     "RetryControlUpdate",
     "EngineInfo",
