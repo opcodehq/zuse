@@ -24,6 +24,7 @@ fn names_scope(params: &Value, scope: &Scope) -> bool {
 pub struct Factory {
     browser_origin: String,
     api_origin: String,
+    http: reqwest::Client,
     public_client_id: String,
     organizations: Arc<Vec<String>>,
     slack_origin: Option<url::Origin>,
@@ -43,6 +44,10 @@ impl Factory {
         // used by the native account and cloud contracts.
         let _ = Account::ephemeral(api_origin, public_client_id)?;
         let _ = CloudApi::hosted(api_origin)?;
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(20))
+            .build()?;
         anyhow::ensure!(
             organizations.len() <= 32
                 && organizations.iter().all(|id| !id.is_empty()
@@ -53,6 +58,7 @@ impl Factory {
         Ok(Self {
             browser_origin: api_origin.into(),
             api_origin: api_origin.into(),
+            http,
             public_client_id: public_client_id.into(),
             organizations: Arc::new(organizations),
             slack_origin: None,
@@ -110,7 +116,7 @@ impl zuse_serve::hosted::Factory for Factory {
         };
         #[cfg(not(any(test, feature = "test-support")))]
         let account = Account::ephemeral(&self.browser_origin, &self.public_client_id)?;
-        let mut api = CloudApi::hosted(&self.api_origin)?;
+        let mut api = CloudApi::hosted_with_client(&self.api_origin, self.http.clone())?;
         api.slack_origin = self.slack_origin.clone();
         let api = Arc::new(api);
         let (scope, receiver) = watch::channel((None, None));
@@ -249,43 +255,54 @@ impl Controller {
             .credential()
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        if let Some(org) = &organization {
-            if !self.organizations.contains(org) {
-                let list = self
-                    .api
-                    .request_scoped(
-                        &credential.access_token,
-                        &["v1", "workspaces"],
-                        None,
-                        None,
-                        &[],
-                    )
-                    .await
-                    .map_err(cloud::rpc_error)?;
-                if !list["workspaces"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == *org))
-                {
-                    return Err(RpcError::Capability("workspace_access_denied".into()));
-                }
-            }
-        }
         // The existing API's membership and scope-admission gates remain the
-        // authority. A failed check leaves the prior selection intact.
-        self.api
-            .request_scoped(
-                &credential.access_token,
-                if organization.is_some() {
-                    &["v1", "workspace", "team"]
-                } else {
-                    &["v1", "cloud", "context"]
-                },
-                None,
-                organization.as_deref(),
-                &[],
+        // authority. Run the workspace list and team/context checks in parallel
+        // so selecting a workspace takes one round-trip instead of two.
+        let check_list = organization
+            .as_ref()
+            .is_some_and(|org| !self.organizations.contains(org));
+        let target_path: &[&str] = if organization.is_some() {
+            &["v1", "workspace", "team"]
+        } else {
+            &["v1", "cloud", "context"]
+        };
+        if check_list {
+            let org = organization.as_deref().unwrap();
+            let (list, _) = tokio::try_join!(
+                self.api.request_scoped(
+                    &credential.access_token,
+                    &["v1", "workspaces"],
+                    None,
+                    None,
+                    &[],
+                ),
+                self.api.request_scoped(
+                    &credential.access_token,
+                    target_path,
+                    None,
+                    organization.as_deref(),
+                    &[],
+                ),
             )
-            .await
             .map_err(cloud::rpc_error)?;
+            if !list["workspaces"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["id"] == org))
+            {
+                return Err(RpcError::Capability("workspace_access_denied".into()));
+            }
+        } else {
+            self.api
+                .request_scoped(
+                    &credential.access_token,
+                    target_path,
+                    None,
+                    organization.as_deref(),
+                    &[],
+                )
+                .await
+                .map_err(cloud::rpc_error)?;
+        }
         if self.auth.user_id().as_deref() != Some(&owner) {
             return Err(RpcError::Capability("workspace_access_denied".into()));
         }
