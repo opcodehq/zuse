@@ -7,8 +7,8 @@
 use crate::localization::message as tr;
 use crate::{composer::ComposerInput, popover, settings::widgets, state::AppState, theme::Theme};
 use gpui::{
-    AnyElement, App, Context, Entity, Global, SharedString, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Entity, FontWeight, Global, SharedString, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use zuse_engine::account::AccountStatus;

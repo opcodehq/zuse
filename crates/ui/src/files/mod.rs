@@ -289,6 +289,13 @@ impl FilesPresentation {
 
 impl EventEmitter<FilesEvent> for FilesSurface {}
 
+/// The file tree's focus: Cmd+T opens a browser tab while the tree has it.
+impl gpui::Focusable for FilesSurface {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.tree_focus.clone()
+    }
+}
+
 struct EditorContextMenu {
     editor: Entity<editor::FileEditorState>,
     position: Point<Pixels>,
