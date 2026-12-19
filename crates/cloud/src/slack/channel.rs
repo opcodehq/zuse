@@ -24,6 +24,8 @@ const UNANSWERED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const CLAIM_MS: i64 = 60_000;
 /// Members of a private channel looked through for the person it is read for.
 const MEMBER_PAGES: usize = 10;
+/// Bounded pages of `users.conversations` followed when listing Slack channels.
+const CHANNEL_LIST_PAGES: usize = 5;
 
 /// The one channel this request may touch, resolved from its link.
 struct Place {
@@ -180,33 +182,44 @@ impl Slack {
                 install,
             ));
         }
-        // Any other channel in a linked Slack team that the bot is a member of
+        // Any other channel in any linked Slack team that the bot is a member of
         // is readable on demand, still gated by `may_read` for private channels.
-        let team = &places[0].team;
-        let install = self.install(team).await?;
-        let info = self
-            .api(
-                &install.token,
-                "conversations.info",
-                json!({"channel": channel}),
-            )
-            .await?;
-        let c = &info["channel"];
-        if c["is_member"] != true || c["is_im"] == true || c["is_mpim"] == true {
-            return Err(ApiError::forbidden("slack_channel_access_unavailable"));
+        let mut seen_teams: HashSet<&str> = HashSet::new();
+        for candidate in places {
+            if !seen_teams.insert(candidate.team.as_str()) {
+                continue;
+            }
+            let Ok(install) = self.install(&candidate.team).await else {
+                continue;
+            };
+            let Ok(info) = self
+                .api(
+                    &install.token,
+                    "conversations.info",
+                    json!({"channel": channel}),
+                )
+                .await
+            else {
+                continue;
+            };
+            let c = &info["channel"];
+            if c["is_member"] != true || c["is_im"] == true || c["is_mpim"] == true {
+                continue;
+            }
+            let place = Place {
+                owner_key: candidate.owner_key.clone(),
+                team: candidate.team.clone(),
+                channel: c["id"].as_str().unwrap_or(channel).to_owned(),
+                channel_name: c["name"].as_str().unwrap_or(channel).to_owned(),
+                home_thread: None,
+                link: None,
+                zapper: candidate.zapper.clone(),
+                persona: candidate.persona.clone(),
+            };
+            self.may_read(access, &place, &install.token).await?;
+            return Ok((place, install));
         }
-        let place = Place {
-            owner_key: places[0].owner_key.clone(),
-            team: team.clone(),
-            channel: c["id"].as_str().unwrap_or(channel).to_owned(),
-            channel_name: c["name"].as_str().unwrap_or(channel).to_owned(),
-            home_thread: None,
-            link: None,
-            zapper: places[0].zapper.clone(),
-            persona: places[0].persona.clone(),
-        };
-        self.may_read(access, &place, &install.token).await?;
-        Ok((place, install))
+        Err(ApiError::forbidden("slack_channel_access_unavailable"))
     }
 
     async fn channel_request(
@@ -230,51 +243,67 @@ impl Slack {
                         }
                     })
                     .collect();
-                let team = &places[0].team;
-                if let Ok(install) = self.install(team).await
-                    && let Ok(page) = self
-                        .api(
-                            &install.token,
-                            "users.conversations",
-                            json!({"types":"public_channel,private_channel","exclude_archived":true,"limit":100}),
-                        )
-                        .await
-                {
-                    for row in page["channels"].as_array().into_iter().flatten() {
-                        let Some(id) = row["id"].as_str() else {
-                            continue;
-                        };
-                        let name = row["name"].as_str().unwrap_or(id).to_owned();
-                        let private = row["is_private"] == true;
-                        if seen.contains(id) {
-                            if let Some(existing) = channels.iter_mut().find(|c| c.id == id) {
-                                existing.private = private;
-                            }
-                            continue;
+                let mut seen_teams: HashSet<&str> = HashSet::new();
+                for anchor in &places {
+                    if !seen_teams.insert(anchor.team.as_str()) {
+                        continue;
+                    }
+                    let Ok(install) = self.install(&anchor.team).await else {
+                        continue;
+                    };
+                    let mut cursor = String::new();
+                    for _ in 0..CHANNEL_LIST_PAGES {
+                        let mut query = json!({"types":"public_channel,private_channel","exclude_archived":true,"limit":100});
+                        if !cursor.is_empty() {
+                            query["cursor"] = json!(cursor);
                         }
-                        // Only list private channels this user is actually in.
-                        if private {
-                            let probe = Place {
-                                owner_key: places[0].owner_key.clone(),
-                                team: team.clone(),
-                                channel: id.to_owned(),
-                                channel_name: name.clone(),
-                                home_thread: None,
-                                link: None,
-                                zapper: None,
-                                persona: None,
+                        let Ok(page) = self.api(&install.token, "users.conversations", query).await
+                        else {
+                            break;
+                        };
+                        for row in page["channels"].as_array().into_iter().flatten() {
+                            let Some(id) = row["id"].as_str() else {
+                                continue;
                             };
-                            if self.may_read(access, &probe, &install.token).await.is_err() {
+                            let name = row["name"].as_str().unwrap_or(id).to_owned();
+                            let private = row["is_private"] == true;
+                            if seen.contains(id) {
+                                if let Some(existing) = channels.iter_mut().find(|c| c.id == id) {
+                                    existing.private = private;
+                                }
                                 continue;
                             }
+                            // Only list private channels this user is actually in.
+                            if private {
+                                let probe = Place {
+                                    owner_key: anchor.owner_key.clone(),
+                                    team: anchor.team.clone(),
+                                    channel: id.to_owned(),
+                                    channel_name: name.clone(),
+                                    home_thread: None,
+                                    link: None,
+                                    zapper: None,
+                                    persona: None,
+                                };
+                                if self.may_read(access, &probe, &install.token).await.is_err() {
+                                    continue;
+                                }
+                            }
+                            seen.insert(id.to_owned());
+                            channels.push(ZapperSlackChannel {
+                                id: id.to_owned(),
+                                name,
+                                private,
+                                linked: false,
+                            });
                         }
-                        seen.insert(id.to_owned());
-                        channels.push(ZapperSlackChannel {
-                            id: id.to_owned(),
-                            name,
-                            private,
-                            linked: false,
-                        });
+                        cursor = page["response_metadata"]["next_cursor"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned();
+                        if cursor.is_empty() {
+                            break;
+                        }
                     }
                 }
                 Ok(json!({
@@ -319,30 +348,57 @@ impl Slack {
                 }
                 let mut all_messages: Vec<ZapperSlackMessage> = Vec::new();
                 let mut listed: Vec<ZapperSlackChannel> = Vec::new();
+                let mut any_ok = false;
+                let mut last_error: Option<ApiError> = None;
                 for place in &places {
-                    let install = self.install(&place.team).await?;
-                    if self.may_read(access, place, &install.token).await.is_err() {
+                    let install = match self.install(&place.team).await {
+                        Ok(install) => install,
+                        Err(err) => {
+                            last_error = Some(err);
+                            continue;
+                        }
+                    };
+                    if let Err(err) = self.may_read(access, place, &install.token).await {
+                        last_error = Some(err);
                         continue;
                     }
-                    listed.push(ZapperSlackChannel {
-                        id: place.channel.clone(),
-                        name: place.channel_name.clone(),
-                        private: false,
-                        linked: true,
-                    });
-                    let page = self
+                    let page = match self
                         .api(
                             &install.token,
                             "conversations.history",
                             json!({"channel":place.channel,"limit":PAGE}),
                         )
-                        .await?;
+                        .await
+                    {
+                        Ok(page) => page,
+                        Err(err) => {
+                            tracing::warn!(channel = %place.channel, code = err.code, "Failed to read linked Slack channel");
+                            last_error = Some(err);
+                            continue;
+                        }
+                    };
                     let mut rows = page["messages"].as_array().cloned().unwrap_or_default();
                     rows.reverse();
-                    let val = self.messages(place, &install.token, rows, since).await?;
-                    if let Ok(parsed) = serde_json::from_value::<ZapperSlackMessages>(val) {
-                        all_messages.extend(parsed.messages);
+                    match self.messages(place, &install.token, rows, since).await {
+                        Ok(val) => {
+                            any_ok = true;
+                            listed.push(ZapperSlackChannel {
+                                id: place.channel.clone(),
+                                name: place.channel_name.clone(),
+                                private: false,
+                                linked: true,
+                            });
+                            if let Ok(parsed) = serde_json::from_value::<ZapperSlackMessages>(val) {
+                                all_messages.extend(parsed.messages);
+                            }
+                        }
+                        Err(err) => {
+                            last_error = Some(err);
+                        }
                     }
+                }
+                if !any_ok {
+                    return Err(last_error.unwrap_or_else(unavailable));
                 }
                 all_messages.sort_by(|a, b| a.ts.cmp(&b.ts));
                 let primary = listed.first().map(|c| c.name.clone()).unwrap_or_default();
@@ -567,6 +623,22 @@ impl Slack {
             .bind(&place.owner_key).bind(now() - UNANSWERED_MS).bind(&message.id).bind(now() - CLAIM_MS)
             .execute(&self.pool).await?;
         if message.unprompted {
+            // Enforce at most one unprompted post per turn across ALL linked Slack channels.
+            if let Some((workspace, zapper)) = &place.zapper {
+                let already_in_turn: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3)",
+                )
+                .bind(workspace)
+                .bind(&zapper.id)
+                .bind(&message.id)
+                .fetch_one(&self.pool)
+                .await?;
+                if already_in_turn {
+                    return refused(
+                        "You already posted in this turn. A turn nobody asked for can post once.",
+                    );
+                }
+            }
             let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_slack_zapper_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
                 .bind(&place.owner_key).bind(&message.id).fetch_one(&self.pool).await?;
             if waiting >= UNPROMPTED_POSTS {

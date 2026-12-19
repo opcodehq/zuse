@@ -117,8 +117,23 @@ pub(crate) async fn wake_channel_joined(
          2. Make sure you have an active hourly check-in automation via `zapper_automation` (`cron: \"0 * * * *\"`, `onlyWhenNew: true`) if you don't already have one.\n\
          3. Post a short, natural greeting to {platform} using `{tool}` `post` that immediately adds value based on what people are actually discussing or working on right now, through the lens of your purpose and INSTRUCTIONS.md. Keep it concise and concrete — never a generic \"Hi, I'm a bot\" message. If the channel is completely empty, a one-line hello naming what you're here to help with is enough."
     );
-    let command = format!("channel-joined-{platform}-{place_id}-{now}");
-    let message = format!("zapper-join-{platform}-{place_id}-{now}");
+    // Deterministic IDs make retries idempotent for the same channel binding.
+    let command = format!("channel-joined-{platform}-{place_id}");
+    let message = format!("zapper-join-{platform}-{place_id}");
+    // Mark as an unprompted system wake (`typed: false`) so `post_turn` enforces
+    // the unanswered-post hold on Slack and Discord.
+    let source = Some(MessageSource::Zapper {
+        text: text.clone(),
+        sender: zuse_protocol::presentation::zapper_message::ZapperSender {
+            zapper_id: zapper.id.clone(),
+            chat_id: zapper.coordinator_chat_id.clone(),
+            name: zapper.config.name.clone(),
+            avatar: zapper.config.avatar.clone(),
+            activity: true,
+            person: None,
+        },
+        typed: false,
+    });
     if let Err(error) = queue_turn(
         app,
         access,
@@ -127,7 +142,7 @@ pub(crate) async fn wake_channel_joined(
         &command,
         &message,
         text,
-        None,
+        source,
         now,
     )
     .await

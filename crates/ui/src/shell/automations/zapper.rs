@@ -289,7 +289,7 @@ impl Shell {
                             .min_w_0()
                             .child(name(theme, "Check-ins".into()))
                             .tooltip(crate::settings::widgets::text_tooltip(
-                                "Looks at Slack and open issues twice a day. Skips when nothing is new.",
+                                "Looks at Slack, Discord and open issues every hour. Skips when nothing is new.",
                             )),
                     )
                     .child(

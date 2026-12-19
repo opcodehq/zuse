@@ -50,6 +50,13 @@ BEGIN
     REFERENCES zuse_rust_slack_zappers (team_id, channel_id, workspace_id, zapper_id)
     ON DELETE CASCADE;
   END IF;
+
+  -- Preserve existing cloud-Zapper unanswered post history under the new per-channel owner_key.
+  UPDATE zuse_rust_slack_zapper_posts
+  SET owner_key = owner_key || ':' || channel_id
+  WHERE zapper_id IS NOT NULL
+    AND workspace_id IS NOT NULL
+    AND owner_key = 'zapper:' || workspace_id || ':' || zapper_id;
  END IF;
 END $migration$;
 

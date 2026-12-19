@@ -7,6 +7,7 @@ use axum::{
     http::HeaderMap,
 };
 use sqlx::Row;
+use std::collections::HashSet;
 use zuse_protocol::discord::{
     UNPROMPTED_POSTS, ZapperDiscordAction, ZapperDiscordChannel, ZapperDiscordMessage,
     ZapperDiscordMessages, ZapperDiscordRequest, snowflake_millis,
@@ -26,6 +27,11 @@ struct ConnectedBot {
     guilds: Vec<(String, String)>,
 }
 
+struct ResolvedChannel {
+    channel: ZapperDiscordChannel,
+    bot_index: usize,
+}
+
 fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
 }
@@ -35,6 +41,15 @@ fn clip(text: &str) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }
+}
+
+/// Deterministic numeric Discord nonce derived from `message_id` (<= 20 digits)
+/// so retries after a lost HTTP response are deduplicated by Discord.
+fn discord_nonce(message_id: &str) -> String {
+    let digest = Sha256::digest(message_id.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(bytes).to_string()
 }
 
 fn not_linked() -> Json<Value> {
@@ -52,23 +67,25 @@ pub(super) async fn for_computer(
         .runtime_access(&workspace, crate::routes::runtime_bearer(&headers)?, now())
         .await?;
     let zapper_id = q.zapper_id.as_deref().ok_or_else(invalid)?;
-    let Some(bot) = d.resolve_bot(&access, &workspace, zapper_id).await? else {
+    let bots = d.resolve_bots(&access, &workspace, zapper_id).await?;
+    if bots.is_empty() {
         return Ok(not_linked());
-    };
+    }
     let zapper = d.cloud_zapper(&access, &workspace, zapper_id).await?;
-    d.channel_request(&bot, &workspace, &zapper, q)
+    d.channel_request(&bots, &workspace, &zapper, q)
         .await
         .map(Json)
 }
 
 impl Discord {
-    async fn resolve_bot(
+    async fn resolve_bots(
         &self,
         access: &Access,
         workspace: &str,
         zapper_id: &str,
-    ) -> Result<Option<ConnectedBot>, ApiError> {
-        // Dedicated bot for this Zapper first.
+    ) -> Result<Vec<ConnectedBot>, ApiError> {
+        let mut bots = Vec::new();
+        // Dedicated bot for this Zapper (if connected).
         if let Some(row) = sqlx::query(
             "SELECT bot_id, credentials FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3",
         )
@@ -81,11 +98,13 @@ impl Discord {
             let bot_id: String = row.get("bot_id");
             let sealed: String = row.get("credentials");
             let token: String = self.open(&bot_context(&bot_id), &sealed)?;
-            let guilds = self
+            let guilds_val = self
                 .api(&token, Method::GET, "/users/@me/guilds", None)
                 .await
-                .ok()
-                .and_then(|v| v.as_array().cloned())
+                .map_err(ApiError::from)?;
+            let guilds = guilds_val
+                .as_array()
+                .cloned()
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|g| {
@@ -95,15 +114,15 @@ impl Discord {
                     ))
                 })
                 .collect();
-            return Ok(Some(ConnectedBot {
+            bots.push(ConnectedBot {
                 bot_id,
                 token,
                 shared: false,
                 guilds,
-            }));
+            });
         }
 
-        // Otherwise check servers where this Zapper is placed through the shared bot.
+        // Also include servers where this Zapper is placed through the shared bot.
         let rows = sqlx::query(
             "SELECT b.bot_id, b.credentials, s.guild_id, s.guild_name \
              FROM zuse_rust_discord_zappers z \
@@ -117,55 +136,78 @@ impl Discord {
         .bind(&access.owner_id)
         .fetch_all(&self.pool)
         .await?;
-        let Some(first) = rows.first() else {
-            return Ok(None);
-        };
-        let bot_id: String = first.get("bot_id");
-        let sealed: String = first.get("credentials");
-        let token: String = self.open(&bot_context(&bot_id), &sealed)?;
-        let guilds = rows
-            .into_iter()
-            .map(|r| (r.get("guild_id"), r.get("guild_name")))
-            .collect();
-        Ok(Some(ConnectedBot {
-            bot_id,
-            token,
-            shared: true,
-            guilds,
-        }))
+        if let Some(first) = rows.first() {
+            let bot_id: String = first.get("bot_id");
+            let sealed: String = first.get("credentials");
+            let token: String = self.open(&bot_context(&bot_id), &sealed)?;
+            let guilds = rows
+                .into_iter()
+                .map(|r| (r.get("guild_id"), r.get("guild_name")))
+                .collect();
+            bots.push(ConnectedBot {
+                bot_id,
+                token,
+                shared: true,
+                guilds,
+            });
+        }
+        Ok(bots)
     }
 
-    async fn list_channels(&self, bot: &ConnectedBot) -> Vec<ZapperDiscordChannel> {
+    async fn list_channels(&self, bots: &[ConnectedBot]) -> Result<Vec<ResolvedChannel>, ApiError> {
         let mut out = Vec::new();
-        for (guild_id, guild_name) in &bot.guilds {
-            let Ok(val) = self
-                .api(
-                    &bot.token,
-                    Method::GET,
-                    &format!("/guilds/{guild_id}/channels"),
-                    None,
-                )
-                .await
-            else {
-                continue;
-            };
-            for ch in val.as_array().into_iter().flatten() {
-                // 0 = GUILD_TEXT, 5 = GUILD_ANNOUNCEMENT
-                if !matches!(ch["type"].as_i64(), Some(0 | 5)) {
-                    continue;
+        let mut seen = HashSet::new();
+        let mut last_error: Option<ApiError> = None;
+        let mut any_guild_succeeded = false;
+        let mut total_guilds = 0;
+
+        for (bot_index, bot) in bots.iter().enumerate() {
+            for (guild_id, guild_name) in &bot.guilds {
+                total_guilds += 1;
+                match self
+                    .api(
+                        &bot.token,
+                        Method::GET,
+                        &format!("/guilds/{guild_id}/channels"),
+                        None,
+                    )
+                    .await
+                {
+                    Ok(val) => {
+                        any_guild_succeeded = true;
+                        for ch in val.as_array().into_iter().flatten() {
+                            // 0 = GUILD_TEXT, 5 = GUILD_ANNOUNCEMENT
+                            if !matches!(ch["type"].as_i64(), Some(0 | 5)) {
+                                continue;
+                            }
+                            let Some(id) = ch["id"].as_str() else {
+                                continue;
+                            };
+                            if !seen.insert(id.to_owned()) {
+                                continue;
+                            }
+                            let name = ch["name"].as_str().unwrap_or(id).to_owned();
+                            out.push(ResolvedChannel {
+                                channel: ZapperDiscordChannel {
+                                    id: id.to_owned(),
+                                    name,
+                                    server: guild_name.clone(),
+                                },
+                                bot_index,
+                            });
+                        }
+                    }
+                    Err(refusal) => {
+                        tracing::warn!(guild = %guild_id, status = refusal.status, "Failed to list Discord channels");
+                        last_error = Some(refusal.into());
+                    }
                 }
-                let Some(id) = ch["id"].as_str() else {
-                    continue;
-                };
-                let name = ch["name"].as_str().unwrap_or(id).to_owned();
-                out.push(ZapperDiscordChannel {
-                    id: id.to_owned(),
-                    name,
-                    server: guild_name.clone(),
-                });
             }
         }
-        out
+        if total_guilds > 0 && !any_guild_succeeded {
+            return Err(last_error.unwrap_or_else(unavailable));
+        }
+        Ok(out)
     }
 
     async fn fetch_messages(
@@ -173,8 +215,8 @@ impl Discord {
         bot: &ConnectedBot,
         channel: &ZapperDiscordChannel,
         since: Option<i64>,
-    ) -> Vec<ZapperDiscordMessage> {
-        let Ok(val) = self
+    ) -> Result<Vec<ZapperDiscordMessage>, ApiError> {
+        let val = self
             .api(
                 &bot.token,
                 Method::GET,
@@ -182,12 +224,11 @@ impl Discord {
                 None,
             )
             .await
-        else {
-            return Vec::new();
-        };
+            .map_err(ApiError::from)?;
         let mut rows = val.as_array().cloned().unwrap_or_default();
         rows.reverse();
-        rows.into_iter()
+        Ok(rows
+            .into_iter()
             .filter_map(|m| {
                 let id = m["id"].as_str()?.to_owned();
                 let created_at_ms = snowflake_millis(&id).unwrap_or(0);
@@ -214,37 +255,50 @@ impl Discord {
                         || m.get("webhook_id").is_some_and(|w| !w.is_null()),
                 })
             })
-            .collect()
+            .collect())
+    }
+
+    /// Resolve a channel selector by ID or name (optional leading `#`) against authorized channels.
+    fn find_channel<'a>(
+        channels: &'a [ResolvedChannel],
+        selector: &str,
+    ) -> Result<&'a ResolvedChannel, ApiError> {
+        let trimmed = selector.trim();
+        let bare = trimmed.trim_start_matches('#');
+        if bare.is_empty() || bare.len() > 100 {
+            return Err(invalid());
+        }
+        channels
+            .iter()
+            .find(|c| c.channel.id == bare || c.channel.name.eq_ignore_ascii_case(bare))
+            .ok_or_else(|| ApiError::forbidden("discord_channel_not_connected"))
     }
 
     async fn channel_request(
         &self,
-        bot: &ConnectedBot,
+        bots: &[ConnectedBot],
         workspace: &str,
         zapper: &Zapper,
         q: ZapperDiscordRequest,
     ) -> Result<Value, ApiError> {
-        let channels = self.list_channels(bot).await;
+        let resolved = self.list_channels(bots).await?;
+        let public_channels: Vec<ZapperDiscordChannel> =
+            resolved.iter().map(|r| r.channel.clone()).collect();
         match q.request {
             ZapperDiscordAction::Channels => Ok(json!({
                 "linked": true,
-                "channels": channels,
+                "channels": public_channels,
             })),
             ZapperDiscordAction::Read {
-                channel: Some(ch_id),
+                channel: Some(selector),
                 since,
             } => {
-                if !id_ok(&ch_id) {
-                    return Err(invalid());
-                }
-                let channel = channels
-                    .iter()
-                    .find(|c| c.id == ch_id || c.name.eq_ignore_ascii_case(&ch_id))
-                    .ok_or_else(|| ApiError::forbidden("discord_channel_not_connected"))?;
-                let messages = self.fetch_messages(bot, channel, since).await;
+                let entry = Self::find_channel(&resolved, &selector)?;
+                let bot = &bots[entry.bot_index];
+                let messages = self.fetch_messages(bot, &entry.channel, since).await?;
                 Ok(json!(ZapperDiscordMessages {
                     linked: true,
-                    channels: vec![channel.clone()],
+                    channels: vec![entry.channel.clone()],
                     messages,
                 }))
             }
@@ -253,28 +307,63 @@ impl Discord {
                 since,
             } => {
                 let mut all = Vec::new();
-                for ch in channels.iter().take(MAX_CHECK_IN_CHANNELS) {
-                    all.extend(self.fetch_messages(bot, ch, since).await);
+                let mut any_ok = false;
+                let mut last_error: Option<ApiError> = None;
+                let targets: Vec<&ResolvedChannel> =
+                    resolved.iter().take(MAX_CHECK_IN_CHANNELS).collect();
+                for entry in &targets {
+                    let bot = &bots[entry.bot_index];
+                    match self.fetch_messages(bot, &entry.channel, since).await {
+                        Ok(msgs) => {
+                            any_ok = true;
+                            all.extend(msgs);
+                        }
+                        Err(err) => {
+                            tracing::warn!(channel = %entry.channel.id, code = err.code, "Failed to read Discord channel");
+                            last_error = Some(err);
+                        }
+                    }
+                }
+                if !targets.is_empty() && !any_ok {
+                    return Err(last_error.unwrap_or_else(unavailable));
                 }
                 all.sort_by_key(|m| m.created_at_ms);
                 Ok(json!(ZapperDiscordMessages {
                     linked: true,
-                    channels,
+                    channels: public_channels,
                     messages: all,
                 }))
             }
             ZapperDiscordAction::Post {
-                channel: ch_id,
+                channel: selector,
                 text,
                 thread,
             } => {
-                if !id_ok(&ch_id) || thread.as_deref().is_some_and(|t| !id_ok(t)) {
-                    return Err(invalid());
+                let entry = Self::find_channel(&resolved, &selector)?;
+                let bot = &bots[entry.bot_index];
+                let channel = &entry.channel;
+                if let Some(thread_id) = thread.as_deref() {
+                    if !id_ok(thread_id) {
+                        return Err(invalid());
+                    }
+                    // Verify the thread actually belongs to this authorized parent channel
+                    // before claiming or posting (prevents cross-server/cross-channel posting).
+                    let meta = self
+                        .api(
+                            &bot.token,
+                            Method::GET,
+                            &format!("/channels/{thread_id}"),
+                            None,
+                        )
+                        .await
+                        .map_err(|_| ApiError::forbidden("discord_thread_not_in_channel"))?;
+                    // 10 = ANNOUNCEMENT_THREAD, 11 = PUBLIC_THREAD, 12 = PRIVATE_THREAD
+                    let is_thread = matches!(meta["type"].as_i64(), Some(10 | 11 | 12));
+                    let same_parent = meta["parent_id"].as_str() == Some(channel.id.as_str());
+                    if !is_thread || !same_parent {
+                        return Err(ApiError::forbidden("discord_thread_not_in_channel"));
+                    }
                 }
-                let channel = channels
-                    .iter()
-                    .find(|c| c.id == ch_id || c.name.eq_ignore_ascii_case(&ch_id))
-                    .ok_or_else(|| ApiError::forbidden("discord_channel_not_connected"))?;
                 let text = clip(text.trim());
                 if text.is_empty() || q.message_id.is_empty() || q.message_id.len() > 256 {
                     return Err(invalid());
@@ -290,6 +379,20 @@ impl Discord {
                     .execute(&self.pool)
                     .await?;
                 if q.unprompted {
+                    // Enforce at most one unprompted post per turn across ALL Discord channels.
+                    let already_in_turn: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3)",
+                    )
+                    .bind(workspace)
+                    .bind(&zapper.id)
+                    .bind(&q.message_id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if already_in_turn {
+                        return refused(
+                            "You already posted in this turn. A turn nobody asked for can post once.",
+                        );
+                    }
                     let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
                         .bind(&owner_key)
                         .bind(&q.message_id)
@@ -327,12 +430,17 @@ impl Discord {
                 } else {
                     text
                 };
+                let nonce = discord_nonce(&q.message_id);
                 let posted = self
                     .api(
                         &bot.token,
                         Method::POST,
                         &format!("/channels/{target_channel}/messages"),
-                        Some(json!({"content": content})),
+                        Some(json!({
+                            "content": content,
+                            "nonce": nonce,
+                            "enforce_nonce": true,
+                        })),
                     )
                     .await
                     .map_err(ApiError::from)
@@ -364,17 +472,21 @@ impl Discord {
         }
     }
 
-    /// Reset unanswered unprompted Discord posts when a person talks to this Zapper in `channel`.
+    /// Reset unanswered unprompted Discord posts when a person talks to this
+    /// Zapper in `parent_channel` or its `reply_channel` (thread).
     pub(super) async fn note_discord_answer(
         &self,
         bot_id: &str,
-        channel_id: &str,
+        parent_channel: &str,
+        reply_channel: Option<&str>,
         workspace_id: &str,
         zapper_id: &str,
     ) {
-        let _ = sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET answered=true WHERE bot_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND NOT answered")
+        let reply = reply_channel.unwrap_or(parent_channel);
+        let _ = sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET answered=true WHERE bot_id=$1 AND (channel_id=$2 OR channel_id=$3 OR thread_id=$3) AND workspace_id=$4 AND zapper_id=$5 AND NOT answered")
             .bind(bot_id)
-            .bind(channel_id)
+            .bind(parent_channel)
+            .bind(reply)
             .bind(workspace_id)
             .bind(zapper_id)
             .execute(&self.pool)

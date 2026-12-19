@@ -543,15 +543,9 @@ impl Automations {
             Err(_) => return Err("Slack didn't answer in time".to_owned()),
         };
         let discord: ZapperDiscordMessages = match discord_res {
-            Ok(Ok(value)) => serde_json::from_value(value).unwrap_or_default(),
-            Ok(Err(e)) => {
-                tracing::warn!(zapper = %zapper.id, %e, "Couldn't read Discord during check-in");
-                ZapperDiscordMessages::default()
-            }
-            Err(_) => {
-                tracing::warn!(zapper = %zapper.id, "Discord didn't answer in time during check-in");
-                ZapperDiscordMessages::default()
-            }
+            Ok(Ok(value)) => serde_json::from_value(value).map_err(|e| e.to_string())?,
+            Ok(Err(e)) => return Err(format!("Couldn't read Discord: {e}")),
+            Err(_) => return Err("Discord didn't answer in time".to_owned()),
         };
         Ok(digest(zapper, &slack, &discord, since))
     }
@@ -685,6 +679,11 @@ pub(super) fn digest(
         return None;
     }
     let mut value = serde_json::json!({});
+    let slack_budget = if !slack.messages.is_empty() && !discord.messages.is_empty() {
+        NEWS_LIMIT / 2
+    } else {
+        NEWS_LIMIT
+    };
     let mut size = 0;
     if !slack.messages.is_empty() {
         if !slack.channel.is_empty() {
@@ -701,14 +700,16 @@ pub(super) fn digest(
                 row["at"] = serde_json::json!(at.to_rfc3339());
             }
             size += row.to_string().len();
-            if size > NEWS_LIMIT {
+            if size > slack_budget {
                 value["olderMessagesLeftOut"] = serde_json::json!(true);
                 break;
             }
             messages.push(row);
         }
         messages.reverse();
-        value["slackMessages"] = serde_json::json!(messages);
+        if !messages.is_empty() {
+            value["slackMessages"] = serde_json::json!(messages);
+        }
     }
     if !discord.messages.is_empty() {
         let mut messages = vec![];
@@ -726,7 +727,9 @@ pub(super) fn digest(
             messages.push(row);
         }
         messages.reverse();
-        value["discordMessages"] = serde_json::json!(messages);
+        if !messages.is_empty() {
+            value["discordMessages"] = serde_json::json!(messages);
+        }
     }
     if !issues.is_empty() {
         value["changedIssues"] = serde_json::json!(issues.into_iter().take(30).collect::<Vec<_>>());

@@ -385,6 +385,14 @@ impl Discord {
                     now(),
                 )
                 .await?;
+                self.note_discord_answer(
+                    &link.bot,
+                    &e.channel,
+                    e.reply_channel.as_deref(),
+                    &link.workspace,
+                    &link.zapper,
+                )
+                .await;
                 e.succeeded = true;
                 self.finish_reactions(link, e).await;
                 return Ok(self.save(&link.bot, e, "done", 0).await?);
@@ -401,9 +409,14 @@ impl Discord {
                 now(),
             )
             .await?;
-            let answered_channel = e.reply_channel.as_deref().unwrap_or(&e.channel);
-            self.note_discord_answer(&link.bot, answered_channel, &link.workspace, &link.zapper)
-                .await;
+            self.note_discord_answer(
+                &link.bot,
+                &e.channel,
+                e.reply_channel.as_deref(),
+                &link.workspace,
+                &link.zapper,
+            )
+            .await;
             // Checkpoint `poll` immediately after submission succeeds so a
             // failed progress post never replays `enqueue` under the same command id.
             self.save(&link.bot, e, "poll", 3000).await?;

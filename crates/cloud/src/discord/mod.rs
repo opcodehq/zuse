@@ -114,7 +114,7 @@ impl Discord {
                 get(http::get).post(http::change),
             )
             .route(
-                "/v1/cloud/computers/{workspace}/runtime/discord",
+                "/v1/cloud/workspaces/{workspace}/runtime/discord",
                 post(channel::for_computer),
             )
             .route("/discord/oauth/start", get(oauth::start))

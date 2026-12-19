@@ -616,8 +616,23 @@ pub(super) async fn change(
             sqlx::query("DELETE FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 AND channel_id=$4")
                 .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).bind(channel).execute(&s.pool).await?;
         } else {
-            sqlx::query("DELETE FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
-                .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).execute(&s.pool).await?;
+            // Older desktop clients omit channelId and only display the first channel
+            // from `link`; remove only that primary binding so other linked channels stay intact.
+            sqlx::query(
+                "DELETE FROM zuse_rust_slack_zappers \
+                 WHERE (team_id, channel_id, route_number) IN ( \
+                   SELECT team_id, channel_id, route_number \
+                   FROM zuse_rust_slack_zappers \
+                   WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 \
+                   ORDER BY lower(channel_name), channel_id \
+                   LIMIT 1 \
+                 )",
+            )
+            .bind(&q.workspace_id)
+            .bind(&q.zapper_id)
+            .bind(&access.owner_id)
+            .execute(&s.pool)
+            .await?;
         }
     } else {
         let team = q.team_id.as_deref().ok_or_else(invalid)?;
