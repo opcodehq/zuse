@@ -83,8 +83,8 @@ impl BrowserState {
         let endpoint_url_input =
             cx.new(|cx| ComposerInput::new("https://ai-gateway.vercel.sh/v1", cx));
         let endpoint_key_input = cx.new(|cx| ComposerInput::new("Paste API key", cx));
-        let endpoint_models_input =
-            cx.new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
+        let endpoint_models_input = cx
+            .new(|cx| ComposerInput::new("Optional: model-1, model-2 (auto-fetched if empty)", cx));
         let subscriptions = vec![
             cx.subscribe(&api_key_input, |page: &mut HarnessesPage, _, event, cx| {
                 if matches!(event, ComposerInputEvent::Submitted) {
@@ -680,10 +680,7 @@ impl HarnessesPage {
         }
         self.browser.endpoint_editing = true;
         self.browser.endpoint_edit_id = Some(ep.id.clone());
-        self.browser.endpoint_preset = ep
-            .preset
-            .clone()
-            .unwrap_or_else(|| "custom".to_owned());
+        self.browser.endpoint_preset = ep.preset.clone().unwrap_or_else(|| "custom".to_owned());
         self.browser.endpoint_protocol = ep.protocol;
         self.browser.endpoint_cloud_sync = ep.cloud_sync;
         self.browser.endpoint_advanced = true;
@@ -725,10 +722,34 @@ impl HarnessesPage {
         if self.browser.endpoint_busy {
             return;
         }
-        let label = self.browser.endpoint_name_input.read(cx).text().trim().to_owned();
-        let endpoint = self.browser.endpoint_url_input.read(cx).text().trim().to_owned();
-        let key_text = self.browser.endpoint_key_input.read(cx).text().trim().to_owned();
-        let models_text = self.browser.endpoint_models_input.read(cx).text().trim().to_owned();
+        let label = self
+            .browser
+            .endpoint_name_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let endpoint = self
+            .browser
+            .endpoint_url_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let key_text = self
+            .browser
+            .endpoint_key_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let models_text = self
+            .browser
+            .endpoint_models_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
         let is_local = self.browser.endpoint_preset == "local"
             || endpoint.starts_with("http://127.0.0.1")
             || endpoint.starts_with("http://localhost");
@@ -1644,7 +1665,12 @@ impl HarnessesPage {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(tile(0, "vercel-token-pass", "Vercel Token Pass", "ai-gateway.vercel.sh"))
+                    .child(tile(
+                        0,
+                        "vercel-token-pass",
+                        "Vercel Token Pass",
+                        "ai-gateway.vercel.sh",
+                    ))
                     .child(tile(1, "openrouter", "OpenRouter", "openrouter.ai")),
             )
             .child(

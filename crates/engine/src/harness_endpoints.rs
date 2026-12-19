@@ -413,7 +413,9 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String, EndpointError> {
         ));
     }
     let mut url = reqwest::Url::parse(trimmed).map_err(|_| {
-        EndpointError::InvalidEndpoint("Enter a valid URL (for example https://ai-gateway.vercel.sh/v1).".into())
+        EndpointError::InvalidEndpoint(
+            "Enter a valid URL (for example https://ai-gateway.vercel.sh/v1).".into(),
+        )
     })?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "::1" | "localhost"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
@@ -491,9 +493,16 @@ fn parse_models_response(body: &serde_json::Value) -> Vec<InferenceEndpointModel
             continue;
         };
         let lower = id.to_ascii_lowercase();
-        if ["embed", "whisper", "tts-", "dall-e", "image-gen", "moderation"]
-            .iter()
-            .any(|skip| lower.contains(skip))
+        if [
+            "embed",
+            "whisper",
+            "tts-",
+            "dall-e",
+            "image-gen",
+            "moderation",
+        ]
+        .iter()
+        .any(|skip| lower.contains(skip))
         {
             continue;
         }
@@ -587,12 +596,17 @@ fn persist_json<T: Serialize>(path: &Path, value: &T) -> Result<(), EndpointErro
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| EndpointError::Storage)?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| EndpointError::Storage)?;
     file.write_all(&bytes).map_err(|_| EndpointError::Storage)?;
-    file.as_file().sync_all().map_err(|_| EndpointError::Storage)?;
+    file.as_file()
+        .sync_all()
+        .map_err(|_| EndpointError::Storage)?;
     file.persist(path).map_err(|_| EndpointError::Storage)?;
     Ok(())
 }
 
-fn persist_keys(path: &Path, keys: &BTreeMap<String, Zeroizing<String>>) -> Result<(), EndpointError> {
+fn persist_keys(
+    path: &Path,
+    keys: &BTreeMap<String, Zeroizing<String>>,
+) -> Result<(), EndpointError> {
     use std::io::Write;
     let dir = path.parent().ok_or(EndpointError::Storage)?;
     std::fs::create_dir_all(dir).map_err(|_| EndpointError::Storage)?;
@@ -600,7 +614,9 @@ fn persist_keys(path: &Path, keys: &BTreeMap<String, Zeroizing<String>>) -> Resu
     let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| EndpointError::Storage)?);
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| EndpointError::Storage)?;
     file.write_all(&bytes).map_err(|_| EndpointError::Storage)?;
-    file.as_file().sync_all().map_err(|_| EndpointError::Storage)?;
+    file.as_file()
+        .sync_all()
+        .map_err(|_| EndpointError::Storage)?;
     file.persist(path).map_err(|_| EndpointError::Storage)?;
     Ok(())
 }
