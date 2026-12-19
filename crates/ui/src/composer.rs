@@ -11717,6 +11717,7 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
+        let prompt_suggestions = crate::settings::current(cx).prompt_suggestions_enabled;
         self.send_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<String>, String> = async {
                 // Attachments stage FIRST — before the chat row or anything
@@ -12063,7 +12064,7 @@ impl Composer {
                     .and_then(|spec| spec.space_id.as_ref())
                     .is_some();
                 let mut model_options = resolved.model_options.clone();
-                if crate::settings::current(cx).prompt_suggestions_enabled {
+                if prompt_suggestions {
                     model_options.insert(
                         zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
                         serde_json::Value::Bool(true),
@@ -16469,7 +16470,13 @@ mod tests {
             serde_json::Value::Null => serde_json::json!({}),
             options => options.clone(),
         };
-        assert_eq!(request["modelOptions"], config_options, "modelOptions");
+        // The run also asks for a next-prompt suggestion (a per-run
+        // setting, not part of the chat's config).
+        let mut run_options = request["modelOptions"].clone();
+        if let Some(options) = run_options.as_object_mut() {
+            options.remove(zuse_protocol::PROMPT_SUGGESTIONS_OPTION);
+        }
+        assert_eq!(run_options, config_options, "modelOptions");
         assert_eq!(request["cwd"], "/tmp/main");
         assert_eq!(request["resume"], serde_json::Value::Null);
         assert!(!after.iter().any(|f| f.params["op"] == "createChat"));
