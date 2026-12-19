@@ -364,16 +364,18 @@ impl Discord {
                         return Err(ApiError::forbidden("discord_thread_not_in_channel"));
                     }
                 }
-                let text = clip(text.trim());
-                if text.is_empty() || q.message_id.is_empty() || q.message_id.len() > 256 {
+                let raw_text = text.trim();
+                if raw_text.is_empty() || q.message_id.is_empty() || q.message_id.len() > 256 {
                     return Err(invalid());
                 }
                 let owner_key = format!("zapper:{workspace}:{}:{}", zapper.id, channel.id);
                 let refused =
                     |reason: &str| Ok(json!({"linked":true,"posted":false,"reason":reason}));
-                sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND (created_at<$2 OR (message_id=$3 AND discord_message_id IS NULL AND created_at<$4))")
+                sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE (owner_key=$1 AND created_at<$2) OR (workspace_id=$3 AND zapper_id=$4 AND message_id=$5 AND discord_message_id IS NULL AND created_at<$6)")
                     .bind(&owner_key)
                     .bind(now() - UNANSWERED_MS)
+                    .bind(workspace)
+                    .bind(&zapper.id)
                     .bind(&q.message_id)
                     .bind(now() - CLAIM_MS)
                     .execute(&self.pool)
@@ -425,11 +427,12 @@ impl Discord {
                     });
                 }
                 let target_channel = thread.as_deref().unwrap_or(&channel.id);
-                let content = if bot.shared {
-                    format!("**{}:** {text}", zapper.config.name)
+                // Clip after adding the shared-bot prefix so content stays well under Discord's 2000-char limit.
+                let content = clip(&if bot.shared {
+                    format!("**{}:** {raw_text}", zapper.config.name)
                 } else {
-                    text
-                };
+                    raw_text.to_owned()
+                });
                 let nonce = discord_nonce(&q.message_id);
                 let posted = self
                     .api(
@@ -440,6 +443,7 @@ impl Discord {
                             "content": content,
                             "nonce": nonce,
                             "enforce_nonce": true,
+                            "allowed_mentions": {"parse": []},
                         })),
                     )
                     .await

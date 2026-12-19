@@ -622,6 +622,11 @@ impl Slack {
         sqlx::query("DELETE FROM zuse_rust_slack_zapper_posts WHERE owner_key=$1 AND (created_at<$2 OR (message_id=$3 AND ts IS NULL AND created_at<$4))")
             .bind(&place.owner_key).bind(now() - UNANSWERED_MS).bind(&message.id).bind(now() - CLAIM_MS)
             .execute(&self.pool).await?;
+        if let Some((workspace, zapper)) = &place.zapper {
+            sqlx::query("DELETE FROM zuse_rust_slack_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3 AND ts IS NULL AND created_at<$4")
+                .bind(workspace).bind(&zapper.id).bind(&message.id).bind(now() - CLAIM_MS)
+                .execute(&self.pool).await?;
+        }
         if message.unprompted {
             // Enforce at most one unprompted post per turn across ALL linked Slack channels.
             if let Some((workspace, zapper)) = &place.zapper {

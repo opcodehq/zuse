@@ -63,6 +63,10 @@ pub(crate) async fn queue_turn(
     source: Option<MessageSource>,
     now: i64,
 ) -> Result<(), ApiError> {
+    let options = crate::runtime::task_commands::Submit {
+        slack: source.is_some(),
+        ..Default::default()
+    };
     let request = wire::Request {
         command_id: command.to_owned(),
         session_id: session.to_owned(),
@@ -87,7 +91,7 @@ pub(crate) async fn queue_turn(
     app.runtime
         .as_ref()
         .ok_or_else(unavailable)?
-        .task_command_submit(workspace, access, request, now)
+        .task_command_submit_with(workspace, access, request, options, now)
         .await?;
     Ok(())
 }

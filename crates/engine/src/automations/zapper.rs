@@ -699,11 +699,12 @@ pub(super) fn digest(
             {
                 row["at"] = serde_json::json!(at.to_rfc3339());
             }
-            size += row.to_string().len();
-            if size > slack_budget {
+            let row_len = row.to_string().len();
+            if size + row_len > slack_budget {
                 value["olderMessagesLeftOut"] = serde_json::json!(true);
                 break;
             }
+            size += row_len;
             messages.push(row);
         }
         messages.reverse();
@@ -719,11 +720,12 @@ pub(super) fn digest(
             if let Some(at) = chrono::DateTime::from_timestamp_millis(message.created_at_ms) {
                 row["at"] = serde_json::json!(at.to_rfc3339());
             }
-            size += row.to_string().len();
-            if size > NEWS_LIMIT {
+            let row_len = row.to_string().len();
+            if size + row_len > NEWS_LIMIT {
                 value["olderMessagesLeftOut"] = serde_json::json!(true);
                 break;
             }
+            size += row_len;
             messages.push(row);
         }
         messages.reverse();
