@@ -335,6 +335,10 @@ def write_manifest(destination, manifest):
     manifest["files"] = {}
     for path in sorted(destination.rglob("*")):
         relative = path.relative_to(destination).as_posix()
+        # A refresh after notarizing finds the previous manifest; it is
+        # rewritten below, so listing its old digest would never match.
+        if relative == "manifest.json":
+            continue
         if path.is_symlink():
             manifest.setdefault("links", {})[relative] = os.readlink(path)
         elif path.is_file():
