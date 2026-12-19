@@ -17,7 +17,7 @@ import {
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createPluginEngine } from "../vendor/runtime.mjs";
-import { pluginErrorCode, pluginErrorDetails } from "./errors.ts";
+import { operationErrorCode, pluginErrorDetails } from "./errors.ts";
 import { PLUGIN_MCP_TOOLS as tools } from "./tools.ts";
 import type {
 	EngineConnection,
@@ -58,7 +58,12 @@ type Budget = {
 	/** False once the request settled; its budget never pays for later work. */
 	open: boolean;
 	adapterAuth?: "header" | "rejected";
+	/** A request failed on Zuse's side: the egress proxy refused it, or it
+	 * timed out or broke before the provider answered. */
+	ourSide?: boolean;
 };
+/** Set by the API's egress proxy on responses it produced itself. */
+const EGRESS_REFUSAL_HEADER = "x-zuse-egress-refusal";
 const budget = new AsyncLocalStorage<Budget>();
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -129,20 +134,32 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		}
 		body = Buffer.concat(chunks, length).toString("base64");
 	}
-	const response = await nativeFetch(proxy, {
-		method: "POST",
-		signal,
-		headers: {
-			authorization: `Bearer ${token}`,
-			"content-type": "application/json",
-		},
-		body: JSON.stringify({
-			url: request.url,
-			method: request.method,
-			headers,
-			body,
-		}),
-	});
+	let response: Response;
+	try {
+		response = await nativeFetch(proxy, {
+			method: "POST",
+			signal,
+			headers: {
+				authorization: `Bearer ${token}`,
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({
+				url: request.url,
+				method: request.method,
+				headers,
+				body,
+			}),
+		});
+	} catch (error) {
+		// The proxy didn't answer, or this operation's own deadline ended it.
+		// Session cleanup and the SDK cancelling its own request say nothing.
+		const cancelledByCaller = request.signal.aborted && !state.signal.aborted;
+		if (request.method !== "DELETE" && !cancelledByCaller) state.ourSide = true;
+		throw error;
+	}
+	// The proxy refused (busy) rather than relaying the provider's answer.
+	if (response.status === 503 && response.headers.has(EGRESS_REFUSAL_HEADER))
+		state.ourSide = true;
 	// The SDK wraps tool exceptions. Keep the provider's 401 on this call's
 	// budget so the outer error mapper can distinguish it from a denied action.
 	if (response.status === 401 && state.adapterAuth === "header")
@@ -479,7 +496,9 @@ const server = createServer(async (req, res) => {
 		res.end(output);
 	} catch (error: any) {
 		const code =
-			scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error);
+			scope.adapterAuth === "rejected"
+				? "needs_auth"
+				: operationErrorCode(error, scope.ourSide === true);
 		console.error(
 			JSON.stringify({
 				event: "executor_operation_failed",
@@ -489,6 +508,7 @@ const server = createServer(async (req, res) => {
 						: "unknown",
 				tag: typeof error?._tag === "string" ? error._tag : "unknown",
 				code,
+				ourSide: scope.ourSide === true,
 				...pluginErrorDetails(error),
 			}),
 		);

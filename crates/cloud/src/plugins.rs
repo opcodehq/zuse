@@ -80,6 +80,9 @@ pub enum PluginFailure {
     CredentialsRejected,
     LimitReached,
     SignInFailed,
+    /// Zuse's own plugin service was busy, timed out or briefly down; the
+    /// connection is fine and the request can be retried.
+    Busy,
 }
 impl PluginFailure {
     pub fn code(self) -> &'static str {
@@ -100,12 +103,16 @@ impl PluginFailure {
             Self::CredentialsRejected => "plugin_credentials_rejected",
             Self::LimitReached => "plugin_limit_reached",
             Self::SignInFailed => "plugin_sign_in_failed",
+            Self::Busy => "plugins_busy",
         }
     }
 }
 impl From<PluginFailure> for ApiError {
     fn from(failure: PluginFailure) -> Self {
-        ApiError::bad_request(failure.code())
+        match failure {
+            PluginFailure::Busy => ApiError::unavailable(failure.code()),
+            failure => ApiError::bad_request(failure.code()),
+        }
     }
 }
 
@@ -1843,6 +1850,9 @@ impl PluginControl {
             "plugin_auth_unsupported" => PluginFailure::AuthUnsupported,
             "plugin_unreachable" => PluginFailure::Unreachable,
             "plugin_credentials_rejected" => PluginFailure::CredentialsRejected,
+            code if zuse_protocol::plugins::plugin_failure_is_transient(code) => {
+                PluginFailure::Busy
+            }
             _ => PluginFailure::OperationFailed,
         })
     }

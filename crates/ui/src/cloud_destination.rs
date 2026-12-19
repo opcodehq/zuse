@@ -67,8 +67,25 @@ pub(crate) enum CloudOffer {
     /// The chat has no repository Cloud knows: picking Cloud asks which
     /// connected repository to use.
     ChooseRepository,
-    /// Listed but not startable yet, with why.
+    /// Listed but not startable yet, with why. Only from a server answer.
     Unavailable(String),
+    /// The first read of the account's Cloud, or a retry after a failed
+    /// one, is still in flight and nothing earlier is known.
+    Loading,
+    /// Zuse Cloud didn't answer and nothing earlier is known. Says nothing
+    /// about whether Cloud is set up.
+    Unreachable,
+}
+
+/// What the app knows about the account's Cloud right now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reach<'a> {
+    /// The server answered: whether new computers can start, else why not.
+    Answered(Result<(), &'a str>),
+    /// No answer yet.
+    Loading,
+    /// The last read failed and no earlier answer is known.
+    Unreachable,
 }
 
 /// What the offer is decided from.
@@ -81,20 +98,27 @@ pub(crate) struct Facts<'a> {
     pub local_repository: Option<&'a str>,
     /// The account's connected repositories.
     pub rows: &'a [Value],
-    /// Whether new computers can start, else why not.
-    pub ready: Result<(), &'a str>,
+    /// Whether new computers can start, else why not, once Cloud answered.
+    pub reach: Reach<'a>,
 }
 
 pub(crate) fn offer(facts: &Facts) -> CloudOffer {
     if !facts.offers_cloud {
         return CloudOffer::Hidden;
     }
+    // Without an answer nothing is known about setup or repositories: a
+    // failed read never reads as "not set up".
+    let ready = match facts.reach {
+        Reach::Answered(ready) => ready,
+        Reach::Loading => return CloudOffer::Loading,
+        Reach::Unreachable => return CloudOffer::Unreachable,
+    };
     let destination = destination(facts.selected, facts.local_repository, facts.rows);
     let connect = facts.local_repository.and_then(github_repository);
     if destination.is_none() && connect.is_none() && !facts.rows.iter().any(launchable) {
         return CloudOffer::Hidden;
     }
-    if let Err(reason) = facts.ready {
+    if let Err(reason) = ready {
         return CloudOffer::Unavailable(reason.to_owned());
     }
     match (destination, connect) {
@@ -147,4 +171,50 @@ pub(crate) fn normalize(identity: &str) -> String {
     }
     let value = value.trim_end_matches('/');
     value.strip_suffix(".git").unwrap_or(value).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn facts<'a>(selected: Option<&'a Value>, reach: Reach<'a>) -> Facts<'a> {
+        Facts {
+            offers_cloud: true,
+            selected,
+            local_repository: None,
+            rows: &[],
+            reach,
+        }
+    }
+
+    /// A set-up account whose context read failed was told to open Cloud
+    /// setup. Only a server answer can say Cloud isn't ready.
+    #[test]
+    fn failed_or_pending_reads_never_read_as_not_set_up() {
+        let project = json!({"projectId": "p1"});
+        assert_eq!(
+            offer(&facts(Some(&project), Reach::Unreachable)),
+            CloudOffer::Unreachable
+        );
+        assert_eq!(
+            offer(&facts(None, Reach::Unreachable)),
+            CloudOffer::Unreachable
+        );
+        assert_eq!(
+            offer(&facts(Some(&project), Reach::Loading)),
+            CloudOffer::Loading
+        );
+        assert_eq!(
+            offer(&facts(Some(&project), Reach::Answered(Err("not yet")))),
+            CloudOffer::Unavailable("not yet".into())
+        );
+        assert_eq!(
+            offer(&facts(Some(&project), Reach::Answered(Ok(())))),
+            CloudOffer::Repository(project.clone())
+        );
+        let mut unsubscribed = facts(Some(&project), Reach::Unreachable);
+        unsubscribed.offers_cloud = false;
+        assert_eq!(offer(&unsubscribed), CloudOffer::Hidden);
+    }
 }
