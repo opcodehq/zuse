@@ -1308,11 +1308,7 @@ impl CloudBillingPage {
         let total = steps.len();
         let mut rows = div().flex().flex_col();
         for (idx, (title, detail, done, target, cta)) in steps.into_iter().enumerate() {
-            let dot_color = if done {
-                theme.accent
-            } else {
-                theme.text_faint
-            };
+            let dot_color = if done { theme.accent } else { theme.text_faint };
             let right: AnyElement = if done {
                 div()
                     .text_xs()
@@ -1369,13 +1365,7 @@ impl CloudBillingPage {
                             .items_center()
                             .gap(px(10.))
                             .min_w_0()
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded_full()
-                                    .flex_none()
-                                    .bg(dot_color),
-                            )
+                            .child(div().size(px(8.)).rounded_full().flex_none().bg(dot_color))
                             .child(
                                 div()
                                     .flex()
@@ -1394,10 +1384,7 @@ impl CloudBillingPage {
                                             .child(title),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_faint)
-                                            .child(detail),
+                                        div().text_xs().text_color(theme.text_faint).child(detail),
                                     ),
                             ),
                     )

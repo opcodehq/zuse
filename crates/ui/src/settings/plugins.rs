@@ -443,7 +443,9 @@ impl PluginsCard {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface);
-            for (idx, (pending_id, user_name, guild_name)) in self.discord.pending.clone().into_iter().enumerate() {
+            for (idx, (pending_id, user_name, guild_name)) in
+                self.discord.pending.clone().into_iter().enumerate()
+            {
                 let title = match guild_name {
                     Some(guild) => format!("Confirm {user_name} in {guild}"),
                     None => format!("Confirm {user_name}"),
@@ -508,7 +510,9 @@ impl PluginsCard {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.surface);
-            for (idx, (guild_id, guild_name)) in self.discord.servers.clone().into_iter().enumerate() {
+            for (idx, (guild_id, guild_name)) in
+                self.discord.servers.clone().into_iter().enumerate()
+            {
                 let can_install = self.discord.can_install;
                 let sub = self
                     .discord
@@ -530,7 +534,13 @@ impl PluginsCard {
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(guild_name))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(guild_name),
+                                )
                                 .child(div().text_xs().text_color(theme.text_muted).child(sub)),
                         )
                         .when(can_install, |d| {
@@ -564,7 +574,10 @@ impl PluginsCard {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
-                            .child(format!("Connected servers ({})", self.discord.servers.len())),
+                            .child(format!(
+                                "Connected servers ({})",
+                                self.discord.servers.len()
+                            )),
                     )
                     .child(rows),
             );
@@ -578,59 +591,59 @@ impl PluginsCard {
         } else {
             "Link Discord account"
         };
-        stack = stack.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .px(px(14.))
-                .py(px(12.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(connect_label),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted)
-                                .child(
-                                    self.discord
-                                        .notice
-                                        .clone()
-                                        .unwrap_or_else(|| "Opens Discord OAuth in your browser.".into()),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("discord-connector-install")
-                        .cursor_pointer()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .bg(theme.accent)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(gpui::white())
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_discord(cx)))
-                        .child(connect_label),
-                ),
-        );
+        stack =
+            stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(connect_label),
+                            )
+                            .child(div().text_xs().text_color(theme.text_muted).child(
+                                self.discord.notice.clone().unwrap_or_else(|| {
+                                    "Opens Discord OAuth in your browser.".into()
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("discord-connector-install")
+                            .cursor_pointer()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(|this, _, _, cx| this.connect_discord(cx)))
+                            .child(connect_label),
+                    ),
+            );
         if let Some(error) = &self.discord.error {
-            stack = stack.child(div().text_xs().text_color(theme.danger).child(error.clone()));
+            stack = stack.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(error.clone()),
+            );
         }
         stack.into_any_element()
     }
