@@ -11717,6 +11717,7 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
+        let prompt_suggestions = crate::settings::current(cx).prompt_suggestions_enabled;
         self.send_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<String>, String> = async {
                 // Attachments stage FIRST — before the chat row or anything
@@ -12063,7 +12064,7 @@ impl Composer {
                     .and_then(|spec| spec.space_id.as_ref())
                     .is_some();
                 let mut model_options = resolved.model_options.clone();
-                if crate::settings::current(cx).prompt_suggestions_enabled {
+                if prompt_suggestions {
                     model_options.insert(
                         zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
                         serde_json::Value::Bool(true),

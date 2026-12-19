@@ -680,7 +680,8 @@ impl FilesSurface {
             | ComposerInputEvent::CursorMoved
             | ComposerInputEvent::Typed
             | ComposerInputEvent::ListDelete
-            | ComposerInputEvent::ViewportChanged => {}
+            | ComposerInputEvent::ViewportChanged
+            | ComposerInputEvent::PromptSuggestionAccept => {}
         });
         let observe = cx.observe(&state, |this: &mut Self, _, cx| this.state_changed(cx));
         // The list state exposes no scroll handle, so the floating rail
