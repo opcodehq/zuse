@@ -299,9 +299,10 @@ impl HarnessModels {
     pub fn new(accounts: ModelConnections, directory: PathBuf) -> Result<Self, Error> {
         let transport = NativeTransport::new()?;
         let keys = crate::harness_vendors::ApiKeys::open(directory.join("api-keys.json"));
+        let custom = crate::harness_endpoints::CustomEndpoints::open(&directory);
         let workspace = accounts.workspace_models();
         let result = Self::configured_api(
-            crate::harness_api::ApiModels::load(&directory.join("providers.json"), keys)?,
+            crate::harness_api::ApiModels::load(&directory.join("providers.json"), keys, custom)?,
             Arc::new(accounts),
             Arc::new(transport),
             [
@@ -387,6 +388,9 @@ impl HarnessModels {
     }
     pub(crate) fn api_keys(&self) -> crate::harness_vendors::ApiKeys {
         self.transport.api.keys()
+    }
+    pub(crate) fn custom_endpoints(&self) -> crate::harness_endpoints::CustomEndpoints {
+        self.transport.api.custom()
     }
     pub fn install_hosted(&self, accounts: Arc<dyn Accounts>) -> Result<(), Error> {
         let models = Self::configured_api(

@@ -792,6 +792,7 @@ pub struct EngineRpc {
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
+    custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
     account: Option<crate::account::Account>,
     managed_access: Option<crate::managed_access::AccountClient>,
     managed_host: Option<crate::managed_access::host::Host>,
@@ -871,6 +872,7 @@ impl EngineRpc {
             pull_request_links: None,
             model_connections: None,
             model_api_keys: None,
+            custom_endpoints: None,
             account: None,
             managed_access: None,
             managed_host: None,
@@ -966,6 +968,13 @@ impl EngineRpc {
 
     pub(crate) fn with_model_api_keys(mut self, keys: crate::harness_vendors::ApiKeys) -> Self {
         self.model_api_keys = Some(keys);
+        self
+    }
+    pub(crate) fn with_custom_endpoints(
+        mut self,
+        endpoints: crate::harness_endpoints::CustomEndpoints,
+    ) -> Self {
+        self.custom_endpoints = Some(endpoints);
         self
     }
 
@@ -4580,6 +4589,79 @@ impl EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 }
                 RpcReply::value(&keys.status())
+            }
+            methods::LIST_INFERENCE_ENDPOINTS => {
+                let endpoints = self.custom_endpoints.as_ref().ok_or_else(|| {
+                    RpcError::Failed("The Zuse agent is unavailable on this device.".into())
+                })?;
+                RpcReply::value(&endpoints.list())
+            }
+            methods::PROBE_INFERENCE_ENDPOINT => {
+                let endpoints = self.custom_endpoints.as_ref().ok_or_else(|| {
+                    RpcError::Failed("The Zuse agent is unavailable on this device.".into())
+                })?;
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    id: Option<String>,
+                    endpoint: String,
+                    #[serde(default)]
+                    protocol: zuse_protocol::InferenceProtocol,
+                    #[serde(default)]
+                    api_key: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let key = p.api_key.map(zeroize::Zeroizing::new);
+                let result = endpoints
+                    .probe(
+                        &p.endpoint,
+                        p.protocol,
+                        key.as_deref().map(String::as_str),
+                        p.id.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
+            }
+            methods::SAVE_INFERENCE_ENDPOINT => {
+                let endpoints = self.custom_endpoints.as_ref().ok_or_else(|| {
+                    RpcError::Failed("The Zuse agent is unavailable on this device.".into())
+                })?;
+                let mut req: zuse_protocol::SaveInferenceEndpointRequest = parse_params(params)?;
+                // When no explicit model list is provided, discover models from GET <base>/models.
+                if req.models.is_empty() {
+                    if let Ok(probed) = endpoints
+                        .probe(
+                            &req.endpoint,
+                            req.protocol,
+                            req.api_key.as_deref(),
+                            req.id.as_deref(),
+                        )
+                        .await
+                    {
+                        req.models = probed.models;
+                    }
+                }
+                let list = endpoints
+                    .save(req)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&list)
+            }
+            methods::DELETE_INFERENCE_ENDPOINT => {
+                let endpoints = self.custom_endpoints.as_ref().ok_or_else(|| {
+                    RpcError::Failed("The Zuse agent is unavailable on this device.".into())
+                })?;
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let list = endpoints
+                    .delete(&p.id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&list)
             }
             methods::SET_CLAUDE_CONNECTION => {
                 #[derive(Deserialize)]

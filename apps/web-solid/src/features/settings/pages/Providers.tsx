@@ -15,6 +15,7 @@ import { t } from "../i18n";
 import { accountAction, cancelLogin, login, loginActive, loginStatus, reopenLoginPage, retryLogin, startLogin, submitCode } from "../login";
 import { applyUpdate, cancelInstall, cancelUpdate, checkUpdates, effectiveEnabled, install, loadHarnesses, newestCheck, providers, setEnabled, setPolicy, updateFor, visibleHarnesses, } from "../providers";
 import { ActionButton, Badge, Card, CopyField, ErrorStrip, Group, InlineSpinner, Mark, Meta, Row, SectionTitle, Select, SettingsDialog, Switch, WarningStrip } from "../widgets";
+import { InferenceEndpoints } from "../InferenceEndpoints";
 import { CustomAgents } from "./CustomAgents";
 
 type Tone = "ready" | "warning" | "error" | "muted";
@@ -71,6 +72,7 @@ export function Providers() {
         )}
       />
       <div class="st-stack">
+        <InferenceEndpoints />
         <Group
           title={t("settings-settings_page_agent_providers", "Agent providers")}
           description={t(

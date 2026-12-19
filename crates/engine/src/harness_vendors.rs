@@ -9,13 +9,14 @@ use std::{
     sync::{Arc, RwLock},
 };
 use zeroize::Zeroizing;
-use zuse_harness::transport::Authentication;
+use zuse_harness::transport::{Authentication, Protocol};
 use zuse_protocol::ModelApiKey;
 
 pub(crate) struct Vendor {
     pub id: &'static str,
     pub label: &'static str,
     pub description: &'static str,
+    pub protocol: Protocol,
     pub endpoint: &'static str,
     pub authentication: Authentication,
     pub credential_env: &'static str,
@@ -36,9 +37,47 @@ pub(crate) const MAX_OUTPUT_TOKENS: u32 = 32768;
 
 pub(crate) const VENDORS: &[Vendor] = &[
     Vendor {
+        id: "vercel-token-pass",
+        label: "Vercel Token Pass",
+        description: "Vercel AI Gateway Token Pass ($5/mo or $20/mo Plus) with zero data retention.",
+        protocol: Protocol::ChatCompletions,
+        endpoint: "https://ai-gateway.vercel.sh/v1/chat/completions",
+        authentication: Authentication::Bearer,
+        credential_env: "AI_GATEWAY_API_KEY",
+        subscription: true,
+        console_url: "https://vercel.com/docs/ai-gateway/token-pass",
+        models: &[
+            VendorModel {
+                id: "deepseek/deepseek-v3.2",
+                label: "DeepSeek V3.2 · Token Pass",
+                context_window_tokens: 128_000,
+                images: false,
+            },
+            VendorModel {
+                id: "moonshotai/kimi-k2.5",
+                label: "Kimi K2.5 · Token Pass",
+                context_window_tokens: 256_000,
+                images: true,
+            },
+            VendorModel {
+                id: "z-ai/glm-5",
+                label: "GLM-5 · Token Pass",
+                context_window_tokens: 128_000,
+                images: true,
+            },
+            VendorModel {
+                id: "qwen/qwen3-coder",
+                label: "Qwen3 Coder · Token Pass",
+                context_window_tokens: 262_144,
+                images: false,
+            },
+        ],
+    },
+    Vendor {
         id: "kimi",
         label: "Kimi API",
         description: "Pay-as-you-go key from the Kimi API Platform (Moonshot AI).",
+        protocol: Protocol::Messages,
         endpoint: "https://api.moonshot.ai/anthropic/v1/messages",
         authentication: Authentication::Bearer,
         credential_env: "MOONSHOT_API_KEY",
@@ -69,6 +108,7 @@ pub(crate) const VENDORS: &[Vendor] = &[
         id: "kimi-code",
         label: "Kimi Code",
         description: "Key from the Kimi Code console, billed to your Kimi membership.",
+        protocol: Protocol::Messages,
         endpoint: "https://api.kimi.ai/coding/v1/messages",
         authentication: Authentication::ProtocolDefault,
         credential_env: "KIMI_CODE_API_KEY",
@@ -100,6 +140,7 @@ pub(crate) const VENDORS: &[Vendor] = &[
         id: "glm",
         label: "GLM (Z.ai)",
         description: "Standard API key or GLM Coding Plan key from Z.ai; the key decides billing.",
+        protocol: Protocol::Messages,
         endpoint: "https://api.z.ai/api/anthropic/v1/messages",
         authentication: Authentication::Bearer,
         credential_env: "ZAI_API_KEY",

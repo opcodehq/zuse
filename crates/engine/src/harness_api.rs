@@ -1,6 +1,7 @@
 //! Explicit API routes, independent of subscription authorization: entries from
 //! `providers.json` plus the built-in Kimi and GLM key connections.
 use crate::{
+    harness_endpoints::CustomEndpoints,
     harness_models::HarnessModel,
     harness_vendors::{self, ApiKeys},
 };
@@ -19,6 +20,8 @@ pub(crate) struct ApiModels {
     connections: Vec<ApiConnection>,
     #[serde(skip)]
     keys: ApiKeys,
+    #[serde(skip)]
+    custom: CustomEndpoints,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,7 +76,7 @@ impl ApiModels {
     }
     /// Configured connections keep their ids; a built-in connection is added
     /// for every vendor whose id the configuration does not already use.
-    pub fn load(path: &Path, keys: ApiKeys) -> Result<Self, Error> {
+    pub fn load(path: &Path, keys: ApiKeys, custom: CustomEndpoints) -> Result<Self, Error> {
         let mut config = Self::configured(path)?;
         for vendor in harness_vendors::VENDORS {
             if config.connections.iter().any(|c| c.id == vendor.id) {
@@ -81,7 +84,7 @@ impl ApiModels {
             }
             config.connections.push(ApiConnection {
                 id: vendor.id.into(),
-                protocol: Protocol::Messages,
+                protocol: vendor.protocol,
                 endpoint: vendor.endpoint.into(),
                 credential_env: vendor.credential_env.into(),
                 authentication: vendor.authentication,
@@ -111,10 +114,14 @@ impl ApiModels {
             });
         }
         config.keys = keys;
+        config.custom = custom;
         Ok(config)
     }
     pub fn keys(&self) -> ApiKeys {
         self.keys.clone()
+    }
+    pub fn custom(&self) -> CustomEndpoints {
+        self.custom.clone()
     }
     fn configured(path: &Path) -> Result<Self, Error> {
         let data = match std::fs::read(path) {
@@ -202,7 +209,8 @@ impl ApiModels {
             .map(Zeroizing::new)
     }
     pub fn models(&self) -> Vec<HarnessModel> {
-        self.connections
+        let mut models: Vec<HarnessModel> = self
+            .connections
             .iter()
             .filter(|c| self.key(c).is_some())
             .flat_map(|c| {
@@ -216,9 +224,14 @@ impl ApiModels {
                     effective_context_window_percent: None,
                 })
             })
-            .collect()
+            .collect();
+        models.extend(self.custom.models());
+        models
     }
     pub fn connection(&self, model: &str) -> Result<String, Error> {
+        if let Some(res) = self.custom.connection(model) {
+            return res;
+        }
         let (c, _) = self.find(model)?;
         let key = self.key(c).ok_or(Error::AccountsUnavailable)?;
         Ok(format!("api/{}/{:x}", c.id, Sha256::digest(key.as_bytes())))
@@ -243,6 +256,9 @@ impl ApiModels {
         Ok((c, m))
     }
     pub fn credential(&self, model: &str) -> Result<(String, Credential), Error> {
+        if let Some(res) = self.custom.credential(model) {
+            return res;
+        }
         let (c, m) = self.find(model)?;
         let key = self.key(c).ok_or(Error::AccountsUnavailable)?;
         let encoded =
@@ -293,7 +309,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("providers.json");
         std::fs::write(&path, value.to_string()).unwrap();
-        ApiModels::load(&path, ApiKeys::default())
+        ApiModels::load(&path, ApiKeys::default(), CustomEndpoints::default())
     }
     #[test]
     fn configured_models_resolve_exact_routes_without_subscription_fallback() {

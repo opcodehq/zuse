@@ -1180,6 +1180,7 @@ impl Render for HarnessesPage {
                 .fade_overflow_y(&self.scroll.scroll),
             )
             .children(scrollbar)
+            .children(self.inference_endpoint_dialog(&theme, cx))
     }
 }
 

@@ -56,6 +56,14 @@ pub const SET_CLAUDE_CONNECTION: &str = "SetClaudeConnection";
 pub const GET_MODEL_API_KEYS: &str = "GetModelApiKeys";
 /// `{id, apiKey}` → `[ModelApiKey]`. An empty `apiKey` removes the saved key.
 pub const SET_MODEL_API_KEY: &str = "SetModelApiKey";
+/// `{}` → `[InferenceEndpoint]`: user-configured custom inference endpoints.
+pub const LIST_INFERENCE_ENDPOINTS: &str = "ListInferenceEndpoints";
+/// `SaveInferenceEndpointRequest` → `[InferenceEndpoint]`.
+pub const SAVE_INFERENCE_ENDPOINT: &str = "SaveInferenceEndpoint";
+/// `{id}` → `[InferenceEndpoint]`.
+pub const DELETE_INFERENCE_ENDPOINT: &str = "DeleteInferenceEndpoint";
+/// `{id?, endpoint, protocol?, apiKey?}` → `ProbeInferenceEndpointResult`.
+pub const PROBE_INFERENCE_ENDPOINT: &str = "ProbeInferenceEndpoint";
 pub const LIST_SKILLS: &str = "ListSkills";
 pub const PROJECT_SKILL_CATALOG: &str = "ProjectSkillCatalog";
 pub const LIST_COMMANDS: &str = "ListCommands";
