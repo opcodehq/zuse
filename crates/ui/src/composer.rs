@@ -9805,8 +9805,7 @@ impl Composer {
         let Some((chat_id, turn_id, _)) = self.active_prompt_suggestion(cx) else {
             return false;
         };
-        self.dismissed_prompt_suggestions
-            .insert((chat_id, turn_id));
+        self.dismissed_prompt_suggestions.insert((chat_id, turn_id));
         self.input.update(cx, |input, cx| {
             input.set_prompt_suggestion(None, cx);
         });
@@ -9814,13 +9813,11 @@ impl Composer {
         true
     }
 
-    fn render_input_with_completion(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn render_input_with_completion(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let suggestion = self.active_prompt_suggestion(cx);
-        let ghost = suggestion.as_ref().map(|(_, _, text)| SharedString::from(text.clone()));
+        let ghost = suggestion
+            .as_ref()
+            .map(|(_, _, text)| SharedString::from(text.clone()));
         self.input.update(cx, |input, cx| {
             input.set_prompt_suggestion(ghost, cx);
         });
