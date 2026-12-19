@@ -262,7 +262,7 @@ pub(super) async fn change(
                 s.require_zapper_manager(&access, &target.workspace_id)
                     .await?;
             }
-            url = Some(s.begin(&access, &target, install).await?);
+            url = Some(s.begin(&access, Some(&target), install).await?);
         }
         Change::Confirm { pending_id, accept } => {
             // Place the Zapper that started the installation, only if the
@@ -343,4 +343,121 @@ pub(super) async fn change(
     view["pairing"] = pairing;
     view["url"] = json!(url);
     Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountConnectRequest {
+    #[serde(default = "default_true")]
+    install: bool,
+}
+fn default_true() -> bool {
+    true
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountConfirmRequest {
+    pending_id: String,
+    accept: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountDisconnectRequest {
+    guild_id: String,
+}
+
+impl Discord {
+    async fn account_view(&self, access: &Access) -> Result<Value, ApiError> {
+        let member: Option<String> = sqlx::query_scalar(
+            "SELECT user_name FROM zuse_rust_discord_members WHERE account_id=$1 AND actor_id=$2",
+        )
+        .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(shared) = self.shared_bot().await? else {
+            return Ok(json!({
+                "available": false,
+                "canInstall": oauth::administers(access),
+                "member": member,
+                "servers": [],
+                "pending": [],
+            }));
+        };
+        let servers = sqlx::query(
+            "SELECT guild_id, guild_name FROM zuse_rust_discord_servers WHERE account_id=$1 AND bot_id=$2 ORDER BY lower(guild_name), guild_id",
+        )
+        .bind(&access.owner_id)
+        .bind(&shared)
+        .fetch_all(&self.pool)
+        .await?;
+        let pending = sqlx::query(
+            "SELECT pending_id, user_name, guild_name FROM zuse_rust_discord_pending WHERE account_id=$1 AND actor_id=$2 AND expires_at>$3 ORDER BY expires_at DESC",
+        )
+        .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
+        .bind(now())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(json!({
+            "available": true,
+            "canInstall": oauth::administers(access),
+            "member": member,
+            "servers": servers.iter().map(|row| json!({
+                "guildId": row.get::<String, _>("guild_id"),
+                "guildName": row.get::<String, _>("guild_name"),
+            })).collect::<Vec<_>>(),
+            "pending": pending.iter().map(|row| json!({
+                "pendingId": row.get::<String, _>("pending_id"),
+                "userName": row.get::<String, _>("user_name"),
+                "guildName": row.get::<Option<String>, _>("guild_name"),
+            })).collect::<Vec<_>>(),
+        }))
+    }
+}
+
+pub(super) async fn account_get(
+    State(s): State<Discord>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    Ok(Json(s.account_view(&access).await?))
+}
+
+pub(super) async fn account_connect(
+    State(s): State<Discord>,
+    headers: HeaderMap,
+    Json(request): Json<AccountConnectRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    let url = s.begin(&access, None, request.install).await?;
+    Ok(Json(json!({ "url": url })))
+}
+
+pub(super) async fn account_confirm(
+    State(s): State<Discord>,
+    headers: HeaderMap,
+    Json(request): Json<AccountConfirmRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    s.confirm(&access, &request.pending_id, request.accept)
+        .await?;
+    Ok(Json(s.account_view(&access).await?))
+}
+
+pub(super) async fn account_disconnect(
+    State(s): State<Discord>,
+    headers: HeaderMap,
+    Json(request): Json<AccountDisconnectRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    if !oauth::administers(&access) {
+        return Err(ApiError::forbidden("workspace_admin_required"));
+    }
+    sqlx::query("DELETE FROM zuse_rust_discord_servers WHERE account_id=$1 AND guild_id=$2")
+        .bind(&access.owner_id)
+        .bind(&request.guild_id)
+        .execute(&s.pool)
+        .await?;
+    Ok(Json(s.account_view(&access).await?))
 }

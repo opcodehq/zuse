@@ -25,6 +25,7 @@ pub enum Request {
     /// Pick a folder on this computer and add it as a project.
     AddFolder,
     ConnectLinear,
+    ConnectDiscord,
     StartChat(StartChat),
     /// Open the setup chat on the base computer the flow just paid for.
     StartSetupChat(StartSetupChat),
@@ -274,6 +275,7 @@ impl FirstRun {
             Event::SetLocalAgent { harness, enabled } => self.set_harness(*harness, *enabled, cx),
             Event::AddFolder => cx.emit(Request::AddFolder),
             Event::ConnectLinear => cx.emit(Request::ConnectLinear),
+            Event::ConnectDiscord => cx.emit(Request::ConnectDiscord),
             Event::Finished { pair_phone } => self.complete(*pair_phone, cx),
         }
     }

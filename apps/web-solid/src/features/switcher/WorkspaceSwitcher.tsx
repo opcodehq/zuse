@@ -67,7 +67,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     setOpen(next);
     if (next) {
       setSignOutError(null);
-      if (signedIn() && !team.busy) void loadInvitations();
+      if (signedIn() && !team.busy) {
+        void loadWorkspaceList();
+        void loadInvitations();
+      }
     }
   };
 

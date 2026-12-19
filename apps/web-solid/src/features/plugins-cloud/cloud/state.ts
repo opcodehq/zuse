@@ -206,6 +206,24 @@ onConnected(() => {
     (() => { draft["history"]["loading"] = false; })();
     (() => { draft["githubConnect"]["busy"] = null; })();
   });
+  rpc.subscribe(
+    M.CLOUD_EVENTS,
+    {},
+    (raw) => {
+      const frame = raw as { type?: string; events?: { kind?: string }[] } | null;
+      if (!frame || !owner()) return;
+      const billingChanged =
+        frame.type === "connected" ||
+        frame.type === "reset" ||
+        (Array.isArray(frame.events) && frame.events.some((event) => event?.kind === "billing"));
+      if (billingChanged) {
+        void loadSubscription();
+        if (cloud.billing.loaded) void loadBilling(false);
+        void import("@/features/sidebar/account").then((m) => m.loadPlan(true));
+      }
+    },
+    () => {},
+  );
 });
 
 /** Calls an account-bound method; resolves to null when the owner changed meanwhile. */

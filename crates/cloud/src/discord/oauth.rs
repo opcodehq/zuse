@@ -33,7 +33,7 @@ pub(super) struct StateQuery {
     code: Option<String>,
 }
 
-fn administers(access: &Access) -> bool {
+pub(super) fn administers(access: &Access) -> bool {
     access.membership.is_none() || access.require_workspace_administration().is_ok()
 }
 fn nonce() -> String {
@@ -97,7 +97,7 @@ impl Discord {
     pub(super) async fn begin(
         &self,
         access: &Access,
-        target: &http::Target,
+        target: Option<&http::Target>,
         install: bool,
     ) -> Result<String, ApiError> {
         let config = self.config()?;
@@ -111,8 +111,16 @@ impl Discord {
                 account: access.owner_id.clone(),
                 actor: access.actor.account_id.clone(),
                 install,
-                workspace_id: install.then(|| target.workspace_id.clone()),
-                zapper_id: install.then(|| target.zapper_id.clone()),
+                workspace_id: if install {
+                    target.map(|t| t.workspace_id.clone())
+                } else {
+                    None
+                },
+                zapper_id: if install {
+                    target.map(|t| t.zapper_id.clone())
+                } else {
+                    None
+                },
             },
         )?;
         sqlx::query(

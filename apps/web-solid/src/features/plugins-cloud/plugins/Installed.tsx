@@ -2,12 +2,15 @@
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button, Menu, Toggle } from "@/ui/primitives";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { discord, loadDiscord } from "@/features/team/discord-state";
+import { loadSlack, slack } from "@/features/team/slack-state";
+import { cloud, loadRepositories } from "../cloud/state";
 import { signedIn, signIn } from "../account";
 import { Group, Logo, SearchField, Segmented } from "../ui";
 import { catalog, subtitle } from "./catalog";
 import { PluginStatus } from "./parts";
-import { canManage, disconnect, locked, openServerSetup, plugins, reconnect, setEnabled } from "./state";
+import { canManage, disconnect, locked, openDetail, openServerSetup, plugins, reconnect, setEnabled } from "./state";
 
 function describe(state: string, description: string) {
   switch (state) {
@@ -27,12 +30,63 @@ function describe(state: string, description: string) {
 
 export function Installed(props: { onBrowse: () => void }) {
   const [query, setQuery] = createSignal("");
+  createEffect(() => signedIn(), (ok) => {
+    if (!ok) return;
+    if (!slack.loaded) void loadSlack();
+    if (!discord.loaded) void loadDiscord();
+    if (!cloud.repos.loaded) void loadRepositories();
+  });
   const rows = createMemo(() => {
     const definitions = catalog(plugins.snapshot);
-    return (plugins.snapshot?.connections ?? []).map((row) => {
+    const nativeRows: {
+      id: string;
+      nativePluginId: string | null;
+      label: string;
+      description: string;
+      domain: string;
+      state: string;
+      enabled: boolean;
+    }[] = [];
+    if (slack.connections.length > 0) {
+      nativeRows.push({
+        id: "native-slack",
+        nativePluginId: "slack",
+        label: "Slack",
+        description: `${slack.connections.length} ${slack.connections.length === 1 ? "workspace" : "workspaces"}: ${slack.connections.map((c) => c.teamName).join(", ")}`,
+        domain: "slack.com",
+        state: "connected",
+        enabled: true,
+      });
+    }
+    if (discord.servers.length > 0) {
+      nativeRows.push({
+        id: "native-discord",
+        nativePluginId: "discord",
+        label: "Discord",
+        description: `${discord.servers.length} ${discord.servers.length === 1 ? "server" : "servers"}: ${discord.servers.map((s) => s.guildName).join(", ")}`,
+        domain: "discord.com",
+        state: "connected",
+        enabled: true,
+      });
+    }
+    const activeInstalls = cloud.repos.github?.installations.filter((i) => !i.suspended) ?? [];
+    if (activeInstalls.length > 0) {
+      const repoCount = cloud.repos.projects.length;
+      nativeRows.push({
+        id: "native-github",
+        nativePluginId: "github",
+        label: "GitHub",
+        description: `${activeInstalls.length} ${activeInstalls.length === 1 ? "installation" : "installations"} · ${repoCount} ${repoCount === 1 ? "repository" : "repositories"}`,
+        domain: "github.com",
+        state: "connected",
+        enabled: true,
+      });
+    }
+    const mcpRows = (plugins.snapshot?.connections ?? []).map((row) => {
       const definition = definitions.find((item) => item.id === row.pluginId);
       return {
         id: row.id,
+        nativePluginId: null as string | null,
         label: row.label || definition?.name || "Plugin",
         description: definition ? subtitle(definition) : "",
         domain: definition?.domain ?? "",
@@ -40,6 +94,7 @@ export function Installed(props: { onBrowse: () => void }) {
         enabled: row.enabled !== false,
       };
     });
+    return [...nativeRows, ...mcpRows];
   });
   const shown = createMemo(() => {
     const needle = query().trim().toLowerCase();
@@ -97,24 +152,42 @@ export function Installed(props: { onBrowse: () => void }) {
                     <div class="pc-row-title pc-truncate">{row.label}</div>
                     <div class="pc-row-description pc-truncate">{describe(row.state, row.description)}</div>
                   </div>
-                  <Show when={!row.id.startsWith("local-")}>
-                    <button
-                      type="button"
-                      class={row.state === "needs-auth" || row.state === "error" ? "btn" : "btn pc-reveal"}
-                      data-variant={row.state === "needs-auth" || row.state === "error" ? "outline" : "ghost"}
-                      data-size="sm"
-                      disabled={locked()}
-                      onClick={() => {
-                        if (reconnect(row.id)) navigate({ kind: "plugins" });
-                      }}
-                    >
-                      Reconnect
+                  <Show
+                    when={!row.nativePluginId}
+                    fallback={
+                      <button
+                        type="button"
+                        class="btn"
+                        data-variant="outline"
+                        data-size="sm"
+                        onClick={() => {
+                          openDetail(row.nativePluginId!);
+                          navigate({ kind: "plugins" });
+                        }}
+                      >
+                        Manage
+                      </button>
+                    }
+                  >
+                    <Show when={!row.id.startsWith("local-")}>
+                      <button
+                        type="button"
+                        class={row.state === "needs-auth" || row.state === "error" ? "btn" : "btn pc-reveal"}
+                        data-variant={row.state === "needs-auth" || row.state === "error" ? "outline" : "ghost"}
+                        data-size="sm"
+                        disabled={locked()}
+                        onClick={() => {
+                          if (reconnect(row.id)) navigate({ kind: "plugins" });
+                        }}
+                      >
+                        Reconnect
+                      </button>
+                    </Show>
+                    <button type="button" class="btn pc-reveal" data-variant="ghost" data-size="sm" disabled={locked()} onClick={() => disconnect(row.id)}>
+                      Disconnect
                     </button>
+                    <Toggle checked={row.enabled} label={row.label} disabled={locked()} onChange={(value) => setEnabled(row.id, value)} />
                   </Show>
-                  <button type="button" class="btn pc-reveal" data-variant="ghost" data-size="sm" disabled={locked()} onClick={() => disconnect(row.id)}>
-                    Disconnect
-                  </button>
-                  <Toggle checked={row.enabled} label={row.label} disabled={locked()} onChange={(value) => setEnabled(row.id, value)} />
                 </div>
               </div>
             )}

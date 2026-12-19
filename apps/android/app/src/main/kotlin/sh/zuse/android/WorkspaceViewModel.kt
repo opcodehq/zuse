@@ -3559,8 +3559,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     requireNotNull(verifier.call("EngineInfo").text("deviceId"))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Throwable) {
-                    throw ClientException(unreachableHint(Invitation.parse(link)))
+                } catch (err: Throwable) {
+                    val detail = err.message?.takeIf { it.isNotBlank() && it.contains("tried ") }
+                    throw ClientException(unreachableHint(Invitation.parse(link), detail = detail))
                 } finally { verifier.close() }
                 val origin = java.net.URI(address)
                 val replaced = devices.filter { saved ->
@@ -3743,17 +3744,22 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** One plain sentence for a computer that didn't answer, based on this phone's network. */
-    fun unreachableHint(invitation: Invitation?, name: String = "the computer"): String {
+    fun unreachableHint(
+        invitation: Invitation?,
+        name: String = "the computer",
+        detail: String? = null,
+    ): String {
         val net = network
+        val suffix = detail?.let { " ($it)" } ?: ""
         return when {
             !net.online -> "This phone is offline. Connect to Wi-Fi or mobile data and try again."
             invitation?.routeClass == RouteClass.Tailnet && !net.vpn ->
                 "Turn on Tailscale on this phone (Headscale works too), then try again."
             invitation?.routeClass == RouteClass.Lan && !net.wifi ->
-                "$name is on your local network. Join the same Wi-Fi, or use Tailscale or SSH to reach it from anywhere."
+                "$name is on your local network$suffix. Join the same Wi-Fi (or turn off mobile data briefly), or use Tailscale or SSH to reach it from anywhere."
             invitation?.routeClass == RouteClass.Lan ->
-                "Can’t reach $name. Check that Zuse is open there and that both devices are on the same Wi-Fi."
-            else -> "Can’t reach $name. Check that it’s awake and Zuse is running."
+                "Can’t reach $name$suffix. Check that Zuse is open there, both devices are on the same Wi-Fi, and try disabling mobile data or VPN — or use Tailscale."
+            else -> "Can’t reach $name$suffix. Check that it’s awake and Zuse is running."
         }
     }
 

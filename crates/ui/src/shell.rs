@@ -14535,6 +14535,12 @@ impl Shell {
             let page = if self.nav.current() == &NavEntry::Skills {
                 settings::skills::SkillsPage::shared(self.state.clone(), cx).into_any_element()
             } else {
+                let panels = zuse_viewport::cloud_gate::enabled().then(|| {
+                    let cloud_page = self.ensure_cloud_page(window, cx);
+                    cloud_page.update(cx, |page, cx| page.onboarding_panels(cx))
+                });
+                let card = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                card.update(cx, |card, _| card.set_native_panels(panels));
                 settings::plugins::PluginsPage::shared(self.state.clone(), cx).into_any_element()
             };
             return div()
@@ -17369,6 +17375,11 @@ impl Render for Shell {
                     motion::window_activation_changed(window.is_window_active(), cx);
                     if window.is_window_active() {
                         crate::localization::refresh_system(cx);
+                        if let Some(card) = &this.workspace_card {
+                            card.update(cx, |card, cx| card.refresh_on_focus(cx));
+                        }
+                        this.sidebar_controls
+                            .update(cx, |controls, cx| controls.refresh_plan(cx));
                     }
                     if window.is_window_active()
                         && let Some(update) = crate::app_update::AppUpdate::global(cx)

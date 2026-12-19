@@ -3,17 +3,60 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 use zuse_protocol::plugins::PluginDefinition;
 
+pub fn is_native_connector(id: &str) -> bool {
+    matches!(id, "slack" | "discord" | "github")
+}
+
+fn native_connectors() -> Vec<PluginDefinition> {
+    let raw = serde_json::json!([
+        {
+            "id": "slack",
+            "name": "Slack",
+            "description": "Connect your Slack workspace to start and follow cloud tasks from channels and threads.",
+            "domain": "slack.com",
+            "category": "Communication",
+            "featured": true
+        },
+        {
+            "id": "discord",
+            "name": "Discord",
+            "description": "Install the Zuse Discord app in your server to start and follow cloud tasks from Discord.",
+            "domain": "discord.com",
+            "category": "Communication",
+            "featured": true
+        },
+        {
+            "id": "github",
+            "name": "GitHub",
+            "description": "Install the Zuse GitHub App to connect organizations and repositories for cloud machines.",
+            "domain": "github.com",
+            "category": "Developer tools",
+            "featured": true
+        }
+    ]);
+    raw.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| serde_json::from_value::<PluginDefinition>(item.clone()).ok())
+        .collect()
+}
+
 pub fn catalog(snapshot: &Value, query: &str, connected_only: bool) -> Vec<PluginDefinition> {
     let fallback: Value =
         serde_json::from_str(include_str!("../../protocol/src/plugin-catalog.json"))
             .expect("bundled catalog");
     let source = snapshot.get("catalog").unwrap_or(&fallback);
     let query = query.trim().to_lowercase();
-    let mut items: Vec<PluginDefinition> = source
-        .as_array()
+    let mut items: Vec<PluginDefinition> = native_connectors()
         .into_iter()
-        .flatten()
-        .filter_map(|item| serde_json::from_value::<PluginDefinition>(item.clone()).ok())
+        .chain(
+            source
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| serde_json::from_value::<PluginDefinition>(item.clone()).ok())
+                .filter(|item| !is_native_connector(&item.id)),
+        )
         .filter(|item| {
             (!connected_only || connected(snapshot, &item.id))
                 && (query.is_empty()

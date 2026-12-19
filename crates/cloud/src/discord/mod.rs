@@ -108,6 +108,13 @@ impl Discord {
     }
     pub fn router(self) -> Router {
         Router::new()
+            .route("/v1/cloud/discord", get(http::account_get))
+            .route("/v1/cloud/discord/connect", post(http::account_connect))
+            .route("/v1/cloud/discord/confirm", post(http::account_confirm))
+            .route(
+                "/v1/cloud/discord/disconnect",
+                post(http::account_disconnect),
+            )
             .route(
                 "/v1/cloud/discord/zappers",
                 get(http::get).post(http::change),

@@ -12,6 +12,7 @@ import { Chats } from "./Chats";
 import { Computers } from "./Computers";
 import { History } from "./History";
 import { ImageStorage, Setup } from "./Setup";
+import { CloudSetupOverview } from "./SetupOverview";
 import { EnvironmentSections } from "./Environments";
 import { BaseComputer } from "./MachineSettings";
 import { cloudTab, selectCloudTab, type CloudTab } from "./pages";
@@ -47,6 +48,7 @@ export function CloudSettings() {
       <div class="pc-page">
         <PageTitle title={hostedBrowser() ? "Cloud chats" : "Cloud workspaces (Beta)"} subtitle={hostedBrowser() ? "Set up a repository and its cloud chats start with its tools and dependencies installed." : "Connect GitHub and your coding agents, then keep work running when this app is closed."} />
         <Show when={signedIn()} fallback={<AccountGate />}>
+          <CloudSetupOverview />
           <Show when={!hostedBrowser()}>
             <Hosting />
             <Show when={cloud.billing.subscribed !== true && tab() !== "outputs"}>

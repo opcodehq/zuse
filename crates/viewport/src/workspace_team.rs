@@ -151,6 +151,7 @@ pub struct TeamCard {
     rename_seed: Option<String>,
     invite: invite::Draft,
     welcome: Option<Welcome>,
+    last_focus_refresh: Option<std::time::Instant>,
 }
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
@@ -215,6 +216,7 @@ impl TeamCard {
             rename_seed: None,
             invite: Default::default(),
             welcome: None,
+            last_focus_refresh: None,
         }
     }
     /// The workspace name and invite fields with their Enter and edit handlers.
@@ -315,8 +317,24 @@ impl TeamCard {
         self.refresh_workspace_settings(cx);
     }
     pub fn refresh_workspace_settings(&mut self, cx: &mut Context<Self>) {
+        self.last_focus_refresh = Some(std::time::Instant::now());
         self.request_list(cx);
         self.refresh_invitations(cx);
+    }
+    /// Throttled refresh when the desktop window regains focus so external
+    /// org/workspace membership changes appear without restarting the app.
+    pub fn refresh_on_focus(&mut self, cx: &mut Context<Self>) {
+        if self.owner.is_none() || self.pending.is_some() {
+            return;
+        }
+        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
+        if self
+            .last_focus_refresh
+            .is_some_and(|at| at.elapsed() < COOLDOWN)
+        {
+            return;
+        }
+        self.refresh_workspace_settings(cx);
     }
     /// Every workspace, the legacy personal one included, in one list.
     fn request_list(&mut self, cx: &mut Context<Self>) {
@@ -329,6 +347,7 @@ impl TeamCard {
     }
     pub fn toggle_switcher(&mut self, cx: &mut Context<Self>) {
         if !self.switcher_open {
+            self.request_list(cx);
             self.refresh_invitations(cx);
             let selected = self.selected_id();
             self.switcher_index = selected

@@ -4677,19 +4677,41 @@ pub enum ForkTarget {
 }
 
 impl ForkTarget {
-    /// The menu's rows, in order: label and tooltip.
-    pub(crate) const MENU: [(ForkTarget, &'static str, &'static str); 2] = [
+    /// Local chat fork rows, in order: label and tooltip.
+    pub(crate) const LOCAL_MENU: [(ForkTarget, &'static str, &'static str); 2] = [
         (
             ForkTarget::Conversation,
-            "Fork in new tab",
-            "Continue from here in a new tab of this thread, in the same checkout",
+            "Fork in same worktree",
+            "Continue from here in a new tab on these same files",
         ),
         (
             ForkTarget::Thread,
-            "Fork into new thread",
-            "Continue from here in a new thread with its own worktree",
+            "Fork in new worktree",
+            "Continue from here in a new thread with its own isolated worktree",
         ),
     ];
+
+    /// Cloud machine fork rows, in order: label and tooltip.
+    pub(crate) const CLOUD_MENU: [(ForkTarget, &'static str, &'static str); 2] = [
+        (
+            ForkTarget::Conversation,
+            "Fork in same machine",
+            "Continue from here in a new tab inside this cloud machine",
+        ),
+        (
+            ForkTarget::Thread,
+            "Fork in new machine",
+            "Continue from here in a fresh cloud machine",
+        ),
+    ];
+
+    pub(crate) fn menu(is_cloud: bool) -> [(ForkTarget, &'static str, &'static str); 2] {
+        if is_cloud {
+            Self::CLOUD_MENU
+        } else {
+            Self::LOCAL_MENU
+        }
+    }
 }
 
 /// The open Fork menu: the reply it hangs off and the keyboard highlight.
@@ -8457,10 +8479,11 @@ impl Transcript {
 
     fn fork_menu_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         use crate::popover::MenuKey;
+        let is_cloud = self.state.read(cx).hosted_on_cloud_computer;
         let Some(menu) = self.fork_menu.open_mut() else {
             return;
         };
-        let count = ForkTarget::MENU.len();
+        let count = ForkTarget::menu(is_cloud).len();
         match crate::popover::classify_key(
             &event.keystroke.key,
             event.keystroke.modifiers.platform,
@@ -8481,10 +8504,11 @@ impl Transcript {
     }
 
     fn dispatch_fork_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let is_cloud = self.state.read(cx).hosted_on_cloud_computer;
         let Some(menu) = self.fork_menu.as_open() else {
             return;
         };
-        let Some((target, ..)) = ForkTarget::MENU.get(index).copied() else {
+        let Some((target, ..)) = ForkTarget::menu(is_cloud).get(index).copied() else {
             return;
         };
         let chat_id = menu.chat_id.clone();
@@ -8496,6 +8520,7 @@ impl Transcript {
     /// forks start at the latest reply, just above the composer.
     fn render_fork_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.fork_menu.get()?;
+        let is_cloud = self.state.read(cx).hosted_on_cloud_computer;
         let theme = Theme::of(cx).for_popup();
         let mut card = crate::popover::popover_card(&theme)
             .id("transcript-fork-menu-card")
@@ -8503,13 +8528,13 @@ impl Transcript {
             .track_focus(&self.fork_menu_focus)
             .role(gpui::Role::Menu)
             .aria_label(tr(cx, msg::native::fork_chat))
-            .w(px(212.0))
+            .w(px(224.0))
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|this, event, _, cx| this.fork_menu_key(event, cx)))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_fork_menu(cx)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (index, (_, label, tooltip)) in ForkTarget::MENU.into_iter().enumerate() {
+        for (index, (_, label, tooltip)) in ForkTarget::menu(is_cloud).into_iter().enumerate() {
             let id = SharedString::from(format!("transcript-fork-menu-{index}"));
             card = card.child(
                 crate::popover::menu_row(&theme, menu.active == Some(index), id.clone())

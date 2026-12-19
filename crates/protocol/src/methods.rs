@@ -565,6 +565,14 @@ pub const SLACK_CHAT_LINK_CREATE: &str = "SlackChatLinkCreate";
 pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
+/// Account/workspace-level Discord OAuth app connections (`GET /v1/cloud/discord`).
+pub const DISCORD_CONNECTIONS: &str = "DiscordConnections";
+/// Start Discord OAuth app installation (`{install?: bool}`).
+pub const DISCORD_CONNECT: &str = "DiscordConnect";
+/// Confirm or decline a pending Discord OAuth installation (`{pendingId, accept}`).
+pub const DISCORD_CONFIRM: &str = "DiscordConfirm";
+/// Disconnect a Discord server (`{guildId}`).
+pub const DISCORD_DISCONNECT: &str = "DiscordDisconnect";
 /// A cloud Zapper's Discord bot and the caller's linked Discord account
 /// (`{cloudWorkspaceId, zapperId}`).
 pub const DISCORD_ZAPPER: &str = "DiscordZapper";

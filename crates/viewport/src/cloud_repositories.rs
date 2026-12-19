@@ -180,6 +180,30 @@ pub struct RepositoryPanel {
     base_requested: bool,
     page: CloudPage,
 }
+/// Snapshot of what Cloud setup steps are complete, for the Settings overview checklist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetupChecklistStatus {
+    pub github_connected: bool,
+    pub has_repositories: bool,
+    pub has_agents: bool,
+    pub base_ready: bool,
+}
+
+impl RepositoryPanel {
+    pub fn setup_checklist_status(&self) -> SetupChecklistStatus {
+        let base_ready = matches!(
+            self.machine.image_state(),
+            Some("ready" | "building" | "queued")
+        );
+        SetupChecklistStatus {
+            github_connected: self.github_connected(),
+            has_repositories: !self.projects.is_empty(),
+            has_agents: self.agents.any_connected(),
+            base_ready,
+        }
+    }
+}
+
 impl EventEmitter<Request> for RepositoryPanel {}
 impl EventEmitter<OpenPage> for RepositoryPanel {}
 impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}

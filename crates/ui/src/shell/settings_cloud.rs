@@ -27,6 +27,10 @@ impl Shell {
                 Navigate::StartSetupChat(start) => {
                     this.open_setup_chat(start, cx);
                 }
+                Navigate::StartOnboarding(step) => {
+                    this.onboarding
+                        .update(cx, |onboarding, cx| onboarding.open_at(*step, cx));
+                }
             },
         ));
         self.cloud_billing_page = Some(page.clone());
@@ -364,12 +368,18 @@ impl Shell {
         if !access.settled() {
             return;
         }
-        // Subscribing while Billing is open (the checkout tab returning)
-        // continues straight into first-run setup on Cloud computer.
+        // Subscribing (from Billing or externally) launches Cloud onboarding
+        // so the user is guided through repositories, agents, connectors, and base machine.
         let subscribed_now = access.subscribed() && self.cloud_seen_unsubscribed;
         self.cloud_seen_unsubscribed = access.signed_in() && !access.subscribed();
-        if subscribed_now && self.route == Route::Settings(SettingsSection::Billing) {
-            self.open_settings(SettingsSection::Cloud, cx);
+        if subscribed_now {
+            if !self.onboarding.read(cx).visible() {
+                self.onboarding.update(cx, |onboarding, cx| {
+                    onboarding.open_at(Some("repositories"), cx)
+                });
+            } else if self.route == Route::Settings(SettingsSection::Billing) {
+                self.open_settings(SettingsSection::Cloud, cx);
+            }
             return;
         }
         if let Route::Settings(section) = self.route

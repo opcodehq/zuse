@@ -25,6 +25,29 @@ impl Shell {
                     plugins.connect_from_chat("linear", cx);
                 });
             }
+            Request::ConnectDiscord => {
+                let Some(engine) = crate::computers::local_engine(cx) else {
+                    return;
+                };
+                let job = gpui_tokio::Tokio::spawn(cx, async move {
+                    engine
+                        .client()
+                        .call_scoped(
+                            zuse_rpc::methods::DISCORD_CONNECT,
+                            serde_json::json!({ "install": true }),
+                        )
+                        .await
+                });
+                cx.spawn(async move |_, cx| {
+                    if let Ok(Ok(value)) = job.await
+                        && let Some(url) = value["data"]["url"].as_str()
+                    {
+                        let url = url.to_owned();
+                        let _ = cx.update(|cx| cx.open_url(&url));
+                    }
+                })
+                .detach();
+            }
             Request::StartSetupChat(start) => {
                 if self.open_setup_chat(start, cx) {
                     self.tour_setup_chat = true;

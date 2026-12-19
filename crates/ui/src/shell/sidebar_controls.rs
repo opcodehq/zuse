@@ -68,14 +68,21 @@ impl Shell {
     pub(super) fn update_sidebar_controls(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let working = self.sidebar_working_count(cx);
+        let subscribed = match state.cloud_access() {
+            crate::state::CloudAccess::Subscribed => Some(true),
+            crate::state::CloudAccess::SignedIn => Some(false),
+            _ => None,
+        };
         let properties = Properties {
             account: state.cloud_account().map(|status| (*status).clone()),
             available: state.engine().is_some(),
             target: state.effective_device_id(),
             working,
         };
-        self.sidebar_controls
-            .update(cx, |controls, cx| controls.set_properties(properties, cx));
+        self.sidebar_controls.update(cx, |controls, cx| {
+            controls.set_properties(properties, cx);
+            controls.sync_subscribed(subscribed, cx);
+        });
     }
     pub(super) fn sidebar_working_count(&self, cx: &App) -> usize {
         let restrict_device = !self.computers.remote().is_empty();

@@ -63,6 +63,8 @@ actor PairedTransport {
   private let onRoute: (@Sendable (PairedRouteStatus) -> Void)?
   private var handle: JSONValue = .null
   private var sockets: [Int: URLSessionWebSocketTask] = [:]
+  private var socketEndpoints: [Int: String] = [:]
+  private var lastAttemptDetail: String?
   private var readers: [Int: Task<Void, Never>] = [:]
   private var writeTails: [Int: Task<Void, Error>] = [:]
   private var wake: Task<Void, Never>?
@@ -205,10 +207,12 @@ actor PairedTransport {
       request("linkSocketClosed", fields: ["socket": .number(Double(id))])
       return
     }
+    let endpoint = Self.formatEndpoint(url)
     let socket = session.webSocketTask(with: url)
     socket.maximumMessageSize = 65_535
     socket.resume()
     sockets[id] = socket
+    socketEndpoints[id] = endpoint
     readers[id] = Task { [weak self] in
       do {
         while !Task.isCancelled {
@@ -218,7 +222,9 @@ actor PairedTransport {
           await self?.received(id, record)
         }
       } catch {
-        ZuseTrace.log("link", "socket \(id) failed: \(error.localizedDescription)")
+        let reason = Self.classifySocketError(error)
+        ZuseTrace.log("link", "socket \(id) (\(endpoint)) failed: \(reason) — \(error.localizedDescription)")
+        await self?.recordAttemptFailure(id, reason: reason)
         await self?.socketClosed(id)
       }
     }
@@ -252,9 +258,44 @@ actor PairedTransport {
       }
     }
   }
+  private func recordAttemptFailure(_ id: Int, reason: String) {
+    let endpoint = socketEndpoints[id]
+    lastAttemptDetail = endpoint.map { "\($0) · \(reason)" } ?? reason
+  }
+  private static func formatEndpoint(_ url: URL) -> String {
+    let host = url.host ?? url.absoluteString
+    if let port = url.port { return "\(host):\(port)" }
+    return host
+  }
+  private static func classifySocketError(_ error: Error) -> String {
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain {
+      switch ns.code {
+      case NSURLErrorTimedOut: return "timed out"
+      case NSURLErrorCannotConnectToHost: return "connection refused or blocked"
+      case NSURLErrorNetworkConnectionLost: return "connection dropped"
+      case NSURLErrorNotConnectedToInternet: return "phone is offline"
+      case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "host not found"
+      case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted:
+        return "TLS handshake failed"
+      default: break
+      }
+    }
+    if ns.domain == NSPOSIXErrorDomain {
+      switch ns.code {
+      case Int(ECONNREFUSED): return "connection refused"
+      case Int(ETIMEDOUT): return "timed out"
+      case Int(EHOSTUNREACH), Int(ENETUNREACH): return "no route to host"
+      case Int(EACCES), Int(EPERM): return "blocked by Local Network permission"
+      default: break
+      }
+    }
+    return error.localizedDescription
+  }
   private func discard(_ id: Int) {
     readers.removeValue(forKey: id)?.cancel()
     writeTails.removeValue(forKey: id)?.cancel()
+    socketEndpoints.removeValue(forKey: id)
     sockets.removeValue(forKey: id)?.cancel(with: .goingAway, reason: nil)
   }
 
@@ -295,10 +336,12 @@ actor PairedTransport {
     wake?.cancel()
     for id in Array(sockets.keys) { discard(id) }
     // No route answered: the computer is off, asleep or on another network, not a bad invitation.
+    let unreachableMessage =
+      lastAttemptDetail.map { "No answer on any saved route (tried \($0))." }
+      ?? "No answer on any saved route."
     let error =
       endedReason == "unreachable"
-      ? ClientError(
-        "No answer on any saved route.", code: ClientError.computerUnreachable)
+      ? ClientError(unreachableMessage, code: ClientError.computerUnreachable)
       : ClientError("Paired connection closed.")
     let waiting = starters
     starters = []

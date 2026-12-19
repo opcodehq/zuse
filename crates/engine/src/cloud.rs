@@ -1818,6 +1818,45 @@ impl CloudApi {
                         "Slack returned an invalid connection link."
                     );
                 }
+                json!({"accountId":account,"organizationId":selected,"data":value})
+            }
+            zuse_protocol::methods::DISCORD_CONNECTIONS
+            | zuse_protocol::methods::DISCORD_CONNECT
+            | zuse_protocol::methods::DISCORD_CONFIRM
+            | zuse_protocol::methods::DISCORD_DISCONNECT => {
+                let mut body = params.clone();
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("expectedAccountId");
+                    map.remove("expectedOrganizationId");
+                }
+                let (path, body) = match method {
+                    zuse_protocol::methods::DISCORD_CONNECT => {
+                        (vec!["v1", "cloud", "discord", "connect"], Some(body))
+                    }
+                    zuse_protocol::methods::DISCORD_CONFIRM => {
+                        (vec!["v1", "cloud", "discord", "confirm"], Some(body))
+                    }
+                    zuse_protocol::methods::DISCORD_DISCONNECT => {
+                        (vec!["v1", "cloud", "discord", "disconnect"], Some(body))
+                    }
+                    _ => (vec!["v1", "cloud", "discord"], None),
+                };
+                let value = self
+                    .request_scoped(&token, &path, body, organization.as_deref(), &[])
+                    .await?;
+                if method == zuse_protocol::methods::DISCORD_CONNECT {
+                    let url = reqwest::Url::parse(value["url"].as_str().ok_or_else(|| {
+                        anyhow::anyhow!("Discord returned an invalid connection link.")
+                    })?)?;
+                    ensure!(
+                        url.origin() == self.origin.origin()
+                            && url.path() == "/discord/oauth/start"
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.fragment().is_none(),
+                        "Discord returned an invalid connection link."
+                    );
+                }
                 json!({"accountId":account,"organizationId":organization,"data":value})
             }
 
