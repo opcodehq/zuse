@@ -129,15 +129,26 @@ pub struct InboxMessage {
     rename_all_fields = "camelCase"
 )]
 pub enum ZapperSlackAction {
+    /// List linked channels and other channels the Slack bot can read.
+    Channels,
     /// Recent channel messages, newest last. `since` (ms) leaves out
-    /// conversations without a message after it.
+    /// conversations without a message after it. Omit `channel` to read
+    /// linked channels; pass a channel id to read any channel the bot is in.
     Read {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<i64>,
     },
     /// One conversation, from its first message.
-    Thread { thread: String },
+    Thread {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        thread: String,
+    },
     Post {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
         text: String,
         /// Reply in this conversation instead of starting one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +180,17 @@ pub struct ZapperSlackRequest {
 /// answers it. Any reply to one, or a mention, starts the count again.
 pub const UNPROMPTED_POSTS: i64 = 3;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSlackChannel {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperSlackMessages {
@@ -176,6 +198,8 @@ pub struct ZapperSlackMessages {
     pub linked: bool,
     #[serde(default)]
     pub channel: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ZapperSlackChannel>,
     #[serde(default)]
     pub messages: Vec<ZapperSlackMessage>,
 }
@@ -186,6 +210,10 @@ pub struct ZapperSlackMessage {
     pub ts: String,
     pub author: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_app: bool,
     #[serde(default, skip_serializing_if = "zero")]

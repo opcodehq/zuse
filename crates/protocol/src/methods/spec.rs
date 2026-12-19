@@ -1084,6 +1084,7 @@ pub const METHODS: &[Method] = &[
         .legacy("AckZotEvents"),
     m(control::ZAPPER_AUTOMATIONS).device(),
     m(control::ZAPPER_SLACK).device(),
+    m(control::ZAPPER_DISCORD).device(),
     m(control::BIND_ZAPPER_WORKER)
         .device()
         .legacy(zappers::legacy::BIND_WORKER),

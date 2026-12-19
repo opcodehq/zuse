@@ -3270,12 +3270,14 @@ impl EngineRpc {
                             | zuse_protocol::control::ZAPPER_THREAD
                             | zuse_protocol::control::ZAPPER_AUTOMATIONS
                             | zuse_protocol::control::ZAPPER_SLACK
+                            | zuse_protocol::control::ZAPPER_DISCORD
                     ) {
                         return Err(denied());
                     } else if matches!(
                         operation,
                         zuse_protocol::control::ZAPPER_AUTOMATIONS
                             | zuse_protocol::control::ZAPPER_SLACK
+                            | zuse_protocol::control::ZAPPER_DISCORD
                     ) {
                         operation_params["_zapperActor"] =
                             serde_json::json!(zapper.coordinator_chat_id);
@@ -3794,6 +3796,7 @@ impl EngineRpc {
             zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
             zuse_protocol::control::ZAPPER_AUTOMATIONS => self.zapper_automations(params).await,
             zuse_protocol::control::ZAPPER_SLACK => self.zapper_slack(params).await,
+            zuse_protocol::control::ZAPPER_DISCORD => self.zapper_discord(params).await,
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS
             | zuse_protocol::control::ZAPPER_ISSUE

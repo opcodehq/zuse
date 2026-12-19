@@ -5,6 +5,7 @@
 //! instead have a bot its owner created; Discord has no API for creating one,
 //! so the owner pastes its token. Both use the same gateway connection
 //! (Discord only delivers messages over one) and durable request delivery.
+mod channel;
 mod gateway;
 mod http;
 mod oauth;
@@ -121,6 +122,10 @@ impl Discord {
             .route(
                 "/v1/cloud/discord/zappers",
                 get(http::get).post(http::change),
+            )
+            .route(
+                "/v1/cloud/workspaces/{workspace}/runtime/discord",
+                post(channel::for_computer),
             )
             .route("/discord/oauth/start", get(oauth::start))
             .route("/discord/oauth/authorize", post(oauth::authorize))

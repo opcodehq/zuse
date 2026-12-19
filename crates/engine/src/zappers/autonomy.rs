@@ -74,7 +74,10 @@ pub(crate) fn own_tool(tool: &str) -> bool {
     // Another server's tool of the same name is not ours.
     (name.starts_with("mcp__zuse__") || !name.starts_with("mcp__"))
         && (zuse_protocol::view::is_zapper_tool_name(bare)
-            || matches!(bare, "zapper_automation" | "zapper_slack" | "read_chat"))
+            || matches!(
+                bare,
+                "zapper_automation" | "zapper_slack" | "zapper_discord" | "read_chat"
+            ))
 }
 
 /// Whether the owner should decide this one.
@@ -87,7 +90,7 @@ pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
         }
         // Only the owner turns an automation on, and the channel is the one
         // they linked.
-        "zapper_automation" | "zapper_slack" => return false,
+        "zapper_automation" | "zapper_slack" | "zapper_discord" => return false,
         // Accounts and services outside this computer.
         "mcp_call" | "plugins_call" | "plugins_connect" => return true,
         _ => {}

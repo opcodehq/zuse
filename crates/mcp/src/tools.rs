@@ -1533,16 +1533,33 @@ impl Tools {
         });
         all.push(ToolDef {
             name: "zapper_slack",
-            description: "The Slack channel you are linked to. read lists recent messages (since, in ms, leaves out older conversations), thread reads one conversation by its first message's ts, and post sends a message as you: a new conversation, or a reply when thread is given. Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 such posts without an answer posting pauses until someone replies or mentions you.",
+            description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["zapperId","action"],
                 "properties":{
                     "zapperId":{"type":"string"},
-                    "action":{"type":"string","enum":["read","thread","post"]},
+                    "action":{"type":"string","enum":["channels","read","thread","post"]},
+                    "channel":{"type":"string","description":"Channel id (or name). Required for post when linked to multiple channels; optional for read/thread."},
                     "since":{"type":"integer"},
                     "thread":{"type":"string","description":"A message's ts."},
                     "text":{"type":"string","maxLength":12000}
+                }
+            }),
+        });
+        all.push(ToolDef {
+            name: "zapper_discord",
+            description: "Read and post in Discord across your connected server(s). channels lists available text channels. read lists recent messages (omit channel to check recent activity across connected channels, or pass a channel id; since in ms leaves out older messages). post sends a message in channel (or thread id when replying in a thread). Answers to a Discord request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["zapperId","action"],
+                "properties":{
+                    "zapperId":{"type":"string"},
+                    "action":{"type":"string","enum":["channels","read","post"]},
+                    "channel":{"type":"string","description":"Discord channel id (or name). Required for post; optional for read."},
+                    "since":{"type":"integer"},
+                    "thread":{"type":"string","description":"Discord thread channel id to reply inside."},
+                    "text":{"type":"string","maxLength":1900}
                 }
             }),
         });
@@ -1699,6 +1716,11 @@ impl Tools {
             "zapper_slack" => {
                 self.zuse
                     .control(zuse_protocol::control::ZAPPER_SLACK, args)
+                    .await
+            }
+            "zapper_discord" => {
+                self.zuse
+                    .control(zuse_protocol::control::ZAPPER_DISCORD, args)
                     .await
             }
             PLUGINS_CONNECT => self.plugins_connect(parse(args)?).await,

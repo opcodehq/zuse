@@ -12,6 +12,8 @@ const SLACK_SUBMENU_WIDTH: f32 = 264.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LinkState {
     pub(super) link: Option<ChatLink>,
+    /// All linked channels for a cloud Zapper (one for a desktop chat).
+    pub(super) links: Vec<ChatLink>,
     /// False until Slack is connected in Settings → Cloud.
     pub(super) connected: bool,
 }
@@ -37,8 +39,24 @@ pub(super) fn parse_link_state(data: &serde_json::Value) -> Result<LinkState, St
     let link: Option<ChatLink> =
         serde_json::from_value(data.get("link").cloned().unwrap_or_default())
             .map_err(|e| e.to_string())?;
-    let connected = link.is_some() || data["connected"].as_bool().unwrap_or(false);
-    Ok(LinkState { link, connected })
+    let mut links: Vec<ChatLink> = data
+        .get("links")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if links.is_empty()
+        && let Some(one) = link.clone()
+    {
+        links.push(one);
+    }
+    let connected = !links.is_empty() || data["connected"].as_bool().unwrap_or(false);
+    Ok(LinkState {
+        link: link.or_else(|| links.first().cloned()),
+        links,
+        connected,
+    })
 }
 
 /// Channels matching a search, best matches first. A leading `#` is ignored.
@@ -240,24 +258,28 @@ impl Shell {
         let task = self.spawn_link_rpc(method, params, cx, move |this, result, cx| {
             this.slack_links.busy = None;
             this.slack_links.mutation = None;
-            let link = result.and_then(|data| {
-                if method == methods::SLACK_CHAT_LINK_REMOVE {
-                    Ok(None)
+            let next = result.and_then(|data| {
+                if data.get("links").is_some() {
+                    parse_link_state(&data)
+                } else if method == methods::SLACK_CHAT_LINK_REMOVE {
+                    Ok(LinkState {
+                        link: None,
+                        links: Vec::new(),
+                        connected: true,
+                    })
                 } else {
-                    serde_json::from_value::<ChatLink>(data["link"].clone())
-                        .map(Some)
-                        .map_err(|e| e.to_string())
+                    let link = serde_json::from_value::<ChatLink>(data["link"].clone())
+                        .map_err(|e| e.to_string())?;
+                    Ok(LinkState {
+                        links: vec![link.clone()],
+                        link: Some(link),
+                        connected: true,
+                    })
                 }
             });
-            match link {
-                Ok(link) => {
-                    this.slack_links.links.insert(
-                        id,
-                        Loadable::Ready(LinkState {
-                            link,
-                            connected: true,
-                        }),
-                    );
+            match next {
+                Ok(state) => {
+                    this.slack_links.links.insert(id, Loadable::Ready(state));
                 }
                 Err(error) => this.show_notice(crate::toast::ToastKind::Error, error, cx),
             }
@@ -366,6 +388,61 @@ impl Shell {
                 .child(muted(error))
                 .child(popover::menu_separator())
                 .child(settings_row),
+            Loadable::Ready(LinkState {
+                link: Some(link),
+                links,
+                ..
+            }) if link.thread_ts.is_empty() => {
+                // Cloud Zappers can bind to multiple Slack channels. Show the
+                // linked ones with per-channel unlink, plus the picker to add more.
+                self.ensure_slack_channels(cx);
+                let search = self.slack_search(cx);
+                let query = search.read(cx).text().to_owned();
+                let list = self.render_slack_channels(chat_id, &query, busy, theme, cx);
+                let mut card = card;
+                for linked in links {
+                    let unlink_id = chat_id.to_owned();
+                    let ch_id = linked.channel_id.clone();
+                    let label = format!("#{}", linked.channel_name);
+                    card = card.child(
+                        popover::menu_row(
+                            theme,
+                            false,
+                            format!("slack-unlink-{chat_id}-{}", linked.channel_id),
+                        )
+                        .id(SharedString::from(format!(
+                            "slack-link-unlink-{}",
+                            linked.channel_id
+                        )))
+                        .opacity(if busy { 0.5 } else { 1.0 })
+                        .child(div().flex_1().truncate().child(label))
+                        .child(
+                            icon(icons::CLOSE_CIRCLE)
+                                .size(px(14.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_slack_link(
+                                &unlink_id,
+                                methods::SLACK_CHAT_LINK_REMOVE,
+                                serde_json::json!({
+                                    "chatId": unlink_id,
+                                    "channelId": ch_id,
+                                }),
+                                cx,
+                            );
+                        })),
+                    );
+                }
+                card.child(popover::menu_separator())
+                    .child(popover::search_input_frame(
+                        theme,
+                        search.into_any_element(),
+                    ))
+                    .child(list)
+                    .child(popover::menu_separator())
+                    .child(settings_row)
+            }
             Loadable::Ready(LinkState {
                 link: Some(link), ..
             }) => {

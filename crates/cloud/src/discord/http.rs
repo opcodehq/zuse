@@ -281,7 +281,8 @@ pub(super) async fn change(
                     .await
                     .is_ok()
                     && let Ok(place_zapper) = place_zapper
-                    && let Err(error) = s
+                {
+                    match s
                         .add_to_server(
                             &access.owner_id,
                             &place_target.workspace_id,
@@ -289,19 +290,68 @@ pub(super) async fn change(
                             &place_zapper,
                         )
                         .await
-                {
-                    tracing::warn!(
-                        code = error.code,
-                        "Zapper not added to its new Discord server"
-                    );
+                    {
+                        Ok(true) => {
+                            let server_name: String = sqlx::query_scalar(
+                                "SELECT guild_name FROM zuse_rust_discord_servers WHERE guild_id=$1",
+                            )
+                            .bind(&guild)
+                            .fetch_optional(&s.pool)
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| guild.clone());
+                            crate::zapper_chat::wake_channel_joined(
+                                &s.app,
+                                &access,
+                                &place_target.workspace_id,
+                                &place_zapper,
+                                "Discord",
+                                &server_name,
+                                &guild,
+                                now(),
+                            )
+                            .await;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                code = error.code,
+                                "Zapper not added to its new Discord server"
+                            );
+                        }
+                    }
                 }
             }
         }
         Change::Place { guild_id, on: true } => {
             s.require_zapper_manager(&access, &target.workspace_id)
                 .await?;
-            s.add_to_server(&access.owner_id, &target.workspace_id, &guild_id, &zapper)
+            let created = s
+                .add_to_server(&access.owner_id, &target.workspace_id, &guild_id, &zapper)
                 .await?;
+            if created {
+                let server_name: String = sqlx::query_scalar(
+                    "SELECT guild_name FROM zuse_rust_discord_servers WHERE guild_id=$1",
+                )
+                .bind(&guild_id)
+                .fetch_optional(&s.pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| guild_id.clone());
+                crate::zapper_chat::wake_channel_joined(
+                    &s.app,
+                    &access,
+                    &target.workspace_id,
+                    &zapper,
+                    "Discord",
+                    &server_name,
+                    &guild_id,
+                    now(),
+                )
+                .await;
+            }
         }
         Change::Place {
             guild_id,

@@ -63,6 +63,10 @@ pub(crate) async fn queue_turn(
     source: Option<MessageSource>,
     now: i64,
 ) -> Result<(), ApiError> {
+    let options = crate::runtime::task_commands::Submit {
+        slack: source.is_some(),
+        ..Default::default()
+    };
     let request = wire::Request {
         command_id: command.to_owned(),
         session_id: session.to_owned(),
@@ -87,9 +91,75 @@ pub(crate) async fn queue_turn(
     app.runtime
         .as_ref()
         .ok_or_else(unavailable)?
-        .task_command_submit(workspace, access, request, now)
+        .task_command_submit_with(workspace, access, request, options, now)
         .await?;
     Ok(())
+}
+
+/// Wake a Zapper immediately when it is added to a Slack channel or Discord
+/// server so it reads recent context, ensures its 60-minute auto-wake is on,
+/// and posts a brief, value-adding greeting tailored to its job.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn wake_channel_joined(
+    app: &AppState,
+    access: &Access,
+    workspace: &str,
+    zapper: &Zapper,
+    platform: &str,
+    place_name: &str,
+    place_id: &str,
+    now: i64,
+) {
+    let tool = if platform == "Discord" {
+        "zapper_discord"
+    } else {
+        "zapper_slack"
+    };
+    let text = format!(
+        "You were just added to {platform} ({place_name}, id: {place_id}).\n\n\
+         1. Read the recent messages there using `{tool}` (and inspect your linked repositories/GitHub status if relevant to your job).\n\
+         2. Make sure you have an active hourly check-in automation via `zapper_automation` (`cron: \"0 * * * *\"`, `onlyWhenNew: true`) if you don't already have one.\n\
+         3. Post a short, natural greeting to {platform} using `{tool}` `post` that immediately adds value based on what people are actually discussing or working on right now, through the lens of your purpose and INSTRUCTIONS.md. Keep it concise and concrete — never a generic \"Hi, I'm a bot\" message. If the channel is completely empty, a one-line hello naming what you're here to help with is enough."
+    );
+    // Deterministic IDs make retries idempotent for the same channel binding.
+    let command = format!("channel-joined-{platform}-{place_id}");
+    let message = format!("zapper-join-{platform}-{place_id}");
+    // Mark as an unprompted system wake (`typed: false`) so `post_turn` enforces
+    // the unanswered-post hold on Slack and Discord.
+    let source = Some(MessageSource::Zapper {
+        text: text.clone(),
+        sender: zuse_protocol::presentation::zapper_message::ZapperSender {
+            zapper_id: zapper.id.clone(),
+            chat_id: zapper.coordinator_chat_id.clone(),
+            name: zapper.config.name.clone(),
+            avatar: zapper.config.avatar.clone(),
+            activity: true,
+            person: None,
+        },
+        typed: false,
+    });
+    if let Err(error) = queue_turn(
+        app,
+        access,
+        workspace,
+        &zapper.coordinator_chat_id,
+        &command,
+        &message,
+        text,
+        source,
+        now,
+    )
+    .await
+    {
+        tracing::warn!(
+            workspace = %workspace,
+            zapper = %zapper.id,
+            platform,
+            place_id,
+            code = error.code,
+            "channel-joined wake skipped"
+        );
+    }
 }
 
 /// Answer an agent's pending input question with a thread reply.

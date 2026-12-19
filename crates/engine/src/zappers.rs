@@ -28,8 +28,8 @@ pub use remote_files::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing
 pub use remote_threads::{
     CloudThread, RemoteThread, RemoteThreads, ThreadMessage, ThreadTranscript,
 };
-pub use slack::RemoteSlack;
 pub(crate) use slack::{CHECK_IN_EVENT, EventProgress};
+pub use slack::{RemoteDiscord, RemoteSlack};
 pub use supervision::ZapperSupervisor;
 
 /// Who a turn a Zapper starts by itself (its introduction, its wakes) is
@@ -79,6 +79,7 @@ struct Inner {
     remote_files: std::sync::OnceLock<Arc<dyn remote_files::RemoteFiles>>,
     /// Reaches the Slack channels Zappers are linked to.
     slack: Mutex<Option<Arc<dyn RemoteSlack>>>,
+    discord: Mutex<Option<Arc<dyn RemoteDiscord>>>,
     /// On a cloud computer, starts each worker thread on its own computer.
     remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
     /// A cloud computer said where its worker threads run.
@@ -495,6 +496,7 @@ impl Zappers {
                 hosted_thread: std::sync::OnceLock::new(),
                 remote_files: std::sync::OnceLock::new(),
                 slack: Mutex::new(None),
+                discord: Mutex::new(None),
                 remote_threads: std::sync::OnceLock::new(),
                 threads_placed: std::sync::atomic::AtomicBool::new(false),
                 thread_computer: std::sync::OnceLock::new(),

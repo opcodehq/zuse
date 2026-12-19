@@ -407,6 +407,7 @@ mod owned {
                 Ok(serde_json::to_value(ZapperSlackMessages {
                     linked: true,
                     channel: "eng".into(),
+                    channels: vec![],
                     messages: channel.messages.lock().unwrap().clone(),
                 })?)
             })
@@ -785,6 +786,8 @@ mod owned {
             ts: "1793296801.000001".into(),
             author: "Ada".into(),
             text: "deploys are failing".into(),
+            channel_id: Some("C1".into()),
+            channel: Some("eng".into()),
             from_app: false,
             replies: 0,
             latest_reply: None,
@@ -805,7 +808,9 @@ mod owned {
         // The second look starts where the first one ended.
         let calls = f.slack.calls.lock().unwrap().clone();
         let since = |n: usize| match calls[n].request {
-            ZapperSlackAction::Read { since: Some(since) } => since,
+            ZapperSlackAction::Read {
+                since: Some(since), ..
+            } => since,
             _ => panic!("a check-in only reads"),
         };
         assert!(since(1) > since(0) + FIRST_DAY - 60_000);
@@ -854,14 +859,33 @@ mod owned {
             activity: vec![change(Some(&zapper.coordinator_chat_id))],
         }];
         let none = ZapperSlackMessages::default();
-        assert_eq!(zapper::digest(&zapper, &none, 10), None);
+        let no_discord = zuse_protocol::discord::ZapperDiscordMessages::default();
+        assert_eq!(zapper::digest(&zapper, &none, &no_discord, 10), None);
         zapper.issues[0].activity.push(change(None));
         assert!(
-            zapper::digest(&zapper, &none, 10)
+            zapper::digest(&zapper, &none, &no_discord, 10)
                 .unwrap()
                 .contains("Fix deploys")
         );
-        assert_eq!(zapper::digest(&zapper, &none, 20), None);
+        assert_eq!(zapper::digest(&zapper, &none, &no_discord, 20), None);
+
+        // Discord activity wakes a check-in even when Slack and issues are quiet.
+        let discord = zuse_protocol::discord::ZapperDiscordMessages {
+            linked: true,
+            channels: vec![],
+            messages: vec![zuse_protocol::discord::ZapperDiscordMessage {
+                id: "123".into(),
+                channel_id: "999".into(),
+                channel: "ops".into(),
+                author: "Sam".into(),
+                text: "prod error rate spiked".into(),
+                created_at_ms: 30,
+                from_app: false,
+            }],
+        };
+        let found = zapper::digest(&zapper, &none, &discord, 20).unwrap();
+        assert!(found.contains("discordMessages"));
+        assert!(found.contains("prod error rate spiked"));
         f.core.shutdown().await;
     }
 

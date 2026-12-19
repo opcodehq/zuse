@@ -212,7 +212,7 @@ impl Discord {
         workspace: &str,
         guild: &str,
         zapper: &Zapper,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let config = self.shared.as_ref().ok_or_else(unavailable)?;
         // Held until the role is stored, so two clicks cannot make two roles.
         let mut tx = self.pool.begin().await?;
@@ -224,7 +224,7 @@ impl Discord {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zappers WHERE guild_id=$1 AND workspace_id=$2 AND zapper_id=$3)")
             .bind(guild).bind(workspace).bind(&zapper.id).fetch_one(&mut *tx).await?;
         if exists {
-            return Ok(());
+            return Ok(false);
         }
         let name = role_name(&zapper.config.name);
         let role = self
@@ -244,7 +244,7 @@ impl Discord {
         sqlx::query("INSERT INTO zuse_rust_discord_zappers(guild_id,workspace_id,zapper_id,role_id,role_name) VALUES($1,$2,$3,$4,$5)")
             .bind(guild).bind(workspace).bind(&zapper.id).bind(role).bind(&name).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
     pub(super) async fn remove_from_server(
         &self,
