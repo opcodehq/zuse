@@ -2015,28 +2015,31 @@ async fn main() -> Result<()> {
                 None => None,
             };
             let runtime_enabled = runtime.is_some();
-            let _automation_listener =
-                runtime
-                    .as_ref()
-                    .filter(|r| r.automations_enabled())
-                    .map(|r| {
-                        let r = r.clone();
-                        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-                            loop {
-                                if let Err(error) = r.automation_notifications_listener().await {
-                                    tracing::warn!(
-                                        code = error.code,
-                                        "Automation notifications reconnecting"
-                                    );
-                                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                                }
-                            }
-                        }))
-                    });
             let wakeups = db.wakeups().await;
             if let Some(runtime) = &runtime {
+                // Also forwards automation notifications, from the same
+                // `LISTEN` connection.
                 runtime.attach_wakeups(wakeups.clone());
             }
+            // Without wakeups, automation notifications need their own
+            // listener; it opens a private connection, never a shared one.
+            let _automation_listener = runtime
+                .as_ref()
+                .filter(|r| r.automations_enabled() && !wakeups.enabled())
+                .map(|r| {
+                    let r = r.clone();
+                    tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                        loop {
+                            if let Err(error) = r.automation_notifications_listener().await {
+                                tracing::warn!(
+                                    code = error.code,
+                                    "Automation notifications reconnecting"
+                                );
+                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            }
+                        }
+                    }))
+                });
             let mut store = Store::from_pool(db.read_only_pool())
                 .configure_transcripts()?
                 .with_staging_base_pin(runtime.as_ref().and_then(|r| r.staging_base_pin()));

@@ -11,6 +11,7 @@ pub mod catalog;
 mod effective;
 pub mod egress;
 mod executor;
+mod operation_lock;
 pub(crate) mod routes;
 mod views;
 
@@ -366,6 +367,8 @@ pub struct PluginControl {
     /// Connection rows and custom servers per tenant; see [`views`].
     views: views::Views,
     fences: views::Fences,
+    /// Cross-process tenant locks, on a private connection; never the shared pool.
+    locks: operation_lock::OperationLocks,
 }
 
 /// Holds an admitted operation's capacity permit and tenant fences.
@@ -373,7 +376,14 @@ struct Admitted {
     _permit: tokio::sync::OwnedSemaphorePermit,
     _local: tokio::sync::OwnedMutexGuard<()>,
     /// The cross-process advisory lock of management operations.
-    _shared: Option<sqlx::Transaction<'static, sqlx::Postgres>>,
+    _shared: Option<operation_lock::OperationLock>,
+}
+
+/// A second tenant's fences inside an admitted operation; see
+/// [`PluginControl::fence`].
+struct Fence {
+    _local: tokio::sync::OwnedMutexGuard<()>,
+    _shared: operation_lock::OperationLock,
 }
 
 fn now() -> i64 {
@@ -510,12 +520,13 @@ impl PluginControl {
     pub fn from_pool(pool: PgPool, config: PluginConfig) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             http: config.policy.client()?,
-            pool,
             config,
             executor: tokio::sync::Mutex::new(None),
             gate: Arc::new(tokio::sync::Semaphore::new(2)),
             views: views::Views::new(views::VIEW_TTL),
             fences: views::Fences::default(),
+            locks: operation_lock::OperationLocks::new(&pool),
+            pool,
         }))
     }
 
@@ -1057,23 +1068,27 @@ impl PluginControl {
 
     /// Serializes changes to a second tenant inside an admitted operation.
     /// Taken in workspace-then-personal order only.
+    ///
+    /// The tenant's lock is taken like [`Self::admit`]'s, before the
+    /// transaction begins, so waiting for another process never pins a
+    /// shared-pool connection. It is released after the transaction ends:
+    /// callers bind the pair as `let (_fence, mut tx)`, which drops the
+    /// transaction first. The transaction itself only runs its own
+    /// statements; it awaits no other pool and no network.
     async fn fence(
         &self,
         tenant: &str,
-    ) -> Result<
-        (
-            tokio::sync::OwnedMutexGuard<()>,
-            sqlx::Transaction<'static, sqlx::Postgres>,
-        ),
-        ApiError,
-    > {
+    ) -> Result<(Fence, sqlx::Transaction<'static, sqlx::Postgres>), ApiError> {
         let local = self.fences.lock(tenant).await;
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("plugin-operation:{tenant}"))
-            .execute(&mut *tx)
-            .await?;
-        Ok((local, tx))
+        let shared = self.locks.lock(tenant).await?;
+        let tx = self.pool.begin().await?;
+        Ok((
+            Fence {
+                _local: local,
+                _shared: shared,
+            },
+            tx,
+        ))
     }
 
     /// Copies a custom server definition between tenants, resealed for the target.
@@ -1199,7 +1214,7 @@ impl PluginControl {
             .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
         let personal = format!("personal:{}", identity.subject);
         let _personal_changes = self.views.changes(&personal);
-        let (_local, mut tx) = self.fence(&personal).await?;
+        let (_fence, mut tx) = self.fence(&personal).await?;
         let row = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2 AND subject=$3 FOR UPDATE")
             .bind(&personal)
             .bind(connection_id)
@@ -1288,7 +1303,7 @@ impl PluginControl {
         }
         let personal = format!("personal:{sharer}");
         let _personal_changes = self.views.changes(&personal);
-        let (_local, mut tx) = self.fence(&personal).await?;
+        let (_fence, mut tx) = self.fence(&personal).await?;
         let rows: Vec<ConnectionRow> = sqlx::query("SELECT * FROM zuse_plugin_connections WHERE tenant_id=$1 AND (connection_id=$2 OR parent_id=$2) FOR UPDATE")
             .bind(&identity.tenant)
             .bind(&row.id)
@@ -1923,14 +1938,13 @@ impl PluginControl {
     }
     /// Admits a management operation: a capacity permit, this process's
     /// tenant fence and the cross-process advisory lock, held until it settles.
+    ///
+    /// The advisory lock lives on [`operation_lock`]'s private connection,
+    /// never on the shared pool: the operation itself runs shared-pool
+    /// queries and upstream calls while it is held.
     async fn admit(&self, tenant: &str) -> Result<Admitted, ApiError> {
         let mut admitted = self.admit_local(tenant).await?;
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("plugin-operation:{tenant}"))
-            .execute(&mut *tx)
-            .await?;
-        admitted._shared = Some(tx);
+        admitted._shared = Some(self.locks.lock(tenant).await?);
         Ok(admitted)
     }
     /// Admits a tool operation: a capacity permit and this process's tenant
@@ -2006,6 +2020,18 @@ impl PluginControl {
         failure: Option<PluginFailure>,
     ) -> Result<(), ApiError> {
         let at = now();
+        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_plugin_attempts WHERE tenant_id=$1 AND attempt_id=$2 AND state='pending')")
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        if !pending {
+            return Ok(());
+        }
+        // Before the transaction: it reads the pool and calls the executor,
+        // and must not do either while holding a shared connection. Callers
+        // hold the tenant's operation lock, so the attempt stays pending.
+        self.remove_executor(tenant, id).await?;
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query("SELECT sealed FROM zuse_plugin_attempts WHERE tenant_id=$1 AND attempt_id=$2 AND state='pending' FOR UPDATE")
             .bind(tenant)
@@ -2015,7 +2041,6 @@ impl PluginControl {
         let Some(row) = row else {
             return Ok(());
         };
-        self.remove_executor(tenant, id).await?;
         let secret: AttemptSecret = self.open("attempt", tenant, id, row.get("sealed"))?;
         let cleared = self.seal(
             "attempt",
@@ -2746,6 +2771,86 @@ mod tests {
         assert_eq!(public.url.as_deref(), Some("https://mcp.tools.example/v1"));
         assert_eq!(public.domain, "tools.example");
         assert!(public.custom);
+    }
+
+    /// 2026-12-19: two admitted operations each held a shared-pool
+    /// transaction for their advisory lock and then waited for another
+    /// connection, so the API's 3-connection pool stalled for 30 s. With a
+    /// one-connection shared pool, admitted operations (and a fence inside
+    /// one) must leave that connection free while still excluding other
+    /// processes and transaction-scoped locks on the same key.
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn admitted_operations_hold_no_shared_pool_connection() {
+        use base64::Engine as _;
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let shared = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect(&url)
+            .await
+            .unwrap();
+        let config = PluginConfig {
+            key: MasterKey::parse(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([73; 32]),
+            )
+            .unwrap(),
+            public_origin: "https://api.test.example".parse().unwrap(),
+            app_origin: "https://app.test.example".parse().unwrap(),
+            policy: Policy::Loopback,
+        };
+        let control = PluginControl::from_pool(shared.clone(), config).unwrap();
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let workspace = format!("organization:{unique}");
+        let personal = format!("personal:{unique}");
+        let other = format!("personal:other-{unique}");
+
+        // Two concurrent operations (the gate's capacity) and a fence inside
+        // one: the single shared connection is still free.
+        let first = control.admit(&workspace).await.unwrap();
+        let second = control.admit(&other).await.unwrap();
+        let (fence, tx) = tokio::time::timeout(Duration::from_secs(5), control.fence(&personal))
+            .await
+            .expect("a fence inside an admitted operation must not wait for the pool")
+            .unwrap();
+        tx.rollback().await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query("SELECT 1").execute(&shared),
+        )
+        .await
+        .expect("admitted operations must not hold the shared pool")
+        .unwrap();
+
+        // Another process cannot take a held tenant, nor can a
+        // transaction-scoped lock on the same key.
+        let elsewhere = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let locks =
+            operation_lock::OperationLocks::with_wait(&elsewhere, Duration::from_millis(300));
+        for tenant in [&workspace, &personal] {
+            let refused = locks.lock(tenant).await.err().expect("tenant is held");
+            assert_eq!(refused.code, "plugins_busy");
+            let mut tx = elsewhere.begin().await.unwrap();
+            let taken: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("plugin-operation:{tenant}"))
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert!(!taken, "{tenant} must exclude transaction-scoped locks");
+            tx.rollback().await.unwrap();
+        }
+
+        // Released on drop: another process gets the tenant.
+        drop((first, fence));
+        let locks = operation_lock::OperationLocks::with_wait(&elsewhere, Duration::from_secs(5));
+        let workspace_lock = locks.lock(&workspace).await.unwrap();
+        let personal_lock = locks.lock(&personal).await.unwrap();
+        drop((second, workspace_lock, personal_lock));
     }
 }
 

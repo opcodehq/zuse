@@ -1,32 +1,67 @@
 use super::*;
+use crate::db::wake::AUTOMATION_CHANNEL;
 use crate::{
     access::{Access, Scope},
     auth::Principal,
 };
 use sqlx::postgres::PgListener;
+
+/// The workspace whose command long-polls an automation notification wakes:
+/// work-queue payloads (`ingress`, `outbox`, `cancel-launch`) wake every one.
+pub(crate) fn automation_workspace(payload: &str) -> Arc<str> {
+    match payload {
+        "ingress" | "outbox" | "cancel-launch" => Arc::from(""),
+        workspace => Arc::from(workspace),
+    }
+}
+
 impl RuntimeControl {
     pub fn automations_enabled(&self) -> bool {
         self.automations.is_some()
     }
-    /// Forward PostgreSQL notifications across API/worker process boundaries.
+    /// Forwards [`AUTOMATION_CHANNEL`] notifications to this process's
+    /// command long-polls when `serve` has no database wakeups (`LISTEN`
+    /// disabled or unavailable). With wakeups, [`RuntimeControl::attach_wakeups`]
+    /// forwards them from the wakeups `LISTEN` connection instead.
+    ///
+    /// A listener holds its connection for as long as it runs, so it gets a
+    /// private single-connection pool (`<application name>-automation-listen`)
+    /// and never takes one of the shared pool's few connections.
     pub async fn automation_notifications_listener(&self) -> Result<(), ApiError> {
-        let mut listener = PgListener::connect_with(&self.pool).await?;
-        listener.listen("zuse_automation_work").await?;
-        loop {
-            let notification = listener.recv().await?;
-            let workspace = match notification.payload() {
-                "ingress" | "outbox" | "cancel-launch" => "",
-                payload => payload,
-            };
-            let _ = self.mailbox_changes.send(Arc::from(workspace));
+        let options = self.pool.connect_options();
+        let name = format!(
+            "{}-automation-listen",
+            options.get_application_name().unwrap_or("zuse-cloud")
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .min_connections(0)
+            .acquire_timeout(self.pool.options().get_acquire_timeout())
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_lazy_with((*options).clone().application_name(&name));
+        let result = async {
+            let mut listener = PgListener::connect_with(&pool).await?;
+            listener.listen(AUTOMATION_CHANNEL).await?;
+            // Anything sent before this connection listened may be lost.
+            let _ = self.mailbox_changes.send(Arc::from(""));
+            loop {
+                let notification = listener.recv().await?;
+                let _ = self
+                    .mailbox_changes
+                    .send(automation_workspace(notification.payload()));
+            }
         }
+        .await;
+        pool.close().await;
+        result
     }
     /// Dedicated deadline/notification-driven worker. It does not scan on a cron.
     pub async fn automation_worker(&self, once: bool) -> Result<(), ApiError> {
         self.automation_settings()?;
         self.automation_ready().await?;
         let mut listener = PgListener::connect_with(&self.pool).await?;
-        listener.listen("zuse_automation_work").await?;
+        listener.listen(AUTOMATION_CHANNEL).await?;
         loop {
             if let Err(error) = self.automation_once(now()).await {
                 if once {
