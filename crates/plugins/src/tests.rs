@@ -246,8 +246,31 @@ fn database_rejections_explain_server_faults() {
         code: "cloud_database_unavailable".into(),
     }
     .to_string();
-    assert!(error.contains("server-side problem"));
+    assert!(error.contains("Plugins are busy right now"));
     assert!(!error.contains("Check Plugins"));
+    // Our side was busy or timed out: retry, never reconnect.
+    for (status, code) in [
+        (503, "plugins_busy"),
+        (503, "executor_unavailable"),
+        (504, "http_504"),
+    ] {
+        let error = PluginError::Rejected {
+            status,
+            code: code.into(),
+        }
+        .to_string();
+        assert!(error.contains("try again in a moment"), "{error}");
+        assert!(!error.contains("Check Plugins"), "{error}");
+    }
+    let internal = PluginError::Rejected {
+        status: 500,
+        code: "plugin_operation_failed".into(),
+    }
+    .to_string();
+    assert!(internal.contains("server-side problem"));
+    let timeout = PluginError::Transport("the request timed out".into()).to_string();
+    assert!(timeout.contains("Try again in a moment"));
+    assert!(!timeout.contains("connection"));
     let auth = PluginError::Rejected {
         status: 400,
         code: "plugin_needs_auth".into(),

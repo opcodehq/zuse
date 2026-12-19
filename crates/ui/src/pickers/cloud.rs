@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 mod connections;
 pub(crate) mod launch;
 mod providers;
+mod reach;
 use crate::cloud_destination::{self as availability, CloudOffer};
 
 #[derive(Clone)]
@@ -92,6 +93,10 @@ pub(super) struct Cloud {
     pub(super) context: Value,
     loaded: bool,
     task: Option<Task<()>>,
+    /// Failed context reads in a row; cleared by a successful read.
+    failure: Option<reach::Failure>,
+    /// The automatic retry after `failure`.
+    retry: Option<Task<()>>,
     rows: Vec<Value>,
     error: Option<String>,
     local_checkout: Option<(Option<String>, CheckoutKind)>,
@@ -135,6 +140,16 @@ impl Cloud {
 
     pub(super) fn refresh(&mut self) {
         self.loaded = false;
+    }
+
+    fn load_state(&self) -> reach::ContextLoad<'_> {
+        reach::state(&self.context, self.task.is_some(), self.failure.as_ref())
+    }
+
+    /// Forget read failures: the account or chat changed.
+    fn forget_failure(&mut self) {
+        self.failure = None;
+        self.retry = None;
     }
 }
 /// The Cloud part of the composer's pickers as the user sees it, for the
@@ -289,6 +304,10 @@ impl Pickers {
             }
             CloudOffer::Unavailable(why) => {
                 return Err(format!("Run on → Cloud is unavailable: {why}"));
+            }
+            CloudOffer::Loading => return Err("Run on → Cloud is still loading".into()),
+            CloudOffer::Unreachable => {
+                return Err("Run on → Cloud couldn't reach Zuse Cloud".into());
             }
             CloudOffer::Hidden => return Err("Run on does not offer Cloud".into()),
         }
@@ -486,6 +505,7 @@ impl Pickers {
             self.cloud.task = None;
             self.cloud.loaded = false;
             self.cloud.context = Value::Null;
+            self.cloud.forget_failure();
             self.cloud.catalog = None;
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
@@ -561,6 +581,7 @@ impl Pickers {
         self.cloud.task_binding = None;
         self.cloud.task = None;
         self.cloud.context = Value::Null;
+        self.cloud.forget_failure();
         self.cloud.models.clear();
         self.cloud.catalog = None;
         self.cloud.harnesses = Loadable::Idle;
@@ -769,6 +790,7 @@ impl Pickers {
             self.cloud.loaded = false;
             self.cloud.rows.clear();
             self.cloud.task = None;
+            self.cloud.forget_failure();
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
             self.cloud.catalog = None;
@@ -828,6 +850,7 @@ impl Pickers {
                         cx.default_global::<CloudContextCache>()
                             .0
                             .insert((owner.clone(), organization.clone()), value.clone());
+                        this.cloud.forget_failure();
                         this.apply_cloud_context(value, &owner, cx);
                     }
                     result => {
@@ -837,12 +860,43 @@ impl Pickers {
                                 zuse_rpc::RpcError::Failed("Could not load Cloud destinations. Open the picker again to retry.".into())
                             }
                         };
+                        tracing::warn!(%error, "cloud context read failed");
+                        this.schedule_cloud_retry(cx);
                         this.receive_cloud_model_error(error, cx);
                     }
                 }
                 cx.notify();
             });
         }));
+    }
+    /// A failed context read reads again with backoff until one succeeds or
+    /// the backoff is spent; opening the picker or Retry reads at once.
+    fn schedule_cloud_retry(&mut self, cx: &mut Context<Self>) {
+        let failure = reach::Failure::after(self.cloud.failure.as_ref(), std::time::Instant::now());
+        let retry_at = failure.retry_at;
+        self.cloud.failure = Some(failure);
+        self.cloud.retry = retry_at.map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(at.saturating_duration_since(std::time::Instant::now()))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.cloud.retry = None;
+                    if this.cloud.failure.is_some() {
+                        this.cloud.refresh();
+                        this.ensure_cloud(cx);
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+    /// Read the Cloud context again now (the Unreachable row's Retry).
+    pub(super) fn retry_cloud_context(&mut self, cx: &mut Context<Self>) {
+        self.cloud.retry = None;
+        self.cloud.refresh();
+        self.ensure_cloud(cx);
+        cx.notify();
     }
     /// List `provider`'s models from the loaded context, the same way every
     /// time: from the server's offers when it publishes them (credits
@@ -1287,6 +1341,9 @@ impl Pickers {
         if let Some(binding) = &self.cloud.task_binding {
             return Ok(binding.provider.clone());
         }
+        if let Some(error) = self.cloud.load_state().launch_error() {
+            return Err(error.to_owned());
+        }
         providers::select(&self.cloud.context)
     }
     pub(crate) fn cloud_launch_size(&self, provider: &str, cx: &App) -> Result<String, String> {
@@ -1670,6 +1727,10 @@ impl Pickers {
     pub(super) fn cloud_offer(&self, cx: &App) -> CloudOffer {
         let state = self.state.read(cx);
         let ready = self.cloud_launch_provider(cx);
+        let reach = self.cloud.load_state().reach(
+            self.cloud.task_binding.is_some(),
+            ready.as_ref().map(|_| ()).map_err(String::as_str),
+        );
         availability::offer(&availability::Facts {
             offers_cloud: self.cloud.task_binding.is_some()
                 || self.cloud_account(cx).cloud_access().offers_cloud(),
@@ -1684,7 +1745,7 @@ impl Pickers {
                         .map(|repo| repo.key.as_str())
                 }),
             rows: &self.cloud.rows,
-            ready: ready.as_ref().map(|_| ()).map_err(String::as_str),
+            reach,
         })
     }
     pub(super) fn cloud_project_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1738,7 +1799,8 @@ impl Pickers {
                 self.cloud.choose_repository = !self.cloud.choose_repository;
                 cx.notify();
             }
-            CloudOffer::Unavailable(_) | CloudOffer::Hidden => {}
+            CloudOffer::Unreachable => self.retry_cloud_context(cx),
+            CloudOffer::Unavailable(_) | CloudOffer::Hidden | CloudOffer::Loading => {}
         }
     }
     /// The connected repositories, for a chat that picked Cloud without one.
@@ -1936,6 +1998,35 @@ impl Pickers {
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(reason)),
+                        )
+                },
+            )
+            // No answer from Zuse Cloud yet: a short state, never "not set
+            // up"; an unreachable Cloud retries on click.
+            .when_some(
+                reach::pending_row(&self.cloud.load_state())
+                    .filter(|_| matches!(offer, CloudOffer::Loading | CloudOffer::Unreachable)),
+                |view, row| {
+                    view.child(zuse_viewport::creation_style::separator())
+                        .child(
+                            zuse_viewport::creation_style::option(
+                                "cloud-destination",
+                                "Cloud",
+                                "cloud",
+                                false,
+                            )
+                            .debug_selector(|| "cloud-unreachable".into())
+                            .opacity(0.6)
+                            .tooltip(crate::settings::widgets::text_tooltip(SharedString::from(
+                                row.tooltip,
+                            )))
+                            .when(row.retry && active, |v| v.bg(theme.element_hover))
+                            .child(zuse_viewport::creation_style::meta(row.meta))
+                            .when(row.retry, |v| {
+                                v.on_click(cx.listener(|this, _, _, cx| {
+                                    this.retry_cloud_context(cx);
+                                }))
+                            }),
                         )
                 },
             )

@@ -9,6 +9,27 @@ pub fn is_local_server(id: &str) -> bool {
     id.starts_with(LOCAL_SERVER_PREFIX)
 }
 
+/// What an agent or person is told when a plugin call failed on Zuse's own
+/// side (plugin service busy, timed out or briefly down). The connection
+/// itself is fine, so this never suggests reconnecting it.
+pub const PLUGINS_BUSY_MESSAGE: &str = "Plugins are busy right now; try again in a moment.";
+
+/// API failure codes that mean Zuse's plugin service was briefly unable to
+/// serve the request, not that a connection or its provider failed. Safe to
+/// retry later; never a reason to reconnect.
+pub fn plugin_failure_is_transient(code: &str) -> bool {
+    matches!(
+        code,
+        "plugins_busy"
+            | "plugins_unavailable"
+            | "plugin_operation_interrupted"
+            | "executor_unavailable"
+            | "executor_start_failed"
+            | "executor_protocol_failed"
+            | "cloud_database_unavailable"
+    )
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PluginReturnTo {
@@ -460,6 +481,25 @@ pub enum PluginResponse {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_our_side_plugin_failures_are_transient() {
+        for code in [
+            "plugins_busy",
+            "executor_unavailable",
+            "cloud_database_unavailable",
+        ] {
+            assert!(plugin_failure_is_transient(code), "{code}");
+        }
+        for code in [
+            "plugin_needs_auth",
+            "plugin_credentials_rejected",
+            "plugin_app_evaluation_failed",
+            "plugin_unreachable",
+            "http_503",
+        ] {
+            assert!(!plugin_failure_is_transient(code), "{code}");
+        }
+    }
     #[test]
     fn workspace_plugin_names_must_be_clear_and_unique() {
         let existing = ["Linear", "Team  Notion"];

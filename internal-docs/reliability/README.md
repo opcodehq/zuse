@@ -40,6 +40,7 @@ Status counts come from each file's Invariants table:
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 7 | 0 | 6 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 2 | 3 (DB-1, 2, 6) |
+| Brief outages told people to set up or reconnect again | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 3 | 0 | 3 | 0 |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |

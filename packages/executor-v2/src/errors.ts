@@ -17,8 +17,11 @@ export function pluginErrorCode(error: unknown): string {
 			return "tool_policy_failed";
 		case "ToolCallFailed":
 			return "tool_execution_failed";
-		case "AppEvaluationFailed":
-			return "app_evaluation_failed";
+		case "AppEvaluationFailed": {
+			// Storage is Zuse's database: busy or briefly down, not the app.
+			const failure = (value as { failure?: { source?: unknown } }).failure;
+			return failure?.source === "storage" ? "busy" : "app_evaluation_failed";
+		}
 		case "RuntimeProtocolFailed":
 			return "protocol_failed";
 	}
@@ -31,6 +34,27 @@ export function pluginErrorCode(error: unknown): string {
 		default:
 			return "operation_failed";
 	}
+}
+
+/** Codes that only say the operation failed somewhere, not who refused it. */
+const UNATTRIBUTED = new Set([
+	"app_evaluation_failed",
+	"operation_failed",
+	"unreachable",
+	"protocol_failed",
+	"tool_execution_failed",
+]);
+
+/**
+ * The code for a failed operation. When one of its requests failed on Zuse's
+ * side (the egress proxy refused or the request timed out or broke before
+ * reaching the provider), a generic failure is reported as `busy` so people
+ * retry instead of reconnecting a healthy connection. Specific outcomes
+ * (sign-in required, invalid input, blocked tools) keep their codes.
+ */
+export function operationErrorCode(error: unknown, ourSide: boolean): string {
+	const code = pluginErrorCode(error);
+	return ourSide && UNATTRIBUTED.has(code) ? "busy" : code;
 }
 
 /** Allowlisted SDK metadata only. Never serialize an error, message or cause. */

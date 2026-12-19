@@ -30,7 +30,7 @@ pub enum PluginError {
     InvalidResponse,
     /// The service could not be reached or the response stream broke; the
     /// reason names the transport failure (never a credential or URL).
-    #[error("Plugin service is unavailable ({0}). Check the account connection and try again.")]
+    #[error("Couldn't reach Zuse plugins ({0}). Try again in a moment.")]
     Transport(String),
     /// A successful reply that does not match the expected shape, with the
     /// decoder's reason (field and position, never response content).
@@ -378,7 +378,13 @@ fn scoped_route(
 mod tests;
 
 fn rejection_help(status: u16, code: &str) -> &'static str {
-    if status >= 500 || code == "cloud_database_unavailable" {
+    // Zuse's own plugin service was busy or briefly down: the connection is
+    // fine, so never send people to reconnect it.
+    if zuse_protocol::plugins::plugin_failure_is_transient(code)
+        || matches!(status, 429 | 502 | 503 | 504)
+    {
+        zuse_protocol::plugins::PLUGINS_BUSY_MESSAGE
+    } else if status >= 500 {
         "The cloud plugin service has a server-side problem. Please try again later; contact support if it persists."
     } else {
         "Check Plugins in the workspace this chat belongs to."
