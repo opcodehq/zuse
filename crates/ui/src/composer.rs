@@ -16470,7 +16470,13 @@ mod tests {
             serde_json::Value::Null => serde_json::json!({}),
             options => options.clone(),
         };
-        assert_eq!(request["modelOptions"], config_options, "modelOptions");
+        // The run also asks for a next-prompt suggestion (a per-run
+        // setting, not part of the chat's config).
+        let mut run_options = request["modelOptions"].clone();
+        if let Some(options) = run_options.as_object_mut() {
+            options.remove(zuse_protocol::PROMPT_SUGGESTIONS_OPTION);
+        }
+        assert_eq!(run_options, config_options, "modelOptions");
         assert_eq!(request["cwd"], "/tmp/main");
         assert_eq!(request["resume"], serde_json::Value::Null);
         assert!(!after.iter().any(|f| f.params["op"] == "createChat"));
