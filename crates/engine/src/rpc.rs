@@ -786,6 +786,7 @@ pub struct EngineRpc {
     browser_access: Option<crate::browser_access::BrowserAccess>,
     relay_access: Option<crate::relay_access::RelayAccess>,
     direct_access: Option<crate::direct_access::DirectAccess>,
+    tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
     zappers: Option<crate::zappers::Zappers>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
@@ -865,6 +866,7 @@ impl EngineRpc {
             browser_access: None,
             relay_access: None,
             direct_access: None,
+            tailscale_access: None,
             zappers: None,
             mcp_access: None,
             slack_links: None,
@@ -1047,6 +1049,13 @@ impl EngineRpc {
 
     pub fn with_direct_access(mut self, access: crate::direct_access::DirectAccess) -> Self {
         self.direct_access = Some(access);
+        self
+    }
+    pub fn with_tailscale_access(
+        mut self,
+        access: crate::tailscale_access::TailscaleAccess,
+    ) -> Self {
+        self.tailscale_access = Some(access);
         self
     }
 
@@ -2801,6 +2810,65 @@ impl EngineRpc {
                     )
                 }
             };
+        }
+        if matches!(
+            method,
+            methods::TAILSCALE_STATUS
+                | methods::START_TAILSCALE
+                | methods::STOP_TAILSCALE
+                | methods::LOGOUT_TAILSCALE
+        ) {
+            if params
+                .get("targetDeviceId")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| v.as_str() != Some(self.doc_host.device_id()))
+            {
+                return Err(RpcError::BadParams(
+                    "Tailscale belongs to the connected profile".into(),
+                ));
+            }
+            let access = self
+                .tailscale_access
+                .clone()
+                .ok_or_else(|| RpcError::Failed("Built-in Tailscale is unavailable".into()))?;
+            if method == methods::TAILSCALE_STATUS {
+                return RpcReply::value(&access.status().await);
+            }
+            let mut params = params;
+            if let Some(object) = params.as_object_mut() {
+                object.remove("targetDeviceId");
+            }
+            let direct = self.direct_access.clone();
+            let start = (method == methods::START_TAILSCALE)
+                .then(|| parse_params::<crate::tailscale_access::Start>(params))
+                .transpose()?;
+            let is_logout = method == methods::LOGOUT_TAILSCALE;
+            return tokio::spawn(async move {
+                let status = if let Some(start) = start {
+                    access
+                        .start(start)
+                        .await
+                        .map_err(|err| RpcError::Failed(err.to_string()))?
+                } else if is_logout {
+                    access
+                        .logout()
+                        .await
+                        .map_err(|err| RpcError::Failed(err.to_string()))?
+                } else {
+                    access.stop().await
+                };
+                if let Some(direct) = direct {
+                    direct.notify_tailscale_changed().await;
+                }
+                RpcReply::value(&status)
+            })
+            .await
+            .map_err(|_| {
+                RpcError::Failed(
+                    "Tailscale control stopped unexpectedly. Refresh its status before trying again."
+                        .into(),
+                )
+            })?;
         }
         if matches!(
             method,

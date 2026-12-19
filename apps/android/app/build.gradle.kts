@@ -73,6 +73,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))

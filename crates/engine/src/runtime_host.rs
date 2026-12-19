@@ -311,9 +311,11 @@ impl NativeRuntimeHost {
             let managed = runtime.core.managed_host.control();
             let browser = runtime.core.browser_access.control();
             let direct = runtime.core.direct_access.control();
+            let tailscale = runtime.core.tailscale_access.control();
             let relay = runtime.core.relay_access.control();
             tokio::spawn(async move {
                 managed.restore_listener(&browser, public.clone()).await;
+                tailscale.restore_on_startup().await;
                 direct.restore_on_startup(public.clone()).await;
                 relay.restore_on_startup(public).await;
             });

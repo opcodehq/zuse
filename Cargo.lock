@@ -15053,6 +15053,7 @@ dependencies = [
  "zuse-serve",
  "zuse-simulator",
  "zuse-sync",
+ "zuse-tailnet",
  "zuse-ui-block",
  "zuse-update",
  "zuse-usage",
@@ -15448,6 +15449,7 @@ dependencies = [
 name = "zuse-sync"
 version = "0.28.5"
 dependencies = [
+ "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
  "futures",
@@ -15500,6 +15502,16 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
+]
+
+[[package]]
+name = "zuse-tailnet"
+version = "0.28.5"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
