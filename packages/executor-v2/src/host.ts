@@ -61,6 +61,13 @@ type Budget = {
 };
 const budget = new AsyncLocalStorage<Budget>();
 const MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * Bytes one operation may send and receive upstream, across all its requests.
+ * Discovery reads a server's whole tool list (initialize plus tools/list
+ * pages); large MCP servers such as PostHog's exceed 8 MB in total even though
+ * each response is well under the proxy's 8 MB per-response cap.
+ */
+const NETWORK_BYTES = 48 * 1024 * 1024;
 
 const readWithAbort = async (
 	reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -114,7 +121,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 				}
 				length += next.value.byteLength;
 				state.bytes += next.value.byteLength;
-				if (state.bytes > MAX_BYTES) {
+				if (state.bytes > NETWORK_BYTES) {
 					void reqReader.cancel().catch(() => {});
 					throw new Error("Executor request budget exceeded");
 				}
@@ -166,7 +173,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 							return;
 						}
 						state.bytes += next.value.byteLength;
-						if (state.bytes > MAX_BYTES) {
+						if (state.bytes > NETWORK_BYTES) {
 							void reader.cancel().catch(() => {});
 							controller.error(new Error("Executor response budget exceeded"));
 							return;

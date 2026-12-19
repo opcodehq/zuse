@@ -18018,6 +18018,7 @@ var key = Buffer.from(encryptionKey, "base64url");
 var nativeFetch = globalThis.fetch;
 var budget = new AsyncLocalStorage();
 var MAX_BYTES = 8 * 1024 * 1024;
+var NETWORK_BYTES = 48 * 1024 * 1024;
 var readWithAbort = async (reader, signal) => {
   if (signal.aborted) {
     void reader.cancel().catch(() => {
@@ -18064,7 +18065,7 @@ globalThis.fetch = (async (input, init) => {
         }
         length += next.value.byteLength;
         state2.bytes += next.value.byteLength;
-        if (state2.bytes > MAX_BYTES) {
+        if (state2.bytes > NETWORK_BYTES) {
           void reqReader.cancel().catch(() => {
           });
           throw new Error("Executor request budget exceeded");
@@ -18113,7 +18114,7 @@ globalThis.fetch = (async (input, init) => {
           return;
         }
         state2.bytes += next.value.byteLength;
-        if (state2.bytes > MAX_BYTES) {
+        if (state2.bytes > NETWORK_BYTES) {
           void reader.cancel().catch(() => {
           });
           controller.error(new Error("Executor response budget exceeded"));
