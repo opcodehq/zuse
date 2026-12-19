@@ -84,6 +84,7 @@ pub mod model_prefs;
 mod picker_labels;
 pub mod runtime_host;
 pub mod ssh_access;
+pub mod tailscale_access;
 pub(crate) mod workspace_authority;
 mod workspace_models;
 pub use cloud::hosted as hosted_cloud;
@@ -240,6 +241,7 @@ pub struct EngineCore {
     pub browser_access: browser_access::Owner,
     pub relay_access: relay_access::Owner,
     pub direct_access: direct_access::Owner,
+    pub tailscale_access: tailscale_access::Owner,
     pub zappers: zappers::Zappers,
     mcp_access: rpc::mcp_access::Access,
     _zapper_supervisor: Option<zappers::ZapperSupervisor>,
@@ -781,6 +783,8 @@ impl EngineCore {
             browser_access.control().paired_sessions(),
             browser_access.control().advertised_routes(),
         );
+        let tailscale_access =
+            tailscale_access::Owner::new(profile.store_root().into(), device_id.clone());
         let direct_access = direct_access::Owner::new(
             profile.store_root().into(),
             device_id.clone(),
@@ -793,6 +797,7 @@ impl EngineCore {
                 relay: Some(relay_access.control()),
                 browser: Some(browser_access.control()),
                 managed: Some(managed_host.control()),
+                tailscale: Some(tailscale_access.control()),
             });
         let usage = usage::Usage::local(profile.store_root().join("journals"));
         let pr_watches =
@@ -850,6 +855,7 @@ impl EngineCore {
             usage,
             relay_access,
             direct_access,
+            tailscale_access,
             browser_access,
             pairings,
             _zapper_supervisor: zapper_supervisor,
@@ -1091,6 +1097,7 @@ impl EngineCore {
         .with_browser_access(self.browser_access.control())
         .with_relay_access(self.relay_access.control())
         .with_direct_access(self.direct_access.control())
+        .with_tailscale_access(self.tailscale_access.control())
         .with_zappers(self.zappers.clone())
         .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
@@ -1130,6 +1137,7 @@ impl EngineCore {
     /// snapshot.
     pub async fn shutdown(&self) {
         self.direct_access.begin_close();
+        self.tailscale_access.begin_close();
         self.pr_watches.shutdown();
         self.automations.shutdown().await;
         self.managed_host.begin_close();
@@ -1166,6 +1174,7 @@ impl EngineCore {
             self.browser_access.close(),
             self.relay_access.close(),
             self.direct_access.close(),
+            self.tailscale_access.close(),
         );
         self.chat_runtime.stop_runs().await;
         self.harness_models.shutdown().await;

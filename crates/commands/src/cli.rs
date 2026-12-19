@@ -62,6 +62,15 @@ pub struct ServeArgs {
     pub lan_port: Option<u16>,
     #[arg(long, requires = "lan")]
     pub tailscale_serve: bool,
+    /// Start Zuse's built-in userspace Tailscale node (no separate Tailscale app needed).
+    #[arg(long)]
+    pub tailscale: bool,
+    /// Custom hostname for Zuse's built-in Tailscale node.
+    #[arg(long, requires = "tailscale")]
+    pub tailscale_hostname: Option<String>,
+    /// Pre-auth key for headless built-in Tailscale login (used with --tailscale).
+    #[arg(long, env = "TS_AUTHKEY", hide_env_values = true)]
+    pub tailscale_authkey: Option<String>,
     #[arg(long)]
     pub account: bool,
 }

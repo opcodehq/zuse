@@ -147,7 +147,65 @@ async fn serve(
         "{}",
         remote::plain(m::open(l10n, format!("{origin}/#token={token}")))
     );
-    if args.lan {
+    if args.tailscale {
+        let ts = runtime.core().tailscale_access.control();
+        match ts
+            .start(zuse_engine::tailscale_access::Start {
+                hostname: args.tailscale_hostname.clone(),
+                auth_key: args.tailscale_authkey.clone(),
+                use_system_tailscale: Some(false),
+            })
+            .await
+        {
+            Ok(mut status) => {
+                for _ in 0..20 {
+                    if status.auth_url.is_some() || status.state == "running" {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    status = ts.status().await;
+                }
+                println!("Built-in Tailscale: {}", status.state);
+                let mut printed_auth = false;
+                if let Some(url) = status.auth_url {
+                    println!("Sign in to Tailscale: {url}");
+                    printed_auth = true;
+                }
+                if let Some(dns) = status.dns_name {
+                    println!("Tailscale DNS: {dns}");
+                }
+                if !printed_auth && status.state != "running" {
+                    let watcher_ts = ts.clone();
+                    let watcher_shutdown = shutdown.clone();
+                    tokio::spawn(async move {
+                        for _ in 0..150 {
+                            tokio::select! {
+                                _ = watcher_shutdown.cancelled() => return,
+                                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                            }
+                            let st = watcher_ts.status().await;
+                            if let Some(url) = st.auth_url {
+                                println!("Sign in to Tailscale: {url}");
+                                return;
+                            }
+                            if st.state == "running" || st.state == "stopped" {
+                                if let Some(dns) = st.dns_name {
+                                    println!("Tailscale DNS: {dns}");
+                                }
+                                return;
+                            }
+                        }
+                    });
+                }
+            }
+            Err(error) => {
+                ipc_task.abort();
+                host.shutdown().await;
+                return Err(error);
+            }
+        }
+    }
+    if args.lan || args.tailscale {
         // The LAN and Tailscale listeners serve the same app as this one.
         runtime
             .core()
@@ -162,8 +220,8 @@ async fn serve(
                 zuse_engine::direct_access::Start {
                     port: args.lan_port,
                     tailscale_serve: Some(args.tailscale_serve),
-                    // `--lan` offers every private network this host is on.
-                    lan: Some(true),
+                    // `--lan` offers LAN + tailnet; `--tailscale` alone offers only tailnet.
+                    lan: Some(args.lan),
                     tailnet: Some(true),
                 },
                 host.clone(),
@@ -205,14 +263,27 @@ async fn serve(
         }
     }
     let managed = runtime.core().managed_host.control().status();
-    let reachable =
+    let other_reachable =
         args.lan || relayed || public_origin || (managed.enabled && managed.account_matches);
+    let reachable = other_reachable || args.tailscale;
     // Linking needs the listener below to be serving, so this cannot run first.
     let remote_setup = (reachable || args.account).then(|| {
         let client = zuse_rpc::memory_client(host.clone());
         let l10n = Localizer::new(l10n.locale());
         let account = args.account;
+        let wait_for_tailnet = args.tailscale && !other_reachable && !account;
+        let ts_wait = runtime.core().tailscale_access.control();
+        let direct_wait = runtime.core().direct_access.control();
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            if wait_for_tailnet {
+                for _ in 0..150 {
+                    if ts_wait.status().await.state == "running" {
+                        direct_wait.notify_tailscale_changed().await;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
             if account
                 && let Err(error) = async {
                     remote::sign_in(&client, &l10n).await?;
@@ -304,7 +375,11 @@ async fn reuse_engine(
     l10n: &Localizer,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !args.lan && !args.account && args.relay_origin.is_none() && args.token.is_none(),
+        !args.lan
+            && !args.tailscale
+            && !args.account
+            && args.relay_origin.is_none()
+            && args.token.is_none(),
         "This profile is already running. Use `zuse serve` to open its browser, configure remote access in Settings, or stop it before supplying remote access/token flags"
     );
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {

@@ -1,4 +1,5 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
 
 var coreDependencies: [Target.Dependency] = []
@@ -7,6 +8,15 @@ var nativeTargets: [Target] = []
   // Build with scripts/build-pairing-apple.py before resolving the package in Xcode.
   coreDependencies.append("ZusePairing")
   nativeTargets.append(.binaryTarget(name: "ZusePairing", path: "Native/ZusePairing.xcframework"))
+  // Build with scripts/build-tailnet-apple.py to link Zuse's embedded Go tsnet node.
+  let tailnetFramework = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("Native/ZuseTailnet.xcframework")
+    .path
+  if FileManager.default.fileExists(atPath: tailnetFramework) {
+    coreDependencies.append("ZuseTailnet")
+    nativeTargets.append(.binaryTarget(name: "ZuseTailnet", path: "Native/ZuseTailnet.xcframework"))
+  }
 #endif
 
 let package = Package(

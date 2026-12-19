@@ -105,9 +105,10 @@ class PairedSocket(
     }
 
     private fun open(id: Long, url: String) {
+        val (resolvedUrl, client) = TailnetRouting.resolve(url, http)
         sockets[id] =
-            http.newWebSocket(
-                Request.Builder().url(url).build(),
+            client.newWebSocket(
+                Request.Builder().url(resolvedUrl).build(),
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) = event {
                         if (sockets[id] != null)

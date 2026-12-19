@@ -424,6 +424,11 @@ pub const STOP_BROWSER_ACCESS: &str = "StopBrowserAccess";
 pub const DIRECT_ACCESS_STATUS: &str = "DirectAccessStatus";
 pub const START_DIRECT_ACCESS: &str = "StartDirectAccess";
 pub const STOP_DIRECT_ACCESS: &str = "StopDirectAccess";
+/// Built-in userspace Tailscale (`tsnet`) node controls; secrets never appear in status.
+pub const TAILSCALE_STATUS: &str = "TailscaleStatus";
+pub const START_TAILSCALE: &str = "StartTailscale";
+pub const STOP_TAILSCALE: &str = "StopTailscale";
+pub const LOGOUT_TAILSCALE: &str = "LogoutTailscale";
 /// Devices on the tailnet waiting for this host to allow them.
 pub const LIST_PAIR_REQUESTS: &str = "ListPairRequests";
 pub const WATCH_PAIR_REQUESTS: &str = "WatchPairRequests";

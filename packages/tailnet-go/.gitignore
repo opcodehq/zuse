@@ -1,0 +1,7 @@
+build/
+*.a
+*.h
+*.so
+*.dylib
+*.aar
+*.xcframework
