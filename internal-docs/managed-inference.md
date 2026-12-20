@@ -2,8 +2,10 @@
 
 Zuse credit models run on cloud computers under the Zuse agent as
 `managed/<model-slug>`. Local chats use their local agents and model
-connections. If a retained local chat names a credit model, the engine asks the
-user to start a Cloud chat or choose a local model.
+connections, plus the Unlimited models when the account has the add-on (see
+"Unlimited models on the user's own computer" below). They never offer or run
+a credit model: if a retained local chat names one, the engine asks the user to
+start a Cloud chat or choose a local model, and the server refuses it.
 
 ## Availability and billing
 
@@ -277,6 +279,37 @@ request(owner, model) ── Inference::route ──┬─ covered model AND liv
   (`zuse_protocol::Model`, omitted when false). The desktop shows "Unlimited"
   on those rows and "Credits" on the other credit models. Older desktops
   ignore the field and keep showing Credits.
+
+### Unlimited models on the user's own computer
+
+Owner decision 2026-12-20: chats on the user's own computer show no credit
+models, and show the Unlimited models to accounts with the live add-on. Cloud
+chats keep the full credit list with the Unlimited marks.
+
+- One rule: `zuse_protocol::model_offer::offered(placement, model, unlimited)`.
+  Both pickers narrow their lists with it (`pickers::offered_rows`), the
+  composer's model resolution drops a draft credit pick it refuses
+  (`run_selection::Catalog::offers`), the engine's local list applies it, and
+  `Inference::route` enforces it on the server. Closed models
+  (`model_offer::closed_model`) are never plan-eligible anywhere.
+- Server: `GET /v1/inference/local/models` and `POST
+  /v1/inference/local/responses` (and `/v1/workspaces/{organization}/…`
+  aliases) take the member's session (`AccessKind::Content`). The list holds
+  only the models the add-on covers, after the workspace model policy. A
+  request runs only on the plan: a credit model is refused with
+  `managed_inference_cloud_only` before anything is held, and a covered model
+  whose plan is down fails with `managed_inference_plan_unavailable` instead
+  of falling back to credits.
+- The Boundless key stays on the server, exactly as for cloud computers: the
+  device sends its session to our server, which routes to Boundless with the
+  account's key.
+- Engine: `ManagedModels::local` (`crates/engine/src/harness_managed.rs`) reads
+  the local list with the member's session and marks its rows `unlimited`.
+  Against a server without the local routes (404) it lists nothing and asks
+  again a minute later, so a newer app on an older server shows no Unlimited
+  models locally. Older apps drop every `managed/` row from local lists and
+  their engines refuse `managed/` turns locally, so they never reach credits
+  from a device; the cloud computer route refuses member sessions.
 
 Configuration (all optional; with no Boundless key set, nothing changes):
 
