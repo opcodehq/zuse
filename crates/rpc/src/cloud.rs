@@ -514,6 +514,38 @@ where
     }
 }
 
+/// Hands one incoming binary tunnel frame to the binary consumer without
+/// silently dropping bytes. If the consumer stays stalled past
+/// `INPUT_STALL_LIMIT`, ends the channel cleanly so the transport reconnects
+/// instead of continuing with a hole in the byte stream.
+async fn deliver_binary<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    binary_in: &Option<mpsc::Sender<Vec<u8>>>,
+    out: &mut mpsc::Receiver<String>,
+    stop: &CancellationToken,
+    bytes: Vec<u8>,
+) -> Result<(), PumpEnd>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let Some(tx) = binary_in else {
+        return Ok(());
+    };
+    let send = tx.send(bytes);
+    tokio::pin!(send);
+    let stall = tokio::time::sleep(INPUT_STALL_LIMIT);
+    tokio::pin!(stall);
+    loop {
+        tokio::select! {biased;
+            _ = stop.cancelled() => return Err(PumpEnd::Stopped),
+            sent = &mut send => return sent.map_err(|_| PumpEnd::ClientGone),
+            _ = &mut stall => return Err(PumpEnd::ClientStalled),
+            next = out.recv() => send_outgoing(socket, encoder, next).await?,
+        }
+    }
+}
+
 /// Carries one desktop channel until either side ends it. The gateway pings
 /// every 15s, so a socket that stays silent for 45s (a sleeping laptop, a
 /// network change, a dropped NAT entry) is half-open: close it so the
@@ -594,10 +626,7 @@ where
                         Ok(Payload::Text(text)) if is_availability(&text) => Err(PumpEnd::Availability),
                         Ok(Payload::Text(text)) => deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text).await,
                         Ok(Payload::Binary(raw)) if raw.starts_with(BINARY_TUNNEL_MAGIC) => {
-                            if let Some(tx) = &binary_in {
-                                let _ = tokio::time::timeout(INPUT_STALL_LIMIT, tx.send(raw)).await;
-                            }
-                            Ok(())
+                            deliver_binary(&mut socket, &mut encoder, &binary_in, &mut out, &stop, raw).await
                         }
                         decoded => Err(PumpEnd::InvalidFrame {
                             detail: if decoded.is_ok() { "binary_payload" } else { "decode_failed" },
@@ -607,10 +636,7 @@ where
                     }
                 }
                 Some(Ok(Message::Binary(bytes))) if bytes.starts_with(BINARY_TUNNEL_MAGIC) => {
-                    if let Some(tx) = &binary_in {
-                        let _ = tokio::time::timeout(INPUT_STALL_LIMIT, tx.send(bytes)).await;
-                    }
-                    Ok(())
+                    deliver_binary(&mut socket, &mut encoder, &binary_in, &mut out, &stop, bytes).await
                 }
                 Some(Ok(Message::Ping(bytes)))=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await {
                     Ok(Ok(()))=>Ok(()),
@@ -1534,6 +1560,44 @@ mod pump_tests {
             .unwrap();
         assert_eq!(end, PumpEnd::ClientStalled);
         drop(run.incoming);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_binary_consumer_ends_the_channel_instead_of_dropping_frames() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (desktop, gateway) = tokio::join!(
+            tokio_tungstenite::client_async("ws://localhost/", a),
+            tokio_tungstenite::accept_async(b),
+        );
+        let desktop = desktop.unwrap().0;
+        let mut gateway = gateway.unwrap();
+        let (input, _incoming) = mpsc::channel(8);
+        let (_outgoing, out) = mpsc::channel(8);
+        let (bin_tx, _bin_rx) = mpsc::channel(1);
+        let end = tokio::spawn(pump_until_end(
+            desktop,
+            input,
+            out,
+            Some(bin_tx),
+            None,
+            CancellationToken::new(),
+            false,
+            None,
+        ));
+        for n in 0..3u32 {
+            let wire = BinaryTunnelFrame::Data {
+                stream_id: 1,
+                payload: vec![n as u8; 16],
+            }
+            .encode()
+            .unwrap();
+            gateway.send(Message::Binary(wire)).await.unwrap();
+        }
+        let end = tokio::time::timeout(INPUT_STALL_LIMIT * 2, end)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(end, PumpEnd::ClientStalled);
     }
 }
 

@@ -81,10 +81,14 @@ impl BinaryMux {
                 match frame {
                     BinaryTunnelFrame::Data { stream_id, payload } => {
                         let tx = streams.lock().unwrap().get(&stream_id).cloned();
-                        if let Some(tx) = tx
-                            && tx.send(payload).await.is_err()
-                        {
-                            streams.lock().unwrap().remove(&stream_id);
+                        if let Some(tx) = tx {
+                            let sent = tokio::select! {
+                                _ = cancel.cancelled() => break,
+                                res = tx.send(payload) => res,
+                            };
+                            if sent.is_err() {
+                                streams.lock().unwrap().remove(&stream_id);
+                            }
                         }
                     }
                     BinaryTunnelFrame::Close { stream_id } => {
@@ -251,10 +255,18 @@ async fn handle_local_conn(
     }
     let (target, first_bytes) =
         route_http_request(&head, &token, display_token.as_deref().map(String::as_str));
-    let Ok(mut remote) = mux.open_stream(target).await else {
+    let remote = tokio::select! {
+        _ = cancel.cancelled() => return,
+        res = mux.open_stream(target) => res,
+    };
+    let Ok(mut remote) = remote else {
         return;
     };
-    if remote.send(&first_bytes).await.is_err() {
+    let sent_first = tokio::select! {
+        _ = cancel.cancelled() => return,
+        res = remote.send(&first_bytes) => res,
+    };
+    if sent_first.is_err() {
         return;
     }
     let (mut tcp_read, mut tcp_write) = socket.into_split();
@@ -265,14 +277,22 @@ async fn handle_local_conn(
             res = tcp_read.read(&mut read_buf) => match res {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if remote.send(&read_buf[..n]).await.is_err() {
+                    let sent = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        res = remote.send(&read_buf[..n]) => res,
+                    };
+                    if sent.is_err() {
                         break;
                     }
                 }
             },
             chunk = remote.recv() => match chunk {
                 Some(bytes) => {
-                    if tcp_write.write_all(&bytes).await.is_err() {
+                    let written = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        res = tcp_write.write_all(&bytes) => res,
+                    };
+                    if written.is_err() {
                         break;
                     }
                 }
@@ -280,7 +300,9 @@ async fn handle_local_conn(
             },
         }
     }
-    let _ = tcp_write.shutdown().await;
+    if !cancel.is_cancelled() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), tcp_write.shutdown()).await;
+    }
 }
 
 /// Bind a loopback HTTP/WS proxy on `127.0.0.1:0` wired to `mux`.
@@ -453,5 +475,63 @@ mod tests {
         drop(stream);
         let close = BinaryTunnelFrame::decode(&out_rx.recv().await.unwrap()).unwrap();
         assert_eq!(close, BinaryTunnelFrame::Close { stream_id });
+    }
+
+    #[tokio::test]
+    async fn cancelling_proxy_promptly_releases_stalled_local_writer() {
+        let (in_tx, in_rx) = mpsc::channel(256);
+        let (out_tx, mut out_rx) = mpsc::channel(256);
+        let mux = Arc::new(BinaryMux::new());
+        mux.attach(zuse_rpc::cloud::BinaryLink {
+            incoming: in_rx,
+            outgoing: out_tx,
+        });
+        let (port, cancel) = open_local_proxy(mux, "ctrl-tok".into(), Some("disp-tok".into()))
+            .await
+            .unwrap();
+        // Connect a local viewer that sends a valid request then stops reading.
+        let mut viewer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        viewer
+            .write_all(b"GET /v2/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ctrl-tok\r\n\r\n")
+            .await
+            .unwrap();
+        let open = BinaryTunnelFrame::decode(&out_rx.recv().await.unwrap()).unwrap();
+        let BinaryTunnelFrame::Open { stream_id, .. } = open else {
+            panic!("expected Open");
+        };
+        // Consume the forwarded HTTP request frame.
+        let _req = BinaryTunnelFrame::decode(&out_rx.recv().await.unwrap()).unwrap();
+        // Flood the stalled viewer until its TCP buffers back up.
+        let big = vec![0xABu8; BINARY_TUNNEL_MAX_CHUNK];
+        let flood = tokio::spawn(async move {
+            for _ in 0..256 {
+                let wire = BinaryTunnelFrame::Data {
+                    stream_id,
+                    payload: big.clone(),
+                }
+                .encode()
+                .unwrap();
+                if in_tx.send(wire).await.is_err() {
+                    break;
+                }
+            }
+            in_tx
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Cancel the proxy while write_all is blocked; BinaryStream must drop promptly.
+        cancel.cancel();
+        let close = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(raw) = out_rx.recv().await {
+                if BinaryTunnelFrame::decode(&raw) == Some(BinaryTunnelFrame::Close { stream_id }) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .expect("proxy did not release stalled writer promptly on cancel");
+        assert!(close);
+        drop(flood);
+        drop(viewer);
     }
 }
