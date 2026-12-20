@@ -61,16 +61,12 @@ export function Shortcuts() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="x-shortcuts-title"
-        aria-describedby="x-shortcuts-description"
         onKeyDown={modalKeys(() => card, () => closeOverlay())}
       >
         <div class="x-dialog-head">
           <h2 id="x-shortcuts-title" class="x-dialog-title">Keyboard shortcuts</h2>
           <IconButton ref={close} icon="close" label="Close" onClick={() => closeOverlay()} />
         </div>
-        <p id="x-shortcuts-description" class="x-dialog-body x-shortcuts-description">
-          Type ? in an empty composer to open this anytime.
-        </p>
         <div class="x-shortcuts-columns">
           <div class="x-shortcuts-column">
             <ShortcutSection title="Composer" rows={COMPOSER} />

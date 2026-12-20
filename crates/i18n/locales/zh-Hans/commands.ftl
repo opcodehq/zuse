@@ -163,7 +163,6 @@ commands-commands_stopping_background_tasks =
        *[other] 正在停止 { $count } 个后台任务
     }
 commands-shortcuts_panel_title = 键盘快捷键
-commands-shortcuts_panel_description = 在空白输入框中输入 ? 即可随时打开此面板。
 commands-shortcuts_panel_chat = 对话
 commands-shortcuts_panel_triggers = 在输入框中输入
 commands-shortcuts_panel_trigger_command = 运行命令

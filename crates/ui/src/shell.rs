@@ -2784,7 +2784,7 @@ pub struct Shell {
     section_menu_active: Option<usize>,
     /// Space id awaiting delete confirmation (hard delete + session cascade).
     delete_space_confirm: Option<(String, String)>,
-    /// The keyboard shortcuts panel (Mod+/, or `?` in an empty composer).
+    /// The keyboard shortcuts panel (Mod+/).
     shortcuts_panel_open: bool,
     /// The first stop-background-tasks press, waiting for its confirmation.
     background_stop_armed_at: Option<chat_shortcuts::StopConfirmation>,
