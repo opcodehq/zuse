@@ -1,4 +1,26 @@
 {
+	"0.29.0": {
+		"summary": "Meet your Interns",
+		"scene": "cloud-interns",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "bot",
+				"title": "Zappers are now Interns",
+				"body": "Same helpers, new name. Your Interns, chats and channels carry over."
+			},
+			{
+				"icon": "checklist",
+				"title": "Answers in place",
+				"body": "Pick an option and the question smoothly becomes your answer."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Shared team memory",
+				"body": "What one Intern learns about your workspace, the others know too."
+			}
+		]
+	},
 	"0.28.6": {
 		"summary": "Interns that speak up",
 		"scene": "slack-interns",
