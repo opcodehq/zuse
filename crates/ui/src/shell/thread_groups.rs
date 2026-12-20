@@ -2,6 +2,7 @@
 //! together across projects and computers (synced via `SidebarPreferences`,
 //! with device-local collapse state).
 use super::*;
+use gpui::{ClickEvent, FontWeight, Hsla, Size};
 use zuse_protocol::activity::ActivityShelf;
 use zuse_protocol::{
     AttentionRequest, ChatIndicator, SidebarPinChange, THREAD_GROUP_COLORS, ThreadGroup,
@@ -218,7 +219,7 @@ impl Shell {
             .map(|g| g.id);
         let input = cx.new(|cx| ComposerInput::new("Group name", cx));
         let events = cx.subscribe(&input, |this: &mut Shell, _, event, cx| {
-            if matches!(event, ComposerInputEvent::Submit) {
+            if matches!(event, ComposerInputEvent::Submitted) {
                 this.submit_thread_group_dialog(cx);
             }
         });
@@ -256,7 +257,7 @@ impl Shell {
         let input = cx.new(|cx| ComposerInput::new("Group name", cx));
         input.update(cx, |input, cx| input.set_text(group.name.clone(), cx));
         let events = cx.subscribe(&input, |this: &mut Shell, _, event, cx| {
-            if matches!(event, ComposerInputEvent::Submit) {
+            if matches!(event, ComposerInputEvent::Submitted) {
                 this.submit_thread_group_dialog(cx);
             }
         });
@@ -352,11 +353,15 @@ impl Shell {
                         if sid.starts_with("cloud:") {
                             return true;
                         }
-                        state.chat_row(sid).is_some_and(|chat| {
-                            !chat.archived
-                                && attention.own_state(sid, now)
-                                    != zuse_protocol::AttentionState::Settled
-                        })
+                        state
+                            .chats
+                            .iter()
+                            .find(|chat| chat.id == *sid)
+                            .is_some_and(|chat| {
+                                !chat.archived
+                                    && attention.own_state(sid, now)
+                                        != zuse_protocol::AttentionState::Settled
+                            })
                     })
             })
             .collect();
@@ -435,7 +440,7 @@ impl Shell {
     ) {
         for id in self.group_member_ids_in_shelf(on, shelf, group_id, cx) {
             if let Some(target) = self.attention_target_for_row(on, &id, cx) {
-                self.change_attention(on, target, AttentionRequest::Snoozed { until }, cx);
+                self.change_attention(on, target, AttentionRequest::Snoozed(until), cx);
             }
         }
     }
@@ -465,9 +470,13 @@ impl Shell {
                 .into_iter()
                 .find(|g| g.id == group_id)
                 .and_then(|g| {
-                    g.session_ids
-                        .iter()
-                        .find_map(|sid| state.chat_row(sid).and_then(|c| c.space_id.clone()))
+                    g.session_ids.iter().find_map(|sid| {
+                        state
+                            .chats
+                            .iter()
+                            .find(|c| c.id == *sid)
+                            .and_then(|c| c.space_id.clone())
+                    })
                 })
         };
         self.pending_new_thread_group = Some((on.key.clone(), group_id.to_owned()));
@@ -629,7 +638,7 @@ impl Shell {
             .hover(|s| {
                 s.bg(accent
                     .map(|c| c.opacity(0.06))
-                    .unwrap_or_else(|| theme.surface_hover))
+                    .unwrap_or_else(|| theme.element_hover))
             })
             .on_click({
                 let gid = group_id.clone();
@@ -698,7 +707,7 @@ impl Shell {
                     .justify_center()
                     .opacity(if menu_open { 1.0 } else { 0.0 })
                     .group_hover(group_hover_name, |s| s.opacity(1.0))
-                    .hover(|s| s.bg(theme.surface_active))
+                    .hover(|s| s.bg(theme.element_active))
                     .on_click({
                         let comp = computer.clone();
                         let gid = group_id.clone();
@@ -1030,6 +1039,7 @@ impl Shell {
                 && !existing_groups.is_empty()
             {
                 let mut list = div()
+                    .id("thread-group-add-list")
                     .mt(px(12.0))
                     .flex()
                     .flex_col()
@@ -1195,11 +1205,11 @@ impl Shell {
                                 gpui::transparent_black()
                             })
                             .bg(if selected {
-                                theme.surface_active
+                                theme.element_active
                             } else {
                                 gpui::transparent_black()
                             })
-                            .hover(|s| s.bg(theme.surface_hover))
+                            .hover(|s| s.bg(theme.element_hover))
                             .flex()
                             .items_center()
                             .justify_center()
