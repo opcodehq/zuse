@@ -13676,7 +13676,7 @@ impl Composer {
                     ))
                 });
                 // Each row carries the gap above it; the morph adds its own.
-                let gap = crate::question_card::Look::tray(0., Theme::of(cx)).row_gap;
+                let gap = crate::question_card::TRAY_ROW_GAP;
                 page.heights = self
                     .question_row_heights
                     .borrow()

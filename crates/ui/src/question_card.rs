@@ -36,6 +36,8 @@ use crate::theme::Theme;
 /// The answer's in-place move: short, settling fast.
 pub(crate) const MORPH: MotionSpec = MotionSpec::new(260, motion::EASE_OUT_QUINT);
 
+/// Between the open tray's option rows.
+pub(crate) const TRAY_ROW_GAP: f32 = 2.;
 /// The open tray's options scroll past this height.
 pub(crate) const OPTIONS_MAX_H: f32 = 240.;
 const PROMPT_MAX_H: f32 = 220.;
@@ -126,7 +128,7 @@ impl Look {
             question_color: theme.text_strong,
             question_weight: FontWeight::MEDIUM,
             section_gap: 10.,
-            row_gap: 2.,
+            row_gap: TRAY_ROW_GAP,
             row_px: 10.,
             row_py: 8.,
             row_min_h: 36.,
@@ -270,7 +272,7 @@ impl Look {
 
 /// One question the user answered, as the transcript keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AnsweredQuestion {
+pub struct AnsweredQuestion {
     pub question: SharedString,
     pub answer: SharedString,
     /// The option the answer is, when it is exactly one of them: its badge
