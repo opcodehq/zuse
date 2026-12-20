@@ -1418,10 +1418,10 @@ fn antigravity_spec() -> AcpAgentSpec {
                 },
             ]
         },
-        // No preemption: agy_acp_server 1.1.1 never answers a prompt (or any
-        // later one) when a cancel lands as it starts replying after a tool
-        // (verified on the wire). Steers wait for the turn end instead.
-        steering_mode: SteeringMode::TurnBoundary,
+        // Modern `agy >= 1.5.0` injects mid-turn `session/prompt` steers without
+        // cancelling in-flight subagents (`mid_turn_prompts`); legacy `1.1.1`
+        // falls back to turn-boundary delivery without preemption.
+        steering_mode: SteeringMode::StepBoundary,
         reasoning_levels: &[
             ReasoningLevel::Low,
             ReasoningLevel::Medium,
@@ -2951,7 +2951,11 @@ impl Harness for AcpHarness {
             prompt_transform: self.spec.prompt_transform,
             effort_values: self.spec.effort_values,
             prompt_complete_extension: self.spec.prompt_complete_extension,
-            preempt_steers: self.spec.steering_mode == SteeringMode::StepBoundary,
+            // Legacy Antigravity (`1.1.1`, where `mid_turn` is false) wedges if
+            // cancelled after a tool call; modern `agy >= 1.5.0` uses native
+            // mid-turn `session/prompt` instead of cancel-preemption.
+            preempt_steers: self.spec.steering_mode == SteeringMode::StepBoundary
+                && self.spec.id != HarnessId::Antigravity,
             devin_selection,
             devin_catalog,
             resend_unstarted: self.spec.drops_unstarted_cancelled_prompt,
