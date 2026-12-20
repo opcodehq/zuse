@@ -64,16 +64,20 @@ type Row = Record<string, unknown>;
 /** An attention target as every engine reads it. */
 export function targetToWire<T extends { kind: string }>(target: T): T | Row {
   if (target.kind !== "intern") return target;
-  const { kind: _kind, internId, ...rest } = target as unknown as Row;
-  return { kind: "zapper", ...rest, [ID_FIELD]: internId };
+  const rest: Row = { ...(target as unknown as Row) };
+  const internId = rest.internId;
+  delete rest.internId;
+  return { ...rest, kind: "zapper", [ID_FIELD]: internId };
 }
 
 /** An attention target from any engine, with current names. */
 export function targetFromWire<T>(target: T): T {
   const row = target as Row | null;
   if (row?.kind !== "zapper") return target;
-  const { kind: _kind, [ID_FIELD]: id, ...rest } = row;
-  return { kind: "intern", ...rest, internId: id } as T;
+  const rest: Row = { ...row };
+  const id = rest[ID_FIELD];
+  delete rest[ID_FIELD];
+  return { ...rest, kind: "intern", internId: id } as T;
 }
 
 /** Sidebar preferences from any engine, with current Intern names. */

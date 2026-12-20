@@ -40,13 +40,17 @@ const idOf = (row: Wire) => (row.internId ?? row.zapperId) as string | undefined
 /** A launch command from any server, with current names. */
 export function launchFromWire(launch: unknown): LaunchCommand | null {
   if (!launch || typeof launch !== "object") return null;
-  const { zapperId: _old, ...rest } = launch as Wire;
+  const rest: Wire = { ...(launch as Wire) };
+  delete rest.zapperId;
   return { ...rest, internId: idOf(launch as Wire) } as unknown as LaunchCommand;
 }
 /** A computer row from any server, with current names. */
 export function computerFromWire(row: unknown): ComputerRow | null {
   if (!row || typeof row !== "object") return null;
-  const { zapperId: _old, launch, ...rest } = row as Wire;
+  const rest: Wire = { ...(row as Wire) };
+  const launch = rest.launch;
+  delete rest.zapperId;
+  delete rest.launch;
   return { ...rest, internId: idOf(row as Wire), ...(launch === undefined ? {} : { launch: launchFromWire(launch) }) } as unknown as ComputerRow;
 }
 /** The computer list of a `CloudInternComputers` reply from any engine. */
