@@ -3,6 +3,7 @@ mod coordination;
 mod files;
 #[cfg(feature = "structural-search")]
 mod outline;
+mod patch;
 mod pdf;
 pub mod permission;
 pub(crate) mod schema;
@@ -298,7 +299,8 @@ impl NativeTools {
                 .get("path")
                 .or_else(|| input.get("cwd"))
                 .and_then(Value::as_str)
-                .is_some_and(|p| permission::sensitive(Path::new(p)));
+                .is_some_and(|p| permission::sensitive(Path::new(p)))
+            || (name == "apply_patch" && patch::touches_sensitive(text(&input, "patch"))?);
         let mode = if context.read_only {
             PermissionMode::Plan
         } else {
@@ -563,6 +565,20 @@ impl NativeTools {
                         .changed(&context.agent_id, path.into(), hash.into());
                 }
                 Ok(ToolOutput::Text(value.to_string()))
+            }
+            "apply_patch" => {
+                let raw = text(&input, "patch").to_owned();
+                let cancel = context.cancel.clone();
+                let outcome = self
+                    .filesystem(lease, context.cancel, move |files| {
+                        patch::apply(files, &raw, &cancel)
+                    })
+                    .await?;
+                for (path, hash) in outcome.changed {
+                    self.coordination
+                        .changed(&context.agent_id, path.into(), hash);
+                }
+                Ok(ToolOutput::Text(outcome.summary.to_string()))
             }
             "exec_command" => {
                 let process = self

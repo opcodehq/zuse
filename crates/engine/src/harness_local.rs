@@ -192,6 +192,7 @@ impl LocalModels {
                     allowed_reasoning: None,
                     tool_namespace: None,
                     include_encrypted_reasoning: harness == HarnessId::Codex,
+                    websocket: false,
                     client_version: None,
                 },
             },

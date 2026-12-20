@@ -119,6 +119,10 @@ impl CheckoutFiles {
     pub fn contains(&self, path: &Path) -> bool {
         self.root_of(path).is_some()
     }
+    /// Whether `path` is inside the primary checkout (not a linked read-only folder).
+    pub fn in_checkout(&self, path: &Path) -> bool {
+        matches!(self.root_of(path), Some(None))
+    }
     /// The closest folder holding `path`; `None` for the checkout itself.
     fn root_of(&self, path: &Path) -> Option<Option<&Root>> {
         std::iter::once((&self.root, None))
@@ -494,6 +498,39 @@ impl CheckoutFiles {
         }
         parent.sync_all().map_err(io)?;
         Ok(json!({"path":path,"hash":digest(next.as_bytes()),"bytes":next.len()}))
+    }
+    pub fn delete(
+        &self,
+        path: &Path,
+        expected: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        check(cancel)?;
+        if !self.in_checkout(path) {
+            return Err(message(
+                "This is a linked repository: read it and run commands there, but change its files through a thread in its own worktree.",
+            ));
+        }
+        let _lock = self.edit_lock(path, cancel)?;
+        if self.resolve(
+            path.to_str()
+                .ok_or_else(|| message("Expected a UTF-8 path"))?,
+        )? != path
+        {
+            return Err(message("Path changed before delete"));
+        }
+        let (parent, name) = self.parent(path, false)?;
+        let (bytes, _) = Self::read_at(&parent, &name, false)?;
+        if digest(&bytes) != expected {
+            return Err(message("Stale file hash. Read the file again."));
+        }
+        check(cancel)?;
+        self.current_root()?;
+        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+            return Err(io(std::io::Error::last_os_error()));
+        }
+        parent.sync_all().map_err(io)?;
+        Ok(())
     }
 }
 pub(super) fn replace(content: &str, edit: &Value) -> Result<String, Error> {
