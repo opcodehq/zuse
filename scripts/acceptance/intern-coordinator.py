@@ -34,6 +34,8 @@ CASES = {
 
 def source(path, old):
     if old:
+        # BASE predates the Zapper to Intern rename, so its files carry the old names.
+        path = path.replace("interns", "zappers")
         return subprocess.check_output(["git", "show", f"{BASE}:crates/{path}"], cwd=ROOT, text=True)
     return (ROOT / "crates" / path).read_text()
 

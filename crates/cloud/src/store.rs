@@ -559,7 +559,7 @@ impl Store {
     /// it, each with the launch that creates its Intern. A team's Interns
     /// are listed for every member; a personal Intern only for its owner.
     pub async fn intern_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
-        let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose'='zapper' OR idempotency_key LIKE 'zapper:%') ORDER BY created_at, workspace_id")
+        let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose' IN ('zapper','intern') OR idempotency_key LIKE 'zapper:%' OR idempotency_key LIKE 'intern:%') ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
@@ -577,7 +577,7 @@ impl Store {
             .intern_computers(access)
             .await?
             .into_iter()
-            .find(|entry| entry["internId"] == intern))
+            .find(|entry| entry["zapperId"] == intern))
     }
 
     /// The computers running threads of Intern `intern`, whose own computer
@@ -598,7 +598,9 @@ impl Store {
         )
         .await?;
         let sql = format!(
-            "SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND state NOT IN ('deleting','deleted') AND COALESCE(desired_state,'')<>'deleted' AND (request_config->'{field}'->>'zapperId'=$2{linked}) AND ($3::text IS NOT NULL OR request_config->>'rustActorId'=$4) ORDER BY created_at, workspace_id",
+            "SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND state NOT IN ('deleting','deleted') AND COALESCE(desired_state,'')<>'deleted' AND (COALESCE(request_config->'{legacy}'->>'zapperId',request_config->'{legacy}'->>'internId',request_config->'{field}'->>'zapperId',request_config->'{field}'->>'internId')=$2{linked}) AND ($3::text IS NOT NULL OR request_config->>'rustActorId'=$4) ORDER BY created_at, workspace_id",
+            // Links are stored under the pre-rename key; read either name.
+            legacy = zuse_protocol::interns::legacy::THREAD_FIELD,
             field = zuse_protocol::interns::THREAD_FIELD,
             linked = if linked {
                 " OR workspace_id IN (SELECT child_workspace FROM zuse_rust_zapper_threads WHERE parent_workspace=$3 AND zapper_id=$2)"
@@ -699,7 +701,7 @@ pub(crate) fn intern_computer_entry(access: &Access, row: Value) -> Option<Value
         .cloned()
         .unwrap_or(Value::Null);
     let workspace = Workspace { row }.public();
-    Some(json!({"internId": intern, "workspace": workspace, "launch": launch, "owned": owned}))
+    Some(json!({"zapperId": intern, "workspace": workspace, "launch": launch, "owned": owned}))
 }
 
 impl Workspace {
@@ -713,7 +715,7 @@ impl Workspace {
             )
         ) || row["idempotency_key"]
             .as_str()
-            .is_some_and(|key| key.starts_with("intern:") || key.starts_with("zapper:"))
+            .is_some_and(|key| key.starts_with("zapper:") || key.starts_with("intern:"))
     }
     /// The Intern owning this computer: its sealed launch names it, and
     /// computers from before the launch carried it keep it in their key.
@@ -726,8 +728,8 @@ impl Workspace {
             .or_else(|| row["request_config"].get(zuse_protocol::interns::legacy::LAUNCH_KEY));
         launch
             .and_then(|l| {
-                l.get("internId")
-                    .or_else(|| l.get("zapperId"))
+                l.get("zapperId")
+                    .or_else(|| l.get("internId"))
                     .and_then(Value::as_str)
             })
             .or_else(|| {
@@ -763,8 +765,10 @@ impl Workspace {
         let config = &row["request_config"];
         let mut out = json!({});
         if Self::intern_computer(row) {
+            // Pre-rename names: apps of every version read them.
             use zuse_protocol::interns::{
-                COMPUTER_INTERN_FIELD, COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD,
+                COMPUTER_PURPOSE_FIELD,
+                legacy::{COMPUTER_INTERN_FIELD, COMPUTER_PURPOSE},
             };
             out[COMPUTER_PURPOSE_FIELD] = json!(COMPUTER_PURPOSE);
             if let Some(intern) = Self::intern_id(row) {
@@ -775,7 +779,8 @@ impl Workspace {
         // so apps show it under its Intern and never as a project chat.
         if let Some(link) = Self::intern_thread(row) {
             use zuse_protocol::interns::{
-                COMPUTER_PURPOSE_FIELD, THREAD_COMPUTER_PURPOSE, THREAD_FIELD,
+                COMPUTER_PURPOSE_FIELD,
+                legacy::{THREAD_COMPUTER_PURPOSE, THREAD_FIELD},
             };
             out[COMPUTER_PURPOSE_FIELD] = json!(THREAD_COMPUTER_PURPOSE);
             out[THREAD_FIELD] = json!(link);

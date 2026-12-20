@@ -52,8 +52,12 @@ fn recorded_config(metadata: &Value) -> Option<SessionConfig> {
 /// one, and its launched Intern's coordinator.
 fn runs_on_launch(row: &Value, session: &str) -> bool {
     row["initial_session_id"] == session
-        || crate::store::Workspace::intern_id(row)
-            .is_some_and(|intern| session == zuse_protocol::interns::first_coordinator_chat(intern))
+        || crate::store::Workspace::intern_id(row).is_some_and(|intern| {
+            // Engines from before the rename name it `zapper-<intern>-0`.
+            let legacy = zuse_protocol::interns::legacy::COORDINATOR_CHAT_PREFIX;
+            session == zuse_protocol::interns::first_coordinator_chat(intern)
+                || session == format!("{legacy}{intern}-0")
+        })
 }
 
 /// The settings a person chose when creating the computer.
@@ -341,7 +345,7 @@ mod tests {
             "initial_session_id": "s_first",
             "request_config": {
                 "computerPurpose": zuse_protocol::interns::COMPUTER_PURPOSE,
-                "internLaunch": {"internId": "seo"},
+                "zapperLaunch": {"zapperId": "seo"},
             },
         })
     }

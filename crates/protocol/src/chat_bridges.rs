@@ -18,6 +18,9 @@ pub enum MessageSource {
     /// the user's message or thread updates. `text` is the user's own words
     /// when the turn carries them, otherwise a one-line summary of the
     /// updates. Older readers drop this part and show the full prompt.
+    /// Stored in transcripts and read by older clients and computers under
+    /// its pre-rename tag `zapper`.
+    #[serde(rename = "zapper", alias = "intern")]
     Intern {
         text: String,
         sender: crate::presentation::intern_message::InternSender,

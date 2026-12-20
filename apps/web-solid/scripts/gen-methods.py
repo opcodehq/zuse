@@ -17,6 +17,7 @@ catalog = PROTOCOL / 'custom_acp' / 'catalog.rs'
 if catalog.exists():
     names |= consts(catalog, 'ACP_CATALOG_')
 
+intern_legacy = consts(PROTOCOL / 'interns.rs')
 source = (PROTOCOL / 'methods' / 'spec.rs').read_text()
 table = source[source.index('pub const METHODS'):]
 table = table[:table.index('\n];')]
@@ -33,6 +34,8 @@ for row in re.split(r'\n    m\(', table)[1:]:
     # Legacy, remove after one release: the pre-rename names web clients still send.
     if old := re.search(r'\.legacy\("(\w+)"\)', row):
         legacy[key] = old[1]
+    elif old := re.search(r'\.legacy\(interns::legacy::(\w+)\)', row):
+        legacy[key] = intern_legacy[old[1]]
 
 # Reads the engine doesn't serve while execution is closed.
 intern_reads = ['CONTROL_' + name for name in ['INTERN_FILES', 'INTERN_EVENTS', 'INTERN_ISSUE']]
@@ -46,6 +49,11 @@ lines += ['} as const', '', 'export type Method = (typeof M)[keyof typeof M]', '
           'const RETRYABLE = new Set<string>([']
 lines += [f'  "{value}",' for value in sorted(set(retryable))]
 lines += [']);', '',
+          '/** Legacy, remove after one release: the name each renamed method had before the rename.',
+          ' * Every engine accepts it, and engines from before the rename know only it. */',
+          'export const LEGACY: Readonly<Record<string, string>> = {']
+lines += [f'  "{names[key]}": "{old}",' for key, old in sorted(legacy.items(), key=lambda item: names[item[0]])]
+lines += ['};', '',
           'export function retryableRead(method: string, params: unknown): boolean {',
           f'  if (method === "{names["PLUGINS"]}") return (params as {{ action?: unknown }} | undefined)?.action === "list";',
           '  return RETRYABLE.has(method);', '}', '']

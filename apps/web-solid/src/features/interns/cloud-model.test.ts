@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Intern, InternConfig } from "@/core/intern-types";
 import type { Offer } from "@/features/composer/cloudLaunch";
-import { computerStatus, coordinatorFor, createBody, defaultModel, launchModels, launchRefusal, mergeInterns, needsCount, overviewStatus, type ComputerRow } from "./cloud-model";
+import { computerStatus, coordinatorFor, createBody, defaultModel, launchModels, launchRefusal, mergeInterns, needsCount, overviewStatus, computersFromWire, snapshotsFromWire, type ComputerRow } from "./cloud-model";
 
 const config: InternConfig = { name: " Release ", purpose: "", homeDeviceId: "", workerDeviceId: "", repositories: [], coordinatorModel: { harness: "codex", model: null }, maxConcurrentWorkers: 32, maxFollowups: 3 };
 const intern = (revision: number, over: Partial<Intern> = {}): Intern => ({ id: "z", revision, activityRevision: 0, config, status: "active", coordinatorChatId: "c", previousCoordinatorChats: [], workers: [], decisions: [], issues: [], ...over });
@@ -58,13 +58,14 @@ test("seals the Intern into its computer's launch", () => {
   const body = createBody("z", { ...config, autoMemory: true, weeklyReview: false }, { projectId: "p", providerId: "old", defaultBranch: "trunk" }, "boxd", defaultModel(launchModels(offers))!);
   assert.deepEqual(body, {
     projectId: "p", providerId: "boxd", baseRef: "trunk", agent: "claude-code", model: "opus", agentConnectionId: "c1", runtimeMode: "approval-required",
-    initialMessageDelivery: "server-admitted-v2", idempotencyKey: "intern:z", firstMessage: null, purpose: "intern",
-    intern: { commandId: "intern-launch-z", internId: "z", expectedRevision: null, action: { type: "create", config: { ...config, name: "Release", coordinatorModel: { harness: "claude-code", model: "opus" } } } },
+    // Pre-rename names: servers and engines from before the rename read only these.
+    initialMessageDelivery: "server-admitted-v2", idempotencyKey: "zapper:z", firstMessage: null, purpose: "zapper",
+    zapper: { commandId: "zapper-launch-z", zapperId: "z", expectedRevision: null, action: { type: "create", config: { ...config, name: "Release", coordinatorModel: { harness: "claude-code", model: "opus" } } } },
   });
   const credit = createBody("z", { ...config, autoMemory: false, weeklyReview: true }, { projectId: "p", providerId: "old" }, null, launchModels(offers)[0]!);
   assert.equal("agentConnectionId" in credit, false);
   assert.equal(credit.providerId, "old");
-  const sealed = (credit.intern as { action: { config: InternConfig } }).action.config;
+  const sealed = (credit.zapper as { action: { config: InternConfig } }).action.config;
   assert.deepEqual([sealed.autoMemory, sealed.weeklyReview], [false, true]);
 });
 
@@ -77,4 +78,17 @@ test("puts the computer on the status line", () => {
 
 test("counts what waits for the person", () => {
   assert.equal(needsCount(intern(1, { decisions: [{ id: "a", workerChatId: null, question: "", answer: null }, { id: "b", workerChatId: null, question: "", answer: "yes" }], issues: [issue("needsYou")] })), 2);
+});
+
+test("reads computer lists and snapshots under either name", () => {
+  const launch = { commandId: "zapper-launch-z", zapperId: "z", expectedRevision: null, action: { type: "create", config } };
+  const workspace = { workspaceId: "w", state: "running", desiredState: "running" };
+  const old = computersFromWire({ zapperComputers: [{ zapperId: "z", workspace, launch }] });
+  assert.equal(old[0]!.internId, "z");
+  assert.equal(old[0]!.launch!.internId, "z");
+  assert.equal(computersFromWire({ internComputers: [{ internId: "y", workspace }] })[0]!.internId, "y");
+  assert.deepEqual(computersFromWire({}), []);
+  assert.equal(snapshotsFromWire({ zappers: [{ zapper: intern(2) }] })![0]!.intern.revision, 2);
+  assert.equal(snapshotsFromWire({ interns: [{ intern: intern(3) }] })![0]!.intern.revision, 3);
+  assert.equal(snapshotsFromWire({}), null);
 });

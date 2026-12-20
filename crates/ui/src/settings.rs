@@ -1362,12 +1362,20 @@ pub struct UiSettings {
     pub pull_requests: zuse_protocol::pull_request_settings::PullRequestSettings,
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
+    /// Saved as `experimentalZappers`, its name before the rename, so the
+    /// opt-in survives an upgrade and a downgrade.
+    #[serde(rename = "experimentalZappers", alias = "experimentalInterns")]
     pub experimental_interns: std::collections::BTreeSet<String>,
     /// Show the extra vertical icon rail beside the sidebar (experimental).
     #[serde(default)]
     pub experimental_navigation_rail: bool,
-    /// Local feedback only. No message text is stored.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    /// Local feedback only. No message text is stored. Saved as
+    /// `zapperReactions`, its name before the rename.
+    #[serde(
+        skip_serializing_if = "HashMap::is_empty",
+        rename = "zapperReactions",
+        alias = "internReactions"
+    )]
     pub intern_reactions: HashMap<String, String>,
     pub right_pane_width: f32,
     /// Width of the pull request pane beside the board.
@@ -2909,6 +2917,36 @@ mod tests {
         merged.experimental_interns.remove("user:alice");
         merged.save(dir.path()).unwrap();
         assert!(UiSettings::load(dir.path()).experimental_interns.is_empty());
+    }
+
+    /// Settings saved before the Intern rename (v0.28.6) keep the opt-in and
+    /// reactions, and are saved back under the names an older build reads.
+    #[test]
+    fn pre_rename_intern_settings_load_and_save_under_their_old_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            UiSettings::path(dir.path()),
+            serde_json::json!({
+                "experimentalZappers": ["user:alice"],
+                "zapperReactions": {"chat:turn": "🎉"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = UiSettings::load(dir.path());
+        assert!(loaded.experimental_interns.contains("user:alice"));
+        assert_eq!(loaded.intern_reactions["chat:turn"], "🎉");
+        loaded.save(dir.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(UiSettings::path(dir.path())).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["experimentalZappers"],
+            serde_json::json!(["user:alice"])
+        );
+        assert_eq!(saved["zapperReactions"]["chat:turn"], "🎉");
+        assert!(saved.get("experimentalInterns").is_none());
+        assert!(saved.get("internReactions").is_none());
     }
 
     #[test]

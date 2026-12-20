@@ -1,4 +1,4 @@
-//! A cloud Intern's files, on its scope Drive under `/interns/<intern>/`
+//! A cloud Intern's files, on its scope Drive under `/zappers/<intern>/`
 //! instead of its computer's disk. The computer calls this with its runtime
 //! credential and acts as the person who created it, with their sharing
 //! permissions, inside that one folder. Every change carries a command id: a
@@ -9,7 +9,7 @@ use crate::auth::{Membership, MembershipRole, Principal};
 use zuse_protocol::drive as wire;
 
 /// Top-level Drive folder holding every Intern's folder.
-const INTERNS_FOLDER: &str = "interns";
+const INTERNS_FOLDER: &str = "zappers";
 /// Top-level Drive folder holding workspace-wide shared team memory.
 const TEAM_MEMORY_FOLDER: &str = "team-memory";
 
@@ -83,7 +83,7 @@ pub enum Request {
 }
 
 fn invalid() -> ApiError {
-    ApiError::bad_request("intern_file_invalid")
+    ApiError::bad_request("zapper_file_invalid")
 }
 
 /// `reports/day-1.md` → ["reports", "day-1.md"]. No empty, `.` or `..` part.
@@ -171,7 +171,7 @@ impl RuntimeControl {
                 "{INTERNS_FOLDER}-{}",
                 &self
                     .master
-                    .digest_api("intern-container", &access.actor.account_id)[..24]
+                    .digest_api("zapper-container", &access.actor.account_id)[..24]
             )
         } else {
             INTERNS_FOLDER.into()
@@ -243,7 +243,7 @@ impl RuntimeControl {
         for name in &parts[..parts.len() - 1] {
             folder = match drive.child_tx(tx, access, Some(&folder), name).await? {
                 Some(item) if item.kind == wire::Kind::Folder => item.id,
-                Some(_) => return Err(ApiError::conflict("intern_file_parent_not_folder")),
+                Some(_) => return Err(ApiError::conflict("zapper_file_parent_not_folder")),
                 None if create => {
                     drive
                         .create_folder_tx(
@@ -352,7 +352,7 @@ impl RuntimeControl {
             .map(|file| (file.path, (file.version, file.item_id)))
             .collect();
         if expected.len() != count || actual != expected {
-            return Err(ApiError::conflict("intern_folder_version_conflict"));
+            return Err(ApiError::conflict("zapper_folder_version_conflict"));
         }
         Ok(())
     }
@@ -447,7 +447,7 @@ impl RuntimeControl {
         let lock_key = if intern == zuse_protocol::interns::TEAM_MEMORY_SCOPE {
             format!("team-memory:{}", access.owner_id)
         } else {
-            format!("intern-files:{id}")
+            format!("zapper-files:{id}")
         };
         if command.is_some() {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -530,7 +530,7 @@ impl RuntimeControl {
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .filter(|(_, item)| item.kind == wire::Kind::File)
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 let resolved = drive
                     .resolve_version(
                         &mut tx,
@@ -543,7 +543,7 @@ impl RuntimeControl {
                 tx.commit().await?;
                 let (bytes, version) = drive.read_resolved(resolved).await?;
                 let content = String::from_utf8(bytes)
-                    .map_err(|_| ApiError::conflict("intern_file_not_text"))?;
+                    .map_err(|_| ApiError::conflict("zapper_file_not_text"))?;
                 return Ok(
                     json!({"path": path, "itemId":item.id,"version": version, "content": content}),
                 );
@@ -568,17 +568,17 @@ impl RuntimeControl {
                     .as_ref()
                     .is_some_and(|id| existing.as_ref().map(|item| &item.id) != Some(id))
                 {
-                    return Err(ApiError::conflict("intern_file_identity_conflict"));
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
                 }
                 let current = existing.as_ref().and_then(|i| i.version).unwrap_or(0);
                 if current != expected_version {
-                    return Err(ApiError::conflict("intern_file_version_conflict"));
+                    return Err(ApiError::conflict("zapper_file_version_conflict"));
                 }
                 let upload = format!(
                     "zf-{}",
                     &self
                         .master
-                        .digest_api("intern-file", &format!("{id}\n{command_id}"))[..40]
+                        .digest_api("zapper-file", &format!("{id}\n{command_id}"))[..40]
                 );
                 let staged_item = existing.as_ref().map(|item| item.id.clone());
                 let staged = drive
@@ -629,7 +629,7 @@ impl RuntimeControl {
                 let write_lock_key = if intern == zuse_protocol::interns::TEAM_MEMORY_SCOPE {
                     format!("team-memory:{}", final_access.owner_id)
                 } else {
-                    format!("intern-files:{id}")
+                    format!("zapper-files:{id}")
                 };
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                     .bind(&write_lock_key)
@@ -654,13 +654,13 @@ impl RuntimeControl {
                             .await?
                 };
                 if current_root.as_deref() != Some(root.as_str()) {
-                    return Err(ApiError::conflict("intern_file_identity_conflict"));
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
                 }
                 let current_parent = self
                     .folder_of(&mut tx, final_access, &root, &parts, false, finished)
                     .await?;
                 if current_parent.as_deref() != Some(folder.as_str()) {
-                    return Err(ApiError::conflict("intern_file_identity_conflict"));
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
                 }
                 let current_item = drive
                     .child_tx(&mut tx, final_access, Some(&folder), name)
@@ -672,7 +672,7 @@ impl RuntimeControl {
                         .unwrap_or(0)
                         != expected_version
                 {
-                    return Err(ApiError::conflict("intern_file_version_conflict"));
+                    return Err(ApiError::conflict("zapper_file_version_conflict"));
                 }
                 let item = drive
                     .commit_upload_tx(
@@ -697,9 +697,9 @@ impl RuntimeControl {
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 if expected_item_id.as_ref().is_some_and(|id| id != &item.id) {
-                    return Err(ApiError::conflict("intern_file_identity_conflict"));
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
                 }
                 drive
                     .check_version_tx(&mut tx, &access, &item.id, expected_version)
@@ -718,9 +718,9 @@ impl RuntimeControl {
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 if expected_item_id.as_ref().is_some_and(|id| id != &item.id) {
-                    return Err(ApiError::conflict("intern_file_identity_conflict"));
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
                 }
                 drive
                     .check_version_tx(&mut tx, &access, &item.id, expected_version)
@@ -754,10 +754,10 @@ impl RuntimeControl {
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 if let Some(id) = expected_item_id {
                     if id != item.id {
-                        return Err(ApiError::conflict("intern_file_identity_conflict"));
+                        return Err(ApiError::conflict("zapper_file_identity_conflict"));
                     }
                     files.push(zuse_protocol::interns::InternFileVersion {
                         path: path.clone(),
@@ -777,7 +777,7 @@ impl RuntimeControl {
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 Self::check_folder_snapshot(
                     &drive, &mut tx, &access, &item.id, &path, files, false,
                 )
@@ -806,7 +806,7 @@ impl RuntimeControl {
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .filter(|(_, item)| item.kind == wire::Kind::File)
-                    .ok_or_else(|| ApiError::not_found("intern_file_not_found"))?;
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
                 tx.commit().await?;
                 let versions: Vec<Value> = drive
                     .versions(&access, &item.id)
@@ -830,10 +830,10 @@ impl RuntimeControl {
                     .await?
                 {
                     Some(_) if must_be_new => {
-                        return Err(ApiError::conflict("intern_folder_already_exists"));
+                        return Err(ApiError::conflict("zapper_folder_already_exists"));
                     }
                     Some(item) if item.kind == wire::Kind::Folder => item,
-                    Some(_) => return Err(ApiError::conflict("intern_file_parent_not_folder")),
+                    Some(_) => return Err(ApiError::conflict("zapper_file_parent_not_folder")),
                     None => {
                         drive
                             .create_folder_tx(

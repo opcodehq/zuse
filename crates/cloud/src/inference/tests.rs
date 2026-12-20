@@ -1421,6 +1421,190 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
     task.abort();
 }
 
+/// Parse SSE `data:` payloads from a wire stream and verify the concatenated
+/// `response.output_text.delta` text matches `response.completed` `output_text`
+/// (the same invariant `zuse_harness::transport::stream` enforces).
+fn parse_sse_events(wire: &[u8]) -> Vec<Value> {
+    std::str::from_utf8(wire)
+        .unwrap()
+        .split("\n\n")
+        .filter_map(|block| {
+            let data = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!data.is_empty() && data != "[DONE]").then(|| serde_json::from_str(&data).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
+    // 1. Upstream drops a leading token ("Funny ") from deltas, but includes it in
+    //    both `response.output_item.done` and `response.completed`.
+    let dropped_prefix = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"coincidence: \"}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Zuse itself.\"}\n\n",
+        "event: response.output_item.done\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence: Zuse itself.\"}]}}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence: Zuse itself.\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+        "data: trailing-after-terminal\n\n",
+    );
+    let mut accounting = stream::Accounting::new(true);
+    let mut wire = Vec::new();
+    // Feed in small chunks to exercise split-frame buffering.
+    for part in dropped_prefix.as_bytes().chunks(17) {
+        let out = accounting
+            .push_chunk(axum::body::Bytes::copy_from_slice(part))
+            .unwrap();
+        wire.extend_from_slice(&out);
+        if accounting.terminal {
+            break;
+        }
+    }
+    assert!(accounting.terminal);
+    assert_eq!(accounting.usage, Some((10, 5)));
+    let events = parse_sse_events(&wire);
+    let deltas: String = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_text.delta")
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(deltas, "coincidence: Zuse itself.");
+    let item_done = events
+        .iter()
+        .find(|e| e["type"] == "response.output_item.done")
+        .unwrap();
+    assert_eq!(
+        item_done["item"]["content"][0]["text"],
+        "coincidence: Zuse itself."
+    );
+    let completed = events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        "coincidence: Zuse itself."
+    );
+    assert_eq!(completed["response"]["usage"]["output_tokens"], 5);
+
+    // 2. Upstream omits trailing text from deltas, only putting it in `response.completed`.
+    let missing_suffix = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello world!\"}]}],\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n",
+    );
+    let mut accounting = stream::Accounting::new(true);
+    let out = accounting
+        .push_chunk(axum::body::Bytes::from_static(missing_suffix.as_bytes()))
+        .unwrap();
+    assert!(accounting.terminal);
+    assert_eq!(accounting.usage, Some((4, 2)));
+    let events = parse_sse_events(&out);
+    let deltas: String = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_text.delta")
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(deltas, "Hello world!");
+    let completed = events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        "Hello world!"
+    );
+}
+
+#[tokio::test]
+async fn unlimited_plan_reconciles_stream_text_mismatch_while_credits_pass_through() {
+    let mismatched = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"coincidence\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+    );
+    let router = Router::new().route(
+        "/{upstream}/responses",
+        post(move || async move {
+            (
+                StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                mismatched,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let ledger = Arc::new(FakeLedger::default());
+
+    let plan_response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "plan-account".into(),
+            "plan-1".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let plan_wire = axum::body::to_bytes(plan_response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let plan_events = parse_sse_events(&plan_wire);
+    let plan_completed = plan_events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        plan_completed["response"]["output"][0]["content"][0]["text"],
+        "coincidence"
+    );
+
+    let credit_response = inference
+        .execute(
+            ledger,
+            "credit-account".into(),
+            "credit-1".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let credit_wire = axum::body::to_bytes(credit_response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let credit_events = parse_sse_events(&credit_wire);
+    let credit_completed = credit_events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        credit_completed["response"]["output"][0]["content"][0]["text"],
+        "Funny coincidence"
+    );
+
+    task.abort();
+}
+
 #[test]
 fn plan_only_defaults_off_and_round_trips() {
     let models: Vec<Model> = serde_json::from_value(json!([

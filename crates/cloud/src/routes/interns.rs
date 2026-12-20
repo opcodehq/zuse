@@ -59,7 +59,7 @@ async fn publish(
     headers: HeaderMap,
     body: Result<Json<Publish>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let body = body.map_err(|_| ApiError::bad_request("intern_snapshot_invalid"))?;
+    let body = body.map_err(|_| ApiError::bad_request("zapper_snapshot_invalid"))?;
     Ok(Json(
         runtime(&state)?
             .runtime_publish_interns(
@@ -89,7 +89,7 @@ async fn call(
     headers: HeaderMap,
     body: Result<Json<zuse_protocol::intern_relay::Request>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let body = body.map_err(|_| ApiError::bad_request("intern_call_invalid"))?;
+    let body = body.map_err(|_| ApiError::bad_request("zapper_call_invalid"))?;
     let access = state.access(&headers, AccessKind::Content).await?;
     let result = runtime(&state)?
         .intern_call_submit(&id, &access, body.0, chrono::Utc::now().timestamp_millis())
@@ -122,7 +122,7 @@ async fn computers(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     Ok(Json(
-        json!({"internComputers": state.store.intern_computers(&access).await?}),
+        json!({"zapperComputers": state.store.intern_computers(&access).await?}),
     ))
 }
 /// Deleting a cloud Intern deletes its computer, where it lives. An Intern
@@ -133,7 +133,7 @@ async fn remove_computer(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if intern.is_empty() || intern.len() > 256 || intern.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("invalid_intern_id"));
+        return Err(ApiError::bad_request("invalid_zapper_id"));
     }
     let access = state.access(&headers, AccessKind::Content).await?;
     let Some(entry) = state.store.intern_computer(&access, &intern).await? else {
@@ -146,12 +146,12 @@ async fn remove_computer(
             delete_threads(&state, &access, threads).await?;
         }
         return Ok(
-            Json(json!({"internId": intern, "workspaceId": null, "deleted": true})).into_response(),
+            Json(json!({"zapperId": intern, "workspaceId": null, "deleted": true})).into_response(),
         );
     };
     // Teammates may talk to a team Intern; only its owner deletes it.
     if entry["owned"] != true {
-        return Err(ApiError::forbidden("intern_owner_required"));
+        return Err(ApiError::forbidden("zapper_owner_required"));
     }
     let id = entry["workspace"]["workspaceId"]
         .as_str()
@@ -166,11 +166,11 @@ async fn remove_computer(
         .await?;
     delete_threads(&state, &access, threads).await?;
     control
-        .delete_workspace(&id, &access, Some(&format!("intern-delete-{intern}")), now)
+        .delete_workspace(&id, &access, Some(&format!("zapper-delete-{intern}")), now)
         .await?;
     Ok((
         [("x-zuse-reconcile-cloud-workspace", id.clone())],
-        Json(json!({"internId": intern, "workspaceId": id, "deleted": true})),
+        Json(json!({"zapperId": intern, "workspaceId": id, "deleted": true})),
     )
         .into_response())
 }
@@ -189,7 +189,7 @@ async fn delete_threads(
             .delete_workspace(
                 &thread,
                 access,
-                Some(&format!("intern-thread-delete-{thread}")),
+                Some(&format!("zapper-thread-delete-{thread}")),
                 now,
             )
             .await?;
@@ -203,7 +203,7 @@ async fn files(
     headers: HeaderMap,
     body: Result<Json<crate::runtime::intern_files::Request>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let body = body.map_err(|_| ApiError::bad_request("intern_file_invalid"))?;
+    let body = body.map_err(|_| ApiError::bad_request("zapper_file_invalid"))?;
     Ok(Json(
         runtime(&state)?
             .runtime_intern_files(
@@ -243,7 +243,7 @@ mod tests {
     async fn deleting_a_cloud_intern_deletes_its_computer_once() {
         let (store, admin, schema) = crate::store::intern_computer_tests::fixture().await;
         sqlx::query("INSERT INTO api_cloud_workspaces(workspace_id,account_id,state,idempotency_key,request_config) VALUES('w1','alice','ready','zapper:captain',$1)")
-            .bind(json!({"computerPurpose": "intern", "internLaunch": {"internId": "captain"}}))
+            .bind(json!({"computerPurpose": "zapper", "zapperLaunch": {"zapperId": "captain"}}))
             .execute(&store.pool)
             .await
             .unwrap();
@@ -260,7 +260,7 @@ mod tests {
         let Json(listed) = computers(State(state.clone()), headers.clone())
             .await
             .unwrap();
-        assert_eq!(listed["internComputers"][0]["internId"], "captain");
+        assert_eq!(listed["zapperComputers"][0]["zapperId"], "captain");
         // Its computer is found by the Intern and sent to the delete path
         // (no runtime here, so that path refuses).
         let error = remove_computer(

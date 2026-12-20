@@ -137,7 +137,7 @@ pub fn thread_label(intern: &Intern, chat_id: &str, chat_title: Option<&str>) ->
         // A worker's first prompt is the handoff envelope; a chat named
         // from it says nothing, so fall through to the objective.
         let title = title.trim();
-        !title.is_empty() && !title.starts_with(super::intern_message::PREFIX)
+        !title.is_empty() && !super::intern_message::is_envelope(title)
     }) {
         return title;
     }

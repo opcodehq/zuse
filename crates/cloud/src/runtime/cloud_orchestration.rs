@@ -562,10 +562,10 @@ mod database_tests {
         let mut launched = config.clone();
         launched["agent"] = json!("codex");
         launched["computerPurpose"] = json!(zuse_protocol::interns::COMPUTER_PURPOSE);
-        launched[zuse_protocol::interns::LAUNCH_KEY] = json!({"internId": "seo"});
-        launched["runtimeBootstrapReceipt"]["workspaceId"] = json!("intern-computer");
+        launched[zuse_protocol::interns::LAUNCH_KEY] = json!({"zapperId": "seo"});
+        launched["runtimeBootstrapReceipt"]["workspaceId"] = json!("zapper-computer");
         sqlx::query("INSERT INTO api_cloud_workspaces VALUES('zapper-computer','owner','zapper-thread','ready','ready',$1,$2)").bind(hash("credential")).bind(launched).execute(&pool).await.unwrap();
-        let policy = control.master.seal_api("task-command-v2:owner:intern-computer::policy:1", &json!({"agent":"codex","runtimeMode":"auto","initialModel":"fixture","modelOptions":{},"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}).to_string()).unwrap();
+        let policy = control.master.seal_api("task-command-v2:owner:zapper-computer::policy:1", &json!({"agent":"codex","runtimeMode":"auto","initialModel":"fixture","modelOptions":{},"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}).to_string()).unwrap();
         sqlx::query(
             "INSERT INTO zuse_rust_task_command_policies VALUES('zapper-computer','owner',1,$1)",
         )
@@ -576,7 +576,7 @@ mod database_tests {
         let coordinator = zuse_protocol::interns::first_coordinator_chat("seo");
         sqlx::query("INSERT INTO zuse_rust_task_command_sessions VALUES('zapper-computer',$1,'zapper-thread','active',NULL),('zapper-computer','registered-only','zapper-thread','active',NULL)").bind(&coordinator).execute(&pool).await.unwrap();
         let (_, _, launch) = control
-            .orchestration_authorize("intern-computer", "credential", &coordinator, &queue, 1000)
+            .orchestration_authorize("zapper-computer", "credential", &coordinator, &queue, 1000)
             .await
             .expect("the coordinator runs on its launch settings");
         assert_eq!(
@@ -586,7 +586,7 @@ mod database_tests {
         assert!(
             control
                 .orchestration_authorize(
-                    "intern-computer",
+                    "zapper-computer",
                     "credential",
                     "registered-only",
                     &queue,
@@ -671,7 +671,7 @@ mod database_tests {
             .unwrap();
         assert_eq!(
             (link.coordinator_chat.as_str(), link.worker_chat.as_str()),
-            ("origin", "intern-worker-1")
+            ("origin", "zapper-worker-1")
         );
         // Another computer's thread is not this one's to message.
         assert!(

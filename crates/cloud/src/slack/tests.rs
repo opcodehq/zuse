@@ -1590,13 +1590,13 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
     publish_intern(&slack).await;
-    let body = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     // The same API request is safe to retry.
     for _ in 0..2 {
         assert_eq!(
             request(
                 &slack.clone().router(),
-                "/v1/cloud/slack/interns",
+                "/v1/cloud/slack/zappers",
                 Some(body.clone())
             )
             .await
@@ -1611,7 +1611,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     assert_eq!(
         request(
             &slack.clone().router(),
-            "/v1/cloud/slack/interns",
+            "/v1/cloud/slack/zappers",
             Some(body.clone())
         )
         .await
@@ -1710,7 +1710,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     .fetch_one(&pool)
     .await
     .unwrap();
-    let report_id = format!("intern-update-{}", hash("ws-alice:turn:completed"));
+    let report_id = format!("zapper-update-{}", hash("ws-alice:turn:completed"));
     let report: Event = slack
         .open(&job_context("T_WORKSPACE", &report_id), &payload)
         .unwrap();
@@ -1793,11 +1793,11 @@ async fn shared_channel_menu_names_numbers_and_thread_affinity() {
     publish_intern(&slack).await;
     publish_named_intern(&slack, "user-bob", "pixel", "Pixel", "pixel-session").await;
     for id in ["team-bot", "pixel", "team-bot"] {
-        let body = json!({"workspaceId":"ws-bob","internId":id,"teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+        let body = json!({"workspaceId":"ws-bob","zapperId":id,"teamId":"T_WORKSPACE","channelId":"C_TASKS"});
         assert_eq!(
             request(
                 &slack.clone().router(),
-                "/v1/cloud/slack/interns",
+                "/v1/cloud/slack/zappers",
                 Some(body)
             )
             .await
@@ -1885,7 +1885,7 @@ async fn publish_intern_as(slack: &Slack, owner: &str) {
     publish_named_intern(slack, owner, "team-bot", "Team Bot", "coordinator").await;
 }
 async fn publish_named_intern(slack: &Slack, owner: &str, id: &str, name: &str, coordinator: &str) {
-    let snapshot = json!({"intern":{"id":id,"revision":1,"config":{
+    let snapshot = json!({"zapper":{"id":id,"revision":1,"config":{
         "name":name,"purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
         "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
         "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
@@ -1894,7 +1894,7 @@ async fn publish_named_intern(slack: &Slack, owner: &str, id: &str, name: &str, 
     let sealed = slack
         .master
         .seal_api(
-            &format!("intern-snapshot\n{owner}\nws-bob\n{id}"),
+            &format!("zapper-snapshot\n{owner}\nws-bob\n{id}"),
             &snapshot.to_string(),
         )
         .unwrap();
@@ -1923,7 +1923,7 @@ async fn a_intern_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     let ask = |request: Value, id: &str, unprompted: bool| {
         let app = app.clone();
         let body =
-            json!({"internId":"team-bot","request":request,"messageId":id,"unprompted":unprompted});
+            json!({"zapperId":"team-bot","request":request,"messageId":id,"unprompted":unprompted});
         async move { request_json(&app, "/v1/cloud/workspaces/ws-bob/runtime/slack", body).await }
     };
     let post = |text: &str| json!({"action":"post","text":text});
@@ -1932,9 +1932,9 @@ async fn a_intern_reads_its_channel_and_unasked_posts_stop_until_someone_answers
         ask(json!({"action":"read"}), "", false).await["linked"],
         false
     );
-    let bind = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    let bind = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     assert_eq!(
-        request(&app, "/v1/cloud/slack/interns", Some(bind)).await.0,
+        request(&app, "/v1/cloud/slack/zappers", Some(bind)).await.0,
         StatusCode::OK
     );
 
@@ -2040,7 +2040,7 @@ async fn a_intern_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     assert_eq!(claimed, 0);
 
     // Another computer's credential can't use this one's channel.
-    let wrong = json!({"internId":"team-bot","request":{"action":"read"}});
+    let wrong = json!({"zapperId":"team-bot","request":{"action":"read"}});
     let (status, _) = request(
         &app,
         "/v1/cloud/workspaces/ws-alice/runtime/slack",
@@ -2207,8 +2207,8 @@ async fn a_teammate_messages_a_team_intern_from_slack_and_an_outsider_is_refused
         .clone()
         .oneshot(as_bob(
             "POST",
-            "/v1/cloud/slack/interns",
-            Some(json!({"workspaceId":"ws-bob","internId":"team-bot","remove":true})),
+            "/v1/cloud/slack/zappers",
+            Some(json!({"workspaceId":"ws-bob","zapperId":"team-bot","remove":true})),
         ))
         .await
         .unwrap();
@@ -2216,7 +2216,7 @@ async fn a_teammate_messages_a_team_intern_from_slack_and_an_outsider_is_refused
     let response = router
         .oneshot(as_bob(
             "GET",
-            "/v1/cloud/slack/interns?workspaceId=ws-bob&internId=team-bot",
+            "/v1/cloud/slack/zappers?workspaceId=ws-bob&zapperId=team-bot",
             None,
         ))
         .await
@@ -2418,11 +2418,11 @@ async fn a_reply_to_someone_else_in_a_intern_thread_is_context_not_a_request() {
     let (admin, pool, schema, slack, _calls) = fixture().await;
     link(&slack).await;
     publish_intern(&slack).await;
-    let body = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     assert_eq!(
         request(
             &slack.clone().router(),
-            "/v1/cloud/slack/interns",
+            "/v1/cloud/slack/zappers",
             Some(body)
         )
         .await

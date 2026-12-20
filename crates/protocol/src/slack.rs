@@ -160,7 +160,14 @@ pub enum InternSlackAction {
 #[serde(rename_all = "camelCase")]
 pub struct InternSlackRequest {
     /// The Intern, on the cloud computer the credential belongs to.
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapperId")]
+    /// Sent as `zapperId`, the only name servers from before Zappers were
+    /// renamed Interns read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapperId",
+        alias = "internId"
+    )]
     pub intern_id: Option<String>,
     /// An Intern on the caller's own computer: its coordinator chat's link.
     #[serde(default, skip_serializing_if = "Option::is_none")]

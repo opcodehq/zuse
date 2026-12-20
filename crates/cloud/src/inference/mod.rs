@@ -366,23 +366,24 @@ impl Inference {
         }
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
-        let mut accounting = stream::Accounting::default();
+        let mut accounting = stream::Accounting::new(*plan);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            let end = accounting.push(&chunk)?;
-            let chunk = chunk.slice(..end);
-            // Backpressure, never a drop: upstream is read only as fast as the
-            // consumer takes chunks, so a slow consumer still gets the whole
-            // reply. A consumer that is gone (disconnected, or idle past
-            // `consumer_idle`) cancels upstream by dropping its stream here.
-            // Nothing it was not sent is charged: without terminal usage the
-            // request reconciles and its hold is released.
-            match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
-                Err(_) => {
-                    forwarding_failed.store(true, Ordering::Release);
-                    return Err(ApiError::unavailable("inference_consumer_idle"));
+            let chunk = accounting.push_chunk(chunk)?;
+            if !chunk.is_empty() {
+                // Backpressure, never a drop: upstream is read only as fast as the
+                // consumer takes chunks, so a slow consumer still gets the whole
+                // reply. A consumer that is gone (disconnected, or idle past
+                // `consumer_idle`) cancels upstream by dropping its stream here.
+                // Nothing it was not sent is charged: without terminal usage the
+                // request reconciles and its hold is released.
+                match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                    Err(_) => {
+                        forwarding_failed.store(true, Ordering::Release);
+                        return Err(ApiError::unavailable("inference_consumer_idle"));
+                    }
                 }
             }
             if accounting.terminal {

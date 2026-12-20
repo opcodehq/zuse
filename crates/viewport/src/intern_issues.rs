@@ -2278,7 +2278,8 @@ impl IssuePanel {
     fn name_of(&self, id: &str) -> String {
         match id {
             "user" => self.user_name.clone().unwrap_or_else(|| "you".into()),
-            "intern" => self.intern.config.name.clone(),
+            // Owner tags: `zapper` as written, `intern` from a pre-release build.
+            "intern" | "zapper" => self.intern.config.name.clone(),
             id if id == self.intern.coordinator_chat_id
                 || self
                     .intern

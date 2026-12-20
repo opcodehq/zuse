@@ -2514,9 +2514,9 @@ impl RpcService for EngineRpc {
         if let Some(current) = methods::current_name(method) {
             let params = zuse_protocol::interns::legacy::from_legacy_params(params);
             return match self.handle(current, params).await? {
-                RpcReply::Value(events) if current == zuse_protocol::control::INTERN_EVENTS => Ok(
-                    RpcReply::Value(zuse_protocol::interns::legacy::events_to_legacy(events)),
-                ),
+                RpcReply::Value(value) => Ok(RpcReply::Value(
+                    zuse_protocol::interns::legacy::reply_to_legacy(current, value),
+                )),
                 reply => Ok(reply),
             };
         }
@@ -3249,7 +3249,8 @@ impl EngineRpc {
                 .unwrap_or_default();
             // Legacy, remove after one release: coordinators started before
             // the rename still send `zotId`.
-            let operation = methods::current_name(operation).unwrap_or(operation);
+            let renamed = methods::current_name(operation);
+            let operation = renamed.unwrap_or(operation);
             let mut operation_params = zuse_protocol::interns::legacy::from_legacy_params(
                 params
                     .get("params")
@@ -3360,7 +3361,14 @@ impl EngineRpc {
             if !zuse_protocol::control::METHODS.contains(&operation) {
                 return Err(RpcError::Capability("control.unsupported_operation".into()));
             }
-            return Box::pin(self.handle(operation, operation_params)).await;
+            let reply = Box::pin(self.handle(operation, operation_params)).await?;
+            // Answered in the shape the caller's pre-rename name promises.
+            return Ok(match (renamed, reply) {
+                (Some(current), RpcReply::Value(value)) => RpcReply::Value(
+                    zuse_protocol::interns::legacy::reply_to_legacy(current, value),
+                ),
+                (_, reply) => reply,
+            });
         }
         if matches!(
             method,
@@ -3766,6 +3774,8 @@ impl EngineRpc {
                     app_version: env!("CARGO_PKG_VERSION").into(),
                     schemas: serde_json::json!({
                         "InternCommand": zuse_protocol::interns::command_schema(),
+                        // Legacy, remove after one release: the pre-rename key.
+                        "ZapperCommand": zuse_protocol::interns::command_schema(),
                         // Mutate `changeAttention` payload (personal Snooze/Settle).
                         "AttentionChange": zuse_protocol::attention::change_schema(),
                     }),

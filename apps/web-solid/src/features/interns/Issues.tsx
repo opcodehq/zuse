@@ -11,6 +11,7 @@ import {
   untrack,
 } from "solid-js";
 import { openChat } from "@/core/view";
+import { ownerIsIntern } from "@/core/intern-legacy";
 import { uuid } from "@/core/util";
 import type {
   Intern,
@@ -109,10 +110,10 @@ export function IssuePage(props: { intern: Intern; id: string; onOpen: (id:strin
   const issue=()=>props.intern.issues.find(issue=>issue.id===props.id);
   return <Show when={issue()} fallback={<p class="zp-muted">This issue is no longer available.</p>}>{issue=><div class="zp-issue-page"><div class="zp-issue-page-title"><span>ZAP-{issue().number}</span><h2>{issue().details.title}</h2></div><Show when={editing()} fallback={<IssueDetail intern={props.intern} issue={issue()} edit={()=>setEditing(true)} onOpen={props.onOpen} onOpenPr={props.onOpenPr} />}><IssueEditor intern={props.intern} issue={issue()} embedded close={()=>setEditing(false)} /></Show></div>}</Show>;
 }
-function ownerValue(details: IssueDetails) { const owner=details.owner;return owner?.type === "thread" ? `thread:${owner.chatId}` : owner?.type ?? (details.assigned ? "intern" : "none"); }
+function ownerValue(details: IssueDetails) { const owner=details.owner;return owner?.type === "thread" ? `thread:${owner.chatId}` : ownerIsIntern(owner?.type) ? "intern" : owner?.type ?? (details.assigned ? "intern" : "none"); }
 export function ownerLabel(intern: Intern, issue: InternIssue) {
   const owner=issue.details.owner;
-  return owner?.type === "user" ? "You" : owner?.type === "thread" ? workerLabel(intern,owner.chatId) : owner?.type === "intern" || issue.details.assigned ? intern.config.name : "Unassigned";
+  return owner?.type === "user" ? "You" : owner?.type === "thread" ? workerLabel(intern,owner.chatId) : ownerIsIntern(owner?.type) || issue.details.assigned ? intern.config.name : "Unassigned";
 }
 function issueStatus(intern: Intern, issue: InternIssue) {
   const owner=issue.details.owner;
