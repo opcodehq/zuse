@@ -160,6 +160,22 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
     })
 }
 
+/// A failed boot that retries on its own rather than waiting for the user.
+/// For a cloud computer that is every failure but a refusal
+/// ([`cloud_connection::CloudRefusal`]): 0.28.6 showed a new cloud
+/// Zapper's computer as refused ("Couldn't connect: Computer identity
+/// unavailable") and held a message sent to it as "Sends when this
+/// computer is back" while the computer was up, because a failure that was
+/// neither a closed connection nor a transport error counted as a refusal.
+fn boot_unreachable(target: BootTarget, error: &anyhow::Error) -> bool {
+    match target {
+        BootTarget::Cloud => !error
+            .chain()
+            .any(|cause| cause.is::<cloud_connection::CloudRefusal>()),
+        BootTarget::ThisComputer | BootTarget::Other => unreachable_error(error),
+    }
+}
+
 /// How long opening another computer may take before it shows as offline.
 const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -5507,7 +5523,7 @@ impl AppState {
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
-                Ok(Err(err)) => Err((format!("{err:#}"), unreachable_error(&err))),
+                Ok(Err(err)) => Err((format!("{err:#}"), boot_unreachable(target, &err))),
                 Err(join_err) => Err((join_err.to_string(), false)),
             };
             // NB: at the pinned rev `Entity::update(&mut AsyncApp)` returns the
@@ -8166,6 +8182,30 @@ mod tests {
         assert_eq!(cloud.deadline(), None);
         assert!(BootTarget::Other.another_computer());
         assert_eq!(BootTarget::Other.deadline(), Some(REMOTE_CONNECT_DEADLINE));
+    }
+
+    /// 0.28.6: a cloud computer's first connection failed with "Computer
+    /// identity unavailable" while the computer was up, read as a refusal,
+    /// and the user's message was held as "Sends when this computer is
+    /// back". For a cloud computer only a refusal waits for the user.
+    #[test]
+    fn only_a_refusal_keeps_a_cloud_computer_from_retrying_on_its_own() {
+        let identity = anyhow::Error::new(RpcError::Failed("Computer identity unavailable".into()));
+        assert!(boot_unreachable(BootTarget::Cloud, &identity));
+        let refused = anyhow::Error::new(cloud_connection::CloudRefusal(
+            zuse_engine::cloud::environment::DELETED_MESSAGE.into(),
+        ));
+        assert!(!boot_unreachable(BootTarget::Cloud, &refused));
+        assert_eq!(
+            format!("{refused:#}"),
+            zuse_engine::cloud::environment::DELETED_MESSAGE
+        );
+        // Paired and account computers keep their rule.
+        assert!(!boot_unreachable(BootTarget::Other, &identity));
+        assert!(boot_unreachable(
+            BootTarget::Other,
+            &anyhow::Error::new(RpcError::Closed)
+        ));
     }
 
     /// The invariant behind the empty Zapper: a computer that failed to

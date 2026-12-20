@@ -168,15 +168,25 @@ async fn first_connection(
 }
 
 /// The connection ended under this link while its owner keeps retrying,
-/// so the owner's next connection is the one to use.
+/// so the owner's next connection is the one to use. A computer whose
+/// runtime enrolls during the identity check either closes that connection
+/// or answers the check with an error (0.28.6, a new cloud Zapper showed
+/// "Couldn't connect: Computer identity unavailable" about 8 s after
+/// start); both are the same replaced connection.
 fn replaced_under_us(source: &dyn Source, error: &RpcError) -> bool {
     source.owns_retry()
-        && matches!(error, RpcError::Closed)
+        && (matches!(error, RpcError::Closed)
+            || matches!(error, RpcError::Failed(message) if message == IDENTITY_UNAVAILABLE))
         && !source.cancellation().is_cancelled()
         && !source.blocked_error(error)
 }
 
 /// Identity is verified before a channel can enter the stable RPC client.
+/// The computer answered the identity check with an error instead of its
+/// identity. A cloud computer does this while its runtime enrolls: the
+/// gateway connection the check went out on is replaced under it.
+const IDENTITY_UNAVAILABLE: &str = "Computer identity unavailable";
+
 async fn verified(
     source: Arc<dyn Source>,
 ) -> Result<(zuse_rpc::reconnect::Channel, EngineInfo, String), RpcError> {
@@ -211,7 +221,7 @@ async fn verify_identity(
                 if error == format!("unknown method: {method}") {
                     return Err(RpcError::UnknownMethod(method.into()));
                 }
-                return Err(RpcError::Failed("Computer identity unavailable".into()));
+                return Err(RpcError::Failed(IDENTITY_UNAVAILABLE.into()));
             }
             frame
                 .ok

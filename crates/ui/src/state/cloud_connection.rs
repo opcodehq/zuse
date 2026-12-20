@@ -414,6 +414,38 @@ async fn forward(
         }
     }
 }
+/// A cloud computer refused this window: its controller stopped trying on
+/// its own (archived, deleted, asleep, signed out, another account, a
+/// failed setup), or the controller is signed in to another account. Every
+/// other failure to open a cloud computer is transient: the computer is
+/// still coming up, so it is retried on its own and a message sent
+/// meanwhile waits for it.
+#[derive(Debug)]
+pub(crate) struct CloudRefusal(pub String);
+impl std::fmt::Display for CloudRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for CloudRefusal {}
+
 pub(super) async fn bootstrap(target: CloudTarget) -> anyhow::Result<EngineHandle> {
-    super::remote_connection::bootstrap(Source::open(target).await?, None).await
+    let source = Source::open(target).await.map_err(|error| match error {
+        RpcError::Failed(message) => anyhow::Error::new(CloudRefusal(message)),
+        error => anyhow::Error::new(error),
+    })?;
+    let stopped = source.clone();
+    super::remote_connection::bootstrap(source, None)
+        .await
+        .map_err(|error| {
+            match stopped
+                .stopped
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                Some(message) => anyhow::Error::new(CloudRefusal(message)),
+                None => error,
+            }
+        })
 }
