@@ -1642,8 +1642,8 @@ async fn a_member_session_never_reaches_the_cloud_computer_inference_route() {
     // cloud computer route (any app version) is refused before anything.
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer member-session".parse().unwrap());
-    let refused = principal(None, &headers, Some("computer"))
-        .await
-        .unwrap_err();
+    let Err(refused) = principal(None, &headers, Some("computer")).await else {
+        panic!("a member session reached the cloud computer route");
+    };
     assert_eq!(refused.code, "managed_inference_cloud_computer_required");
 }
