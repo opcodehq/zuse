@@ -98,10 +98,32 @@ pub(super) fn zapper_face_in(state: &AppState, zapper: &Zapper) -> ZapperFace {
         .iter()
         .filter_map(|w| status(&w.chat_id))
         .collect();
+    // A new Zapper about to speak (its computer still starting included)
+    // works, as its chat's thinking line says, and a computer still coming
+    // up is not offline: starting is never a state of its own.
+    let coordinator = match status(&zapper.coordinator_chat_id) {
+        Some(
+            status @ (zuse_protocol::ChatIndicator::AwaitingInput
+            | zuse_protocol::ChatIndicator::Errored),
+        ) => Some(status),
+        status => {
+            let thinking = matches!(
+                crate::turn_activity::TurnActivity::local(state, &zapper.coordinator_chat_id, now)
+                    .line,
+                crate::turn_activity::Line::Working { .. }
+                    | crate::turn_activity::Line::Sending { .. }
+            );
+            if thinking {
+                Some(zuse_protocol::ChatIndicator::Working)
+            } else {
+                status
+            }
+        }
+    };
     ZapperFace::of(zapper).with_mood(mood_of(
         zapper,
-        state.device_online(&zapper.config.home_device_id, now),
-        status(&zapper.coordinator_chat_id),
+        state.device_online(&zapper.config.home_device_id, now) || state.computer_starting(),
+        coordinator,
         &workers,
     ))
 }
@@ -123,9 +145,10 @@ pub(super) fn zapper_face_in(state: &AppState, zapper: &Zapper) -> ZapperFace {
 ///
 /// A message just sent already reads as working (see
 /// `AppState::display_status_for`), so the mascot greets it with the hop
-/// that starts work. There is no separate loading mood on purpose: nothing
-/// marks a Zapper as starting, and a thread's "Starting" label only means no
-/// data has arrived yet, which a stuck thread looks the same as.
+/// that starts work. There is no separate loading mood on purpose: a new
+/// Zapper before its first reply reads as working (its chat shows the
+/// thinking line), and a thread's "Starting" label only means no data has
+/// arrived yet, which a stuck thread looks the same as.
 pub(super) fn mood_of(
     zapper: &Zapper,
     home_online: bool,

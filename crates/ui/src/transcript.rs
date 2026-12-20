@@ -60,6 +60,7 @@ use crate::turn_activity::{Line, TurnActivity};
 use zuse_syntax::LanguageId as Lang;
 
 mod annotation;
+mod entrance;
 mod find;
 mod image_generation;
 mod inline_images;
@@ -1496,6 +1497,33 @@ impl Row {
             RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
         )
     }
+}
+
+/// A chat's start as its header label says it: "Today 12:37 PM",
+/// "Yesterday 9:05 AM", "Dec 3, 4:10 PM", or with the year once it is not
+/// this one ("Dec 3, 2025, 4:10 PM"), in `tz`.
+pub(crate) fn day_time_label<Tz: chrono::TimeZone>(
+    ms: i64,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike;
+    let at = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(tz);
+    let today = now.with_timezone(tz).date_naive();
+    let day = at.date_naive();
+    let time = at.format("%-I:%M %p");
+    Some(if day == today {
+        format!("Today {time}")
+    } else if today.pred_opt() == Some(day) {
+        format!("Yesterday {time}")
+    } else if day.year() == today.year() {
+        format!("{}, {time}", at.format("%b %-d"))
+    } else {
+        format!("{}, {time}", at.format("%b %-d, %Y"))
+    })
 }
 
 /// Absolute hover-timestamp label, e.g. "Jul 1, 3:45 PM" — the exact
@@ -3661,6 +3689,41 @@ const ANIME_WORKING_PHRASES: &[&str] = &[
     "Engaging Ultra Instinct…",
 ];
 
+/// What a Zapper's own working row says while its turn runs.
+pub(crate) const ZAPPER_THINKING: &str = "Thinking it through";
+
+/// A Zapper's working row: its face's activity and the words beside it.
+/// Starting, a send on its way and a turn that hasn't said what it does all
+/// read as [`ZAPPER_THINKING`]: the row never names a delivery step or the
+/// computer. Only a send held on a degraded path, subagents being waited on
+/// and the agent's own notice (a model reconnect) say something else.
+fn zapper_working_row(
+    queued: bool,
+    waiting: u32,
+    notice: Option<String>,
+    progress: Option<(ZapperActivity, &str)>,
+    streaming: bool,
+    elapsed_secs: i64,
+) -> (ZapperActivity, String) {
+    let notice = notice.filter(|notice| !notice.trim().is_empty());
+    if queued || waiting > 0 || notice.is_some() {
+        let activity = if waiting > 0 {
+            ZapperActivity::Delegate
+        } else {
+            ZapperActivity::Wait
+        };
+        return (
+            activity,
+            working_word(queued, false, waiting, notice, elapsed_secs),
+        );
+    }
+    match progress {
+        Some((activity, label)) => (activity, label.to_owned()),
+        None if streaming => (ZapperActivity::Stream, "Writing a reply".into()),
+        None => (ZapperActivity::Thinking, ZAPPER_THINKING.into()),
+    }
+}
+
 /// Sending, queueing, subagent waits and transient notices take priority over
 /// the anime phrase, which rotates every six seconds of the current turn.
 fn working_word(
@@ -4390,6 +4453,8 @@ pub struct Transcript {
     user_collapse_scroll_scheduled: bool,
     /// Streaming fade veils, one per live markdown row (dropped on completion).
     veils: HashMap<SharedString, Rc<RefCell<RowVeil>>>,
+    /// Messages arriving while the chat is open, easing in.
+    entrances: entrance::Entrances,
     /// Cross-frame flatten/shape-input cache (see [`RenderCache`]): fade
     /// frames reuse settled blocks' text+runs; the incremental parser's stable
     /// boundary invalidates only the live tail per commit.
@@ -5097,6 +5162,7 @@ impl Transcript {
             user_collapse_scroll: None,
             user_collapse_scroll_scheduled: false,
             veils: HashMap::new(),
+            entrances: entrance::Entrances::default(),
             render_cache: Rc::new(RefCell::new(RenderCache::default())),
             workspace_link: None,
             file_link_roots: Default::default(),
@@ -6661,6 +6727,7 @@ impl Transcript {
             self.user_hold_task = None;
             self.user_collapse_scroll = None;
             self.veils.clear();
+            self.entrances.reset();
             self.render_cache.borrow_mut().clear();
             self.highlights.entries.clear();
             self.copied_message = None;
@@ -6766,6 +6833,18 @@ impl Transcript {
             });
             (change, live_following)
         };
+        if self.doc_override.is_none() {
+            let state = self.state.read(cx);
+            self.entrances.observe(
+                state
+                    .transcript
+                    .iter()
+                    .filter(|entry| entry.role == MessageRole::Assistant)
+                    .map(|entry| (entry.id.as_str(), entry.created_at)),
+                chrono::Utc::now().timestamp_millis(),
+                Instant::now(),
+            );
+        }
         if change.replayed {
             // Retain explicit user pins, but never resume an old arrival or
             // closing animation when revisiting the retained transcript.
@@ -10240,6 +10319,34 @@ impl Transcript {
             .into_any_element()
     }
 
+    /// The day and time a Zapper's chat started, centred over its first
+    /// message ("Today 12:37 PM"): from its chat row, else its first message.
+    fn zapper_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
+        self.coordinator_face(cx)?;
+        let id = self.chat_id.as_deref()?;
+        let state = self.state.read(cx);
+        let started = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .map(|chat| chat.created_at.timestamp_millis())
+            .or_else(|| state.transcript.first().map(|entry| entry.created_at))?;
+        let label = day_time_label(started, chrono::Utc::now(), &chrono::Local)?;
+        let theme = Theme::of(cx);
+        Some(
+            div()
+                .debug_selector(|| "zapper-opening-label".into())
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(Theme::SPACE_MD))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_faint)
+                .child(SharedString::from(label))
+                .into_any_element(),
+        )
+    }
+
     fn coordinator_face(&self, cx: &gpui::App) -> Option<ZapperFace> {
         if self.doc_override.is_some() {
             return None;
@@ -10322,44 +10429,47 @@ impl Transcript {
         // and it is reconnecting) replaces the word until it streams again;
         // the engine clears it on the next event or when the turn settles.
         if let Some(face) = self.coordinator_face(cx) {
-            let last = self.row_model.rows().last().map(|row| &row.kind);
-            let (activity, label) = if sending
-                || waiting > 0
-                || notice.as_deref().is_some_and(|n| !n.trim().is_empty())
-            {
-                (
-                    if waiting > 0 {
-                        ZapperActivity::Delegate
-                    } else {
-                        ZapperActivity::Wait
-                    },
-                    working_word(queued, sending, waiting, notice, elapsed_secs),
-                )
-            } else {
-                let progress = self
-                    .state
-                    .read(cx)
-                    .transcript
-                    .last()
-                    .and_then(zapper_progress);
-                match (progress, last) {
-                    (Some((activity, label)), _) => (activity, label.to_owned()),
-                    (_, Some(RowKind::LiveMarkdown { .. })) => {
-                        (ZapperActivity::Stream, "Writing a reply".into())
-                    }
-                    _ => (ZapperActivity::Thinking, "Thinking".into()),
-                }
-            };
+            let streaming = matches!(
+                self.row_model.rows().last().map(|row| &row.kind),
+                Some(RowKind::LiveMarkdown { .. })
+            );
+            let progress = self
+                .state
+                .read(cx)
+                .transcript
+                .last()
+                .and_then(zapper_progress);
+            let (activity, label) =
+                zapper_working_row(queued, waiting, notice, progress, streaming, elapsed_secs);
+            let theme = Theme::of(cx).clone();
+            // The thinking word shimmers, as a running tool's title does.
+            let shimmer_started =
+                (activity == ZapperActivity::Thinking && !cx.reduce_motion()).then(shimmer_epoch);
             return Some(
                 div()
+                    .debug_selector(|| "zapper-working-row".into())
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .pt(px(Theme::SPACE_LG))
                     .text_size(crate::typography::text_sm())
-                    .text_color(Theme::of(cx).text_muted)
+                    .text_color(theme.text_muted)
                     .child(active_zapper_face(&face, 22., activity))
-                    .child(label)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(shimmer_title(
+                                format!("zapper-working-{}", cx.entity_id()),
+                                SharedString::from(label),
+                                shimmer_started,
+                                theme.text_muted,
+                                theme.text,
+                                &theme,
+                            )),
+                    )
                     .into_any_element(),
             );
         }
@@ -11291,6 +11401,25 @@ impl Transcript {
         } else {
             inner
         };
+        // A Zapper's message arriving while its chat is open eases in, the
+        // way its thinking line moved below it; history and rows scrolled
+        // back into view stay still.
+        let entering = (zapper_reply && !motion::reduced_motion(cx))
+            .then(|| self.entrances.progress(&row.entry_id, Instant::now()))
+            .flatten();
+        let inner = match entering {
+            Some(t) => {
+                window.request_animation_frame();
+                motion::message_in(div().w_full(), t)
+                    .child(inner)
+                    .into_any_element()
+            }
+            None => inner,
+        };
+        // A Zapper's chat opens under the day and time it started.
+        let opening_label = (ix == 0 && coordinator && history_loader.is_none())
+            .then(|| self.zapper_opening_label(cx))
+            .flatten();
         // Diagram fences this row just requested start rendering after layout.
         self.ensure_diagram_worker(cx);
 
@@ -11336,6 +11465,7 @@ impl Transcript {
                     .max_w(px(self.content_width))
                     .min_w_0()
                     .children(history_loader)
+                    .children(opening_label)
                     .child(inner)
                     .children(strip)
                     .children(trailer),
@@ -15473,13 +15603,21 @@ impl Render for Transcript {
         };
         // The working line rides in the last row; a conversation with no
         // rows yet (one whose agent is starting) shows it on its own, where
-        // its first row will be.
+        // its first row will be, under the label that heads that row. It
+        // fades in, so a new Zapper's chat opens calm and fills in.
         let empty_trailer = self
             .row_model
             .rows()
             .is_empty()
             .then(|| self.render_working_trailer(cx))
             .flatten()
+            .map(|trailer| {
+                let label = self.zapper_opening_label(cx);
+                motion::fade_quick(
+                    "empty-working-line",
+                    div().flex().flex_col().children(label).child(trailer),
+                )
+            })
             .map(|trailer| {
                 div()
                     .absolute()
@@ -16521,5 +16659,81 @@ impl Transcript {
         if let Some(action) = action {
             self.dispatch_image_menu(action, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod zapper_start_tests {
+    use super::*;
+
+    /// A Zapper starting, a send on its way and a turn that hasn't said what
+    /// it does all show one thinking row, never a delivery step ("Sending…")
+    /// or the computer; a degraded path, subagents and the agent's own
+    /// notice still say what they are.
+    #[test]
+    fn starting_and_sending_read_as_the_thinking_row() {
+        let thinking = (ZapperActivity::Thinking, ZAPPER_THINKING.to_owned());
+        assert_eq!(zapper_working_row(false, 0, None, None, false, 0), thinking);
+        assert_eq!(
+            zapper_working_row(false, 0, Some("  ".into()), None, false, 12),
+            thinking,
+            "a blank notice is no notice"
+        );
+        assert_eq!(
+            zapper_working_row(false, 0, None, None, true, 3),
+            (ZapperActivity::Stream, "Writing a reply".into())
+        );
+        assert_eq!(
+            zapper_working_row(
+                false,
+                0,
+                None,
+                Some((ZapperActivity::Read, "Reading")),
+                true,
+                3
+            ),
+            (ZapperActivity::Read, "Reading".into())
+        );
+        assert_eq!(
+            zapper_working_row(true, 0, None, None, false, 0),
+            (
+                ZapperActivity::Wait,
+                "Queued — will send automatically".into()
+            )
+        );
+        assert_eq!(
+            zapper_working_row(false, 2, None, None, false, 0).0,
+            ZapperActivity::Delegate
+        );
+        assert_eq!(
+            zapper_working_row(
+                false,
+                0,
+                Some("Reconnecting to the model".into()),
+                None,
+                false,
+                0
+            ),
+            (ZapperActivity::Wait, "Reconnecting to the model".into())
+        );
+    }
+
+    /// The label over a Zapper's first message.
+    #[test]
+    fn the_opening_label_names_the_day_and_time() {
+        let tz = chrono::Utc;
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-20T15:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let at = |rfc: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let label = |rfc: &str| day_time_label(at(rfc), now, &tz).unwrap();
+        assert_eq!(label("2026-12-20T12:37:00Z"), "Today 12:37 PM");
+        assert_eq!(label("2026-12-19T09:05:00Z"), "Yesterday 9:05 AM");
+        assert_eq!(label("2026-12-03T16:10:00Z"), "Dec 3, 4:10 PM");
+        assert_eq!(label("2025-12-03T16:10:00Z"), "Dec 3, 2025, 4:10 PM");
     }
 }

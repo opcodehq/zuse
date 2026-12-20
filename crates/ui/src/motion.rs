@@ -510,6 +510,10 @@ impl MotionSpec {
 pub const FADE_IN: MotionSpec = MotionSpec::new(500, EASE_OUT_EXPO);
 /// Quick fade: 0.15s.
 pub const FADE_QUICK: MotionSpec = MotionSpec::new(150, EASE);
+/// A message arriving in an open chat: 0.36s expo-out fade and 6px rise.
+pub const MESSAGE_IN: MotionSpec = MotionSpec::new(360, EASE_OUT_EXPO);
+/// How far a message rises as it eases in, in logical pixels.
+pub const MESSAGE_IN_RISE: f32 = 6.0;
 /// Wallpaper replacement: immediate attack with a short, soft landing.
 pub const WALLPAPER_CROSSFADE: MotionSpec =
     MotionSpec::new(180, CubicBezier::new(1.0 / 3.0, 1.0, 2.0 / 3.0, 1.0));
@@ -674,6 +678,20 @@ where
     element.with_animation(id, FADE_IN.animation(), |el, t| {
         el.relative().opacity(t).top(px(-10.0 * (1.0 - t)))
     })
+}
+
+/// A message easing in at eased progress `t` ([`MESSAGE_IN`]): it fades up
+/// while settling [`MESSAGE_IN_RISE`] px into place. Paint only: its layout
+/// height never changes.
+pub fn message_in<E>(element: E, t: f32) -> E
+where
+    E: Styled,
+{
+    let t = t.clamp(0.0, 1.0);
+    element
+        .relative()
+        .opacity(t)
+        .top(px(MESSAGE_IN_RISE * (1.0 - t)))
 }
 
 /// Quick opacity-only fade over [`FADE_QUICK`].

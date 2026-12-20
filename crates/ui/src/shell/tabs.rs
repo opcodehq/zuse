@@ -1316,6 +1316,9 @@ impl Shell {
                                     .pl(px(6.))
                                     .pr(px(9.))
                                     .rounded_full()
+                                    // A soft lift instead of a border: the
+                                    // name floats over the chat, calm.
+                                    .shadow_sm()
                                     .bg(motion::mix(
                                         if details_open {
                                             theme.muted_fill()

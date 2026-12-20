@@ -5744,7 +5744,7 @@ impl AppState {
     /// Zapper's computer allocating, booting, its runtime joining) or woken,
     /// and not up yet. It is not connected, asleep or refused, and it reads
     /// as starting, as a local Zapper does while it starts: the Zapper's
-    /// "Starting your Zapper…" line, never an offline row. Sends wait for
+    /// plain thinking line, never an offline row or a starting banner. Sends wait for
     /// it. It reads offline only once it has been up (a connection lasted
     /// [`UP_AFTER`]), or after [`STARTING_LIMIT`]. Presentation only: it is
     /// still [`Self::computer_offline`] for what is shown from cache, what
@@ -8345,6 +8345,64 @@ mod tests {
         paired.connection = ConnectionStatus::Failed("connection closed".into());
         assert!(!paired.computer_starting());
         assert_eq!(Health::of(&paired), Health::Offline);
+    }
+
+    /// A new cloud Zapper on a computer still starting (or enrolling: its
+    /// first connection the gateway ended as its runtime joined) shows what
+    /// a local Zapper shows: the plain thinking line, never a starting word
+    /// or banner, never offline or refused.
+    #[tokio::test]
+    async fn a_new_zapper_on_a_starting_computer_reads_as_thinking() {
+        use crate::turn_activity::{Line, TurnActivity};
+        let Some(RemoteTarget::Cloud(target)) = cloud_boot_config().target else {
+            unreachable!()
+        };
+        let launch = serde_json::json!({"zapperId": "gtm", "commandId": "zapper-launch-gtm",
+            "action": {"type": "create", "config": {"name": "gtm engineer", "purpose": "",
+                "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
+                "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let zapper = zuse_protocol::zappers::launch_placeholder(&launch).unwrap();
+        let chat = zapper.coordinator_chat_id.clone();
+        let opened = || {
+            let mut state = AppState::new();
+            state.open_test_cloud_computer(target.clone());
+            state.zappers = vec![zapper.clone()];
+            state.selected_chat = Some(chat.clone());
+            state
+        };
+        let thinking = Line::Working {
+            since: None,
+            notice: None,
+        };
+        let mut local = AppState::new();
+        local.zappers = vec![zapper.clone()];
+        local.selected_chat = Some(chat.clone());
+        let local_line = TurnActivity::local(&local, &chat, Utc::now()).line;
+        assert_eq!(local_line, thinking);
+
+        // Starting: its first connection is opening.
+        let starting = opened();
+        assert!(starting.computer_starting());
+        assert_eq!(starting.computer_refusal(), None);
+        assert_eq!(
+            TurnActivity::local(&starting, &chat, Utc::now()).line,
+            local_line
+        );
+
+        // Enrolling: the gateway ended its first connection as the runtime
+        // joined.
+        let mut enrolling = opened();
+        enrolling.remote_reconnecting = true;
+        enrolling.boot_attempt.unreachable = true;
+        enrolling.connection = ConnectionStatus::Failed("Reconnecting…".into());
+        assert!(enrolling.computer_starting());
+        assert_eq!(enrolling.computer_refusal(), None);
+        assert_eq!(
+            TurnActivity::local(&enrolling, &chat, Utc::now()).line,
+            local_line
+        );
     }
 
     /// Retries after a failed start back off and never stop.

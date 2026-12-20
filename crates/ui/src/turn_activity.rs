@@ -12,9 +12,6 @@ use crate::state::{AppState, Indicator};
 
 pub(crate) mod cloud;
 
-/// The working line of a new Zapper's coordinator before its first reply.
-pub(crate) const ZAPPER_STARTING: &str = "Starting your Zapper…";
-
 /// A chat's turn activity.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TurnActivity {
@@ -79,12 +76,13 @@ impl TurnActivity {
             .zapper_starting(state, chat)
     }
 
-    /// A new Zapper speaks first: its coordinator reads as working, with
-    /// [`ZAPPER_STARTING`], from the moment it is created until its first
-    /// reply, on this computer or another (a cloud computer still starting
-    /// included), never as an empty chat. Only the line changes: nothing
-    /// runs yet that the composer could stop. A turn already running, or one
-    /// waiting on the user, keeps its own line.
+    /// A new Zapper speaks first: its coordinator shows the same thinking
+    /// line a running turn does, from the moment it is created until its
+    /// first reply, on this computer or another (a cloud computer still
+    /// starting or enrolling included). Starting is never its own state on
+    /// screen: no banner, no "Starting" word, never an empty chat. Only the
+    /// line changes: nothing runs yet that the composer could stop. A turn
+    /// already running, or one waiting on the user, keeps its own line.
     fn zapper_starting(mut self, state: &AppState, chat: &str) -> Self {
         let quiet = self.turn == Turn::Idle && self.line == Line::None;
         let new_zapper = state
@@ -98,7 +96,7 @@ impl TurnActivity {
         if quiet && new_zapper && !replied {
             self.line = Line::Working {
                 since: None,
-                notice: Some(ZAPPER_STARTING.into()),
+                notice: None,
             };
         }
         self
@@ -332,6 +330,55 @@ mod tests {
         );
         chat.indicator = Indicator::Errored;
         assert_eq!(chat.activity(), TurnActivity::default());
+    }
+
+    /// A new Zapper (made from its create command, as the app makes it).
+    fn new_zapper() -> zuse_protocol::zappers::Zapper {
+        let launch = serde_json::json!({"zapperId": "gtm", "commandId": "zapper-launch-gtm",
+            "action": {"type": "create", "config": {"name": "gtm engineer", "purpose": "",
+                "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
+                "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        zuse_protocol::zappers::launch_placeholder(&launch).unwrap()
+    }
+
+    /// A new Zapper before its first reply shows the thinking line a running
+    /// turn shows (no notice: no "Starting" word, no banner) and nothing the
+    /// composer could stop; its first reply ends it, and a chat that is not
+    /// a new Zapper's stays quiet.
+    #[test]
+    fn a_new_zapper_reads_as_thinking_until_its_first_reply() {
+        let zapper = new_zapper();
+        let chat = zapper.coordinator_chat_id.clone();
+        let mut state = AppState::new();
+        state.zappers = vec![zapper];
+        state.selected_chat = Some(chat.clone());
+        let thinking = TurnActivity::local(&state, &chat, Utc::now());
+        assert_eq!(
+            thinking.line,
+            Line::Working {
+                since: None,
+                notice: None,
+            }
+        );
+        assert!(!thinking.running(), "nothing runs yet to stop");
+
+        let hello: zuse_model::SessionMessageEntry = serde_json::from_value(serde_json::json!({
+            "id": "hello", "role": "assistant", "parts": [], "createdAt": 0,
+            "deviceId": "cloud-device"}))
+        .unwrap();
+        state.apply_transcript(vec![hello]);
+        assert_eq!(
+            TurnActivity::local(&state, &chat, Utc::now()).line,
+            Line::None
+        );
+
+        let other = AppState::new();
+        assert_eq!(
+            TurnActivity::local(&other, "chat", Utc::now()).line,
+            Line::None
+        );
     }
 
     /// The adapter reads the app state's own clocks: a send fresh inside its
