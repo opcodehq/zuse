@@ -52,6 +52,7 @@ mod history;
 pub mod import_chat;
 mod import_chat_adapter;
 pub mod input;
+mod interns;
 pub mod language_fonts;
 pub mod localization;
 mod managed_access;
@@ -117,7 +118,6 @@ mod workspace_layout;
 mod workspace_review;
 pub mod workspace_style;
 mod worktree_settings;
-mod interns;
 
 use futures::{
     StreamExt,

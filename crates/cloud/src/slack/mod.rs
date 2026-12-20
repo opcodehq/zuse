@@ -3,12 +3,12 @@
 mod channel;
 mod formatting;
 mod http;
+mod interns;
 mod links;
 mod mentions;
 #[cfg(test)]
 mod tests;
 mod worker;
-mod interns;
 use crate::{
     access::{Access, AccessKind},
     crypto::MasterKey,
@@ -20,12 +20,12 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
 };
+pub(crate) use interns::queue_worker_reply;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-pub(crate) use interns::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");

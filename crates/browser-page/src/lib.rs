@@ -12,8 +12,8 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zuse_protocol::presentation::intern_mascots::{self as intern, Act, Mood, SIDE};
 use zuse_protocol::interns::InternAvatar;
+use zuse_protocol::presentation::intern_mascots::{self as intern, Act, Mood, SIDE};
 
 const BASE_CSS: &str = include_str!("../assets/base.css");
 const RESULT_CSS: &str = include_str!("../assets/result.css");

@@ -11,8 +11,8 @@ use axum::{
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{
-    Persona, UNPROMPTED_POSTS, InternSlackAction, InternSlackChannel, InternSlackMessage,
-    InternSlackMessages, InternSlackRequest, mirror_text, ts_millis,
+    InternSlackAction, InternSlackChannel, InternSlackMessage, InternSlackMessages,
+    InternSlackRequest, Persona, UNPROMPTED_POSTS, mirror_text, ts_millis,
 };
 
 /// Slack itself returns fewer to apps it rate-limits more strictly.

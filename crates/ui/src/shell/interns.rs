@@ -1,10 +1,10 @@
 //! Coordinator chrome; commands use the same engine authority as external clients.
-use super::intern_forms::{Form, Kind, InternAfter};
+use super::intern_forms::{Form, InternAfter, Kind};
 use super::*;
+use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_panel::{
     INTERN_SECTIONS, InternPage, InternPanelTabs, InternTab, finished_intern_threads,
 };
-use zuse_protocol::interns::*;
 
 #[derive(Default)]
 pub(super) struct InternUi {
@@ -1096,7 +1096,7 @@ impl Shell {
                             });
                         }));
                     use super::submenu::{
-                        SubmenuHost, INTERN_MENU_ROW_DISCORD, INTERN_MENU_ROW_SLACK,
+                        INTERN_MENU_ROW_DISCORD, INTERN_MENU_ROW_SLACK, SubmenuHost,
                     };
                     self.slack_links.set_computer(&computer);
                     let slack = self.render_slack_trigger(
@@ -3588,7 +3588,7 @@ impl Shell {
             // `drive-empty`: the file tree opened, with a dialog for the action.
             step if step.starts_with("drive-") => {
                 use zuse_protocol::{
-                    presentation::intern_files::tree_rows, interns::RESERVED_FILES,
+                    interns::RESERVED_FILES, presentation::intern_files::tree_rows,
                 };
                 if step == "drive-empty" {
                     self.intern_ui

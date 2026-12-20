@@ -1,8 +1,8 @@
 //! Intern avatars in the shell: the shared renderer, and choosing a picture
 //! of your own for an Intern's settings page.
 use super::*;
-use zuse_protocol::presentation::intern_mascots::Mood;
 use zuse_protocol::interns::Intern;
+use zuse_protocol::presentation::intern_mascots::Mood;
 pub(super) use zuse_viewport::intern_avatar::InternFace;
 
 /// An Intern's profile picture, `size` logical pixels across.

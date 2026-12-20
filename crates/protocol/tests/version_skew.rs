@@ -21,8 +21,8 @@ use zuse_protocol::{
     cloud_previews::AccessScope,
     cloud_runtime_updates::{ComputerUpdates, Urgency},
     cloud_task_commands::{BackgroundWork, Progress},
-    workspace_agreement::WorkspaceAgreement,
     intern_relay::{Call, Page, Reply},
+    workspace_agreement::WorkspaceAgreement,
 };
 
 fn fixture(name: &str) -> Value {

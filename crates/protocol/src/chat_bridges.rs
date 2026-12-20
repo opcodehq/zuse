@@ -338,7 +338,7 @@ pub fn result_text(text: &str) -> String {
 
 #[cfg(test)]
 mod intern_request_tests {
-    use super::{Service, InternRequest};
+    use super::{InternRequest, Service};
 
     #[test]
     fn a_request_round_trips_with_and_without_a_channel_name() {

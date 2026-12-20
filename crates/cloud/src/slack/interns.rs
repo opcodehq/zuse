@@ -7,8 +7,8 @@ use axum::{
 };
 use sqlx::Row;
 use zuse_protocol::{
-    slack::{ChatLink, Persona},
     interns::Intern,
+    slack::{ChatLink, Persona},
 };
 
 #[derive(Deserialize)]

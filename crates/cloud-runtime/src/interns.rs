@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use zuse_engine::EngineCore;
 use zuse_engine::interns::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 use zuse_protocol::cloud::CloudRuntimeBootstrap;
-use zuse_protocol::interns::{SNAPSHOT_FILE_BYTES, InternSnapshot};
+use zuse_protocol::interns::{InternSnapshot, SNAPSHOT_FILE_BYTES};
 
 /// Chats in this computer's thread that the server does not know yet, with
 /// when each started: the server registers them as they are here, so a

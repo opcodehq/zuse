@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use zuse_protocol::usage::{ScopedSummary, SummaryRequest, InternSummaryRequest};
+use zuse_protocol::usage::{InternSummaryRequest, ScopedSummary, SummaryRequest};
 
 #[derive(Clone, Default)]
 pub(super) struct PairedUsageCache(Arc<Mutex<BTreeMap<String, ScopedSummary>>>);

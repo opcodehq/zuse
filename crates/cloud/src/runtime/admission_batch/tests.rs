@@ -533,8 +533,8 @@ mod turn_liveness;
 mod publications;
 mod update_contracts;
 
-mod review_contracts;
 mod intern_calls;
+mod review_contracts;
 
 #[test]
 fn fresh_organization_credit_admission_needs_no_agent_account() {

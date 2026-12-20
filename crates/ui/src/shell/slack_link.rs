@@ -1,7 +1,7 @@
 //! Linking a chat to a Slack thread from a right-click menu. The chat menu
 //! links the chat itself; the Intern menu links its coordinator chat (the
 //! engine posts those replies under the Intern's own name and avatar).
-use super::submenu::{SubmenuHost, Trigger, INTERN_MENU_ROW_SLACK};
+use super::submenu::{INTERN_MENU_ROW_SLACK, SubmenuHost, Trigger};
 use super::*;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{Channel, ChatLink};

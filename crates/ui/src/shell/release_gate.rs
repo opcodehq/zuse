@@ -39,8 +39,8 @@ use std::time::{Duration, Instant};
 
 mod cloud_chat;
 mod everyday;
-mod settings_flows;
 mod intern;
+mod settings_flows;
 
 const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
 /// The staging account the gate signs in as, and its Cloud project.

@@ -1,6 +1,6 @@
 //! Public Slack settings and attribution. Installation credentials are server-owned.
 pub use crate::chat_bridges::{
-    BETWEEN_PEOPLE, MessageSource, Persona, Service, TurnResult, InternRequest, avatar_id_ok,
+    BETWEEN_PEOPLE, InternRequest, MessageSource, Persona, Service, TurnResult, avatar_id_ok,
     result_text,
 };
 use serde::{Deserialize, Serialize};

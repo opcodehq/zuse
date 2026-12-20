@@ -15,6 +15,7 @@ mod drive;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
+mod interns;
 mod machine_setup;
 mod phones;
 mod previews;
@@ -29,7 +30,6 @@ mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
 mod workspace_models;
-mod interns;
 use crate::{
     access::{self, Access, AccessKind},
     archive,

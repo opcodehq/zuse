@@ -108,6 +108,7 @@ mod harness_local;
 mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
+pub mod interns;
 mod model_catalogs;
 pub mod model_connections;
 #[cfg(unix)]
@@ -147,7 +148,6 @@ pub mod workspace_folders;
 pub mod workspace_host;
 pub mod workspace_search;
 mod worktree_settings;
-pub mod interns;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{Auth, AuthConfig, AuthState, AuthUser};

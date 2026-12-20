@@ -3,8 +3,8 @@
 //! rows, desktop and web): its state mark, which colour that mark wears,
 //! and the name it goes by.
 use crate::ChatIndicator;
-use crate::view::single_line;
 use crate::interns::{Intern, InternIssue, InternIssueOwner, InternIssueStatus};
+use crate::view::single_line;
 
 /// Where a thread stands, as one mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

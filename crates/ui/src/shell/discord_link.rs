@@ -4,7 +4,7 @@
 //! server then lets people tag the Intern there by name. An Intern can instead
 //! have its own bot. Discord only lets a person create one, so that part sends
 //! them there and takes the token back.
-use super::submenu::{SubmenuHost, Trigger, INTERN_MENU_ROW_DISCORD};
+use super::submenu::{INTERN_MENU_ROW_DISCORD, SubmenuHost, Trigger};
 use super::*;
 use std::collections::HashMap;
 use zuse_viewport::input::{Submitted, TextInput};

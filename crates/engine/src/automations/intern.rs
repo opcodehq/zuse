@@ -4,8 +4,8 @@ use super::cloud::CLOUD_AUTOMATIONS_CONNECTING;
 use super::*;
 use crate::interns::Interns;
 use zuse_protocol::discord::{InternDiscordAction, InternDiscordMessages};
-use zuse_protocol::slack::{InternSlackAction, InternSlackMessages, ts_millis};
 use zuse_protocol::interns::{Intern, InternIssueStatus, InternStatus};
+use zuse_protocol::slack::{InternSlackAction, InternSlackMessages, ts_millis};
 
 /// Automations one Intern can own.
 const OWNED_LIMIT: usize = 20;

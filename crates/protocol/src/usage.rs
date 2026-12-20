@@ -141,7 +141,7 @@ pub enum SessionSort {
     LastActive,
 }
 
-pub use crate::methods::{USAGE_SUMMARY as SUMMARY, INTERN_USAGE_SUMMARY as INTERN_SUMMARY};
+pub use crate::methods::{INTERN_USAGE_SUMMARY as INTERN_SUMMARY, USAGE_SUMMARY as SUMMARY};
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

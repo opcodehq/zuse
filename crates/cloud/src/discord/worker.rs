@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::Row;
 use zuse_protocol::{
-    chat_bridges::{Service, InternRequest},
+    chat_bridges::{InternRequest, Service},
     cloud_task_commands as wire,
     session_commands::SessionCommandPayload,
 };

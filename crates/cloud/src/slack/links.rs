@@ -11,8 +11,8 @@ use axum::{
 use sqlx::Row;
 use std::collections::HashMap;
 use zuse_protocol::{
-    slack::{Channel, ChatLink, LinkRequest, Persona, PostRequest, avatar_id_ok, mirror_text},
     interns::InternAvatar,
+    slack::{Channel, ChatLink, LinkRequest, Persona, PostRequest, avatar_id_ok, mirror_text},
 };
 
 /// Largest accepted chat key, message ID or Slack identifier.

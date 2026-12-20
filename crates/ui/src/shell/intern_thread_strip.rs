@@ -5,9 +5,9 @@
 //! which the account's list carries with their Intern link and which never
 //! show as project chats (see `AppState::intern_thread_owner`).
 use super::*;
+use zuse_protocol::interns::{Intern, InternWorker};
 use zuse_protocol::presentation::intern_panel::{ThreadRank, ordered_intern_threads};
 use zuse_protocol::presentation::intern_threads::{ThreadMark, thread_mark};
-use zuse_protocol::interns::{Intern, InternWorker};
 use zuse_viewport::intern_issues::desktop_thread_label;
 
 /// One of an Intern's threads as its lists show it.

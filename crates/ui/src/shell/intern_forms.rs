@@ -4,9 +4,9 @@ use super::interns::{intern_avatar, intern_mascot};
 use super::*;
 use crate::settings::plugins::catalog_ui;
 use crate::settings::widgets::{self, ActionTone};
+use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_files::folder_confirmation;
 use zuse_protocol::presentation::intern_mascots;
-use zuse_protocol::interns::*;
 use zuse_viewport::onboarding::look;
 
 #[derive(Clone)]

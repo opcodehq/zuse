@@ -377,8 +377,8 @@ mod owned {
     use futures::future::BoxFuture;
     use zuse_protocol::{
         AgentEvent,
-        slack::{InternSlackAction, InternSlackMessage, InternSlackMessages, InternSlackRequest},
         interns::{Intern, InternAction},
+        slack::{InternSlackAction, InternSlackMessage, InternSlackMessages, InternSlackRequest},
     };
 
     /// A linked channel with fixed messages that records what it is asked.

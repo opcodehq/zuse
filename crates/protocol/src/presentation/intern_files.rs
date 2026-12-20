@@ -2,7 +2,7 @@
 //! are the parents of live files plus the folders people created (see the
 //! engine's `interns/files.rs`), folders sort before files, and the reserved
 //! root files always have a row so an older Intern without one can write it.
-use crate::interns::{RESERVED_FILES, InternFile, InternFileVersion};
+use crate::interns::{InternFile, InternFileVersion, RESERVED_FILES};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

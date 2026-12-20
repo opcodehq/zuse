@@ -14,10 +14,10 @@ use std::collections::HashMap;
 use std::panic::Location;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zuse_protocol::interns::{AVATAR_IMAGE_MAX_LEN, Intern, InternAvatar, avatar_image_ok};
 use zuse_protocol::presentation::intern_mascots::{
     self, Act, Animator, Mascot, MascotStyle, Mood, Pose, SIDE, Step,
 };
-use zuse_protocol::interns::{AVATAR_IMAGE_MAX_LEN, Intern, InternAvatar, avatar_image_ok};
 
 /// What a running turn is doing, shown in place of the mood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

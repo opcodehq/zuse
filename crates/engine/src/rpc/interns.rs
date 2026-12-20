@@ -1277,7 +1277,12 @@ mod tests {
             Some("worker")
         );
         // Old names read the same data, in the shape older clients parse.
-        let files = value(&service, "ZapperFiles", serde_json::json!({"zapperId":"release"})).await;
+        let files = value(
+            &service,
+            "ZapperFiles",
+            serde_json::json!({"zapperId":"release"}),
+        )
+        .await;
         assert!(!files.as_array().unwrap().is_empty());
         let events = value(
             &service,

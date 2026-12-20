@@ -764,7 +764,7 @@ impl Workspace {
         let mut out = json!({});
         if Self::intern_computer(row) {
             use zuse_protocol::interns::{
-                COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD, COMPUTER_INTERN_FIELD,
+                COMPUTER_INTERN_FIELD, COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD,
             };
             out[COMPUTER_PURPOSE_FIELD] = json!(COMPUTER_PURPOSE);
             if let Some(intern) = Self::intern_id(row) {

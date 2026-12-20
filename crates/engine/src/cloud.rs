@@ -10,6 +10,7 @@ pub(crate) mod failure_log;
 pub mod handoff;
 pub mod hosted;
 pub mod identity;
+mod intern_relay;
 pub mod launch;
 #[cfg(unix)]
 pub mod local_terminal;
@@ -23,7 +24,6 @@ mod runtime_update;
 mod sidebar_cache;
 #[cfg(unix)]
 pub mod sync;
-mod intern_relay;
 pub(crate) use intern_relay::call as intern_call;
 pub mod task_commands;
 mod unknown_outcome;

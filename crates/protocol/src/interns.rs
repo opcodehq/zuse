@@ -1870,7 +1870,10 @@ mod tests {
         assert!(worker_chat_id_for("zapper-worker-c", "c"));
         assert!(worker_chat_id_for("intern-worker-c", "c"));
         assert!(!worker_chat_id_for("intern-worker-d", "c"));
-        assert_eq!(legacy::current_tool("zapper_command"), Some("intern_command"));
+        assert_eq!(
+            legacy::current_tool("zapper_command"),
+            Some("intern_command")
+        );
         assert_eq!(legacy::current_tool("zot_command"), Some("intern_command"));
     }
 

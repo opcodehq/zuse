@@ -408,8 +408,8 @@ pub fn stored_captain_target<'a>(
     root: &Chat,
     entries: &'a [AttentionEntry],
 ) -> Option<&'a AttentionTarget> {
-    use crate::presentation::intern_panel::intern_thread_chat_id;
     use crate::interns::{COORDINATOR_CHAT_PREFIX, legacy};
+    use crate::presentation::intern_panel::intern_thread_chat_id;
     if intern_thread_chat_id(&root.id) {
         return None;
     }

@@ -1642,7 +1642,9 @@ impl Tools {
             return Err("Tool is unavailable to this external connection".into());
         }
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
-            return Err("an Intern delegates repository work to threads; use intern_command".into());
+            return Err(
+                "an Intern delegates repository work to threads; use intern_command".into(),
+            );
         }
         if matches!(name, crate::cloud_agent::SINGLE | crate::cloud_agent::BATCH) {
             if !self.cloud_computers || !self.has(name) {

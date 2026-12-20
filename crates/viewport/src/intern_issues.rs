@@ -1,15 +1,15 @@
 //! The same issue surface is embedded by the browser and native Intern inspectors.
-use crate::tooltip::TooltipExt as _;
-use crate::intern_avatar::{InternFace, known_face, person_avatar, unassigned_avatar, intern_face};
+use crate::intern_avatar::{InternFace, intern_face, known_face, person_avatar, unassigned_avatar};
 pub use crate::intern_issue_timeline::RunState;
 use crate::intern_issue_timeline::{self as timeline, Item, Target};
+use crate::tooltip::TooltipExt as _;
 use crate::{assets::icon, input::TextInput, palette::rgb};
 use gpui::{prelude::*, *};
 use std::collections::{HashMap, HashSet};
+use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_panel::{ThreadRank, ordered_intern_threads};
 pub use zuse_protocol::presentation::intern_threads::{ThreadGlyph, ThreadMark};
 use zuse_protocol::presentation::intern_threads::{thread_label, thread_mark};
-use zuse_protocol::interns::*;
 
 /// When multiple workers share an issue, identify the assignment instead
 /// of repeating the same issue title on every row and reply.

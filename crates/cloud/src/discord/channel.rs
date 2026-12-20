@@ -9,8 +9,8 @@ use axum::{
 use sqlx::Row;
 use std::collections::HashSet;
 use zuse_protocol::discord::{
-    UNPROMPTED_POSTS, InternDiscordAction, InternDiscordChannel, InternDiscordMessage,
-    InternDiscordMessages, InternDiscordRequest, snowflake_millis,
+    InternDiscordAction, InternDiscordChannel, InternDiscordMessage, InternDiscordMessages,
+    InternDiscordRequest, UNPROMPTED_POSTS, snowflake_millis,
 };
 use zuse_protocol::interns::Intern;
 

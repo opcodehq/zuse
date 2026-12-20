@@ -2,11 +2,11 @@
 //! atomically; execution uses the engine's existing durable command ledger.
 use zuse_automations::schedule;
 mod cloud;
+mod intern;
 mod notifications;
 mod store;
 #[cfg(test)]
 mod tests;
-mod intern;
 
 use crate::{DocHost, SessionsEngine, WorkspaceHost};
 use std::collections::HashMap;

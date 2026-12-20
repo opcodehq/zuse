@@ -8,11 +8,11 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use zuse_protocol::presentation::intern_mascots::{self, Mood};
 use zuse_protocol::interns::*;
+use zuse_protocol::presentation::intern_mascots::{self, Mood};
 use zuse_ui::*;
 use zuse_viewport::intern_avatar::{
-    InternFace, person_avatar, prepare_image, unassigned_avatar, intern_avatar, intern_face,
+    InternFace, intern_avatar, intern_face, person_avatar, prepare_image, unassigned_avatar,
 };
 use zuse_viewport::intern_issues::{IssuePanel, ThreadState};
 

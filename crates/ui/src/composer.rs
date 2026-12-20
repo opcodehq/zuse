@@ -23,9 +23,9 @@ mod private_secrets;
 mod website;
 #[cfg(feature = "appshots-fixture")]
 pub use website::{website_ready, website_target};
+mod intern_prompt;
 mod question_tray;
 mod skill_completion;
-mod intern_prompt;
 pub(crate) use background_tray::InternThreadRow;
 pub(crate) use intern_prompt::InternDecisionAnswer;
 

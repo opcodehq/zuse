@@ -7,12 +7,12 @@ pub use cloud_projects::{
 };
 pub mod git_history;
 pub mod image_note;
-mod model_config;
-pub mod motion;
 pub mod intern_files;
 pub mod intern_mascots;
 pub mod intern_panel;
 pub mod intern_threads;
+mod model_config;
+pub mod motion;
 pub use model_config::RememberedModelConfig;
 mod queue;
 pub use effort::{EffortSetting, EffortStop, ModelEffort, model_effort, model_effort_option};

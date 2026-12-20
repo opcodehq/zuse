@@ -40,6 +40,10 @@ mod grant_receipts;
 pub mod grants;
 pub mod handoff;
 pub mod harness_updates;
+pub mod intern_calls;
+pub mod intern_files;
+pub mod intern_snapshots;
+pub mod intern_threads;
 mod internal_observations;
 pub mod keep_running;
 mod launch_repair;
@@ -72,10 +76,6 @@ mod update_attempts;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
-pub mod intern_calls;
-pub mod intern_files;
-pub mod intern_snapshots;
-pub mod intern_threads;
 
 pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,

@@ -5,7 +5,7 @@
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use serde_json::json;
 use std::sync::Arc;
-use zuse_protocol::presentation::intern_message::{EXECUTION_CONTEXT, PREFIX, InternSender};
+use zuse_protocol::presentation::intern_message::{EXECUTION_CONTEXT, InternSender, PREFIX};
 use zuse_ui::*;
 
 fn port() -> u16 {

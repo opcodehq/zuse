@@ -1,7 +1,7 @@
 //! Encrypted command delivery into the existing engine queue and SQLite receipts.
 pub mod cold_recovery;
-mod pacing;
 mod intern_call;
+mod pacing;
 use crate::{Authority, authority::Failure, now_ms};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -11,6 +11,7 @@ use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use hmac::{Hmac, Mac};
+pub use intern_call::run_intern_call;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +24,6 @@ use std::{
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-pub use intern_call::run_intern_call;
 use zeroize::Zeroizing;
 use zuse_protocol::{
     cloud::CloudRuntimeBootstrap,
