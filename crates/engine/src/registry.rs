@@ -960,15 +960,16 @@ pub fn default_registry() -> HarnessRegistry {
         Box::new(|| Ok(Arc::new(zuse_providers::OpencodeHarness::new()) as Arc<dyn Harness>)),
     );
     // antigravity over acp (google's agy_acp_server), same lazy pattern: the
-    // static descriptor mirrors AcpHarness::antigravity() exactly. No steering
-    // extension (turn boundaries), and effort is baked into the model ids, so
-    // the ladder lives on each model rather than the harness.
+    // static descriptor mirrors AcpHarness::antigravity() exactly. Modern
+    // `agy >= 1.5.0` injects mid-turn steers via `session/prompt` (step
+    // boundaries), and effort is baked into the model ids, so the ladder lives
+    // on each model rather than the harness.
     registry.register_lazy(
         HarnessDescriptor {
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
-            steering_mode: SteeringMode::TurnBoundary,
+            steering_mode: SteeringMode::StepBoundary,
             reasoning_levels: vec![
                 ReasoningLevel::Low,
                 ReasoningLevel::Medium,
@@ -1145,5 +1146,19 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(probing.join().unwrap().contains(&HarnessId::Codex));
         registered.expect("registration waited on an installed probe");
+    }
+
+    #[test]
+    fn antigravity_lazy_descriptor_advertises_mid_turn_steering() {
+        let registry = default_registry();
+        let listed = registry
+            .descriptors()
+            .into_iter()
+            .find(|descriptor| descriptor.id == HarnessId::Antigravity)
+            .expect("antigravity slot registered");
+        assert!(listed.steers_mid_turn());
+        assert_eq!(listed.steering_mode, SteeringMode::StepBoundary);
+        let resolved = registry.resolve(HarnessId::Antigravity).unwrap();
+        assert_eq!(resolved.steering_mode(), SteeringMode::StepBoundary);
     }
 }
