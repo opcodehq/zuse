@@ -15,7 +15,7 @@ impl Composer {
         let wizard = self
             .wizard
             .as_ref()
-            .or(self.zapper_prompt.wizard.as_ref())
+            .or(self.intern_prompt.wizard.as_ref())
             .unwrap();
         let question = wizard.current().unwrap().clone();
         let prompt = question.approval_prompt.as_ref().unwrap();
@@ -51,7 +51,7 @@ impl Composer {
             })
         };
         let primary = if inline {
-            zapper_prompt::send_button(&theme, allow.clone())
+            intern_prompt::send_button(&theme, allow.clone())
                 .h(px(32.))
                 .text_size(px(12.))
         } else {
@@ -74,7 +74,7 @@ impl Composer {
                 let prompt = this
                     .wizard
                     .as_ref()
-                    .or(this.zapper_prompt.wizard.as_ref())
+                    .or(this.intern_prompt.wizard.as_ref())
                     .and_then(|wizard| wizard.current())
                     .and_then(|question| question.approval_prompt.as_ref());
                 let answer = match prompt {
@@ -287,14 +287,14 @@ impl Composer {
         let index = self
             .wizard
             .as_ref()
-            .or(self.zapper_prompt.wizard.as_ref())
+            .or(self.intern_prompt.wizard.as_ref())
             .and_then(|wizard| wizard.current())
             .and_then(|question| question.options.iter().position(|option| option == label));
         let Some(index) = index else {
             return;
         };
         if self.wizard.is_none() {
-            self.pick_zapper_option(index, cx);
+            self.pick_intern_option(index, cx);
             return;
         }
         self.advance_task = None;

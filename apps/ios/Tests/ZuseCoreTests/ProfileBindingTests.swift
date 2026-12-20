@@ -39,7 +39,7 @@ private final class BindingHost: @unchecked Sendable {
     }
     var answer: [String: JSONValue] = ["id": frame["id"]]
     if frame["method"].string == "EngineInfo" {
-      var capabilities: [JSONValue] = [.string("zappers.v1")]
+      var capabilities: [JSONValue] = [.string("interns.v1")]
       if let current { capabilities.append(.string("workspace-runtime-binding:\(current)")) }
       answer["ok"] = .object(["deviceId": .string("host"), "capabilities": .array(capabilities)])
     } else if let supplied = frame["params"]["_zuseProfile"].string, supplied != current {

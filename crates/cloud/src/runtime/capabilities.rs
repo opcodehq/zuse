@@ -10,7 +10,7 @@
 //! A machine that has not started its runtime runs a call or message admitted
 //! now on its base's runtime, so that runtime is the one to judge: a new
 //! computer must not be told it "needs an update" in the seconds before its
-//! first bootstrap (staging 2026-12-16: every new cloud Zapper's first call).
+//! first bootstrap (staging 2026-12-16: every new cloud Intern's first call).
 use super::*;
 
 /// One computer's runtime capabilities: the one place the server decides

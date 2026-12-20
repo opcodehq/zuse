@@ -1,12 +1,12 @@
-import { API_VERSION, type AttentionChange, type AttentionEntry, type ControlInfo, type ControlMethod, type Zapper, type ZapperCommand, type ZapperEvent, type ZapperFile, type ZapperBinding, type ZapperIssue } from './generated.js';
+import { API_VERSION, type AttentionChange, type AttentionEntry, type ControlInfo, type ControlMethod, type Intern, type InternCommand, type InternEvent, type InternFile, type InternBinding, type InternIssue } from './generated.js';
 export * from './generated.js';
 
-// Legacy, removed after one release: type names from before Zots were renamed Zappers.
-/** @deprecated Use `Zapper`. */ export type Zot = Zapper;
-/** @deprecated Use `ZapperCommand`. */ export type ZotCommand = ZapperCommand;
-/** @deprecated Use `ZapperEvent`. */ export type ZotEvent = ZapperEvent;
-/** @deprecated Use `ZapperFile`. */ export type ZotFile = ZapperFile;
-/** @deprecated Use `ZapperIssue`. */ export type ZotIssue = ZapperIssue;
+// Legacy, removed after one release: type names from before Zots were renamed Interns.
+/** @deprecated Use `Intern`. */ export type Zot = Intern;
+/** @deprecated Use `InternCommand`. */ export type ZotCommand = InternCommand;
+/** @deprecated Use `InternEvent`. */ export type ZotEvent = InternEvent;
+/** @deprecated Use `InternFile`. */ export type ZotFile = InternFile;
+/** @deprecated Use `InternIssue`. */ export type ZotIssue = InternIssue;
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type ErrorCode = 'unauthorized' | 'unsupported' | 'transport' | 'cancelled' | 'overflow' | 'operation';
@@ -203,20 +203,20 @@ export function createZuseClient(options: ClientOptions) {
     };
   }
 
-  const zappers = {
-    watch: (settings?: RequestOptions) => watch<Zapper[]>('WatchZappers', {}, settings),
-    command: (command: ZapperCommand, settings?: RequestOptions) => call<Zapper | null>('ZapperCommand', command, settings),
-    files: (zapperId: string, history = false, settings?: RequestOptions) => call<ZapperFile[]>('ZapperFiles', { zapperId, history }, settings),
-    events: (zapperId: string, settings?: RequestOptions) => call<ZapperEvent[]>('ZapperEvents', { zapperId }, settings),
-    issue: (zapperId: string, issueId: string, settings?: RequestOptions) => call<ZapperIssue>('ZapperIssue', { zapperId, issueId }, settings),
-    acknowledge: (zapperId: string, eventIds: string[], settings?: RequestOptions) => call('AckZapperEvents', { zapperId, eventIds }, settings),
+  const interns = {
+    watch: (settings?: RequestOptions) => watch<Intern[]>('WatchInterns', {}, settings),
+    command: (command: InternCommand, settings?: RequestOptions) => call<Intern | null>('InternCommand', command, settings),
+    files: (internId: string, history = false, settings?: RequestOptions) => call<InternFile[]>('InternFiles', { internId, history }, settings),
+    events: (internId: string, settings?: RequestOptions) => call<InternEvent[]>('InternEvents', { internId }, settings),
+    issue: (internId: string, issueId: string, settings?: RequestOptions) => call<InternIssue>('InternIssue', { internId, issueId }, settings),
+    acknowledge: (internId: string, eventIds: string[], settings?: RequestOptions) => call('AckInternEvents', { internId, eventIds }, settings),
   };
 
   /** Personal attention (requires the `ATTENTION_CAPABILITY` in `info().capabilities`). */
   const attention = {
     /** Pins, sections and attention policies, as they change. */
     watch: (settings?: RequestOptions) =>
-      watch<{ revision: number; synced: boolean; attention: AttentionEntry[]; zapperBindings: ZapperBinding[] }>('WatchSidebarPreferences', {}, settings),
+      watch<{ revision: number; synced: boolean; attention: AttentionEntry[]; internBindings: InternBinding[] }>('WatchSidebarPreferences', {}, settings),
     /** Conditional change: rejected when `expectedChangeId` no longer names the stored policy. */
     change: (change: AttentionChange, settings?: RequestOptions) => call('Mutate', { op: 'changeAttention', change }, settings),
   };
@@ -228,10 +228,10 @@ export function createZuseClient(options: ClientOptions) {
       if (info.apiVersion !== API_VERSION) throw new ZuseError('unsupported', `Unsupported control API version ${info.apiVersion}`);
       return info;
     },
-    zappers,
+    interns,
     attention,
-    /** @deprecated Renamed to `zappers`; legacy alias, removed after one release. */
-    zots: zappers,
+    /** @deprecated Renamed to `interns`; legacy alias, removed after one release. */
+    zots: interns,
     close() { disconnect(); socket.close(); },
   };
 }

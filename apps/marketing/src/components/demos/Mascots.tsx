@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-// The Zapper mascots as soft, lit 3D toys: a teal cube, a blue drop and a citron
+// The Intern mascots as soft, lit 3D toys: a teal cube, a blue drop and a citron
 // bolt in the shape of the Zuse mark. Each is an extruded body, a key light, a
 // shadow on the floor and a pair of blinking eyes.
 

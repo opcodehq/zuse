@@ -83,4 +83,4 @@ Didn't work, or not proven:
 - [reconnect.md](reconnect.md)
 - [verification-gaps.md](verification-gaps.md)
 - [machine-cost.md](machine-cost.md): warm pools and speculative wakes are ruled out for cost reasons.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md)
+- [cloud-intern-parity.md](cloud-intern-parity.md)

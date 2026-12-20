@@ -10,7 +10,7 @@ use zuse_protocol::automation as a;
 mod controls;
 mod editor;
 mod format;
-pub(in crate::shell) mod zapper;
+pub(in crate::shell) mod intern;
 use crate::settings::plugins::catalog_ui;
 mod hosts;
 use controls::{NoticeTone, Variant};
@@ -74,8 +74,8 @@ pub(super) struct AutomationsUi {
 }
 
 fn harness_label(config: &a::AutomationConfig) -> &'static str {
-    if config.action == a::AutomationAction::Zapper {
-        return "Send to Zapper";
+    if config.action == a::AutomationAction::Intern {
+        return "Send to Intern";
     }
     crate::pickers::harness_display_name(config.agent.harness)
 }
@@ -154,14 +154,14 @@ impl Shell {
     }
 
     fn project_name(&self, id: &str, cx: &App) -> String {
-        if let Some(zapper) = a::scoped_zapper(id) {
+        if let Some(intern) = a::scoped_intern(id) {
             return self
                 .state
                 .read(cx)
-                .zappers
+                .interns
                 .iter()
-                .find(|z| z.id == zapper)
-                .map_or_else(|| "Zapper".into(), |z| z.config.name.clone());
+                .find(|z| z.id == intern)
+                .map_or_else(|| "Intern".into(), |z| z.config.name.clone());
         }
         self.state
             .read(cx)
@@ -1821,9 +1821,9 @@ impl Shell {
                         }
                         (None, a::AutomationRunStatus::Completed)
                             if run.revision == automation.revision
-                                && automation.config.action == a::AutomationAction::Zapper =>
+                                && automation.config.action == a::AutomationAction::Intern =>
                         {
-                            "Delivered to Zapper".to_owned()
+                            "Delivered to Intern".to_owned()
                         }
                         _ => label.to_owned(),
                     };

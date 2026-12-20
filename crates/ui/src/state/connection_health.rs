@@ -1,6 +1,6 @@
 //! Whether a cloud computer's connection is healthy, and whether the user
 //! should hear about it. Every surface that talks about the connection (the
-//! cloud chat's strip, a Zapper chat's strip, the header's cloud icon and the
+//! cloud chat's strip, an Intern chat's strip, the header's cloud icon and the
 //! computer menu) reads this one value; none of them keeps a check or a timer
 //! of its own.
 //!
@@ -11,7 +11,7 @@
 //! within `SETTLE` is the same outage, so a connection that drops repeatedly
 //! cannot make the notice flash on and off. Reconnect is offered only when
 //! the controller has stopped retrying on its own, and never for a
-//! conversation that ended (its Zapper or computer deleted, its chat
+//! conversation that ended (its Intern or computer deleted, its chat
 //! archived): that one says so quietly and for good.
 use super::Ended;
 use gpui::SharedString;
@@ -77,10 +77,10 @@ impl Notice {
     pub(crate) fn offers_reconnect(&self) -> bool {
         matches!(self, Self::GaveUp(_))
     }
-    /// The same notice for a Zapper's conversation: its Zapper went.
-    pub(crate) fn for_zapper(self, zapper: bool) -> Self {
+    /// The same notice for an Intern's conversation: its Intern went.
+    pub(crate) fn for_intern(self, intern: bool) -> Self {
         match self {
-            Self::Ended(ended) => Self::Ended(ended.for_zapper(zapper)),
+            Self::Ended(ended) => Self::Ended(ended.for_intern(intern)),
             other => other,
         }
     }
@@ -278,7 +278,7 @@ mod tests {
         assert!(health.notice(start + secs(3700) + SETTLE).is_none());
     }
 
-    /// REGRESSION GUARD (2026-12-17): a deleted Zapper's chat said
+    /// REGRESSION GUARD (2026-12-17): a deleted Intern's chat said
     /// "Unarchive this thread before connecting." with Reconnect. An ended
     /// conversation says so quietly, at once and for good: no Reconnect,
     /// no timer, and no later observation brings a retry back.
@@ -292,8 +292,8 @@ mod tests {
         assert!(!notice.offers_reconnect());
         assert_eq!(notice.text(), "This computer was deleted.");
         assert_eq!(
-            notice.clone().for_zapper(true).text(),
-            "This Zapper was deleted."
+            notice.clone().for_intern(true).text(),
+            "This Intern was deleted."
         );
         assert_eq!(health.next_change(start + secs(1)), None);
         for later in [

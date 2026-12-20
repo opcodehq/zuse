@@ -1,0 +1,222 @@
+//! Flow 1: New Intern → Runs on Cloud → project → Create.
+use super::*;
+
+pub(super) fn new_intern_on_cloud(gate: &mut Gate) -> Result<(), String> {
+    let id = create(
+        gate,
+        "Release gate check. Introduce yourself in one short sentence, then stop. Do not start any work.",
+    )?;
+    verify_and_delete(gate, &id)
+}
+
+/// New Intern → Runs on Cloud → the staging project → Create, with
+/// `purpose`: the clicks of flow 1 up to Create finishing. Returns the
+/// Intern's id; a refused Create cleans up and fails.
+pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
+    let shell = gate.shell.clone();
+    let state = gate.state.clone();
+    shell.update(gate.cx, |shell, cx| shell.open_new_intern(cx));
+    gate.tick();
+    let id = gate.wait("New Intern opens", Duration::from_secs(10), |gate| {
+        gate.cx
+            .update(|_, cx| shell.read(cx).gate_intern_draft_id())
+            .ok_or_else(|| gate.ui_state())
+    })?;
+    let suffix = &id[..8];
+    shell.update(gate.cx, |shell, cx| {
+        shell.gate_fill_intern(&format!("Release gate {suffix}"), purpose, cx);
+        shell.gate_intern_runs_on_cloud(cx);
+    });
+    // Runs on → Cloud loads the account's Cloud agents and projects.
+    gate.wait(
+        "Runs on Cloud loads the Cloud projects and agents",
+        Duration::from_secs(60),
+        |gate| {
+            let picker = gate.cloud_picker();
+            let listed = gate
+                .cx
+                .update(|_, cx| state.read(cx).cloud_sidebar_projects(cx))
+                .iter()
+                .any(|project| project["projectId"] == PROJECT);
+            if picker.loaded && listed && !picker.models.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "project listed: {listed}; picker: {}",
+                    picker.brief()
+                ))
+            }
+        },
+    )?;
+    let picked = shell.update(gate.cx, |shell, cx| shell.gate_intern_project(PROJECT, cx));
+    if let Err(seen) = picked {
+        return Err(gate.failure("the Cloud project menu lists the staging project", &seen));
+    }
+    gate.tick();
+    let page = gate.cx.update(|_, cx| shell.read(cx).gate_intern_page(cx));
+    gate.note(format!("New Intern: {page}"));
+
+    // Today's bug: the form asked to "Connect Claude" while Claude was
+    // connected. What Create would launch on must be a connected agent.
+    let launch = gate
+        .cx
+        .update(|_, cx| shell.read(cx).gate_intern_launch(cx));
+    let picker = gate.cloud_picker();
+    gate.expect(
+        "the coordinator launches on a connected agent (no \"Connect …\" refusal)",
+        launch.is_ok(),
+        format!(
+            "launch: {launch:?}; usable offers {:?}; connect required {:?}",
+            picker.usable, picker.connect_required
+        ),
+    )?;
+    gate.note(format!(
+        "coordinator launches on {}",
+        launch.unwrap_or_default()
+    ));
+
+    let toasts_before = gate.toasts.len();
+    shell.update(gate.cx, |shell, cx| shell.gate_create_intern(cx));
+    gate.tick();
+    let created = gate.wait("Create Intern finishes", Duration::from_secs(180), |gate| {
+        let (pending, page) = gate.cx.update(|_, cx| {
+            let shell = shell.read(cx);
+            (shell.gate_intern_pending(), shell.gate_intern_page(cx))
+        });
+        let exists = gate.cx.update(|_, cx| {
+            let state = state.read(cx);
+            state.interns.iter().any(|z| z.id == id)
+                && state.cloud_intern_workspaces.contains_key(&id)
+        });
+        if exists {
+            return Ok(true);
+        }
+        if !pending && gate.toasts.len() > toasts_before {
+            return Ok(false);
+        }
+        Err(format!("New Intern: {page}"))
+    })?;
+    // A refused Create leaves the form open with an error toast (today:
+    // "bad params: Select a cloud computer").
+    if created {
+        return Ok(id);
+    }
+    let page = gate.cx.update(|_, cx| shell.read(cx).gate_intern_page(cx));
+    let failure = gate.failure(
+        "Create makes the cloud Intern",
+        &format!("error toast {:?}; New Intern: {page}", gate.toasts.last()),
+    );
+    // The computer may exist even though Create failed: remove it.
+    let mut params = gate.scope();
+    params["internId"] = json!(id);
+    let removed = gate.engine_call(zuse_protocol::methods::CLOUD_INTERN_COMPUTER_DELETE, params);
+    gate.note(format!("cleanup of the Intern's computer: {removed:?}"));
+    Err(failure)
+}
+
+/// The Intern exists: its computer comes up, its coordinator replies, then
+/// it is deleted (always, so staging never keeps a gate computer).
+pub(super) fn verify_and_delete(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let checked = verify(gate, id);
+    let deleted = delete(gate, id);
+    checked.and(deleted)
+}
+
+fn verify(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let state = gate.state.clone();
+    computer_comes_up(gate, id)?;
+    let coordinator = gate.cx.update(|_, cx| {
+        state
+            .read(cx)
+            .interns
+            .iter()
+            .find(|z| z.id == id)
+            .map(|z| z.coordinator_chat_id.clone())
+    });
+    gate.note(format!("coordinator chat {coordinator:?}"));
+    // Read through the shell's own resolver for the conversation in front,
+    // so this holds wherever the Intern's conversation is hosted.
+    let reply = gate.wait(
+        "the coordinator replies in its chat",
+        Duration::from_secs(420),
+        |gate| {
+            let screen = gate.screen();
+            match screen.assistant.first() {
+                Some(reply) if screen.intern => Ok(reply.clone()),
+                _ => Err(screen.brief()),
+            }
+        },
+    )?;
+    gate.note(format!(
+        "coordinator said: {}",
+        reply.chars().take(160).collect::<String>()
+    ));
+    Ok(())
+}
+
+/// The Intern's computer reaches Running.
+pub(super) fn computer_comes_up(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let state = gate.state.clone();
+    let workspace = gate
+        .cx
+        .update(|_, cx| state.read(cx).cloud_intern_workspaces.get(id).cloned())
+        .unwrap_or_default();
+    gate.note(format!("Intern {id} on computer {workspace}"));
+    gate.wait(
+        "the Intern's computer comes up",
+        Duration::from_secs(420),
+        |gate| {
+            gate.cx.update(|_, cx| {
+                let state = state.read(cx);
+                match state.cloud_intern_computer_status(id) {
+                    Some(zuse_protocol::interns::ComputerStatus::Running) => Ok(()),
+                    status => Err(format!(
+                        "computer status {status:?}, row {}",
+                        state
+                            .cloud_intern_computers
+                            .get(id)
+                            .map(|row| row["state"].to_string())
+                            .unwrap_or_else(|| "missing".into())
+                    )),
+                }
+            })
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn delete(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let shell = gate.shell.clone();
+    let state = gate.state.clone();
+    gate.wait(
+        "no Intern command is in flight",
+        Duration::from_secs(60),
+        |gate| {
+            if gate.cx.update(|_, cx| shell.read(cx).gate_intern_pending()) {
+                Err("an Intern command is in flight".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    let started = shell.update(gate.cx, |shell, cx| shell.gate_delete_intern(id, cx));
+    gate.expect(
+        "Delete Intern starts",
+        started,
+        "the Intern is not listed".into(),
+    )?;
+    gate.wait(
+        "Delete Intern removes it",
+        Duration::from_secs(120),
+        |gate| {
+            gate.cx.update(|_, cx| {
+                let state = state.read(cx);
+                if state.interns.iter().any(|z| z.id == id) {
+                    Err("the Intern is still listed".into())
+                } else {
+                    Ok(())
+                }
+            })
+        },
+    )
+}

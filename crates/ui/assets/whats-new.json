@@ -1,13 +1,13 @@
 {
 	"0.28.6": {
-		"summary": "Zappers that speak up",
-		"scene": "slack-zappers",
+		"summary": "Interns that speak up",
+		"scene": "slack-interns",
 		"tint": "teal",
 		"highlights": [
 			{
 				"icon": "chat",
 				"title": "Proactive in Slack and Discord",
-				"body": "Zappers greet a new channel, check in hourly and stay quiet when nothing changed."
+				"body": "Interns greet a new channel, check in hourly and stay quiet when nothing changed."
 			},
 			{
 				"icon": "globe",
@@ -22,14 +22,14 @@
 		]
 	},
 	"0.28.5": {
-		"summary": "Zappers that start cleanly",
-		"scene": "zapper-ready",
+		"summary": "Interns that start cleanly",
+		"scene": "intern-ready",
 		"tint": "olive",
 		"highlights": [
 			{
 				"icon": "bot",
 				"title": "Starting, not offline",
-				"body": "A new cloud Zapper shows it is starting while its computer comes up."
+				"body": "A new cloud Intern shows it is starting while its computer comes up."
 			},
 			{
 				"icon": "checklist",
@@ -44,14 +44,14 @@
 		]
 	},
 	"0.28.4": {
-		"summary": "Zappers that start cleanly",
-		"scene": "zapper-ready",
+		"summary": "Interns that start cleanly",
+		"scene": "intern-ready",
 		"tint": "olive",
 		"highlights": [
 			{
 				"icon": "bot",
 				"title": "Starting, not offline",
-				"body": "A new cloud Zapper shows it is starting while its computer comes up."
+				"body": "A new cloud Intern shows it is starting while its computer comes up."
 			},
 			{
 				"icon": "checklist",
@@ -95,7 +95,7 @@
 			{
 				"icon": "chat",
 				"title": "Sections on an icon rail",
-				"body": "Threads, Zappers, Automations, Pull requests and Plugins sit on a rail at the left. The list beside it shows one section, one line per thread."
+				"body": "Threads, Interns, Automations, Pull requests and Plugins sit on a rail at the left. The list beside it shows one section, one line per thread."
 			},
 			{
 				"icon": "cloud",
@@ -115,24 +115,24 @@
 		]
 	},
 	"0.28.1": {
-		"summary": "Zappers that start and stay on",
+		"summary": "Interns that start and stay on",
 		"scene": "automation-created",
 		"tint": "olive",
 		"highlights": [
 			{
 				"icon": "bot",
-				"title": "Cloud Zappers open ready",
-				"body": "A new cloud Zapper opens with its chat and model list loaded, and retries on its own if its computer is slow."
+				"title": "Cloud Interns open ready",
+				"body": "A new cloud Intern opens with its chat and model list loaded, and retries on its own if its computer is slow."
 			},
 			{
 				"icon": "history",
 				"title": "Automations on right away",
-				"body": "When a Zapper sets up an automation, a Created automation row shows in its chat and the automation is already on."
+				"body": "When an Intern sets up an automation, a Created automation row shows in its chat and the automation is already on."
 			},
 			{
 				"icon": "chat",
 				"title": "Better in Slack",
-				"body": "Zappers answer only replies meant for them, show mentions as names, start faster and use their own name and picture."
+				"body": "Interns answer only replies meant for them, show mentions as names, start faster and use their own name and picture."
 			},
 			{
 				"icon": "star",
@@ -142,8 +142,8 @@
 		]
 	},
 	"0.28.0": {
-		"summary": "Teams, Zappers and Zuse on the web",
-		"scene": "zapper-ready",
+		"summary": "Teams, Interns and Zuse on the web",
+		"scene": "intern-ready",
 		"tint": "teal",
 		"highlights": [
 			{
@@ -153,8 +153,8 @@
 			},
 			{
 				"icon": "bot",
-				"title": "Zappers on Cloud and in Slack",
-				"body": "A Zapper starts on its own computer, asks its first question and runs its threads. Your team reaches it from Slack."
+				"title": "Interns on Cloud and in Slack",
+				"body": "An Intern starts on its own computer, asks its first question and runs its threads. Your team reaches it from Slack."
 			},
 			{
 				"icon": "globe",
@@ -169,24 +169,24 @@
 		]
 	},
 	"0.28.0-preview.11": {
-		"summary": "Zappers in Slack, threads in view",
-		"scene": "slack-zappers",
+		"summary": "Interns in Slack, threads in view",
+		"scene": "slack-interns",
 		"tint": "olive",
 		"highlights": [
 			{
 				"icon": "chat",
-				"title": "Zappers in Slack",
-				"body": "Several Zappers share a channel. Reply in a thread to keep a task going, and replies use Slack's own formatting."
+				"title": "Interns in Slack",
+				"body": "Several Interns share a channel. Reply in a thread to keep a task going, and replies use Slack's own formatting."
 			},
 			{
 				"icon": "bot",
-				"title": "Cloud Zappers, same as local",
-				"body": "The same Zapper view, running threads above the composer, and threads stay out of Projects."
+				"title": "Cloud Interns, same as local",
+				"body": "The same Intern view, running threads above the composer, and threads stay out of Projects."
 			},
 			{
 				"icon": "folder",
 				"title": "Work in the repo, ask when it matters",
-				"body": "Zappers read their repository and ask you only for serious actions, like sending an email or pushing to main."
+				"body": "Interns read their repository and ask you only for serious actions, like sending an email or pushing to main."
 			},
 			{
 				"icon": "cloud",
@@ -207,8 +207,8 @@
 			},
 			{
 				"icon": "bot",
-				"title": "Zappers use your agents",
-				"body": "Cloud Zappers start on an agent you've connected, instead of asking you to connect Claude."
+				"title": "Interns use your agents",
+				"body": "Cloud Interns start on an agent you've connected, instead of asking you to connect Claude."
 			},
 			{
 				"icon": "cloud",
@@ -223,19 +223,19 @@
 		]
 	},
 	"0.28.0-preview.9": {
-		"summary": "Team Zappers and plans that cover models",
-		"scene": "zappers-and-credits",
+		"summary": "Team Interns and plans that cover models",
+		"scene": "interns-and-credits",
 		"tint": "sand",
 		"highlights": [
 			{
 				"icon": "bot",
-				"title": "A computer for every Zapper",
-				"body": "Each cloud Zapper runs on its own computer, out of your chat list. Delete the Zapper to release it."
+				"title": "A computer for every Intern",
+				"body": "Each cloud Intern runs on its own computer, out of your chat list. Delete the Intern to release it."
 			},
 			{
 				"icon": "chat",
-				"title": "Team Zappers",
-				"body": "In a team workspace, a Zapper is shared with the whole team. Teammates message it in Slack or the app, and it works as its owner."
+				"title": "Team Interns",
+				"body": "In a team workspace, an Intern is shared with the whole team. Teammates message it in Slack or the app, and it works as its owner."
 			},
 			{
 				"icon": "activity",
@@ -250,14 +250,14 @@
 		]
 	},
 	"0.28.0-preview.8": {
-		"summary": "Zappers can run on Cloud",
-		"scene": "cloud-zappers",
+		"summary": "Interns can run on Cloud",
+		"scene": "cloud-interns",
 		"tint": "teal",
 		"highlights": [
 			{
 				"icon": "cloud",
-				"title": "Run Zappers on Cloud",
-				"body": "Enable Settings → Experimental → Zappers, then choose New Zapper → Run on → Cloud. Each worker gets its own computer."
+				"title": "Run Interns on Cloud",
+				"body": "Enable Settings → Experimental → Interns, then choose New Intern → Run on → Cloud. Each worker gets its own computer."
 			},
 			{
 				"icon": "chat",
@@ -642,7 +642,7 @@
 			{
 				"icon": "activity",
 				"title": "What cloud agents cost",
-				"body": "The cost pill and the Usage page show spend by chat, machine, model and Zapper."
+				"body": "The cost pill and the Usage page show spend by chat, machine, model and Intern."
 			},
 			{
 				"icon": "globe",

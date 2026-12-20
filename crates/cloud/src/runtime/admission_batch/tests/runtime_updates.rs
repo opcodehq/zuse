@@ -294,7 +294,7 @@ pub(super) async fn exercise(
     // is judged by the runtime its base boots: on a base booting `new`, a
     // message with files and another access mode is admitted at once; on a
     // base booting `old`, it is refused as before (staging 2026-12-16: a new
-    // cloud Zapper's first call, made seconds before the first bootstrap).
+    // cloud Intern's first call, made seconds before the first bootstrap).
     for (base, runtime) in [
         ("zuse-base-not-started-current", &new),
         ("zuse-base-not-started-old", &old),

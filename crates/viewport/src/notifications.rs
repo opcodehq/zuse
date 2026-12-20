@@ -79,7 +79,7 @@ impl WorkspaceView {
     ) -> AlertGate {
         match &self.sidebar_preferences {
             Some(preferences) => {
-                zuse_protocol::AttentionView::new(chats, &self.zappers.items, preferences)
+                zuse_protocol::AttentionView::new(chats, &self.interns.items, preferences)
                     .with_sessions(sessions)
                     .alert_gate(chat_id, now)
             }

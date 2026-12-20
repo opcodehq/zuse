@@ -130,13 +130,13 @@
 					}
 				]
 			},
-			"zappers": {
-				"name": "Zappers",
+			"interns": {
+				"name": "Interns",
 				"blurb": "Répartissez un gros objectif entre vos agents.",
-				"seoTitle": "Zappers : orchestrez de nombreux agents de code",
-				"seoDescription": "Les Zappers découpent un objectif en fils confiés à vos agents de code, les font avancer et ne vous sollicitent que pour trancher.",
+				"seoTitle": "Interns : orchestrez de nombreux agents de code",
+				"seoDescription": "Les Interns découpent un objectif en fils confiés à vos agents de code, les font avancer et ne vous sollicitent que pour trancher.",
 				"title": "Un objectif en entrée, des pull requests en sortie.",
-				"body": "Un Zapper prend un gros objectif, le découpe en fils, confie chacun à un agent et les fait avancer. Il ne vous sollicite que lorsqu'il faut trancher.",
+				"body": "Un Intern prend un gros objectif, le découpe en fils, confie chacun à un agent et les fait avancer. Il ne vous sollicite que lorsqu'il faut trancher.",
 				"steps": [
 					{
 						"title": "Donnez-lui un objectif",
@@ -153,8 +153,8 @@
 				],
 				"faq": [
 					{
-						"q": "Quelle différence entre un Zapper et une automatisation ?",
-						"a": "Une automatisation exécute une tâche enregistrée. Un Zapper planifie et mène de nombreux fils vers un même objectif."
+						"q": "Quelle différence entre un Intern et une automatisation ?",
+						"a": "Une automatisation exécute une tâche enregistrée. Un Intern planifie et mène de nombreux fils vers un même objectif."
 					}
 				]
 			},
@@ -388,7 +388,7 @@
 				"seoTitle": "Menez de grosses migrations avec des agents de code",
 				"seoDescription": "Découpez une mise à jour de framework ou un gros refactoring en fils, exécutez-les en parallèle et relisez une pull request à la fois.",
 				"title": "De grosses migrations, en petites pull requests.",
-				"body": "Confiez la migration à un Zapper. Il découpe le travail par package ou par dossier, exécute chaque partie avec son propre agent et son propre worktree, et vous remet des pull requests assez petites pour être relues.",
+				"body": "Confiez la migration à un Intern. Il découpe le travail par package ou par dossier, exécute chaque partie avec son propre agent et son propre worktree, et vous remet des pull requests assez petites pour être relues.",
 				"steps": [
 					{
 						"title": "Décrivez la migration",
@@ -762,12 +762,12 @@
 					}
 				]
 			},
-			"zappers": {
-				"lead": "Un gros objectif ne tient pas dans une seule discussion. Vous finissez par découper le travail à la main, surveiller cinq agents et perdre de vue qui est bloqué. Un Zapper découpe et surveille à votre place, et ne vous sollicite que lorsqu'un fil demande une décision.",
+			"interns": {
+				"lead": "Un gros objectif ne tient pas dans une seule discussion. Vous finissez par découper le travail à la main, surveiller cinq agents et perdre de vue qui est bloqué. Un Intern découpe et surveille à votre place, et ne vous sollicite que lorsqu'un fil demande une décision.",
 				"stories": [
 					{
 						"title": "Un objectif, découpé en fils",
-						"body": "Donnez l'objectif à un Zapper. Il planifie les fils et confie chacun à un agent.",
+						"body": "Donnez l'objectif à un Intern. Il planifie les fils et confie chacun à un agent.",
 						"scene": {
 							"title": "Livrer la roadmap du T4",
 							"meta": "4 fils",
@@ -812,9 +812,9 @@
 					},
 					{
 						"title": "Des règles et des notes qu'il retient",
-						"body": "Donnez à chaque Zapper ses propres règles, pour que chaque fil suive les pratiques de votre équipe.",
+						"body": "Donnez à chaque Intern ses propres règles, pour que chaque fil suive les pratiques de votre équipe.",
 						"scene": {
-							"title": "Règles du Zapper",
+							"title": "Règles du Intern",
 							"rows": [
 								{
 									"label": "Une pull request par fil"
@@ -1643,7 +1643,7 @@
 				"stories": [
 					{
 						"title": "Un objectif, découpé en morceaux",
-						"body": "Un Zapper transforme la migration en fils par package ou par dossier, chacun sur sa propre branche.",
+						"body": "Un Intern transforme la migration en fils par package ou par dossier, chacun sur sa propre branche.",
 						"scene": {
 							"title": "Passer à React 19",
 							"meta": "5 fils",

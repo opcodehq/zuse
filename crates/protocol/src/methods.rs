@@ -386,15 +386,15 @@ pub const CLOUD_COMPUTER_RECREATION: &str = "CloudComputerRecreation";
 pub const CLOUD_RUNTIME_UPDATE_STATUS: &str = "CloudRuntimeUpdateStatus";
 pub const CLOUD_WORKSPACE: &str = "CloudWorkspace";
 pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
-/// Read-only copies of the Zappers living on one cloud computer, readable
-/// while it sleeps (`{workspaceId}` → `[ZapperSnapshot]`).
-pub const CLOUD_ZAPPERS: &str = "CloudZappers";
-/// The caller's Zapper computers, one per Zapper and never chats
-/// (`{}` → `{zapperComputers: [{zapperId, workspace, launch}]}`).
-pub const CLOUD_ZAPPER_COMPUTERS: &str = "CloudZapperComputers";
-/// Delete a cloud Zapper with the computer it lives on (`{zapperId}`).
+/// Read-only copies of the Interns living on one cloud computer, readable
+/// while it sleeps (`{workspaceId}` → `[InternSnapshot]`).
+pub const CLOUD_INTERNS: &str = "CloudInterns";
+/// The caller's Intern computers, one per Intern and never chats
+/// (`{}` → `{internComputers: [{internId, workspace, launch}]}`).
+pub const CLOUD_INTERN_COMPUTERS: &str = "CloudInternComputers";
+/// Delete a cloud Intern with the computer it lives on (`{internId}`).
 /// Repeats succeed once the computer is gone.
-pub const CLOUD_ZAPPER_COMPUTER_DELETE: &str = "CloudZapperComputerDelete";
+pub const CLOUD_INTERN_COMPUTER_DELETE: &str = "CloudInternComputerDelete";
 /// The account's cloud computers: list, pending and finished tasks.
 pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";
@@ -485,8 +485,8 @@ pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
-pub const SET_ZAPPER_REACTION: &str = "SetZapperReaction";
-pub const ZAPPER_USAGE_SUMMARY: &str = "ZapperUsageSummary";
+pub const SET_INTERN_REACTION: &str = "SetInternReaction";
+pub const INTERN_USAGE_SUMMARY: &str = "InternUsageSummary";
 pub const CLOUD_AGENT_USAGE: &str = "CloudAgentUsage";
 pub const CLOUD_BILLING_USAGE: &str = "CloudBillingUsage";
 pub const CLOUD_PREPAID_BALANCE: &str = "CloudPrepaidBalance";
@@ -586,13 +586,13 @@ pub const DISCORD_CONNECT: &str = "DiscordConnect";
 pub const DISCORD_CONFIRM: &str = "DiscordConfirm";
 /// Disconnect a Discord server (`{guildId}`).
 pub const DISCORD_DISCONNECT: &str = "DiscordDisconnect";
-/// A cloud Zapper's Discord bot and the caller's linked Discord account
-/// (`{cloudWorkspaceId, zapperId}`).
-pub const DISCORD_ZAPPER: &str = "DiscordZapper";
-/// Connect Discord, choose the servers where people can tag the Zapper, or
-/// manage its own bot (`{cloudWorkspaceId, zapperId, action}` plus the
+/// A cloud Intern's Discord bot and the caller's linked Discord account
+/// (`{cloudWorkspaceId, internId}`).
+pub const DISCORD_INTERN: &str = "DiscordIntern";
+/// Connect Discord, choose the servers where people can tag the Intern, or
+/// manage its own bot (`{cloudWorkspaceId, internId, action}` plus the
 /// action's fields: `install`, `pendingId`, `accept`, `guildId`, `on`, `token`).
-pub const DISCORD_ZAPPER_CHANGE: &str = "DiscordZapperChange";
+pub const DISCORD_INTERN_CHANGE: &str = "DiscordInternChange";
 
 pub const PUBLISH_OUTPUT: &str = "PublishOutput";
 pub const LIST_PUBLICATIONS: &str = "ListPublications";

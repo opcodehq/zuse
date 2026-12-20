@@ -19,29 +19,29 @@ use crate::theme::Theme;
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_PAD_X: f32 = 12.0;
 
-/// A Zapper thread working right now, as the Background work row lists it.
+/// An Intern thread working right now, as the Background work row lists it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ZapperThreadRow {
-    /// Its id among the Zapper's workers.
+pub(crate) struct InternThreadRow {
+    /// Its id among the Intern's workers.
     pub thread: String,
     pub name: String,
 }
 
-/// Reads the working threads of the Zapper whose coordinator is in front;
+/// Reads the working threads of the Intern whose coordinator is in front;
 /// empty for any other chat.
-pub(crate) type ZapperThreads = std::rc::Rc<dyn Fn(&gpui::App) -> Vec<ZapperThreadRow>>;
+pub(crate) type InternThreads = std::rc::Rc<dyn Fn(&gpui::App) -> Vec<InternThreadRow>>;
 
 impl Composer {
-    /// Where the Background work row reads a Zapper's working threads: they
+    /// Where the Background work row reads an Intern's working threads: they
     /// show beside its agents while they work, and leave once finished.
-    pub(crate) fn set_zapper_threads(&mut self, threads: ZapperThreads) {
-        self.tray.zapper_threads = Some(threads);
+    pub(crate) fn set_intern_threads(&mut self, threads: InternThreads) {
+        self.tray.intern_threads = Some(threads);
     }
 
-    /// The working Zapper threads this row lists.
-    pub(crate) fn working_zapper_threads(&self, cx: &gpui::App) -> Vec<ZapperThreadRow> {
+    /// The working Intern threads this row lists.
+    pub(crate) fn working_intern_threads(&self, cx: &gpui::App) -> Vec<InternThreadRow> {
         self.tray
-            .zapper_threads
+            .intern_threads
             .as_ref()
             .map_or_else(Vec::new, |threads| threads(cx))
     }
@@ -68,7 +68,7 @@ impl Composer {
         self.tray
             .background_stops
             .retain(|id| work.iter().any(|item| item.key() == id));
-        let threads = self.working_zapper_threads(cx);
+        let threads = self.working_intern_threads(cx);
         if work.is_empty() && threads.is_empty() {
             return None;
         }
@@ -155,7 +155,7 @@ impl Composer {
         }
         let mut rows: Vec<AnyElement> = threads
             .iter()
-            .map(|thread| self.zapper_thread_row(thread, &theme, cx))
+            .map(|thread| self.intern_thread_row(thread, &theme, cx))
             .collect();
         rows.extend(work.iter().map(|item| {
             self.background_work_row(&chat_id, item, elapsed(item.started_at), &theme, cx)
@@ -172,11 +172,11 @@ impl Composer {
         )
     }
 
-    /// A working Zapper thread: its spinner and name; a click opens it
+    /// A working Intern thread: its spinner and name; a click opens it
     /// beside the chat, as an agent row opens its subagent.
-    fn zapper_thread_row(
+    fn intern_thread_row(
         &self,
-        thread: &ZapperThreadRow,
+        thread: &InternThreadRow,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -184,12 +184,12 @@ impl Composer {
         let (open, title) = (thread.thread.clone(), thread.name.clone());
         div()
             .id(SharedString::from(format!(
-                "tray-zapper-thread-{}",
+                "tray-intern-thread-{}",
                 thread.thread
             )))
             .debug_selector({
                 let id = thread.thread.clone();
-                move || format!("tray-zapper-thread-{id}")
+                move || format!("tray-intern-thread-{id}")
             })
             .min_h(px(ROW_HEIGHT))
             .mx(px(4.0))
@@ -211,7 +211,7 @@ impl Composer {
                     .items_center()
                     .justify_center()
                     .child(crate::loaders::retro_loader(
-                        SharedString::from(format!("tray-zapper-thread-loader-{}", thread.thread)),
+                        SharedString::from(format!("tray-intern-thread-loader-{}", thread.thread)),
                         12.0,
                         theme.loader_glyph(),
                     )),
@@ -238,7 +238,7 @@ impl Composer {
                     ),
             )
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(ComposerEvent::OpenZapperThread {
+                cx.emit(ComposerEvent::OpenInternThread {
                     thread: open.clone(),
                     title: title.clone(),
                 });

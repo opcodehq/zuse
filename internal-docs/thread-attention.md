@@ -1,17 +1,17 @@
 # Thread attention and sidebar layouts
 
 Standard is the default device-local sidebar layout. It keeps the existing
-project/device organization, Zapper panels, captain presentation and worker
+project/device organization, Intern panels, captain presentation and worker
 rows. Activity is an optional unified layout selected in the sidebar View
 options on browser and native. Switching layouts preserves pins, custom
 sections, project organization and collapse settings, the open conversation,
-drafts and Zapper data. There is no global worker visibility preference.
+drafts and Intern data. There is no global worker visibility preference.
 Activity View options exposes only Standard/Activity choices. Organization,
 sort, density and custom-section controls apply to Standard and return when
 switching back. Native keyboard traversal uses the same visible item count.
 
-Both layouts retain the original Zappers section, captain and worker rows,
-and its existing + creation button. Zapper creation and detail views are
+Both layouts retain the original Interns section, captain and worker rows,
+and its existing + creation button. Intern creation and detail views are
 unchanged; Activity only reorganizes regular threads.
 
 Browser fixture captures: [Standard](images/thread-attention/standard.png) and
@@ -20,7 +20,7 @@ Browser fixture captures: [Standard](images/thread-attention/standard.png) and
 ## Activity layout
 
 Activity lists regular thread roots exactly once. Sibling tabs aggregate into
-their root. Captains and their workers remain in the original Zappers section
+their root. Captains and their workers remain in the original Interns section
 above the thread list and never appear in Activity shelves. Search covers all
 threads, including quiet ones.
 
@@ -45,8 +45,8 @@ locally. The selected thread remains visible even under a collapsed shelf.
 The lower shelves rest near the bottom when there is room and scroll naturally
 with longer lists. Counts include hidden shelf members. In Activity, the footer
 counts running regular thread roots; it can differ from Working when running
-work is pinned or explicitly parked. Zapper status stays in its original section.
-A coordinator conversation whose Zapper is gone (no live captain or binding)
+work is pinned or explicitly parked. Intern status stays in its original section.
+A coordinator conversation whose Intern is gone (no live captain or binding)
 joins the regular roots once Standard releases it into its project.
 
 Signals are classified once per snapshot using chat-root, session, ancestry
@@ -71,7 +71,7 @@ work through session state.
 
 A question, approval, actionable plan or failure bypasses the exit grace,
 including when a sibling is running. Activity card status and footer counts
-use the same live signal for regular threads. Zapper moods, owner requests,
+use the same live signal for regular threads. Intern moods, owner requests,
 worker prompts and alert routing retain their existing presentation in both
 layouts.
 
@@ -150,17 +150,17 @@ observation never writes attention policies.
 engine and viewport, mirrored in the browser attention model. Live sessions
 must be attached with `with_sessions` when resolving early wake and alerts.
 
-Targets are a thread root (`threadId`), a captain (`homeDeviceId`, `zapperId`),
+Targets are a thread root (`threadId`), a captain (`homeDeviceId`, `internId`),
 or a cloud workspace (`workspaceId`). Tabs follow `thread_id`; side chats
 inherit parent quiet state through a separate bounded, cycle-safe walk. Quiet
-captains silence their linked member threads. Trusted `ZapperBinding` rows
+captains silence their linked member threads. Trusted `InternBinding` rows
 preserve captain/worker resolution without a loaded catalog; coordinator
 fallbacks are restricted to the appropriate home device. Bindings remain for
 explicit attention policies and are not a worker suppression mode.
 
 Policies live in per-user registry `preferences/attention:<canonical target
 JSON>`, field `policy` — one atomic value per target. Trusted links live in
-`preferences/zapperBinding:<chatId>`, field `binding`; authoritative engines
+`preferences/internBinding:<chatId>`, field `binding`; authoritative engines
 publish them. Deleting a chat, space's chats or captain cleans up the
 corresponding policies/bindings. Pins and custom section placement are retained
 while a thread is quiet.

@@ -244,13 +244,13 @@ async fn forged_persistent_answers_cannot_silence_forced_or_native_review_escala
 }
 
 #[tokio::test]
-async fn a_zapper_does_routine_work_without_asking() {
+async fn a_intern_does_routine_work_without_asking() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(dir.path());
     core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
     let cwd = dir.path().to_str().unwrap();
-    let create = zuse_protocol::zappers::parse_command(serde_json::json!({
-        "commandId": "create", "zapperId": "seo", "action": {"type": "create", "config": {
+    let create = zuse_protocol::interns::parse_command(serde_json::json!({
+        "commandId": "create", "internId": "seo", "action": {"type": "create", "config": {
             "name": "seo agent", "purpose": "", "homeDeviceId": core.device_id,
             "repositories": [], "coordinatorModel": {"harness": "zuse"},
             "workerDeviceId": core.device_id, "maxConcurrentWorkers": 1, "maxFollowups": 1
@@ -258,22 +258,22 @@ async fn a_zapper_does_routine_work_without_asking() {
     }))
     .unwrap();
     let chat = core
-        .zappers
+        .interns
         .command(create)
         .unwrap()
         .unwrap()
         .coordinator_chat_id;
-    let in_zapper = |mode: RunPosture| {
+    let in_intern = |mode: RunPosture| {
         let (core, chat) = (&core, chat.clone());
         async move { run_in(core, cwd, mode, "tool", Some("No"), HarnessId::Zuse, chat).await }
     };
-    let (prompts, replies, _) = in_zapper(SandboxLevel::Auto.into()).await;
+    let (prompts, replies, _) = in_intern(SandboxLevel::Auto.into()).await;
     assert_eq!(prompts, 0);
     assert_eq!(replies, ["Yes", "Yes"]);
-    // A Zapper chat always runs on its own access policy: a message asking
+    // An Intern chat always runs on its own access policy: a message asking
     // to ask first does not bring back routine prompts. Other chats keep
     // their behaviour.
-    let (prompts, _, _) = in_zapper(SandboxLevel::WorkspaceWrite.into()).await;
+    let (prompts, _, _) = in_intern(SandboxLevel::WorkspaceWrite.into()).await;
     assert_eq!(prompts, 0);
     let (prompts, _, _) = run_on(
         &core,
@@ -290,12 +290,12 @@ async fn a_zapper_does_routine_work_without_asking() {
 /// The runtime's preparation check, as a cloud computer's note names it.
 const WORKSPACE_WAIT: &str = "/usr/local/bin/zuse-cloud-runtime --data-dir '/var/lib/zuse/runtime' --workspace-id 'w1' --generation 3 --storage-incarnation-id 'disk-1' workspace-wait";
 
-/// A computer running a cloud Zapper's thread holds no Zapper. Its link,
-/// sealed into its launch, puts every chat there on the Zapper's policy:
+/// A computer running a cloud Intern's thread holds no Intern. Its link,
+/// sealed into its launch, puts every chat there on the Intern's policy:
 /// routine work and the runtime's own preparation never ask, and what is
 /// hard to take back still reaches the owner as a question.
 #[tokio::test]
-async fn a_zapper_thread_computer_runs_on_its_zappers_policy() {
+async fn a_intern_thread_computer_runs_on_its_interns_policy() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(dir.path());
     core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
@@ -317,13 +317,13 @@ async fn a_zapper_thread_computer_runs_on_its_zappers_policy() {
     // Before the link, the worker's computer is an ordinary chat: it asks.
     let (prompts, _, _) = thread("cmd:cargo build --release".into()).await;
     assert_eq!(prompts, 2);
-    assert!(core.zappers.thread_computer().is_none());
+    assert!(core.interns.thread_computer().is_none());
 
-    core.zappers
-        .work_for(zuse_protocol::cloud_orchestration::ZapperThread {
-            zapper_id: "seo".into(),
-            coordinator_chat_id: "zapper-seo-0".into(),
-            worker_chat_id: "zapper-worker-1".into(),
+    core.interns
+        .work_for(zuse_protocol::cloud_orchestration::InternThread {
+            intern_id: "seo".into(),
+            coordinator_chat_id: "intern-seo-0".into(),
+            worker_chat_id: "intern-worker-1".into(),
             name: "Audit titles".into(),
         });
     for command in [WORKSPACE_WAIT, "cargo build --release", "cargo test -p api"] {

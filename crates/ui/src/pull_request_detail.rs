@@ -3280,7 +3280,7 @@ pub(crate) fn fixture_seed_cache(cache: &Rc<RefCell<PullRequestCache>>) -> Strin
 }
 
 #[cfg(feature = "appshots-fixture")]
-pub(crate) fn fixture_seed_zapper_pull_request(
+pub(crate) fn fixture_seed_intern_pull_request(
     cache: &Rc<RefCell<PullRequestCache>>,
     target: Option<String>,
     url: &str,
@@ -3297,7 +3297,7 @@ pub(crate) fn fixture_seed_zapper_pull_request(
     let thread = |id: &str, resolved: bool| zuse_protocol::ChangeRequestReviewThread {
         id: id.into(),
         is_resolved: resolved,
-        path: "crates/ui/src/shell/zappers.rs".into(),
+        path: "crates/ui/src/shell/interns.rs".into(),
         line: Some(42),
         ..Default::default()
     };
@@ -3333,8 +3333,8 @@ pub(crate) fn fixture_seed_zapper_pull_request(
         ),
     };
     let detail = ChangeRequestDetail {
-        title: "Zapper panel: closable tabs".into(),
-        body: "Tabs in the Zapper panel can be closed and remember their order.".into(),
+        title: "Intern panel: closable tabs".into(),
+        body: "Tabs in the Intern panel can be closed and remember their order.".into(),
         url: url.into(),
         number: 42,
         author: ChangeRequestActor {
@@ -3342,7 +3342,7 @@ pub(crate) fn fixture_seed_zapper_pull_request(
             ..Default::default()
         },
         base_ref_name: "main".into(),
-        head_ref_name: "swarajbachu/zapper-closable-tabs".into(),
+        head_ref_name: "swarajbachu/intern-closable-tabs".into(),
         base_ref_oid: "1f0c9a7e2b3d4c5e6f708192a3b4c5d6e7f80912".into(),
         head_ref_oid: "8e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5".into(),
         state: "OPEN".into(),
@@ -3352,8 +3352,8 @@ pub(crate) fn fixture_seed_zapper_pull_request(
         additions: 184,
         deletions: 37,
         files: [
-            "crates/ui/src/shell/zappers.rs",
-            "crates/ui/src/shell/zapper_tabs.rs",
+            "crates/ui/src/shell/interns.rs",
+            "crates/ui/src/shell/intern_tabs.rs",
         ]
         .into_iter()
         .map(|path| ChangeRequestFile {

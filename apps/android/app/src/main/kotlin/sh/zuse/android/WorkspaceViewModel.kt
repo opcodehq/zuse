@@ -168,7 +168,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     private var launching = true
-    /** Observable, so followers like the Zapper store notice a replaced connection. */
+    /** Observable, so followers like the Intern store notice a replaced connection. */
     private var rpc by mutableStateOf<RpcClient?>(null)
 
     /** [rpc] belongs to a saved computer's connection, which outlives switching chats. */
@@ -218,8 +218,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** The open computer's pull requests, read through its own GitHub CLI. */
     val pullRequests = PullRequestStore(this)
 
-    /** The open computer's Zappers, their issues and Drive, and the commands that change them. */
-    val zappers = ZapperStore(this)
+    /** The open computer's Interns, their issues and Drive, and the commands that change them. */
+    val interns = InternStore(this)
 
     private var connectionJob: Job? = null
     private var timelineJob: Job? = null
@@ -959,8 +959,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         fun add(target: Source, projects: List<Project>, chats: List<Session>, archived: Boolean = false) {
             val key = placeKey(target)
             val label = placeLabel(target)
-            // Zapper conversations and their threads live under the Zapper, not in a project.
-            chats.filterNot { zappers.keepsChat(it.id) }.forEach { chat ->
+            // Intern conversations and their threads live under the Intern, not in a project.
+            chats.filterNot { interns.keepsChat(it.id) }.forEach { chat ->
                 val project =
                     projects
                         .firstOrNull { it.id == chat.projectId }
@@ -1119,7 +1119,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } else openInboxChat(inbox.target, session)
     }
 
-    /** Opens a chat that sits outside the project lists, like a Zapper's conversation or thread. */
+    /** Opens a chat that sits outside the project lists, like an Intern's conversation or thread. */
     fun openListedElsewhere(session: Session) {
         newChatOpen = false
         projects.firstOrNull { it.id == session.projectId }?.let { selectedProject = it }
@@ -1745,9 +1745,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                         ?: if (source is Source.Cloud)
                                             runCatching { CanonicalWorkspace(client).session(selected.id) }.getOrNull()
                                                 ?: selected
-                                        // Zapper conversations aren't in the project lists.
-                                        else if (ZapperMembership.keepsChat(selected.id, members = zappers.members) ||
-                                            ZapperProtocol.coordinatorPrefixes.any { selected.id.startsWith(it) }
+                                        // Intern conversations aren't in the project lists.
+                                        else if (InternMembership.keepsChat(selected.id, members = interns.members) ||
+                                            InternProtocol.coordinatorPrefixes.any { selected.id.startsWith(it) }
                                         )
                                             runCatching { CanonicalWorkspace(client).session(selected.id) }.getOrNull()
                                         else null

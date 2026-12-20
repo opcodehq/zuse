@@ -71,15 +71,15 @@ pub struct StoredRun {
 }
 impl StoredRun {
     /// Whether this run keeps later ones of its automation waiting. Once a
-    /// Zapper has it, the Zapper's own queue takes over: later events are
-    /// handed over too and can share its next turn. Only a Zapper's own
+    /// Intern has it, the Intern's own queue takes over: later events are
+    /// handed over too and can share its next turn. Only an Intern's own
     /// schedule waits, so a slow run isn't piled up behind itself.
     pub fn holds_slot(&self) -> bool {
-        let handed_over = self.config.action == AutomationAction::Zapper
+        let handed_over = self.config.action == AutomationAction::Intern
             && self.view.status == AutomationRunStatus::Running;
         !self.view.status.terminal()
             && (!handed_over
-                || (!self.config.queue.enabled && scoped_zapper(&self.config.project_id).is_some()))
+                || (!self.config.queue.enabled && scoped_intern(&self.config.project_id).is_some()))
     }
 }
 #[derive(Clone, Serialize, Deserialize)]

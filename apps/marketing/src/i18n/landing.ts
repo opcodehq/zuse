@@ -74,7 +74,7 @@ export const LANDING_EN: LandingCopy = {
 			body: "Slack, Linear, GitHub, Notion, Sentry and more. Agents read the ticket, the thread and the error before they start.",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "Orchestrators that split a goal into threads across your agents and ping you only when they need you.",
 		},
 		{

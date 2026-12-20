@@ -102,7 +102,7 @@
         ]
         cloudChats = Self.previewHomeCloudChats()
       }
-      if ProcessInfo.processInfo.arguments.contains("--zapper-preview") { loadZapperPreview() }
+      if ProcessInfo.processInfo.arguments.contains("--intern-preview") { loadInternPreview() }
       if ProcessInfo.processInfo.arguments.contains("--home-preview") {
         // Minutes since each sample chat's last message, for the list's order and ages.
         let ago = [
@@ -111,7 +111,7 @@
           "preview-8": 70_000, "preview-archived": 30_000, "preview-fork-0": 300,
           "preview-fork-1": 9_000,
         ]
-        zappers.loadPreviewActivity(ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) })
+        interns.loadPreviewActivity(ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) })
       }
       selectedProject = projects.first
       let arguments = ProcessInfo.processInfo.arguments
@@ -240,12 +240,12 @@
         }
       }
       connectionState = "Preview · offline"
-      // `--empty-preview`: a computer with nothing on it yet; no chats, Zappers or pull requests.
+      // `--empty-preview`: a computer with nothing on it yet; no chats, Interns or pull requests.
       if arguments.contains("--empty-preview") {
         sessions = []
         archivedSessions = []
         selectedSession = nil
-        zappers.loadPreview(zappers: [], chats: [:], running: [:], files: [:], events: [:])
+        interns.loadPreview(interns: [], chats: [:], running: [:], files: [:], events: [:])
         pullRequests.loadPreview(
           repositories: [PullRequestRepository(slug: "acme/web", project: "web")], pages: [:],
           details: [:], diffs: [:])
@@ -256,7 +256,7 @@
         archivedSessions = []
         projects = []
         selectedSession = nil
-        zappers.loadLoadingPreview()
+        interns.loadLoadingPreview()
         pullRequests.loadLoadingPreview()
         connectionState = "Synchronizing…"
       }
@@ -441,39 +441,39 @@
       return (try? CloudClient.chats(rows, projects: projects, scope: .all)) ?? []
     }
 
-    /// Sample Zappers for `--zapper-preview`: one busy release coordinator and one paused one.
-    func loadZapperPreview() {
+    /// Sample Interns for `--intern-preview`: one busy release coordinator and one paused one.
+    func loadInternPreview() {
       let now = Int64(Date().timeIntervalSince1970 * 1000)
       let minute: Int64 = 60_000
-      func worker(_ id: String, _ objective: String, queue: Int? = nil) -> ZapperWorker {
-        ZapperWorker(
-          chatId: "zapper-worker-" + id, deviceId: "preview-mac", spaceId: "preview-project",
+      func worker(_ id: String, _ objective: String, queue: Int? = nil) -> InternWorker {
+        InternWorker(
+          chatId: "intern-worker-" + id, deviceId: "preview-mac", spaceId: "preview-project",
           objective: objective, queuePosition: queue)
       }
       func activity(
         _ id: String, _ kind: String, _ text: String, ago: Int64, actor: String? = nil
-      ) -> ZapperIssueActivity {
-        ZapperIssueActivity(
+      ) -> InternIssueActivity {
+        InternIssueActivity(
           id: id, actor: actor, createdAt: now - ago * minute, kind: kind, text: text)
       }
       func config(_ name: String, _ purpose: String, _ mascot: String, _ color: String)
-        -> ZapperConfig
+        -> InternConfig
       {
-        ZapperConfig(
+        InternConfig(
           name: name, purpose: purpose, homeDeviceId: "preview-mac",
-          repositories: [ZapperRepository(deviceId: "preview-mac", spaceId: "preview-project")],
-          coordinatorModel: ZapperModel(harness: "claude-code", model: "claude-sonnet-4"),
+          repositories: [InternRepository(deviceId: "preview-mac", spaceId: "preview-project")],
+          coordinatorModel: InternModel(harness: "claude-code", model: "claude-sonnet-4"),
           workerDeviceId: "preview-mac", maxConcurrentWorkers: 3, maxFollowups: 3,
-          avatar: ZapperAvatar(mascot: mascot, color: color))
+          avatar: InternAvatar(mascot: mascot, color: color))
       }
-      let release = Zapper(
+      let release = Intern(
         id: "release", revision: 42, activityRevision: 9,
         config: config(
           "Release lead",
           "Get Zuse 2.4 out the door: keep main green, land the open fixes and write the release notes.",
           "bolt", "teal"),
-        status: .active, coordinatorChatId: "zapper-release-2",
-        previousCoordinatorChats: ["zapper-release-0"],
+        status: .active, coordinatorChatId: "intern-release-2",
+        previousCoordinatorChats: ["intern-release-0"],
         workers: [
           worker("search", "Speed up workspace search on large repositories"),
           worker("sync", "Fix the flaky sync test on CI"),
@@ -482,113 +482,113 @@
           worker("icons", "Update the app icons for the new brand", queue: 1),
         ],
         decisions: [
-          ZapperDecision(
+          InternDecision(
             id: "ship-date", question: "Ship 2.4 today, or wait for the Windows build to pass?"),
-          ZapperDecision(id: "changelog", question: "Use the new changelog format?", answer: "Yes"),
+          InternDecision(id: "changelog", question: "Use the new changelog format?", answer: "Yes"),
         ],
         issues: [
-          ZapperIssue(
+          InternIssue(
             id: "minimum-macos", number: 3,
-            details: ZapperIssueDetails(
-              title: "Raise the minimum macOS version to 15", status: .done, owner: .zapper),
+            details: InternIssueDetails(
+              title: "Raise the minimum macOS version to 15", status: .done, owner: .intern),
             createdAt: now - 2_880 * minute, updatedAt: now - 1_440 * minute),
-          ZapperIssue(
+          InternIssue(
             id: "search", number: 5,
-            details: ZapperIssueDetails(
+            details: InternIssueDetails(
               title: "Workspace search is slow on large repositories", status: .inReview,
-              owner: .thread(chatId: "zapper-worker-search")),
+              owner: .thread(chatId: "intern-worker-search")),
             createdAt: now - 600 * minute, updatedAt: now - 35 * minute,
-            threads: ["zapper-worker-search"],
+            threads: ["intern-worker-search"],
             pullRequests: [
-              ZapperIssuePullRequest(
+              InternIssuePullRequest(
                 url: "https://github.com/zuse-dev/zuse/pull/418",
                 title: "Index workspace files once")
             ]),
-          ZapperIssue(
+          InternIssue(
             id: "flaky-sync", number: 7,
-            details: ZapperIssueDetails(
+            details: InternIssueDetails(
               title: "Sync test flakes on CI",
               description:
                 "`sync_resumes_after_restart` fails about one run in five on the Linux runners.\n\nThe failure always follows a file-watcher event that lands before the first snapshot.",
               status: .inProgress, priority: .urgent, assigned: true, labels: ["ci", "sync"],
-              owner: .thread(chatId: "zapper-worker-sync"),
+              owner: .thread(chatId: "intern-worker-sync"),
               doneCriteria: "Ten consecutive green runs on the Linux runners."),
             createdAt: now - 300 * minute, updatedAt: now - 4 * minute,
-            threads: ["zapper-worker-sync"],
+            threads: ["intern-worker-sync"],
             pullRequests: [
-              ZapperIssuePullRequest(
+              InternIssuePullRequest(
                 url: "https://github.com/zuse-dev/zuse/pull/421",
                 title: "Wait for the first snapshot before watching files")
             ],
             activity: [
-              activity("a1", "created", "Created the issue", ago: 300, actor: "zapper-release-2"),
+              activity("a1", "created", "Created the issue", ago: 300, actor: "intern-release-2"),
               activity(
-                "a2", "thread", "Started thread · In progress", ago: 290, actor: "zapper-release-2"
+                "a2", "thread", "Started thread · In progress", ago: 290, actor: "intern-release-2"
               ),
               activity(
                 "a3", "workerReport",
                 "Worker update\nReproduced the flake: the test races the file watcher.", ago: 4,
-                actor: "zapper-worker-sync"),
+                actor: "intern-worker-sync"),
             ]),
-          ZapperIssue(
+          InternIssue(
             id: "release-notes", number: 8,
-            details: ZapperIssueDetails(
+            details: InternIssueDetails(
               title: "Release notes for 2.4",
               description:
-                "Cover the new Zappers page, faster search and the reconnect fixes. Keep it under 300 words.",
+                "Cover the new Interns page, faster search and the reconnect fixes. Keep it under 300 words.",
               status: .needsYou, priority: .high, dueDate: "2026-11-28", labels: ["release"],
               owner: .user, doneCriteria: "Notes approved and published on the changelog."),
             createdAt: now - 180 * minute, updatedAt: now - 12 * minute,
-            threads: ["zapper-worker-notes"],
+            threads: ["intern-worker-notes"],
             activity: [
-              activity("b1", "created", "Created the issue", ago: 180, actor: "zapper-release-2"),
+              activity("b1", "created", "Created the issue", ago: 180, actor: "intern-release-2"),
               activity(
                 "b2", "question",
                 "Should the notes mention the pricing change, or save it for the blog post?\n\nRecommendation: save it for the blog post so the notes stay about the product.",
-                ago: 12, actor: "zapper-release-2"),
+                ago: 12, actor: "intern-release-2"),
             ]),
-          ZapperIssue(
+          InternIssue(
             id: "icons", number: 9,
-            details: ZapperIssueDetails(
+            details: InternIssueDetails(
               title: "Refresh the app icons for the new brand", status: .inProgress,
-              owner: .thread(chatId: "zapper-worker-icons")),
+              owner: .thread(chatId: "intern-worker-icons")),
             createdAt: now - 90 * minute, updatedAt: now - 20 * minute,
-            threads: ["zapper-worker-icons"]),
-          ZapperIssue(
+            threads: ["intern-worker-icons"]),
+          InternIssue(
             id: "crash-audit", number: 10,
-            details: ZapperIssueDetails(
+            details: InternIssueDetails(
               title: "Audit crash reports from 2.3", status: .todo, priority: .low, assigned: true,
-              owner: .zapper),
+              owner: .intern),
             createdAt: now - 60 * minute, updatedAt: now - 60 * minute),
         ])
-      let docs = Zapper(
+      let docs = Intern(
         id: "docs", revision: 7,
         config: config(
           "Docs gardener", "Keep the user guide in step with every release.", "squire", "violet"),
-        status: .paused, coordinatorChatId: "zapper-docs-0",
-        workers: [worker("guide", "Document the Zappers page")])
+        status: .paused, coordinatorChatId: "intern-docs-0",
+        workers: [worker("guide", "Document the Interns page")])
       let titles: [String: String] = [
-        "zapper-worker-search": "Speed up workspace search",
-        "zapper-worker-sync": "Fix flaky sync test",
-        "zapper-worker-notes": "Draft 2.4 release notes",
-        "zapper-worker-onboarding": "Tighten onboarding copy",
-        "zapper-worker-guide": "Document the Zappers page",
-        "zapper-release-2": "Release lead", "zapper-release-0": "Release lead · planning",
-        "zapper-docs-0": "Docs gardener",
+        "intern-worker-search": "Speed up workspace search",
+        "intern-worker-sync": "Fix flaky sync test",
+        "intern-worker-notes": "Draft 2.4 release notes",
+        "intern-worker-onboarding": "Tighten onboarding copy",
+        "intern-worker-guide": "Document the Interns page",
+        "intern-release-2": "Release lead", "intern-release-0": "Release lead · planning",
+        "intern-docs-0": "Docs gardener",
       ]
-      var chats: [String: ZapperChatInfo] = [:]
+      var chats: [String: InternChatInfo] = [:]
       for (id, title) in titles {
-        chats[id] = ZapperChatInfo(
+        chats[id] = InternChatInfo(
           title: title, spaceId: "preview-project", harness: "Preview", model: "sample-balanced",
           archived: false,
-          lastMessagePreview: id == "zapper-release-2"
+          lastMessagePreview: id == "intern-release-2"
             ? "Main is green again. Two threads are running and one needs your call on the release notes."
             : nil,
-          lastMessageAt: id == "zapper-worker-onboarding" ? nil : Date().addingTimeInterval(-600))
+          lastMessageAt: id == "intern-worker-onboarding" ? nil : Date().addingTimeInterval(-600))
       }
       // Ordinary chats get ages too, so the Chats list reads like a live one.
       for (index, minutes) in [4.0, 50, 180, 1_500, 4_400, 13_000].enumerated() {
-        chats["preview-\(index)"] = ZapperChatInfo(
+        chats["preview-\(index)"] = InternChatInfo(
           spaceId: index == 5 ? "preview-website" : "preview-project", archived: false,
           lastMessageAt: Date().addingTimeInterval(-minutes * 60))
       }
@@ -609,54 +609,54 @@
         | Linux | Green |
         | Windows | Flaky |
         """
-      let files: [ZapperFile] = [
-        ZapperFile(path: "INSTRUCTIONS.md", version: 1, content: release.config.purpose),
-        ZapperFile(
+      let files: [InternFile] = [
+        InternFile(path: "INSTRUCTIONS.md", version: 1, content: release.config.purpose),
+        InternFile(
           path: "INSTRUCTIONS.md", version: 2,
           content:
             "# Release lead\n\nGet Zuse 2.4 out the door.\n\n- Keep `main` green; fix before you add.\n- One thread per issue, small pull requests.\n- Ask before anything that changes pricing or public copy."
         ),
-        ZapperFile(path: "NOTES.md", version: 1, content: "# Notes\n\nStarted the 2.4 checklist."),
-        ZapperFile(
+        InternFile(path: "NOTES.md", version: 1, content: "# Notes\n\nStarted the 2.4 checklist."),
+        InternFile(
           path: "NOTES.md", version: 2,
           content:
             "# Notes\n\n- Windows build is flaky on the signing step.\n- Search PR needs a benchmark."
         ),
-        ZapperFile(path: "NOTES.md", version: 3, content: notes),
-        ZapperFile(path: "DIGEST.md", version: 1, content: ""),
-        ZapperFile(
+        InternFile(path: "NOTES.md", version: 3, content: notes),
+        InternFile(path: "DIGEST.md", version: 1, content: ""),
+        InternFile(
           path: "DIGEST.md", version: 4,
           content:
             "# Digest\n\nTwo threads running, one queued. Waiting on you for the release-notes question and the ship date."
         ),
-        ZapperFile(path: "WORKERS.md", version: 1, content: ""),
-        ZapperFile(
+        InternFile(path: "WORKERS.md", version: 1, content: ""),
+        InternFile(
           path: "WORKERS.md", version: 2,
           content:
             "# Thread rules\n\n- Open a draft pull request early.\n- Run `swift test` before reporting done."
         ),
       ]
-      let events: [ZapperEvent] = [
-        ZapperEvent(
-          id: "e3", zapperId: "release", workerChatId: "zapper-worker-search", kind: "settled",
+      let events: [InternEvent] = [
+        InternEvent(
+          id: "e3", internId: "release", workerChatId: "intern-worker-search", kind: "settled",
           summary:
             "Opened PR #418 with the new search index. Benchmarks: 4.1 s → 0.6 s on the monorepo.",
           acknowledged: true),
-        ZapperEvent(
-          id: "e2", zapperId: "release", workerChatId: "zapper-worker-notes", kind: "needsInput",
+        InternEvent(
+          id: "e2", internId: "release", workerChatId: "intern-worker-notes", kind: "needsInput",
           summary: "Drafted the 2.4 notes. Waiting on whether to include the pricing change.",
           acknowledged: false),
-        ZapperEvent(
-          id: "e1", zapperId: "release", workerChatId: "zapper-worker-sync", kind: "settled",
+        InternEvent(
+          id: "e1", internId: "release", workerChatId: "intern-worker-sync", kind: "settled",
           summary:
             "Reproduced the flake: the sync test races the file watcher. Pushed a fix that waits for the first snapshot; CI is running.",
           acknowledged: false),
       ]
-      // Opening a chat reloads the preview; keep changes made on the Zapper screens.
-      if !zappers.preview {
-        zappers.loadPreview(
-          zappers: [release, docs], chats: chats,
-          running: ["zapper-worker-sync": .working, "zapper-worker-notes": .awaitingInput],
+      // Opening a chat reloads the preview; keep changes made on the Intern screens.
+      if !interns.preview {
+        interns.loadPreview(
+          interns: [release, docs], chats: chats,
+          running: ["intern-worker-sync": .working, "intern-worker-notes": .awaitingInput],
           files: ["release": files], events: ["release": events])
       }
       let rows = titles.map { id, title in

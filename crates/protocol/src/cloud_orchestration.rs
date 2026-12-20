@@ -30,9 +30,9 @@ pub enum Action {
         request_id: String,
         prompt: String,
         branch: Option<String>,
-        /// A Zapper's worker thread: report each finished turn to it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        zapper: Option<ZapperThread>,
+        /// An Intern's worker thread: report each finished turn to it.
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapper")]
+        intern: Option<InternThread>,
     },
     #[serde(rename_all = "camelCase")]
     ArchiveThread {
@@ -63,13 +63,14 @@ pub enum Action {
     },
 }
 
-/// Who hears back when a Zapper's worker thread finishes a turn: the server
+/// Who hears back when an Intern's worker thread finishes a turn: the server
 /// posts a short report into `coordinator_chat_id` on the creating computer,
 /// attributed to the worker, which wakes that computer if it sleeps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ZapperThread {
-    pub zapper_id: String,
+pub struct InternThread {
+    #[serde(alias = "zapperId")]
+    pub intern_id: String,
     pub coordinator_chat_id: String,
     pub worker_chat_id: String,
     pub name: String,

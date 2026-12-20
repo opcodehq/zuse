@@ -272,7 +272,7 @@ def _():
     mid = poly([(3, 11.6), (5.3, 10.4), (12, 13.9), (18.7, 10.4), (21, 11.6), (12, 16.3)], .7)
     return top, U(mid, move(mid, 0, 4.4))
 
-@icon('tool-zapper', 'fast-tier', 'fast-tier-bold')
+@icon('tool-intern', 'fast-tier', 'fast-tier-bold')
 def _(): return poly([(13.6, 2.5), (4.6, 13.4), (11.1, 13.4), (9.9, 21.5), (19.4, 10.4), (12.9, 10.4)], 1.1)
 
 @icon('magic-stick-3')

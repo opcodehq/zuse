@@ -5,7 +5,7 @@ export type SetupTaskId =
   | "baseComputer"
   | "project"
   | "chat"
-  | "zapper"
+  | "intern"
   | "invite"
   | "plugin";
 
@@ -33,8 +33,8 @@ export const SETUP_TASKS: readonly SetupTaskMeta[] = [
     detail: "Ask an agent to fix a bug, explain some code or build something.",
   },
   {
-    id: "zapper",
-    label: "Create a Zapper",
+    id: "intern",
+    label: "Create an Intern",
     detail: "An agent that keeps working on its own and remembers what it learns.",
   },
   {
@@ -49,12 +49,12 @@ export const SETUP_TASKS: readonly SetupTaskMeta[] = [
   },
 ];
 
-/** What the checklist reads. Null hides a task that doesn't apply here (no Cloud plan, members who can't edit or invite, Zappers off). */
+/** What the checklist reads. Null hides a task that doesn't apply here (no Cloud plan, members who can't edit or invite, Interns off). */
 export interface ChecklistSignals {
   hasProject: boolean;
   hasChat: boolean;
   baseComputer: boolean | null;
-  zapper: boolean | null;
+  intern: boolean | null;
   invite: boolean | null;
   plugin: boolean | null;
 }
@@ -68,7 +68,7 @@ export function deriveTasks(signals: ChecklistSignals): ChecklistItem[] {
     baseComputer: signals.baseComputer,
     project: signals.hasProject,
     chat: signals.hasChat,
-    zapper: signals.zapper,
+    intern: signals.intern,
     invite: signals.invite,
     plugin: signals.plugin,
   };
@@ -179,8 +179,8 @@ export function inviteSignal(canInvite: boolean | null, hasInvitedAnyone: boolea
   return canInvite === true ? hasInvitedAnyone : null;
 }
 
-export function zapperSignal(zappersEnabled: boolean, hasZapper: boolean): boolean | null {
-  return zappersEnabled ? hasZapper : null;
+export function internSignal(internsEnabled: boolean, hasIntern: boolean): boolean | null {
+  return internsEnabled ? hasIntern : null;
 }
 
 export interface PluginSnapshotLike {

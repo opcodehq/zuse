@@ -18,7 +18,7 @@ pub const PAUSING_MESSAGE: &str =
 /// An archived computer: no connection can open until the thread is
 /// restored, so a reconnect loop must stop on it.
 pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
-/// A deleted computer (deleting, or gone with its Zapper): nothing restores
+/// A deleted computer (deleting, or gone with its Intern): nothing restores
 /// it, so the connection ends for good and nobody is offered a retry.
 pub const DELETED_MESSAGE: &str = "This computer was deleted.";
 
@@ -1412,7 +1412,7 @@ mod tests {
     }
     /// INVARIANT: one retry state machine. On the desktop only this
     /// controller dials a cloud computer's gateway; every chat, tool panel
-    /// and Zapper link shares its connection and asks it to retry. A second
+    /// and Intern link shares its connection and asks it to retry. A second
     /// dialer is how the stacked loops of 2026-11/12 came back (#418, #581,
     /// #991, #1009): each retried on its own timer and replaced the others'
     /// sockets.
@@ -1505,7 +1505,7 @@ mod tests {
             server.abort();
         }
     }
-    /// REGRESSION GUARD (2026-12-17): deleting a cloud Zapper fenced its
+    /// REGRESSION GUARD (2026-12-17): deleting a cloud Intern fenced its
     /// computer's gateway (4101 "workspace generation changed"), the
     /// connection went back to reading the row, and the row said deleted.
     /// That stopped as "archived", so the chat offered "Unarchive this

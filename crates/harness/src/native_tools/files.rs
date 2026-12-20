@@ -78,7 +78,7 @@ fn unchanged(path: &Path, handle: &File) -> Result<(), Error> {
     Ok(())
 }
 /// The checkout, plus the folders linked to it that the tools may read and
-/// run commands in (a Zapper's repositories). Edits stay in the checkout.
+/// run commands in (an Intern's repositories). Edits stay in the checkout.
 pub(super) struct CheckoutFiles {
     root: PathBuf,
     handle: File,
@@ -565,7 +565,7 @@ mod linked_tests {
     fn linked_folders_are_readable_but_edits_stay_in_the_checkout() {
         let directory = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(directory.path()).unwrap();
-        let checkout = base.join("zapper");
+        let checkout = base.join("intern");
         let repository = base.join("repository");
         let elsewhere = base.join("elsewhere");
         for path in [&checkout, &repository, &elsewhere] {

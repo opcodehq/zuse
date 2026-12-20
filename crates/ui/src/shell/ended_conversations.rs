@@ -1,8 +1,8 @@
 //! Conversations whose owner is gone leave the window at once. A deleted
-//! Zapper, a deleted cloud computer or an archived cloud chat
+//! Intern, a deleted cloud computer or an archived cloud chat
 //! ([`AppState::conversation_gone`]) closes every tab of it: the
 //! conversation in front, the cloud tabs kept behind it, its sidebar thread
-//! tabs and its Zapper's panel. The user lands where closing the last tab
+//! tabs and its Intern's panel. The user lands where closing the last tab
 //! lands: the next sidebar tab, else the new-chat canvas.
 use super::*;
 use crate::state::{Conversation, Ended};
@@ -10,7 +10,7 @@ use crate::state::{Conversation, Ended};
 impl Shell {
     /// Close whatever shows a conversation that ended. Runs on every state
     /// change; it acts only when something new ended (or the conversation
-    /// in front changed under a deleted Zapper).
+    /// in front changed under a deleted Intern).
     pub(super) fn close_ended_conversations(&mut self, cx: &mut Context<Self>) {
         let revision = self.state.read(cx).ended_revision();
         let front_gone = self.front_conversation_gone(cx);
@@ -39,13 +39,13 @@ impl Shell {
         };
         let state = self.state.read(cx);
         self.sidebar_thread_tabs.retain(|id| !gone(id, state));
-        self.release_deleted_zapper_panel(cx);
+        self.release_deleted_intern_panel(cx);
         cx.notify();
     }
 
     /// The conversation in front, by its sidebar id, when its owner is
     /// gone: a cloud conversation whose computer ended, or a chat on this
-    /// computer that belonged to a deleted Zapper.
+    /// computer that belonged to a deleted Intern.
     fn front_conversation_gone(&self, cx: &App) -> Option<(String, Ended)> {
         let state = self.state.read(cx);
         if let Some(view) = self.chat(cx).front.cloud() {
@@ -54,7 +54,7 @@ impl Shell {
                 .conversation_gone(Conversation::Cloud(workspace))
                 .map(|ended| (RowId::cloud_key(workspace), ended));
         }
-        // Only this computer's own chats: another computer's Zappers are
+        // Only this computer's own chats: another computer's Interns are
         // its own to list.
         let front = self.front_chat(cx)?;
         if !matches!(
@@ -180,13 +180,13 @@ mod tests {
     }
 
     /// REGRESSION GUARD (2026-12-17, prod): the owner deleted the cloud
-    /// Zapper "seo agent" and its chat stayed open in its tab, still
+    /// Intern "seo agent" and its chat stayed open in its tab, still
     /// showing its question card and "Unarchive this thread before
-    /// connecting." with Reconnect. Deleting a Zapper now closes every tab
+    /// connecting." with Reconnect. Deleting an Intern now closes every tab
     /// of its conversations at once (its own computer's and its threads'),
     /// lands on the new-chat canvas, and its conversation never opens again.
     #[gpui::test]
-    fn deleting_a_zapper_closes_its_tabs(cx: &mut TestAppContext) {
+    fn deleting_a_intern_closes_its_tabs(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let dir = tempfile::tempdir().unwrap();
@@ -195,13 +195,13 @@ mod tests {
             .update(cx, |shell, _, cx| {
                 shell.state.update(cx, |state, _| {
                     state
-                        .cloud_zapper_workspaces
-                        .insert("seo".into(), "zapper-computer".into());
-                    let snapshot: zuse_protocol::zappers::ZapperSnapshot =
+                        .cloud_intern_workspaces
+                        .insert("seo".into(), "intern-computer".into());
+                    let snapshot: zuse_protocol::interns::InternSnapshot =
                         serde_json::from_value(json!({
-                            "zapper": serde_json::to_value(
-                                zuse_protocol::zappers::launch_placeholder(&json!({
-                                    "zapperId": "seo", "commandId": "zapper-launch-seo",
+                            "intern": serde_json::to_value(
+                                zuse_protocol::interns::launch_placeholder(&json!({
+                                    "internId": "seo", "commandId": "intern-launch-seo",
                                     "action": {"type": "create", "config": {"name": "seo agent",
                                         "purpose": "", "homeDeviceId": "", "workerDeviceId": "",
                                         "repositories": [],
@@ -210,25 +210,25 @@ mod tests {
                                 })).unwrap()
                             ).unwrap(),
                             "files": [], "events": [],
-                            "threads": {"zapper-worker-1": {"workspaceId": "thread-computer", "sessionId": "t"}}
+                            "threads": {"intern-worker-1": {"workspaceId": "thread-computer", "sessionId": "t"}}
                         }))
                         .unwrap();
-                    state.cloud_zapper_snapshots.insert("seo".into(), snapshot);
+                    state.cloud_intern_snapshots.insert("seo".into(), snapshot);
                 });
-                // A thread's conversation, then the Zapper's own in front.
+                // A thread's conversation, then the Intern's own in front.
                 open(shell, "thread-computer", "t", cx);
-                open(shell, "zapper-computer", "zapper-seo-0", cx);
+                open(shell, "intern-computer", "intern-seo-0", cx);
             })
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
                 assert!(
-                    open_workspaces(shell, cx).contains(&"zapper-computer".to_owned()),
-                    "the Zapper's conversation is open in front"
+                    open_workspaces(shell, cx).contains(&"intern-computer".to_owned()),
+                    "the Intern's conversation is open in front"
                 );
                 // Deleted from this app (or seen gone from the list).
                 shell.state.update(cx, |state, cx| {
-                    state.forget_cloud_zapper("seo");
+                    state.forget_cloud_intern("seo");
                     cx.notify();
                 });
             })
@@ -239,16 +239,16 @@ mod tests {
                 assert!(
                     !left
                         .iter()
-                        .any(|w| w == "zapper-computer" || w == "thread-computer"),
-                    "every tab of the deleted Zapper closed: {left:?}"
+                        .any(|w| w == "intern-computer" || w == "thread-computer"),
+                    "every tab of the deleted Intern closed: {left:?}"
                 );
                 assert!(
                     shell.chat(cx).front.cloud().is_none(),
                     "nothing of it in front"
                 );
-                assert!(shell.state.read(cx).zapper_deleted("seo"));
+                assert!(shell.state.read(cx).intern_deleted("seo"));
                 // Its conversation never opens again (a stale link or row).
-                open(shell, "zapper-computer", "zapper-seo-0", cx);
+                open(shell, "intern-computer", "intern-seo-0", cx);
                 assert!(shell.chat(cx).front.cloud().is_none());
             })
             .unwrap();

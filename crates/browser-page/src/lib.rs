@@ -1,6 +1,6 @@
 //! Self-contained browser pages for sign-in, integration, and checkout
 //! callbacks. Every page shares one plain backdrop: a finished sign-in or
-//! integration shows a Zapper mascot that reacts to the result, a payment
+//! integration shows an Intern mascot that reacts to the result, a payment
 //! prints a receipt, and a compact card covers steps where the browser still
 //! has a choice to make.
 //!
@@ -12,8 +12,8 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zuse_protocol::presentation::zapper_mascots::{self as zapper, Cell, Mood, Temper};
-use zuse_protocol::zappers::ZapperAvatar;
+use zuse_protocol::presentation::intern_mascots::{self as intern, Cell, Mood, Temper};
+use zuse_protocol::interns::InternAvatar;
 
 const BASE_CSS: &str = include_str!("../assets/base.css");
 const RESULT_CSS: &str = include_str!("../assets/result.css");
@@ -214,13 +214,13 @@ fn mascot(outcome: Option<Outcome>) -> String {
     } else {
         format!("<span class=\"seal\">{seal}</span>")
     };
-    let (mascot, color) = zapper::resolve(&ZapperAvatar {
+    let (mascot, color) = intern::resolve(&InternAvatar {
         mascot: MASCOT.into(),
         color: color.into(),
     });
     let body = mascot.body;
-    let grid = zapper::grid_for(MASCOT_SIZE);
-    let cells = zapper::raster(mascot, grid, zapper::still_pose(mood));
+    let grid = intern::grid_for(MASCOT_SIZE);
+    let cells = intern::raster(mascot, grid, intern::still_pose(mood));
     let eyes: Vec<String> = body
         .eyes
         .iter()
@@ -256,7 +256,7 @@ fn mascot(outcome: Option<Outcome>) -> String {
         data = escape(&data),
         body_color = color.body,
         body_path = cell_path(&cells, grid, Cell::Body),
-        eye_color = zapper::EYE,
+        eye_color = intern::EYE,
         eye_path = cell_path(&cells, grid, Cell::Eye),
     )
 }

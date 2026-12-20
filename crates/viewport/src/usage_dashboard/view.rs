@@ -178,14 +178,14 @@ impl UsageDashboard {
                 None => self.skeleton(wide),
             });
         };
-        // Breadcrumb for drill-downs into a machine, chat or Zapper.
+        // Breadcrumb for drill-downs into a machine, chat or Intern.
         let crumbs: Vec<String> = [
-            self.cloud_zapper.as_ref().and_then(|id| {
+            self.cloud_intern.as_ref().and_then(|id| {
                 self.properties
-                    .zappers
+                    .interns
                     .iter()
-                    .find(|zapper| &zapper.id == id)
-                    .map(|zapper| zapper.label.clone())
+                    .find(|intern| &intern.id == id)
+                    .map(|intern| intern.label.clone())
             }),
             self.cloud_machine.as_ref().map(|id| {
                 self.cloud_names
@@ -373,10 +373,10 @@ impl UsageDashboard {
         }
 
         // Breakdown: a quiet word switch over a table with dithered share meters.
-        let names = ["Chats", "Machines", "Models", "Zappers"];
+        let names = ["Chats", "Machines", "Models", "Interns"];
         let mut switch = row().gap(px(2.));
         for (index, name) in names.into_iter().enumerate() {
-            if index == 3 && (self.cloud_zapper.is_some() || self.properties.zappers.is_empty()) {
+            if index == 3 && (self.cloud_intern.is_some() || self.properties.interns.is_empty()) {
                 continue;
             }
             let selected = index == self.cloud_breakdown;
@@ -400,18 +400,18 @@ impl UsageDashboard {
             2 => report.by_model.clone(),
             3 => self
                 .properties
-                .zappers
+                .interns
                 .iter()
-                .filter_map(|zapper| {
+                .filter_map(|intern| {
                     let mut summary = zuse_protocol::usage::Summary::default();
                     for group in &report.by_chat {
-                        if zapper.conversations.contains(&group.key) {
+                        if intern.conversations.contains(&group.key) {
                             summary.add(&group.summary);
                         }
                     }
                     (summary.record_count > 0).then(|| Group {
-                        key: zapper.id.clone(),
-                        label: zapper.label.clone(),
+                        key: intern.id.clone(),
+                        label: intern.label.clone(),
                         summary,
                         started_at: None,
                         ended_at: None,
@@ -454,7 +454,7 @@ impl UsageDashboard {
                 .text_color(rgb(MUTED))
                 .child(
                     label(
-                        ["Chat", "Machine", "Model", "Zapper"][self.cloud_breakdown.min(3)],
+                        ["Chat", "Machine", "Model", "Intern"][self.cloud_breakdown.min(3)],
                         12.,
                     )
                     .flex_1()
@@ -482,7 +482,7 @@ impl UsageDashboard {
             let leading = index < 3;
             let action = match self.cloud_breakdown {
                 1 => Some(Action::CloudMachine(Some(group.key.clone()))),
-                3 => Some(Action::CloudZapper(group.key.clone())),
+                3 => Some(Action::CloudIntern(group.key.clone())),
                 0 if self.cloud_chat.is_none() => report
                     .chat_machines
                     .get(&group.key)

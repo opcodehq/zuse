@@ -53,10 +53,10 @@ private struct CloudLaunch {
   private var places: [String: ComputerConnection] = [:]
   /// The computer (or cloud workspace) the open chat and new chats use.
   private(set) var focused: ComputerConnection?
-  /// Your computer behind a cloud chat: where its Zappers and pull requests are, and where
+  /// Your computer behind a cloud chat: where its Interns and pull requests are, and where
   /// leaving the chat goes back to.
   private(set) var home: ComputerConnection?
-  private let noZappers = ZapperStore()
+  private let noInterns = InternStore()
   @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
   func makePullRequestStore() -> PullRequestStore {
     PullRequestStore { [weak self] in
@@ -64,7 +64,7 @@ private struct CloudLaunch {
       return self.cloud
     }
   }
-  var zappers: ZapperStore { (home ?? focused)?.zappers ?? noZappers }
+  var interns: InternStore { (home ?? focused)?.interns ?? noInterns }
   var pullRequests: PullRequestStore { (home ?? focused)?.pullRequests ?? noPullRequests }
   var cloudChats: [CloudChat] = []
   private(set) var cloudRequestsBusy = Set<String>()
@@ -337,7 +337,7 @@ private struct CloudLaunch {
   /// When each listed chat last had a message.
   var listedActivity: [String: Date] {
     listed.reduce(into: [:]) { dates, computer in
-      for (id, chat) in computer.zappers.chats {
+      for (id, chat) in computer.interns.chats {
         if let date = chat.lastMessageAt { dates[id] = date }
       }
       // A chat is as recent as the latest of its sessions.
@@ -347,8 +347,8 @@ private struct CloudLaunch {
       }
     }
   }
-  /// Whether a chat belongs under a Zapper, on any computer, rather than in the list.
-  func zapperKeepsChat(_ id: String) -> Bool { listed.contains { $0.zappers.keepsChat(id) } }
+  /// Whether a chat belongs under an Intern, on any computer, rather than in the list.
+  func internKeepsChat(_ id: String) -> Bool { listed.contains { $0.interns.keepsChat(id) } }
   /// Whether the list has computer chats to show: always, unless a cloud chat is the only place
   /// connected (its own sessions are not computer chats).
   var listsComputerChats: Bool { !listed.isEmpty }

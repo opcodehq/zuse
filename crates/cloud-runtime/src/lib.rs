@@ -79,7 +79,7 @@ pub mod phones;
 pub mod plugins;
 pub mod project_cache;
 #[cfg(feature = "engine")]
-pub mod zappers;
+pub mod interns;
 
 #[cfg(all(target_os = "linux", feature = "engine"))]
 pub mod preview_startup;

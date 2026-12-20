@@ -1589,14 +1589,14 @@ async fn shared_event_url_preserves_legacy_automation_admission() {
 async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
-    publish_zapper(&slack).await;
-    let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    publish_intern(&slack).await;
+    let body = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     // The same API request is safe to retry.
     for _ in 0..2 {
         assert_eq!(
             request(
                 &slack.clone().router(),
-                "/v1/cloud/slack/zappers",
+                "/v1/cloud/slack/interns",
                 Some(body.clone())
             )
             .await
@@ -1611,7 +1611,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     assert_eq!(
         request(
             &slack.clone().router(),
-            "/v1/cloud/slack/zappers",
+            "/v1/cloud/slack/interns",
             Some(body.clone())
         )
         .await
@@ -1646,7 +1646,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
         .unwrap();
     assert_eq!(e.workspace.as_deref(), Some("ws-bob"));
     assert_eq!(e.session.as_deref(), Some("coordinator"));
-    let request = zuse_protocol::slack::ZapperRequest::parse(&e.text).unwrap();
+    let request = zuse_protocol::slack::InternRequest::parse(&e.text).unwrap();
     assert_eq!(request.thread, e.thread);
     assert_eq!(request.channel, "C_TASKS");
     assert_eq!(
@@ -1684,7 +1684,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     .unwrap();
     sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','team-bot','worker','Worker', $1)").bind(now()+1).execute(&pool).await.unwrap();
     for _ in 0..2 {
-        crate::runtime::zapper_threads::queue_worker_replies(
+        crate::runtime::intern_threads::queue_worker_replies(
             &pool,
             &slack.master,
             "ws-alice",
@@ -1710,7 +1710,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     .fetch_one(&pool)
     .await
     .unwrap();
-    let report_id = format!("zapper-update-{}", hash("ws-alice:turn:completed"));
+    let report_id = format!("intern-update-{}", hash("ws-alice:turn:completed"));
     let report: Event = slack
         .open(&job_context("T_WORKSPACE", &report_id), &payload)
         .unwrap();
@@ -1724,7 +1724,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
         .execute(&pool)
         .await
         .unwrap();
-    crate::runtime::zapper_threads::queue_worker_replies(
+    crate::runtime::intern_threads::queue_worker_replies(
         &pool,
         &slack.master,
         "ws-alice",
@@ -1752,7 +1752,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     reply["event"]["text"] = json!("Continue");
     assert!(
         slack
-            .zapper_event(&reply, "U_ZUSE")
+            .intern_event(&reply, "U_ZUSE")
             .await
             .unwrap()
             .is_some()
@@ -1760,7 +1760,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     reply["event"]["thread_ts"] = json!("unrelated-thread");
     assert!(
         slack
-            .zapper_event(&reply, "U_ZUSE")
+            .intern_event(&reply, "U_ZUSE")
             .await
             .unwrap()
             .is_none()
@@ -1790,14 +1790,14 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
 async fn shared_channel_menu_names_numbers_and_thread_affinity() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
-    publish_zapper(&slack).await;
-    publish_named_zapper(&slack, "user-bob", "pixel", "Pixel", "pixel-session").await;
+    publish_intern(&slack).await;
+    publish_named_intern(&slack, "user-bob", "pixel", "Pixel", "pixel-session").await;
     for id in ["team-bot", "pixel", "team-bot"] {
-        let body = json!({"workspaceId":"ws-bob","zapperId":id,"teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+        let body = json!({"workspaceId":"ws-bob","internId":id,"teamId":"T_WORKSPACE","channelId":"C_TASKS"});
         assert_eq!(
             request(
                 &slack.clone().router(),
-                "/v1/cloud/slack/zappers",
+                "/v1/cloud/slack/interns",
                 Some(body)
             )
             .await
@@ -1856,11 +1856,11 @@ async fn shared_channel_menu_names_numbers_and_thread_affinity() {
         let saved: Event = slack
             .open(&job_context("T_WORKSPACE", &id), &payload)
             .unwrap();
-        assert_eq!(saved.zapper.as_deref(), expected);
+        assert_eq!(saved.intern.as_deref(), expected);
         if expected.is_some() {
             assert_eq!(phase, "enqueue");
             assert_eq!(
-                zuse_protocol::slack::ZapperRequest::parse(&saved.text)
+                zuse_protocol::slack::InternRequest::parse(&saved.text)
                     .unwrap()
                     .text,
                 task
@@ -1878,14 +1878,14 @@ async fn shared_channel_menu_names_numbers_and_thread_affinity() {
     finish(admin, pool, schema).await;
 }
 
-async fn publish_zapper(slack: &Slack) {
-    publish_zapper_as(slack, "user-bob").await
+async fn publish_intern(slack: &Slack) {
+    publish_intern_as(slack, "user-bob").await
 }
-async fn publish_zapper_as(slack: &Slack, owner: &str) {
-    publish_named_zapper(slack, owner, "team-bot", "Team Bot", "coordinator").await;
+async fn publish_intern_as(slack: &Slack, owner: &str) {
+    publish_named_intern(slack, owner, "team-bot", "Team Bot", "coordinator").await;
 }
-async fn publish_named_zapper(slack: &Slack, owner: &str, id: &str, name: &str, coordinator: &str) {
-    let snapshot = json!({"zapper":{"id":id,"revision":1,"config":{
+async fn publish_named_intern(slack: &Slack, owner: &str, id: &str, name: &str, coordinator: &str) {
+    let snapshot = json!({"intern":{"id":id,"revision":1,"config":{
         "name":name,"purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
         "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
         "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
@@ -1894,7 +1894,7 @@ async fn publish_named_zapper(slack: &Slack, owner: &str, id: &str, name: &str, 
     let sealed = slack
         .master
         .seal_api(
-            &format!("zapper-snapshot\n{owner}\nws-bob\n{id}"),
+            &format!("intern-snapshot\n{owner}\nws-bob\n{id}"),
             &snapshot.to_string(),
         )
         .unwrap();
@@ -1908,10 +1908,10 @@ async fn publish_named_zapper(slack: &Slack, owner: &str, id: &str, name: &str, 
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers() {
+async fn a_intern_reads_its_channel_and_unasked_posts_stop_until_someone_answers() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
-    publish_zapper(&slack).await;
+    publish_intern(&slack).await;
     // The computer's own credential, as its runtime presents it.
     sqlx::query("UPDATE api_cloud_workspaces SET runtime_credential_hash=$1,request_config=request_config||$2 WHERE workspace_id='ws-bob'")
         .bind(hash("bob"))
@@ -1923,7 +1923,7 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     let ask = |request: Value, id: &str, unprompted: bool| {
         let app = app.clone();
         let body =
-            json!({"zapperId":"team-bot","request":request,"messageId":id,"unprompted":unprompted});
+            json!({"internId":"team-bot","request":request,"messageId":id,"unprompted":unprompted});
         async move { request_json(&app, "/v1/cloud/workspaces/ws-bob/runtime/slack", body).await }
     };
     let post = |text: &str| json!({"action":"post","text":text});
@@ -1932,9 +1932,9 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
         ask(json!({"action":"read"}), "", false).await["linked"],
         false
     );
-    let bind = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    let bind = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     assert_eq!(
-        request(&app, "/v1/cloud/slack/zappers", Some(bind)).await.0,
+        request(&app, "/v1/cloud/slack/interns", Some(bind)).await.0,
         StatusCode::OK
     );
 
@@ -1994,7 +1994,7 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     reply["event"]["text"] = json!("Sounds good, go ahead");
     assert!(
         slack
-            .zapper_event(&reply, "U_ZUSE")
+            .intern_event(&reply, "U_ZUSE")
             .await
             .unwrap()
             .is_some()
@@ -2003,7 +2003,7 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     // copy must not become a second request.
     let mut copy = reply.clone();
     copy["event"]["text"] = json!("<@U_ZUSE> Sounds good, go ahead");
-    assert!(slack.zapper_event(&copy, "U_ZUSE").await.unwrap().is_none());
+    assert!(slack.intern_event(&copy, "U_ZUSE").await.unwrap().is_none());
 
     for turn in ["turn-2", "turn-3"] {
         assert_eq!(ask(post("hm"), turn, true).await["posted"], true);
@@ -2040,7 +2040,7 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     assert_eq!(claimed, 0);
 
     // Another computer's credential can't use this one's channel.
-    let wrong = json!({"zapperId":"team-bot","request":{"action":"read"}});
+    let wrong = json!({"internId":"team-bot","request":{"action":"read"}});
     let (status, _) = request(
         &app,
         "/v1/cloud/workspaces/ws-alice/runtime/slack",
@@ -2126,18 +2126,18 @@ impl crate::auth::Identity for TeamIdentity {
     }
 }
 
-/// A teammate who did not create a team's Zapper may message it from Slack:
+/// A teammate who did not create a team's Intern may message it from Slack:
 /// the request is admitted as theirs (its author) and nobody mapped to the
 /// team is told to connect Slack. Someone no longer in the team is refused
 /// with a clear message.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused() {
+async fn a_teammate_messages_a_team_intern_from_slack_and_an_outsider_is_refused() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     slack.app.identity = Arc::new(TeamIdentity);
     team_authority(&slack, &pool, true).await;
     link(&slack).await;
-    // Alice created the Zapper in the team; Bob (U_ADA) and Eve are mapped.
+    // Alice created the Intern in the team; Bob (U_ADA) and Eve are mapped.
     sqlx::raw_sql(
         "UPDATE zuse_rust_slack_installs SET scope_owner='organization:org-team';
          DELETE FROM zuse_rust_slack_members;
@@ -2155,7 +2155,7 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
             .await
             .unwrap();
     }
-    publish_zapper_as(&slack, "organization:org-team").await;
+    publish_intern_as(&slack, "organization:org-team").await;
     sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','organization:org-team','ws-bob','team-bot')")
         .execute(&pool)
         .await
@@ -2177,18 +2177,18 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
             .unwrap(),
         "enqueue"
     );
-    let (account, author, zapper): (String, String, String) = sqlx::query_as(
+    let (account, author, intern): (String, String, String) = sqlx::query_as(
         "SELECT account_id,actor_id,zapper_id FROM zuse_rust_slack_threads WHERE channel_id='C_TASKS'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(
-        (account.as_str(), author.as_str(), zapper.as_str()),
+        (account.as_str(), author.as_str(), intern.as_str()),
         ("organization:org-team", "user-bob", "team-bot")
     );
     assert!(!posted("Connect your Slack account"));
-    // Bob may message the Zapper but not link or unlink its channel.
+    // Bob may message the Intern but not link or unlink its channel.
     let as_bob = |method: &str, path: &str, body: Option<Value>| {
         let mut builder = Request::builder()
             .method(method)
@@ -2207,8 +2207,8 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
         .clone()
         .oneshot(as_bob(
             "POST",
-            "/v1/cloud/slack/zappers",
-            Some(json!({"workspaceId":"ws-bob","zapperId":"team-bot","remove":true})),
+            "/v1/cloud/slack/interns",
+            Some(json!({"workspaceId":"ws-bob","internId":"team-bot","remove":true})),
         ))
         .await
         .unwrap();
@@ -2216,7 +2216,7 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
     let response = router
         .oneshot(as_bob(
             "GET",
-            "/v1/cloud/slack/zappers?workspaceId=ws-bob&zapperId=team-bot",
+            "/v1/cloud/slack/interns?workspaceId=ws-bob&internId=team-bot",
             None,
         ))
         .await
@@ -2248,7 +2248,7 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
     ingress(&slack, &outsider.to_string()).await;
     slack.work_once().await.unwrap();
     assert!(posted(
-        "Only members of the Zuse workspace that owns this Zapper can message it."
+        "Only members of the Zuse workspace that owns this Intern can message it."
     ));
     assert!(!posted("Connect your Slack account"));
     drop(slack);
@@ -2408,21 +2408,21 @@ fn slack_failures_read_as_what_to_do_never_as_codes() {
     }
 }
 
-/// A reply in a Zapper's thread that mentions someone else and not Zuse is
-/// between people: it starts nothing, and the Zapper's next request there
+/// A reply in an Intern's thread that mentions someone else and not Zuse is
+/// between people: it starts nothing, and the Intern's next request there
 /// carries it as context with readable names. Mentioning Zuse, or no one,
-/// still reaches the Zapper; a task thread follows the same rule.
+/// still reaches the Intern; a task thread follows the same rule.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
+async fn a_reply_to_someone_else_in_a_intern_thread_is_context_not_a_request() {
     let (admin, pool, schema, slack, _calls) = fixture().await;
     link(&slack).await;
-    publish_zapper(&slack).await;
-    let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    publish_intern(&slack).await;
+    let body = json!({"workspaceId":"ws-bob","internId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     assert_eq!(
         request(
             &slack.clone().router(),
-            "/v1/cloud/slack/zappers",
+            "/v1/cloud/slack/interns",
             Some(body)
         )
         .await
@@ -2458,7 +2458,7 @@ async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
     );
     assert!(
         slack
-            .zapper_event(&people, "U_ZUSE")
+            .intern_event(&people, "U_ZUSE")
             .await
             .unwrap()
             .is_none()
@@ -2476,8 +2476,8 @@ async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
         "<@U0CH5P4HC5C> and <@U_ZUSE> what do you think?",
         "app_mention",
     );
-    assert!(slack.zapper_event(&both, "U_ZUSE").await.unwrap().is_some());
-    // No mention: the conversation continues with the Zapper.
+    assert!(slack.intern_event(&both, "U_ZUSE").await.unwrap().is_some());
+    // No mention: the conversation continues with the Intern.
     let next = reply(
         "Ev_NEXT",
         "1793296803.000001",
@@ -2495,14 +2495,14 @@ async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
     let e: Event = slack
         .open(&job_context("T_WORKSPACE", "Ev_NEXT"), &payload)
         .unwrap();
-    let request = zuse_protocol::slack::ZapperRequest::parse(&e.text).unwrap();
+    let request = zuse_protocol::slack::InternRequest::parse(&e.text).unwrap();
     assert_eq!(request.text, "plain words for Zuse");
     assert_eq!(
         request.between_people,
         Some("@Ada Lovelace: @Ada Lovelace brooooo"),
         "only the reply between people, with names instead of Slack ids"
     );
-    assert!(!e.text.contains("<@"), "no raw Slack id reaches the Zapper");
+    assert!(!e.text.contains("<@"), "no raw Slack id reaches the Intern");
 
     // A task thread: a reply to someone else doesn't continue the task.
     let mut task: Value = serde_json::from_str(&task_reply(
@@ -2525,13 +2525,13 @@ async fn grant_all_scopes(slack: &Slack) {
         .unwrap();
 }
 
-/// A mention of the Zapper linked to #tasks, run through its first pass;
+/// A mention of the Intern linked to #tasks, run through its first pass;
 /// the setStatus bodies it sent.
-async fn zapper_request_statuses(
+async fn intern_request_statuses(
     slack: &Slack,
     calls: &std::sync::Mutex<Vec<(String, Value)>>,
 ) -> Vec<Value> {
-    publish_zapper(slack).await;
+    publish_intern(slack).await;
     sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
         .execute(&slack.pool)
         .await
@@ -2556,15 +2556,15 @@ async fn zapper_request_statuses(
         .collect()
 }
 
-/// A request routed to a Zapper keeps Slack's own loading status, shown
-/// under the Zapper's name and icon like its replies.
+/// A request routed to an Intern keeps Slack's own loading status, shown
+/// under the Intern's name and icon like its replies.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_zapper_requests_loading_status_carries_its_name_and_icon() {
+async fn a_intern_requests_loading_status_carries_its_name_and_icon() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
     grant_all_scopes(&slack).await;
-    let statuses = zapper_request_statuses(&slack, &calls).await;
+    let statuses = intern_request_statuses(&slack, &calls).await;
     let working = statuses
         .iter()
         .find(|b| b["status"] == super::worker::WORKING)
@@ -2589,11 +2589,11 @@ async fn a_zapper_requests_loading_status_carries_its_name_and_icon() {
     finish(admin, pool, schema).await;
 }
 
-/// Without `chat:write.customize` (an older install), a Zapper's loading
+/// Without `chat:write.customize` (an older install), an Intern's loading
 /// status stays under the app's name and icon.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_zapper_without_the_customize_scope_shows_the_apps_status() {
+async fn a_intern_without_the_customize_scope_shows_the_apps_status() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
     sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$1")
@@ -2608,7 +2608,7 @@ async fn a_zapper_without_the_customize_scope_shows_the_apps_status() {
         .execute(&pool)
         .await
         .unwrap();
-    let statuses = zapper_request_statuses(&slack, &calls).await;
+    let statuses = intern_request_statuses(&slack, &calls).await;
     assert!(
         statuses
             .iter()

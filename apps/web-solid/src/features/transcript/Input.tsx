@@ -176,7 +176,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
   };
   return (
     <div ref={card} class="t-permission" role="group" aria-label={text()[0]} tabindex={-1} onKeyDown={onKey}>
-      <Show when={view.route.kind === "zappers"}><div class="zp-kicker">Needs your OK</div></Show>
+      <Show when={view.route.kind === "interns"}><div class="zp-kicker">Needs your OK</div></Show>
       <div class="t-permission-head">
         <span class="t-permission-title">{text()[0]}</span>
         <Show when={props.remaining > 1}><span class="t-badge">+{props.remaining - 1} more</span></Show>
@@ -188,7 +188,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
           </div>
         )}
       </Show>
-      <Show when={view.route.kind !== "zappers" && !has(ALLOW_CHAT) && !has(ALLOW_PROJECT)}>
+      <Show when={view.route.kind !== "interns" && !has(ALLOW_CHAT) && !has(ALLOW_PROJECT)}>
         <div class="t-permission-note">Only “Allow once” is available for this request.</div>
       </Show>
       <div class="t-permission-actions">
@@ -214,7 +214,7 @@ function QuestionTray(props: {
 }) {
   let editor!: HTMLTextAreaElement;
   let panel!: HTMLDivElement;
-  const inline = () => view.route.kind === "zappers";
+  const inline = () => view.route.kind === "interns";
   const [custom, setCustom] = createSignal<number | null>(null);
   const optional = () => inline() && !!props.question.options.length && !props.question.multiline;
   const keycap = (ix: number) => inline() && ix < 26 ? String.fromCharCode(65 + ix) : ix + 1;

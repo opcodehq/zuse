@@ -7,19 +7,19 @@ import "./platform.css";
 
 // Everything around the agents, as a bento of four tiles from the shared tile
 // system (src/styles/tiles.css): an automation's trigger, run and result; the
-// connected tools with one of them sending work in; a Zapper splitting a goal
+// connected tools with one of them sending work in; an Intern splitting a goal
 // into threads; and the run on iPhone and Android.
 
 type Copy = { title: string; body: string };
-type TileId = "automations" | "plugins" | "zappers" | "mobile";
+type TileId = "automations" | "plugins" | "interns" | "mobile";
 
-const ORDER: TileId[] = ["automations", "plugins", "zappers", "mobile"];
+const ORDER: TileId[] = ["automations", "plugins", "interns", "mobile"];
 
 export default function PlatformGrid({ tiles }: { tiles: Copy[] }) {
 	const scenes: Record<TileId, React.ReactNode> = {
 		automations: <Automations />,
 		plugins: <Plugins />,
-		zappers: <Zappers />,
+		interns: <Interns />,
 		mobile: <Mobile />,
 	};
 	return (
@@ -39,7 +39,7 @@ export default function PlatformGrid({ tiles }: { tiles: Copy[] }) {
 
 /** One of the bento's pictures on its own, for the product pages. */
 export function PlatformScene({ id }: { id: TileId }) {
-	const Scene = { automations: Automations, plugins: Plugins, zappers: Zappers, mobile: Mobile }[id];
+	const Scene = { automations: Automations, plugins: Plugins, interns: Interns, mobile: Mobile }[id];
 	return (
 		<div className="pg pg-solo" data-tile={id}>
 			<div className="tile-art">
@@ -197,7 +197,7 @@ function Plugins() {
 	);
 }
 
-/* ---------- Zappers ---------- */
+/* ---------- Interns ---------- */
 
 const THREADS: { title: string; agent: BrandName; prs: number }[] = [
 	{ title: "Search filters by date range", agent: "claude", prs: 2 },
@@ -217,7 +217,7 @@ const MergeIcon = () => (
 
 // Every row is on screen from the first frame, so the tile reads at a glance:
 // one goal, four threads on four agents, then their pull requests landing.
-function Zappers() {
+function Interns() {
 	const root = useRef<HTMLDivElement>(null);
 	const { t, still } = useLoop(root, 10000);
 	const ASK = 2;

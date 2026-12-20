@@ -3,7 +3,7 @@
 // clock, and the same resolver for sidebar rows and alerts.
 // Pure: no store access, so it is shared by the sidebar, alerts and tests.
 import type { Chat } from "./protocol";
-import type { Zapper } from "./zapper-types";
+import type { Intern } from "./intern-types";
 
 export const ATTENTION_CAPABILITY = "thread-attention.v1";
 export const ATTENTION_CONFLICT = "attention.conflict";
@@ -13,7 +13,7 @@ export const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1000;
 
 export type AttentionTarget =
   | { kind: "thread"; threadId: string }
-  | { kind: "zapper"; homeDeviceId: string; zapperId: string }
+  | { kind: "intern"; homeDeviceId: string; internId: string }
   | { kind: "cloudWorkspace"; workspaceId: string };
 export type AttentionRequest = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: string };
 /**
@@ -31,14 +31,14 @@ export const toPolicy = (request: AttentionRequest, changeId: string, now: numbe
   request.mode === "snoozed" ? { ...request, changeId, since: new Date(now).toISOString() } : { ...request, changeId };
 export interface AttentionEntry { target: AttentionTarget; policy: AttentionPolicy }
 export type AttentionState = { mode: "active" } | { mode: "settled" } | { mode: "snoozed"; until: number };
-/** Trusted conversation→Zapper link synced by the engines holding the authoritative records. */
-export interface ZapperBinding { chatId: string; homeDeviceId: string; zapperId: string; role: "captain" | "worker" }
+/** Trusted conversation→Intern link synced by the engines holding the authoritative records. */
+export interface InternBinding { chatId: string; homeDeviceId: string; internId: string; role: "captain" | "worker" }
 export interface AttentionChange { target: AttentionTarget; policy: AttentionPolicy; expectedChangeId: string | null }
 
 /** Same identity as the Rust target (field order fixed by kind). */
 export const targetKey = (t: AttentionTarget) =>
   t.kind === "thread" ? JSON.stringify([t.kind, t.threadId])
-    : t.kind === "zapper" ? JSON.stringify([t.kind, t.homeDeviceId, t.zapperId])
+    : t.kind === "intern" ? JSON.stringify([t.kind, t.homeDeviceId, t.internId])
     : JSON.stringify([t.kind, t.workspaceId]);
 
 export function stateOf(policy: AttentionPolicy | AttentionRequest | null | undefined, now: number): AttentionState {
@@ -93,28 +93,28 @@ export function threadRoot(id: string, chats: Record<string, Chat>): string | nu
   return null;
 }
 
-export const isZapperChatId = (id: string) => id.startsWith("zapper-") || id.startsWith("zot-");
-const isZapperThreadId = (id: string) => id.startsWith("zapper-worker-") || id.startsWith("zot-worker-");
+export const isInternChatId = (id: string) => id.startsWith("intern-") || id.startsWith("zot-");
+const isInternThreadId = (id: string) => id.startsWith("intern-worker-") || id.startsWith("zot-worker-");
 /** A coordinator-shaped id: belongs to a captain, never a thread target. */
-export const coordinatorShaped = (id: string) => isZapperChatId(id) && !isZapperThreadId(id);
+export const coordinatorShaped = (id: string) => isInternChatId(id) && !isInternThreadId(id);
 const isOrchestrator = (id: string) => id.startsWith("voice-orchestrator-");
 
-export const captainOf = (root: string, zappers: Zapper[]) =>
-  zappers.find(z => z.coordinatorChatId === root || z.previousCoordinatorChats.includes(root));
-export const workerZapper = (root: string, zappers: Zapper[]) =>
-  zappers.find(z => z.workers.some(w => w.chatId === root) || z.issues.some(i => i.threads.includes(root)));
-export const zapperTarget = (z: Zapper): AttentionTarget => ({ kind: "zapper", homeDeviceId: z.config.homeDeviceId, zapperId: z.id });
-const bindingTarget = (b: ZapperBinding): AttentionTarget => ({ kind: "zapper", homeDeviceId: b.homeDeviceId, zapperId: b.zapperId });
+export const captainOf = (root: string, interns: Intern[]) =>
+  interns.find(z => z.coordinatorChatId === root || z.previousCoordinatorChats.includes(root));
+export const workerIntern = (root: string, interns: Intern[]) =>
+  interns.find(z => z.workers.some(w => w.chatId === root) || z.issues.some(i => i.threads.includes(root)));
+export const internTarget = (z: Intern): AttentionTarget => ({ kind: "intern", homeDeviceId: z.config.homeDeviceId, internId: z.id });
+const bindingTarget = (b: InternBinding): AttentionTarget => ({ kind: "intern", homeDeviceId: b.homeDeviceId, internId: b.internId });
 
-/** A remote captain conversation's stored policy target: `zapper-<id>-<n>` on its home device. */
+/** A remote captain conversation's stored policy target: `intern-<id>-<n>` on its home device. */
 export function storedCaptainTarget(root: Chat, entries: AttentionEntry[]): AttentionTarget | null {
-  if (isZapperThreadId(root.id)) return null;
-  const rest = root.id.startsWith("zapper-") ? root.id.slice(7) : root.id.startsWith("zot-") ? root.id.slice(4) : null;
+  if (isInternThreadId(root.id)) return null;
+  const rest = root.id.startsWith("intern-") ? root.id.slice(7) : root.id.startsWith("zot-") ? root.id.slice(4) : null;
   if (rest === null) return null;
   for (const { target } of entries) {
-    if (target.kind !== "zapper" || target.homeDeviceId !== root.deviceId) continue;
-    if (!rest.startsWith(`${target.zapperId}-`)) continue;
-    const n = rest.slice(target.zapperId.length + 1);
+    if (target.kind !== "intern" || target.homeDeviceId !== root.deviceId) continue;
+    if (!rest.startsWith(`${target.internId}-`)) continue;
+    const n = rest.slice(target.internId.length + 1);
     if (/^\d+$/.test(n)) return target;
   }
   return null;
@@ -125,10 +125,10 @@ export interface UrgentSession { lastUrgentAt?: string | null; deviceId?: string
 
 export interface AttentionView {
   chats: Record<string, Chat>;
-  zappers: Zapper[];
+  interns: Intern[];
   /** Stored policies with pending choices applied. */
   entries: AttentionEntry[];
-  bindings: ZapperBinding[];
+  bindings: InternBinding[];
   /** Session rows by chat id; absent means snoozes end only at their deadline. */
   sessions?: Record<string, UrgentSession | undefined>;
 }
@@ -144,16 +144,16 @@ const quietTarget = (view: AttentionView, t: AttentionTarget, now: number) => {
 
 /** Live catalog, else trusted binding, else the stored captain policy (home offline). */
 export function captainTarget(view: AttentionView, root: string): AttentionTarget | null {
-  const z = captainOf(root, view.zappers);
-  if (z) return zapperTarget(z);
+  const z = captainOf(root, view.interns);
+  if (z) return internTarget(z);
   const b = view.bindings.find(b => b.chatId === root);
   if (b?.role === "captain") return bindingTarget(b);
   const chat = view.chats[root];
   return chat ? storedCaptainTarget(chat, view.entries) : null;
 }
 export function workerCaptain(view: AttentionView, root: string): AttentionTarget | null {
-  const z = workerZapper(root, view.zappers);
-  if (z) return zapperTarget(z);
+  const z = workerIntern(root, view.interns);
+  if (z) return internTarget(z);
   const b = view.bindings.find(b => b.chatId === root);
   return b?.role === "worker" ? bindingTarget(b) : null;
 }
@@ -167,15 +167,15 @@ export function targetFor(view: AttentionView, id: string): AttentionTarget | nu
   return coordinatorShaped(root) ? null : { kind: "thread", threadId: root };
 }
 
-export function isZapperWorker(view: AttentionView, id: string): boolean {
+export function isInternWorker(view: AttentionView, id: string): boolean {
   const root = threadRoot(id, view.chats) ?? id;
-  return !!workerCaptain(view, root) || isZapperThreadId(root);
+  return !!workerCaptain(view, root) || isInternThreadId(root);
 }
 
 function memberOf(view: AttentionView, id: string, target: AttentionTarget): boolean {
   const root = threadRoot(id, view.chats) ?? id;
   if (target.kind === "thread") return root === target.threadId && !captainTarget(view, root);
-  if (target.kind !== "zapper") return false;
+  if (target.kind !== "intern") return false;
   const key = targetKey(target);
   const own = captainTarget(view, root);
   const worker = workerCaptain(view, root);
@@ -236,7 +236,7 @@ export function quietSource(view: AttentionView, id: string, now: number): Atten
 
 export const quiet = (view: AttentionView, id: string, now: number) => quietSource(view, id, now) !== null;
 
-/** Sidebar routes only; search, details and Zapper views ignore this. */
+/** Sidebar routes only; search, details and Intern views ignore this. */
 export function sidebarRow(view: AttentionView, id: string, now: number): boolean {
   return !quiet(view, id, now);
 }

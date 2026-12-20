@@ -1,9 +1,9 @@
-//! Durable delivery: a stored message to the Zapper's coordinator, and its
+//! Durable delivery: a stored message to the Intern's coordinator, and its
 //! answer back to where it was asked.
 use super::*;
 use sqlx::Row;
 use zuse_protocol::{
-    chat_bridges::{Service, ZapperRequest},
+    chat_bridges::{Service, InternRequest},
     cloud_task_commands as wire,
     session_commands::SessionCommandPayload,
 };
@@ -42,13 +42,13 @@ impl From<Refusal> for Stop {
     }
 }
 
-/// The bot a job belongs to and the Zapper behind it. The shared bot's jobs
-/// start without a Zapper when the message tagged none.
+/// The bot a job belongs to and the Intern behind it. The shared bot's jobs
+/// start without an Intern when the message tagged none.
 pub(super) struct Link {
     pub(super) bot: String,
     account: String,
     pub(super) workspace: String,
-    pub(super) zapper: String,
+    pub(super) intern: String,
     pub(super) token: String,
     generation: String,
     shared: bool,
@@ -140,7 +140,7 @@ impl Discord {
             token: self.open(&bot_context(&bot), &row.get::<String, _>("credentials"))?,
             account: row.get("account_id"),
             workspace: row.get("workspace_id"),
-            zapper: row.get("zapper_id"),
+            intern: row.get("zapper_id"),
             generation: row.get("generation"),
             shared: row.get("shared"),
             bot,
@@ -166,7 +166,7 @@ impl Discord {
             // Asking again would be refused the same way: say so instead.
             Err(Stop::Zuse(error)) if error.status.is_client_error() && !event.notice => {
                 tracing::warn!(code = error.code, "Discord request refused");
-                let text = crate::zapper_chat::refusal_text(error.code);
+                let text = crate::intern_chat::refusal_text(error.code);
                 self.notice(&link.bot, &mut event, &text).await?;
             }
             Err(Stop::Zuse(error)) => {
@@ -233,16 +233,16 @@ impl Discord {
             self.ask(link, e).await?;
             return Ok(self.save(&link.bot, e, "choose", 0).await?);
         }
-        if link.zapper.is_empty() {
+        if link.intern.is_empty() {
             let Some(target) = self.decide(&link.bot, e).await? else {
                 return Ok(());
             };
             sqlx::query("UPDATE zuse_rust_discord_jobs SET account_id=$3,workspace_id=$4,zapper_id=$5,payload=$6 WHERE bot_id=$1 AND event_id=$2")
-                .bind(&link.bot).bind(&e.id).bind(&target.account).bind(&target.workspace).bind(&target.zapper)
+                .bind(&link.bot).bind(&e.id).bind(&target.account).bind(&target.workspace).bind(&target.intern)
                 .bind(self.seal(&job_context(&link.bot, &e.id), e)?).execute(&self.pool).await?;
             link.account = target.account;
             link.workspace = target.workspace;
-            link.zapper = target.zapper;
+            link.intern = target.intern;
         }
         if phase == "queued"
             && !link.shared
@@ -267,7 +267,7 @@ impl Discord {
             let text = if link.shared {
                 shared::NOT_LINKED
             } else {
-                "I only take requests from linked Zuse accounts. In Zuse, open this Zapper's menu → Discord → Link my Discord account, then send me the code in a direct message."
+                "I only take requests from linked Zuse accounts. In Zuse, open this Intern's menu → Discord → Link my Discord account, then send me the code in a direct message."
             };
             return Ok(self.notice(&link.bot, e, text).await?);
         };
@@ -288,23 +288,23 @@ impl Discord {
                     .notice(
                         &link.bot,
                         e,
-                        "Your Zuse account no longer has access to this Zapper's workspace.",
+                        "Your Zuse account no longer has access to this Intern's workspace.",
                     )
                     .await?);
             }
             Err(error) => return Err(error.into()),
         };
-        let zapper = match self
-            .cloud_zapper(&access, &link.workspace, &link.zapper)
+        let intern = match self
+            .cloud_intern(&access, &link.workspace, &link.intern)
             .await
         {
-            Ok(zapper) => zapper,
+            Ok(intern) => intern,
             Err(error) if error.status.is_client_error() => {
                 return Ok(self
                     .notice(
                         &link.bot,
                         e,
-                        "Your Zuse account doesn't have access to this Zapper.",
+                        "Your Zuse account doesn't have access to this Intern.",
                     )
                     .await?);
             }
@@ -325,14 +325,14 @@ impl Discord {
         // Check billing and team-computer sender admission before creating a
         // Discord thread or queuing work, so refused requests leave no trace.
         if matches!(phase, "queued" | "enqueue") && !e.id.starts_with("report-") {
-            match crate::zapper_chat::admit_sender(&self.app, &access, Some(&link.workspace), now())
+            match crate::intern_chat::admit_sender(&self.app, &access, Some(&link.workspace), now())
                 .await
             {
                 Ok(()) => {}
                 Err(error) if error.status.is_client_error() => {
                     e.succeeded = false;
                     return Ok(self
-                        .notice(&link.bot, e, &crate::zapper_chat::refusal_text(error.code))
+                        .notice(&link.bot, e, &crate::intern_chat::refusal_text(error.code))
                         .await?);
                 }
                 Err(error) => return Err(error.into()),
@@ -353,23 +353,23 @@ impl Discord {
                     .notice(&link.bot, e, "Mention me with a request.")
                     .await?);
             }
-            return self.open_conversation(link, e, &zapper).await;
+            return self.open_conversation(link, e, &intern).await;
         }
         let session = e.session.clone().ok_or_else(unavailable)?;
-        // A worker report was submitted by the Zapper itself under its own id.
+        // A worker report was submitted by the Intern itself under its own id.
         let command = message.strip_suffix("-message").unwrap_or(message);
         if phase == "enqueue" {
             // Only treat a reply as an answer to a pending question if the
             // turn that asked it is actively polling in THIS Discord conversation.
             if !e.id.starts_with("report-")
-                && let Some(head) = crate::zapper_chat::read_head(
+                && let Some(head) = crate::intern_chat::read_head(
                     &self.app.store,
                     &access,
                     &link.workspace,
                     &session,
                 )
                 .await?
-                && let Some(pending) = crate::zapper_chat::questions::pending(&head, None)
+                && let Some(pending) = crate::intern_chat::questions::pending(&head, None)
                 && let Some(turn) = pending.turn.as_deref()
                 && sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_jobs WHERE bot_id=$1 AND conversation_id=$2 AND result_message=$3 AND phase='poll')",
@@ -381,7 +381,7 @@ impl Discord {
                 .await?
             {
                 let reply = e.raw_text.as_deref().unwrap_or(&e.text);
-                crate::zapper_chat::answer_question(
+                crate::intern_chat::answer_question(
                     &self.app,
                     &access,
                     &link.workspace,
@@ -398,14 +398,14 @@ impl Discord {
                     &e.channel,
                     e.reply_channel.as_deref(),
                     &link.workspace,
-                    &link.zapper,
+                    &link.intern,
                 )
                 .await;
                 e.succeeded = true;
                 self.finish_reactions(link, e).await;
                 return Ok(self.save(&link.bot, e, "done", 0).await?);
             }
-            crate::zapper_chat::queue_turn(
+            crate::intern_chat::queue_turn(
                 &self.app,
                 &access,
                 &link.workspace,
@@ -422,7 +422,7 @@ impl Discord {
                 &e.channel,
                 e.reply_channel.as_deref(),
                 &link.workspace,
-                &link.zapper,
+                &link.intern,
             )
             .await;
             // Checkpoint `poll` immediately after submission succeeds so a
@@ -447,7 +447,7 @@ impl Discord {
         let status = runtime
             .task_command_status(&link.workspace, &access, command)
             .await?;
-        if crate::zapper_chat::task_failed(&status) {
+        if crate::intern_chat::task_failed(&status) {
             e.succeeded = false;
             return Ok(self
                 .notice(
@@ -460,20 +460,20 @@ impl Discord {
         // A question waits on a person, so the bot is not typing then.
         let mut waiting = false;
         if let Some(head) =
-            crate::zapper_chat::read_head(&self.app.store, &access, &link.workspace, &session)
+            crate::intern_chat::read_head(&self.app.store, &access, &link.workspace, &session)
                 .await?
         {
-            if let Some((result, succeeded)) = crate::zapper_chat::turn_result(&head, message) {
+            if let Some((result, succeeded)) = crate::intern_chat::turn_result(&head, message) {
                 e.result = Some(result);
                 e.succeeded = succeeded;
                 return Ok(self.save(&link.bot, e, "finish", 0).await?);
             }
-            let pending = crate::zapper_chat::questions::pending(&head, Some(message));
+            let pending = crate::intern_chat::questions::pending(&head, Some(message));
             waiting = pending.is_some();
             if let Some(pending) = pending
                 && e.asked.as_deref() != Some(pending.request_id.as_str())
             {
-                let text = crate::zapper_chat::questions::prompt(&pending.questions);
+                let text = crate::intern_chat::questions::prompt(&pending.questions);
                 for (index, part) in split(&text, MESSAGE_LIMIT).into_iter().enumerate() {
                     self.post(
                         link,
@@ -514,7 +514,7 @@ impl Discord {
         &self,
         link: &Link,
         e: &mut Event,
-        zapper: &zuse_protocol::zappers::Zapper,
+        intern: &zuse_protocol::interns::Intern,
     ) -> Result<(), Stop> {
         if e.raw_text.is_none() {
             e.raw_text = Some(e.text.clone());
@@ -523,8 +523,8 @@ impl Discord {
         let mut reply_channel = e.channel.clone();
         let mut joined = false;
         if link.shared {
-            self.rename_roles(link, zapper).await?;
-            e.persona = Some(shared::Persona::of(&link.workspace, zapper));
+            self.rename_roles(link, intern).await?;
+            e.persona = Some(shared::Persona::of(&link.workspace, intern));
         }
         if e.guild.is_some() {
             let channel = self
@@ -561,7 +561,7 @@ impl Discord {
                 // It already knows the conversation when it spoke here last.
                 let last: Option<(Option<String>, Option<String>)> = sqlx::query_as("SELECT workspace_id,zapper_id FROM zuse_rust_discord_threads WHERE bot_id=$1 AND channel_id=$2")
                     .bind(&link.bot).bind(&reply_channel).fetch_optional(&self.pool).await?;
-                joined &= last != Some((Some(link.workspace.clone()), Some(link.zapper.clone())));
+                joined &= last != Some((Some(link.workspace.clone()), Some(link.intern.clone())));
                 self.remember_speaker(link, &reply_channel).await?;
             }
         } else if link.shared {
@@ -579,7 +579,7 @@ impl Discord {
             }
         }
         self.acknowledge(link, e).await;
-        e.text = ZapperRequest {
+        e.text = InternRequest {
             service: Service::Discord,
             author: &e.author,
             team: e.guild.as_deref().unwrap_or("direct"),
@@ -591,14 +591,14 @@ impl Discord {
         }
         .prompt();
         e.reply_channel = Some(reply_channel);
-        e.session = Some(zapper.coordinator_chat_id.clone());
+        e.session = Some(intern.coordinator_chat_id.clone());
         Ok(self.save(&link.bot, e, "enqueue", 0).await?)
     }
-    /// Untagged messages in this thread or direct message go to this Zapper.
+    /// Untagged messages in this thread or direct message go to this Intern.
     async fn remember_speaker(&self, link: &Link, channel: &str) -> Result<(), ApiError> {
         sqlx::query("INSERT INTO zuse_rust_discord_threads(bot_id,channel_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4) ON CONFLICT(bot_id,channel_id) DO UPDATE SET workspace_id=$3,zapper_id=$4")
             .bind(&link.bot).bind(channel)
-            .bind(link.shared.then_some(&link.workspace)).bind(link.shared.then_some(&link.zapper))
+            .bind(link.shared.then_some(&link.workspace)).bind(link.shared.then_some(&link.intern))
             .execute(&self.pool).await?;
         Ok(())
     }
@@ -626,7 +626,7 @@ impl Discord {
             Err(refusal) => Err(refusal),
         }
     }
-    /// Returns the message and whether it went out under the Zapper's name.
+    /// Returns the message and whether it went out under the Intern's name.
     async fn post(
         &self,
         link: &Link,
@@ -700,7 +700,7 @@ impl Discord {
         self.finish_reactions(link, e).await;
         Ok(self.set_phase(&link.bot, &e.id, "done").await?)
     }
-    /// Best-effort "is typing…" in the reply channel while the Zapper works.
+    /// Best-effort "is typing…" in the reply channel while the Intern works.
     /// Discord shows it for about ten seconds and ends it when the bot posts,
     /// so every poll (five seconds apart) renews it. Returns whether it was sent.
     async fn show_typing(&self, link: &Link, e: &mut Event) -> bool {
@@ -764,7 +764,7 @@ impl Discord {
 pub(super) fn message_body(text: &str) -> Value {
     json!({"content": text, "allowed_mentions": {"parse": []}, "flags": SUPPRESS_EMBEDS})
 }
-/// Says who is speaking where the bot cannot take the Zapper's name.
+/// Says who is speaking where the bot cannot take the Intern's name.
 fn signed(e: &Event, text: &str) -> String {
     match &e.persona {
         Some(persona) if !e.notice => format!("**{}**\n{text}", persona.name),
@@ -825,7 +825,7 @@ fn split(text: &str, limit: usize) -> Vec<String> {
 pub(crate) async fn queue_worker_reply(
     pool: &PgPool,
     master: &MasterKey,
-    origin: &crate::runtime::zapper_threads::WorkerReportOrigin,
+    origin: &crate::runtime::intern_threads::WorkerReportOrigin,
 ) -> Result<(), ApiError> {
     let ready: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_rust_discord_jobs') IS NOT NULL")
@@ -836,7 +836,7 @@ pub(crate) async fn queue_worker_reply(
     }
     let rows = sqlx::query("SELECT j.bot_id,j.event_id,j.conversation_id,j.payload,j.account_id,j.workspace_id,j.zapper_id FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b ON b.bot_id=j.bot_id AND COALESCE(j.workspace_id,b.workspace_id)=$1 AND COALESCE(j.zapper_id,b.zapper_id)=$2 WHERE j.result_message=$3")
         .bind(&origin.parent_workspace)
-        .bind(&origin.zapper_id)
+        .bind(&origin.intern_id)
         .bind(&origin.origin_message)
         .fetch_all(pool)
         .await?;

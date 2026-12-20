@@ -1982,8 +1982,8 @@ pub fn composer_chips(
     auto_fix: Option<AnyElement>,
     cx: &App,
 ) -> Option<AnyElement> {
-    // A Zapper's coordinator spans repositories; pull requests belong to its threads.
-    if state.selected_chat_is_zapper_coordinator() {
+    // An Intern's coordinator spans repositories; pull requests belong to its threads.
+    if state.selected_chat_is_intern_coordinator() {
         return None;
     }
     let chat = state.selected_chat_row()?;

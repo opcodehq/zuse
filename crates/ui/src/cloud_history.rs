@@ -13,7 +13,7 @@ use gpui::{Context, Entity, EventEmitter, Render, Task, div, prelude::*, px};
 pub(crate) use shared::{open_project, open_setup};
 
 /// Whether a `CloudHistory` read found only that nothing is saved yet: a new
-/// conversation (a cloud Zapper's coordinator while its computer starts).
+/// conversation (a cloud Intern's coordinator while its computer starts).
 /// A live conversation shows that as starting, never as an error.
 pub(crate) fn not_saved_yet(error: &zuse_rpc::RpcError) -> bool {
     matches!(error, zuse_rpc::RpcError::Capability(code)

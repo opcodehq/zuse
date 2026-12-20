@@ -130,13 +130,13 @@
 					}
 				]
 			},
-			"zappers": {
-				"name": "Zappers",
+			"interns": {
+				"name": "Interns",
 				"blurb": "Große Ziele auf Ihre Agenten verteilen.",
-				"seoTitle": "Zappers: viele Coding-Agenten orchestrieren",
-				"seoDescription": "Zappers zerlegen ein Ziel in Threads für Ihre Coding-Agenten, halten sie in Bewegung und fragen Sie nur, wenn eine Entscheidung ansteht.",
+				"seoTitle": "Interns: viele Coding-Agenten orchestrieren",
+				"seoDescription": "Interns zerlegen ein Ziel in Threads für Ihre Coding-Agenten, halten sie in Bewegung und fragen Sie nur, wenn eine Entscheidung ansteht.",
 				"title": "Ein Ziel rein, viele Pull Requests raus.",
-				"body": "Ein Zapper nimmt ein großes Ziel, zerlegt es in Threads, gibt jeden an einen Agenten und hält alles in Bewegung. Sie werden nur gefragt, wenn eine Entscheidung ansteht.",
+				"body": "Ein Intern nimmt ein großes Ziel, zerlegt es in Threads, gibt jeden an einen Agenten und hält alles in Bewegung. Sie werden nur gefragt, wenn eine Entscheidung ansteht.",
 				"steps": [
 					{
 						"title": "Ziel vorgeben",
@@ -153,8 +153,8 @@
 				],
 				"faq": [
 					{
-						"q": "Worin unterscheidet sich ein Zapper von einer Automatisierung?",
-						"a": "Eine Automatisierung führt eine gespeicherte Aufgabe aus. Ein Zapper plant und steuert viele Threads auf ein Ziel hin."
+						"q": "Worin unterscheidet sich ein Intern von einer Automatisierung?",
+						"a": "Eine Automatisierung führt eine gespeicherte Aufgabe aus. Ein Intern plant und steuert viele Threads auf ein Ziel hin."
 					}
 				]
 			},
@@ -388,7 +388,7 @@
 				"seoTitle": "Große Code-Migrationen mit Coding-Agenten",
 				"seoDescription": "Zerlegen Sie ein Framework-Upgrade oder ein großes Refactoring in Threads, lassen Sie sie parallel laufen und prüfen Sie einen Pull Request nach dem anderen.",
 				"title": "Große Migrationen, kleine Pull Requests.",
-				"body": "Geben Sie einem Zapper die Migration. Er teilt die Arbeit nach Paket oder Ordner auf, lässt jeden Teil mit eigenem Agenten und Worktree laufen und liefert Pull Requests, die klein genug für ein Review sind.",
+				"body": "Geben Sie einem Intern die Migration. Er teilt die Arbeit nach Paket oder Ordner auf, lässt jeden Teil mit eigenem Agenten und Worktree laufen und liefert Pull Requests, die klein genug für ein Review sind.",
 				"steps": [
 					{
 						"title": "Migration beschreiben",
@@ -762,12 +762,12 @@
 					}
 				]
 			},
-			"zappers": {
-				"lead": "Große Ziele passen nicht in einen Chat. Am Ende teilen Sie die Arbeit von Hand auf, betreuen fünf Agenten und verlieren den Überblick, wer feststeckt. Ein Zapper übernimmt das Aufteilen und das Betreuen und holt Sie nur dazu, wenn ein Thread eine Entscheidung braucht.",
+			"interns": {
+				"lead": "Große Ziele passen nicht in einen Chat. Am Ende teilen Sie die Arbeit von Hand auf, betreuen fünf Agenten und verlieren den Überblick, wer feststeckt. Ein Intern übernimmt das Aufteilen und das Betreuen und holt Sie nur dazu, wenn ein Thread eine Entscheidung braucht.",
 				"stories": [
 					{
 						"title": "Ein Ziel, aufgeteilt in Threads",
-						"body": "Geben Sie einem Zapper das Ziel. Er plant die Threads und gibt jeden an einen Agenten.",
+						"body": "Geben Sie einem Intern das Ziel. Er plant die Threads und gibt jeden an einen Agenten.",
 						"scene": {
 							"title": "Q4-Roadmap ausliefern",
 							"meta": "4 Threads",
@@ -812,9 +812,9 @@
 					},
 					{
 						"title": "Regeln und Notizen, die er sich merkt",
-						"body": "Geben Sie jedem Zapper eigene Regeln, damit jeder Thread so arbeitet wie Ihr Team.",
+						"body": "Geben Sie jedem Intern eigene Regeln, damit jeder Thread so arbeitet wie Ihr Team.",
 						"scene": {
-							"title": "Zapper-Regeln",
+							"title": "Intern-Regeln",
 							"rows": [
 								{
 									"label": "Ein Pull Request pro Thread"
@@ -1643,7 +1643,7 @@
 				"stories": [
 					{
 						"title": "Ein Ziel, in Teile zerlegt",
-						"body": "Ein Zapper macht aus der Migration Threads nach Paket oder Ordner, jeder auf eigenem Branch.",
+						"body": "Ein Intern macht aus der Migration Threads nach Paket oder Ordner, jeder auf eigenem Branch.",
 						"scene": {
 							"title": "Umstieg auf React 19",
 							"meta": "5 Threads",

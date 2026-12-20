@@ -71,7 +71,7 @@ impl WorkspaceView {
             target: project
                 .map(|s| s.device_id.clone())
                 .or_else(|| self.device_id.clone()),
-            zappers: self.zappers.items.iter().map(Into::into).collect(),
+            interns: self.interns.items.iter().map(Into::into).collect(),
             project: project.map(|s| Project {
                 id: s.id.clone(),
                 label: s.display_name().to_owned(),

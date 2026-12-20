@@ -211,8 +211,8 @@ impl Shell {
     pub(super) fn navigation_overlay_open(&self, cx: &App) -> bool {
         self.overlay_owns_keyboard(cx)
             || self.delete_confirm.is_some()
-            || self.zapper_ui.dialog.is_some()
-            || self.zapper_overlay_open()
+            || self.intern_ui.dialog.is_some()
+            || self.intern_overlay_open()
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
@@ -307,8 +307,8 @@ impl ChatSurface {
 
     /// Open a session from the sidebar: select it, the main area follows.
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if !self.local_state.read(cx).zappers_enabled(cx)
-            && self.source().read(cx).is_zapper_chat(&chat_id)
+        if !self.local_state.read(cx).interns_enabled(cx)
+            && self.source().read(cx).is_intern_chat(&chat_id)
         {
             return;
         }
@@ -738,7 +738,7 @@ impl ChatSurface {
     /// conversation is created, reconciled and opened on that computer even
     /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.chat.thread_conversation_creating || self.front_is_zapper_coordinator(cx) {
+        if self.chat.thread_conversation_creating || self.front_is_intern_coordinator(cx) {
             return;
         }
         let Some(origin) = self.front_chat_ref(cx) else {
@@ -1125,8 +1125,8 @@ impl Shell {
             content_width,
         } = self.titlebar_trailing_layout(on_canvas, cx);
 
-        let details_toggle = self.zapper_panel_on_right(cx);
-        let details_open = details_toggle && self.zapper_ui.panel_chat.is_some();
+        let details_toggle = self.intern_panel_on_right(cx);
+        let details_open = details_toggle && self.intern_ui.panel_chat.is_some();
         let trailing: Option<gpui::AnyElement> = if on_canvas {
             None
         } else {
@@ -1252,25 +1252,25 @@ impl Shell {
         // The conversation's own top-bar actions, in the reference order:
         // Open in, the environment summary, then the bottom terminal; the
         // right pane's toggle anchors the far edge.
-        // A Zapper's coordinator has no repository, branch or environment to show.
+        // An Intern's coordinator has no repository, branch or environment to show.
         let conversation = self.conversation_state(cx);
         let source = conversation.read(cx);
-        let zapper_coordinator = source.selected_chat_is_zapper_coordinator();
+        let intern_coordinator = source.selected_chat_is_intern_coordinator();
         let sidebar = self.sidebar_now(cx);
         let right = self
             .chat_frame
             .right_override
             .unwrap_or_else(|| self.right_visible_width(cx));
         let chat_width = self.chat_surface.read(cx).main_target_width(right, cx);
-        let zapper_identity = (!takeover && !on_canvas)
+        let intern_identity = (!takeover && !on_canvas)
             .then(|| {
-                if !self.state.read(cx).zappers_enabled(cx) {
+                if !self.state.read(cx).interns_enabled(cx) {
                     return None;
                 }
                 let id = source.selected_chat.as_deref()?;
                 let owner = source.coordinator_for_chat(id).or_else(|| {
                     source
-                        .zappers
+                        .interns
                         .iter()
                         .find(|z| z.workers.iter().any(|worker| worker.chat_id == id))
                 })?;
@@ -1278,12 +1278,12 @@ impl Shell {
                 let available =
                     self.viewport_width - row_left - self.right_visible_width(cx) - right_pad;
                 let role = "Thread";
-                if zapper_coordinator {
+                if intern_coordinator {
                     // Center over the actual chat column, independently of the
                     // titlebar controls, which extend across the inspector.
                     let hover = motion::state_t(
-                        &format!("zapper-identity-{id}"),
-                        self.zapper_ui.identity_hovered,
+                        &format!("intern-identity-{id}"),
+                        self.intern_ui.identity_hovered,
                         motion::HOVER_FADE,
                         self.reduced_motion,
                     );
@@ -1303,9 +1303,9 @@ impl Shell {
                             .justify_center()
                             .child(
                                 div()
-                                    .id("zapper-identity")
+                                    .id("intern-identity")
                                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                        this.zapper_ui.identity_hovered = *hovered;
+                                        this.intern_ui.identity_hovered = *hovered;
                                         cx.notify();
                                     }))
                                     .role(gpui::Role::Button)
@@ -1331,7 +1331,7 @@ impl Shell {
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.zapper_ui.identity_hovered = false;
+                                        this.intern_ui.identity_hovered = false;
                                         this.toggle_right_pane(cx)
                                     }))
                                     .min_w_0()
@@ -1341,8 +1341,8 @@ impl Shell {
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child(
-                                        zapper_avatar::zapper_mascot(
-                                            &zapper_avatar::zapper_face_in(source, owner),
+                                        intern_avatar::intern_mascot(
+                                            &intern_avatar::intern_face_in(source, owner),
                                             22.,
                                         )
                                         .flex_none(),
@@ -1382,7 +1382,7 @@ impl Shell {
                 }
                 Some(
                     div()
-                        .id("zapper-identity")
+                        .id("intern-identity")
                         .role(gpui::Role::Button)
                         .aria_label(format!("{} · {role}", owner.config.name))
                         .flex()
@@ -1399,14 +1399,14 @@ impl Shell {
                         .bg(theme.surface_raised)
                         .cursor_pointer()
                         .hover(|d| d.border_color(theme.hairline(0.22)))
-                        // Back to the Zapper, wherever it runs.
+                        // Back to the Intern, wherever it runs.
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let computer = this.chat_surface.read(cx).front_computer_key();
-                            this.open_zapper_chat_on(&computer, target.clone(), cx)
+                            this.open_intern_chat_on(&computer, target.clone(), cx)
                         }))
                         .child(
-                            zapper_avatar::zapper_mascot(
-                                &zapper_avatar::zapper_face_in(source, owner),
+                            intern_avatar::intern_mascot(
+                                &intern_avatar::intern_face_in(source, owner),
                                 24.,
                             )
                             .flex_none(),
@@ -1433,10 +1433,10 @@ impl Shell {
                 )
             })
             .flatten();
-        let has_zapper = zapper_identity.is_some();
-        // Neither does a Zapper thread that hasn't created its worktree yet.
+        let has_intern = intern_identity.is_some();
+        // Neither does an Intern thread that hasn't created its worktree yet.
         let no_checkout =
-            zapper_coordinator || self.state.read(cx).selected_chat_awaits_zapper_worktree();
+            intern_coordinator || self.state.read(cx).selected_chat_awaits_intern_worktree();
         let session_info_toggle = (!takeover && !on_canvas && !no_checkout).then(|| {
             let open = self.session_info_visible(cx);
             header_icon_button(
@@ -1478,7 +1478,7 @@ impl Shell {
                     .flex_none()
                     .when(open, |button| button.bg(theme.text.opacity(0.10)))
                 });
-        let identity = (!takeover && !zapper_coordinator).then(|| {
+        let identity = (!takeover && !intern_coordinator).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
                 .min_w_0()
@@ -1544,11 +1544,11 @@ impl Shell {
                 )
             })
             .when(takeover, |d| d.child(div().flex_1()))
-            .children(zapper_identity)
+            .children(intern_identity)
             .child(
                 div()
                     .flex_none()
-                    .when(has_zapper, |d| d.flex_1().min_w_0().justify_end())
+                    .when(has_intern, |d| d.flex_1().min_w_0().justify_end())
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -1730,7 +1730,7 @@ impl Shell {
     }
 
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if self.open_cloud_zapper_chat(&chat_id, cx) {
+        if self.open_cloud_intern_chat(&chat_id, cx) {
             return;
         }
         self.with_chat(cx, |chat, cx| chat.open_chat(chat_id, cx))

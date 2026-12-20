@@ -110,8 +110,8 @@ impl Fixture {
                 .unwrap(),
         );
         let master = MasterKey::parse(&key).unwrap();
-        for zapper in ["scout", "other"] {
-            let snapshot = json!({"zapper":{"id":zapper,"revision":1,"config":{
+        for intern in ["scout", "other"] {
+            let snapshot = json!({"intern":{"id":intern,"revision":1,"config":{
                 "name":"Scout","purpose":"Help","homeDeviceId":"cloud","repositories":[],
                 "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
                 "maxConcurrentWorkers":4,"maxFollowups":2},
@@ -119,12 +119,12 @@ impl Fixture {
                 "files":[],"events":[]});
             let sealed = master
                 .seal_api(
-                    &format!("zapper-snapshot\nuser-bob\nws-bob\n{zapper}"),
+                    &format!("intern-snapshot\nuser-bob\nws-bob\n{intern}"),
                     &snapshot.to_string(),
                 )
                 .unwrap();
             sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob',$1,$2,1)")
-                .bind(zapper)
+                .bind(intern)
                 .bind(sealed)
                 .execute(&pool)
                 .await
@@ -177,15 +177,15 @@ impl Fixture {
             .await
             .unwrap();
     }
-    async fn change(&self, zapper: &str, mut body: Value) -> (StatusCode, Value) {
+    async fn change(&self, intern: &str, mut body: Value) -> (StatusCode, Value) {
         body["workspaceId"] = json!("ws-bob");
-        body["zapperId"] = json!(zapper);
+        body["internId"] = json!(intern);
         let response = self
             .discord
             .clone()
             .router()
             .oneshot(
-                Request::post("/v1/cloud/discord/zappers")
+                Request::post("/v1/cloud/discord/interns")
                     .header("authorization", "Bearer bob")
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
@@ -358,7 +358,7 @@ fn only_people_start_requests() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_token_gives_one_zapper_its_bot() {
+async fn a_token_gives_one_intern_its_bot() {
     let f = Fixture::new().await;
     let (status, error) = f
         .change("scout", json!({"action":"connect","token":"bad"}))
@@ -402,7 +402,7 @@ async fn a_token_gives_one_zapper_its_bot() {
             &json!("discord_bot_already_connected")
         )
     );
-    // The same Zapper may paste its token again.
+    // The same Intern may paste its token again.
     f.connect().await;
     let (_, view) = f.change("scout", json!({"action":"disconnect"})).await;
     assert!(view["bot"].is_null());
@@ -473,7 +473,7 @@ async fn a_mention_opens_a_thread_and_its_answer_returns_there() {
     let event = f.event("1001").await;
     assert_eq!(event.session.as_deref(), Some("coordinator"));
     assert_eq!(event.reply_channel.as_deref(), Some("1001"));
-    let request = zuse_protocol::slack::ZapperRequest::parse(&event.text).unwrap();
+    let request = zuse_protocol::slack::InternRequest::parse(&event.text).unwrap();
     assert_eq!(request.service, zuse_protocol::slack::Service::Discord);
     assert_eq!(
         (request.author, request.channel_name, request.text),
@@ -545,12 +545,12 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
         .bind(format!("{}-message", command_id(BOT, "1001"))).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','scout','worker','Worker',2)").execute(&f.pool).await.unwrap();
     for _ in 0..2 {
-        crate::runtime::zapper_threads::queue_worker_replies(
+        crate::runtime::intern_threads::queue_worker_replies(
             &f.pool,
             &f.discord.master,
             "ws-alice",
             "turn:completed",
-            "zapper-report-1-message",
+            "intern-report-1-message",
             now(),
         )
         .await
@@ -569,7 +569,7 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
         .execute(&f.pool)
         .await
         .unwrap();
-    crate::runtime::zapper_threads::queue_worker_replies(
+    crate::runtime::intern_threads::queue_worker_replies(
         &f.pool,
         &f.discord.master,
         "ws-alice",
@@ -790,7 +790,7 @@ async fn the_gateway_resumes_after_a_drop_and_stops_on_a_dead_token() {
 }
 
 impl Fixture {
-    /// The shared bot, in server `GUILD` with both Zappers, and Ada linked.
+    /// The shared bot, in server `GUILD` with both Interns, and Ada linked.
     async fn share(&mut self) {
         self.discord.shared = Some(Arc::new(shared::Config {
             token: "good".into(),
@@ -799,21 +799,21 @@ impl Fixture {
             redirect_uri: "https://cloud.test/discord/oauth/callback".into(),
         }));
         self.discord.ensure_shared().await.unwrap();
-        for zapper in ["scout", "other"] {
+        for intern in ["scout", "other"] {
             let sealed: String = sqlx::query_scalar(
                 "SELECT sealed FROM zuse_rust_zapper_snapshots WHERE zapper_id=$1",
             )
-            .bind(zapper)
+            .bind(intern)
             .fetch_one(&self.pool)
             .await
             .unwrap();
-            if zapper == "other" {
-                let context = "zapper-snapshot\nuser-bob\nws-bob\nother";
+            if intern == "other" {
+                let context = "intern-snapshot\nuser-bob\nws-bob\nother";
                 let mut snapshot: Value = serde_json::from_slice(
                     &self.discord.master.open_api(context, &sealed).unwrap(),
                 )
                 .unwrap();
-                snapshot["zapper"]["config"]["name"] = json!("Builder");
+                snapshot["intern"]["config"]["name"] = json!("Builder");
                 let sealed = self
                     .discord
                     .master
@@ -838,9 +838,9 @@ impl Fixture {
             .await
             .unwrap();
         self.link().await;
-        for zapper in ["scout", "other"] {
+        for intern in ["scout", "other"] {
             let (status, view) = self
-                .change(zapper, json!({"action":"place","guildId":GUILD,"on":true}))
+                .change(intern, json!({"action":"place","guildId":GUILD,"on":true}))
                 .await;
             assert_eq!(status, StatusCode::OK, "{view}");
         }
@@ -995,7 +995,7 @@ async fn connecting_takes_a_browser_and_a_confirmation() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn tagged_zappers_answer_under_their_own_names() {
+async fn tagged_interns_answer_under_their_own_names() {
     let mut f = Fixture::new().await;
     f.serve().await;
     // One message asks both; a replay changes nothing.
@@ -1009,13 +1009,13 @@ async fn tagged_zappers_answer_under_their_own_names() {
     assert!(f.discord.admit(BOT, &both).await.unwrap());
     assert!(!f.discord.admit(BOT, &both).await.unwrap());
     let jobs = f.jobs().await;
-    let asked: Vec<_> = jobs.iter().map(|(_, zapper)| zapper.as_deref()).collect();
+    let asked: Vec<_> = jobs.iter().map(|(_, intern)| intern.as_deref()).collect();
     assert_eq!(asked, [Some("scout"), Some("other")]);
     let scout = &jobs[0].0;
     assert!(f.step().await);
     let mut event = f.event(scout).await;
     let text = |e: &Event| {
-        zuse_protocol::slack::ZapperRequest::parse(&e.text)
+        zuse_protocol::slack::InternRequest::parse(&e.text)
             .unwrap()
             .text
             .to_owned()
@@ -1099,7 +1099,7 @@ async fn an_untagged_request_asks_who_should_take_it() {
     assert_eq!(f.phase("1001").await, "enqueue");
     assert_eq!(f.jobs().await[0].1.as_deref(), Some("scout"));
 
-    // A direct message can name the Zapper, which then keeps the conversation.
+    // A direct message can name the Intern, which then keeps the conversation.
     for (id, text) in [("1002", "builder: is it up?"), ("1003", "and now?")] {
         f.discord.admit(BOT, &direct(id, "7", text)).await.unwrap();
         sqlx::query("UPDATE zuse_rust_discord_jobs SET phase='dead' WHERE event_id<>$1")
@@ -1151,7 +1151,7 @@ fn untagged_thread_messages_to_other_people_are_ignored() {
     to_person["mentions"] = json!([{"id":"8","username":"sam"}]);
     assert!(gateway::request(&to_person, BOT, &[]).is_none());
 
-    // Mentioning a non-Zapper role or @everyone is ignored.
+    // Mentioning a non-Intern role or @everyone is ignored.
     let mut to_role = message("3", "1001", "7", "<@&999> fyi", false);
     to_role["mention_roles"] = json!(["999"]);
     assert!(gateway::request(&to_role, BOT, &[]).is_none());
@@ -1166,11 +1166,11 @@ fn untagged_thread_messages_to_other_people_are_ignored() {
     reply_human["referenced_message"] = json!({"author":{"id":"8","bot":false}});
     assert!(gateway::request(&reply_human, BOT, &[]).is_none());
 
-    // Replying to a Zapper webhook message still goes through.
-    let mut reply_zapper = message("6", "1001", "7", "use Postgres", false);
-    reply_zapper["type"] = json!(19);
-    reply_zapper["referenced_message"] = json!({"webhook_id":"w1","author":{"id":"w1","bot":true}});
-    assert!(gateway::request(&reply_zapper, BOT, &[]).is_some());
+    // Replying to an Intern webhook message still goes through.
+    let mut reply_intern = message("6", "1001", "7", "use Postgres", false);
+    reply_intern["type"] = json!(19);
+    reply_intern["referenced_message"] = json!({"webhook_id":"w1","author":{"id":"w1","bot":true}});
+    assert!(gateway::request(&reply_intern, BOT, &[]).is_some());
 }
 
 #[tokio::test]
@@ -1260,7 +1260,7 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
             .count()
     };
     assert_eq!(typing(&f), 1, "the bot types once the request is queued");
-    // Each poll renews it while the Zapper works.
+    // Each poll renews it while the Intern works.
     let mut working = f.event("2001").await;
     working.typed_at = 0;
     f.discord.save(BOT, &working, "poll", 0).await.unwrap();

@@ -1,8 +1,8 @@
-//! Shared wire types for external chat bridges (Slack, Discord) talking to cloud Zappers.
+//! Shared wire types for external chat bridges (Slack, Discord) talking to cloud Interns.
 use serde::{Deserialize, Serialize};
 
 /// Where a user-role message came from when no person typed it into this chat
-/// (Slack, a Zapper turn) or which workspace member typed it. Set by the
+/// (Slack, an Intern turn) or which workspace member typed it. Set by the
 /// server, engine or cloud computer, never by the client sending it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "_tag", rename_all = "lowercase")]
@@ -14,15 +14,15 @@ pub enum MessageSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
     },
-    /// A coordinator turn the Zapper engine assembled: its brief, state and
+    /// A coordinator turn the Intern engine assembled: its brief, state and
     /// the user's message or thread updates. `text` is the user's own words
     /// when the turn carries them, otherwise a one-line summary of the
     /// updates. Older readers drop this part and show the full prompt.
-    Zapper {
+    Intern {
         text: String,
-        sender: crate::presentation::zapper_message::ZapperSender,
+        sender: crate::presentation::intern_message::InternSender,
         /// The owner typed this turn: the transcript shows it as their own
-        /// message, without the "Sent from Zapper" header.
+        /// message, without the "Sent from Intern" header.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         typed: bool,
     },
@@ -56,24 +56,24 @@ pub enum MessageSource {
 impl MessageSource {
     /// A coordinator turn that only carries what the owner typed.
     pub fn is_typed(&self) -> bool {
-        matches!(self, Self::Zapper { typed: true, .. })
+        matches!(self, Self::Intern { typed: true, .. })
     }
     /// Text to show instead of the stored prompt. Slack prompts carry thread
-    /// context and Zapper turns their brief; a member's message is shown as
+    /// context and Intern turns their brief; a member's message is shown as
     /// typed, so it has none.
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Slack { text, .. } | Self::Zapper { text, .. } | Self::GitHub { text, .. } => {
+            Self::Slack { text, .. } | Self::Intern { text, .. } | Self::GitHub { text, .. } => {
                 Some(text)
             }
             Self::Member { .. } => None,
         }
     }
     /// The header shown above the short text.
-    pub const ZAPPER_LABEL: &str = "Sent from Zapper";
+    pub const INTERN_LABEL: &str = "Sent from Intern";
     pub fn label(&self) -> String {
         match self {
-            Self::Zapper { .. } => Self::ZAPPER_LABEL.into(),
+            Self::Intern { .. } => Self::INTERN_LABEL.into(),
             Self::GitHub { .. } => self.sender_name(),
             Self::Slack {
                 author, channel, ..
@@ -89,7 +89,7 @@ impl MessageSource {
     /// Who sent it, for a "Sent by …" header: "Ada in #eng · Slack", or "Slack".
     pub fn sender_name(&self) -> String {
         match self {
-            Self::Zapper { sender, .. } => sender.name.clone(),
+            Self::Intern { sender, .. } => sender.name.clone(),
             Self::GitHub {
                 repository,
                 number,
@@ -110,10 +110,10 @@ impl MessageSource {
             Self::Member { name, .. } => name.clone(),
         }
     }
-    /// The same attribution header Zapper messages use, so every message sent
+    /// The same attribution header Intern messages use, so every message sent
     /// on someone's behalf reads alike.
-    pub fn sender(&self) -> crate::presentation::zapper_message::ZapperSender {
-        if let Self::Zapper { sender, .. } = self {
+    pub fn sender(&self) -> crate::presentation::intern_message::InternSender {
+        if let Self::Intern { sender, .. } = self {
             return sender.clone();
         }
         let person = match self {
@@ -122,15 +122,15 @@ impl MessageSource {
                 email,
                 image_url,
                 ..
-            } => Some(crate::presentation::zapper_message::SenderPerson {
+            } => Some(crate::presentation::intern_message::SenderPerson {
                 subject: subject.clone(),
                 email: email.clone(),
                 image_url: image_url.clone(),
             }),
             _ => None,
         };
-        crate::presentation::zapper_message::ZapperSender {
-            zapper_id: match self {
+        crate::presentation::intern_message::InternSender {
+            intern_id: match self {
                 Self::Member { membership_id, .. } => format!("member:{membership_id}"),
                 Self::GitHub { .. } => "github".into(),
                 _ => "slack".into(),
@@ -150,7 +150,7 @@ impl MessageSource {
     }
 }
 
-/// Where a person wrote to a Zapper from outside Zuse.
+/// Where a person wrote to an Intern from outside Zuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     Slack,
@@ -172,10 +172,10 @@ impl Service {
     }
 }
 
-/// A Slack or Discord request sent to a Zapper. The coordinator reads who
+/// A Slack or Discord request sent to an Intern. The coordinator reads who
 /// asked and the ids it needs to answer in place; people see the channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZapperRequest<'a> {
+pub struct InternRequest<'a> {
     pub service: Service,
     pub author: &'a str,
     pub team: &'a str,
@@ -184,15 +184,15 @@ pub struct ZapperRequest<'a> {
     pub channel_name: Option<&'a str>,
     pub thread: &'a str,
     pub text: &'a str,
-    /// Replies people sent each other in the thread since the Zapper last
+    /// Replies people sent each other in the thread since the Intern last
     /// took a request there, one per line: context, not a request. Not part
     /// of the message people see.
     pub between_people: Option<&'a str>,
 }
-/// Heads [`ZapperRequest::between_people`] in a request's prompt.
+/// Heads [`InternRequest::between_people`] in a request's prompt.
 pub const BETWEEN_PEOPLE: &str =
     "Earlier in this thread, between people (not addressed to you, context only):";
-impl<'a> ZapperRequest<'a> {
+impl<'a> InternRequest<'a> {
     /// Prefix carried by every external-chat coordinator command id so already
     /// released runtimes keep a completion receipt for Slack and Discord alike.
     pub const RECEIPT_PREFIX: &'static str = "cloud-slack-";
@@ -261,8 +261,8 @@ impl<'a> ZapperRequest<'a> {
 pub struct Persona {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub avatar: Option<crate::zappers::ZapperAvatar>,
-    /// The Zapper's own picture, as the [`picture_path_ok`] path the bridge's
+    pub avatar: Option<crate::interns::InternAvatar>,
+    /// The Intern's own picture, as the [`picture_path_ok`] path the bridge's
     /// `/pictures/` route serves. Shown instead of `avatar` when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
@@ -281,8 +281,8 @@ impl Persona {
             && self.picture.as_deref().is_none_or(picture_path_ok)
     }
 }
-/// `{workspace}/{zapper}/{hash}.{png|jpg}`: where a chat bridge serves a
-/// Zapper's own picture. The hash names the picture's bytes, so a new picture
+/// `{workspace}/{intern}/{hash}.{png|jpg}`: where a chat bridge serves a
+/// Intern's own picture. The hash names the picture's bytes, so a new picture
 /// gets a new address and an old one stops resolving.
 pub fn picture_path_ok(path: &str) -> bool {
     let id_ok = |id: &str| {
@@ -293,7 +293,7 @@ pub fn picture_path_ok(path: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
     let mut parts = path.split('/');
-    let (Some(workspace), Some(zapper), Some(file), None) =
+    let (Some(workspace), Some(intern), Some(file), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return false;
@@ -302,7 +302,7 @@ pub fn picture_path_ok(path: &str) -> bool {
         return false;
     };
     id_ok(workspace)
-        && id_ok(zapper)
+        && id_ok(intern)
         && hash.len() == 16
         && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && matches!(extension, "png" | "jpg")
@@ -337,8 +337,8 @@ pub fn result_text(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod zapper_request_tests {
-    use super::{Service, ZapperRequest};
+mod intern_request_tests {
+    use super::{Service, InternRequest};
 
     #[test]
     fn a_request_round_trips_with_and_without_a_channel_name() {
@@ -349,7 +349,7 @@ mod zapper_request_tests {
             (Service::Discord, None),
         ] {
             for between_people in [None, Some("@Sam: @Ada is it up?\n@Ada: @Sam checking")] {
-                let request = ZapperRequest {
+                let request = InternRequest {
                     service,
                     author: "Ada Park",
                     team: "T1",
@@ -359,17 +359,17 @@ mod zapper_request_tests {
                     text: "is it up?\n\nasking for Sam",
                     between_people,
                 };
-                assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
+                assert_eq!(InternRequest::parse(&request.prompt()), Some(request));
             }
         }
         assert_eq!(
-            ZapperRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")
+            InternRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")
                 .map(|r| r.text),
             Some("hi")
         );
-        assert!(ZapperRequest::parse("We met in Slack (team call):\n\nnotes").is_none());
-        assert!(ZapperRequest::is_message_id("cloud-slack-discord-abc"));
-        assert!(!ZapperRequest::is_message_id("ordinary-msg"));
+        assert!(InternRequest::parse("We met in Slack (team call):\n\nnotes").is_none());
+        assert!(InternRequest::is_message_id("cloud-slack-discord-abc"));
+        assert!(!InternRequest::is_message_id("ordinary-msg"));
     }
 }
 
@@ -378,7 +378,7 @@ mod picture_tests {
     use super::{Persona, picture_path_ok};
 
     #[test]
-    fn a_picture_path_names_one_picture_of_one_zapper() {
+    fn a_picture_path_names_one_picture_of_one_intern() {
         assert!(picture_path_ok(
             "workspace_ab12/zap-1_x/0123456789abcdef.png"
         ));

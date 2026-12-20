@@ -17,7 +17,7 @@ pub(in crate::runtime) struct SessionConfig {
 ///   wins;
 /// - an answered question continues the turn it answers, so it changes
 ///   nothing;
-/// - the computer's first conversation, and a launched Zapper's coordinator
+/// - the computer's first conversation, and a launched Intern's coordinator
 ///   (whose introduction the computer starts by itself), run on the launch
 ///   settings the person chose when creating the computer.
 ///
@@ -49,11 +49,11 @@ fn recorded_config(metadata: &Value) -> Option<SessionConfig> {
 }
 
 /// The conversations a computer starts on its launch settings: its first
-/// one, and its launched Zapper's coordinator.
+/// one, and its launched Intern's coordinator.
 fn runs_on_launch(row: &Value, session: &str) -> bool {
     row["initial_session_id"] == session
-        || crate::store::Workspace::zapper_id(row)
-            .is_some_and(|zapper| session == zuse_protocol::zappers::first_coordinator_chat(zapper))
+        || crate::store::Workspace::intern_id(row)
+            .is_some_and(|intern| session == zuse_protocol::interns::first_coordinator_chat(intern))
 }
 
 /// The settings a person chose when creating the computer.
@@ -238,7 +238,7 @@ const STARTED_SKEW_MS: i64 = 10 * 60 * 1000;
 
 impl RuntimeControl {
     /// The computer started conversations of its own in its thread (a
-    /// Zapper's coordinator and workers). Register them so people can read
+    /// Intern's coordinator and workers). Register them so people can read
     /// and message them like any other conversation. Repeating it is harmless.
     /// Each is registered as it started on the computer (`started`, in ms;
     /// older computers send none): a message to it later carries that same
@@ -333,15 +333,15 @@ mod tests {
         .unwrap()
     }
 
-    /// A launched Zapper's computer: its first conversation and its
+    /// A launched Intern's computer: its first conversation and its
     /// coordinator, which the computer registers itself.
-    fn zapper_computer() -> Value {
+    fn intern_computer() -> Value {
         json!({
             "workspace_id": "computer",
             "initial_session_id": "s_first",
             "request_config": {
-                "computerPurpose": zuse_protocol::zappers::COMPUTER_PURPOSE,
-                "zapperLaunch": {"zapperId": "seo"},
+                "computerPurpose": zuse_protocol::interns::COMPUTER_PURPOSE,
+                "internLaunch": {"internId": "seo"},
             },
         })
     }
@@ -353,9 +353,9 @@ mod tests {
     /// has none, so it can't act as an agent.
     #[test]
     fn a_conversation_runs_on_its_latest_message_else_the_launch_it_started_from() {
-        let row = zapper_computer();
+        let row = intern_computer();
         let policy = policy();
-        let coordinator = zuse_protocol::zappers::first_coordinator_chat("seo");
+        let coordinator = zuse_protocol::interns::first_coordinator_chat("seo");
         let launch = json!({
             "harness": "codex", "model": "gpt-6.1-sol", "reasoning": null,
             "modelOptions": {}, "sandbox": "danger-full-access",
@@ -389,7 +389,7 @@ mod tests {
             session_config(&row, &policy, "registered-by-computer", &json!({})),
             None
         );
-        // Only a Zapper's own computer has a launched coordinator.
+        // Only an Intern's own computer has a launched coordinator.
         let mut plain = row.clone();
         plain["request_config"] = json!({});
         assert_eq!(

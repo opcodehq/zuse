@@ -276,11 +276,11 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
                     "This cloud action requires a task-relative run."
                 );
                 request.prompt = zuse_protocol::message_attachments::parse(&request.prompt).text;
-                // A chat whose folder the computer owns (a Zapper's own chat
-                // runs in its Zapper's folder, set by the computer for every
+                // A chat whose folder the computer owns (an Intern's own chat
+                // runs in its Intern's folder, set by the computer for every
                 // turn) shows that absolute path. Send it as the chat's own
                 // folder: refusing it here failed every send in a cloud
-                // Zapper's chat before it left this device (2026-12-18).
+                // Intern's chat before it left this device (2026-12-18).
                 if std::path::Path::new(&request.cwd).is_absolute() || request.cwd.starts_with('~')
                 {
                     tracing::info!(cwd = %request.cwd, "Cloud run sent in the chat's own folder");

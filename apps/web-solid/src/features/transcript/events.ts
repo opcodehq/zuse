@@ -1,7 +1,7 @@
-import type { Zapper } from "@/core/zapper-types";
+import type { Intern } from "@/core/intern-types";
 import { issueLabel, parsePrUrl } from "./references";
 
-export type ActivityActor = { kind: "zapper"; id: string; name: string } | { kind: "thread"; chatId: string } | { kind: "user" };
+export type ActivityActor = { kind: "intern"; id: string; name: string } | { kind: "thread"; chatId: string } | { kind: "user" };
 
 export interface ActivityEvent {
   id: string;
@@ -60,22 +60,22 @@ function describe(kind: string, text: string, code: string): { text: string; clo
   }
 }
 
-function actorFor(zapper: Zapper, actor: string | null | undefined): ActivityActor {
+function actorFor(intern: Intern, actor: string | null | undefined): ActivityActor {
   if (!actor) return { kind: "user" };
-  if (actor === zapper.coordinatorChatId || zapper.previousCoordinatorChats.includes(actor) || actor === zapper.id) return { kind: "zapper", id: zapper.id, name: zapper.config.name };
+  if (actor === intern.coordinatorChatId || intern.previousCoordinatorChats.includes(actor) || actor === intern.id) return { kind: "intern", id: intern.id, name: intern.config.name };
   return { kind: "thread", chatId: actor };
 }
 
 /** Recorded issue activity the chat should see: every issue for the coordinator, linked issues for a worker. */
-export function activityEvents(zapper: Zapper | undefined, chatId: string): ActivityEvent[] {
-  if (!zapper) return [];
-  const coordinator = zapper.coordinatorChatId === chatId || zapper.previousCoordinatorChats.includes(chatId);
+export function activityEvents(intern: Intern | undefined, chatId: string): ActivityEvent[] {
+  if (!intern) return [];
+  const coordinator = intern.coordinatorChatId === chatId || intern.previousCoordinatorChats.includes(chatId);
   const events: ActivityEvent[] = [];
-  for (const issue of zapper.issues) {
+  for (const issue of intern.issues) {
     if (!coordinator && !issue.threads.includes(chatId)) continue;
     for (const activity of issue.activity) {
       describe(activity.kind, activity.text, issueLabel(issue.number)).forEach((row, index) => {
-        events.push({ id: index ? `${activity.id}:${index}` : activity.id, at: activity.createdAt, issueId: issue.id, actor: actorFor(zapper, activity.actor), ...row });
+        events.push({ id: index ? `${activity.id}:${index}` : activity.id, at: activity.createdAt, issueId: issue.id, actor: actorFor(intern, activity.actor), ...row });
       });
     }
   }

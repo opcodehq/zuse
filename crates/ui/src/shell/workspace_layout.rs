@@ -14,7 +14,7 @@ impl Shell {
                 | Route::Plugins
                 | Route::Archives
                 | Route::Usage
-                | Route::Zapper
+                | Route::Intern
         ) {
             layout::GUTTER
         } else {
@@ -51,7 +51,7 @@ impl Shell {
     }
 
     /// The right-hand inset card's edge: the conversation card's radius and
-    /// hairline. The chat's right pane, the pull request pane and the Zapper
+    /// hairline. The chat's right pane, the pull request pane and the Intern
     /// panel all wear it.
     pub(super) fn inset_pane_card<E: Styled>(card: E) -> E {
         card.rounded(px(layout::RADIUS))
@@ -80,9 +80,9 @@ impl Shell {
             12. + caption_buttons_width(self.linux_left_caption_count())
         };
         let theme = Theme::of(cx).clone();
-        let zappers = rail && self.list_section(cx) == navigation_rail::ListSection::Zappers;
-        let title = if zappers { "Zappers" } else { "Threads" };
-        let actions = zappers.then(|| self.new_zapper_button(&theme, cx));
+        let interns = rail && self.list_section(cx) == navigation_rail::ListSection::Interns;
+        let title = if interns { "Interns" } else { "Threads" };
+        let actions = interns.then(|| self.new_intern_button(&theme, cx));
         let navigation = (!rail && matches!(self.route, Route::PullRequests))
             .then(|| self.render_titlebar_navigation(&theme, cx));
         let hide_label = if rail {

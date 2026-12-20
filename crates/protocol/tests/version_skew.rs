@@ -22,7 +22,7 @@ use zuse_protocol::{
     cloud_runtime_updates::{ComputerUpdates, Urgency},
     cloud_task_commands::{BackgroundWork, Progress},
     workspace_agreement::WorkspaceAgreement,
-    zapper_relay::{Call, Page, Reply},
+    intern_relay::{Call, Page, Reply},
 };
 
 fn fixture(name: &str) -> Value {
@@ -125,7 +125,7 @@ fn records_from_a_newer_peer_read_with_new_fields() {
     }
     // Server -> runtime.
     with_new_field::<Call>(
-        json!({"commandId":"c","sessionId":"s","method":"ZapperFiles","params":{}}),
+        json!({"commandId":"c","sessionId":"s","method":"InternFiles","params":{}}),
     );
     with_new_field::<SealedProviderGrant>(
         json!({"protocolVersion":1,"requestId":"r","keyThumbprint":"k","authorityIncarnationId":"i","authorityEpoch":1,"wrappedKey":"w","iv":"v","ciphertext":"c","tag":"t"}),

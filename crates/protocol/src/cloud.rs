@@ -406,9 +406,9 @@ pub struct CloudWorkspaceCreateRequest {
     /// chat that configures the account's machine image; absent is a task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    /// A Zapper computer's Zapper (purpose
-    /// [`crate::zappers::COMPUTER_PURPOSE`]): its creation command, sealed
-    /// with the launch. The computer creates the Zapper itself when it starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zapper: Option<crate::zappers::ZapperCommand>,
+    /// An Intern computer's Intern (purpose
+    /// [`crate::interns::COMPUTER_PURPOSE`]): its creation command, sealed
+    /// with the launch. The computer creates the Intern itself when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapper")]
+    pub intern: Option<crate::interns::InternCommand>,
 }

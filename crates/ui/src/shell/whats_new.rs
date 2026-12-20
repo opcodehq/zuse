@@ -3914,18 +3914,18 @@ fn background_updates_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
-/// A new Cloud Zapper gives each worker its own computer.
-const CLOUD_ZAPPERS_WIDTH: f32 = 340.0;
-const CLOUD_ZAPPERS_HEIGHT: f32 = 160.0;
-const CLOUD_ZAPPERS_HEADER_HEIGHT: f32 = 30.0;
-const CLOUD_ZAPPERS_RUN_ON_HEIGHT: f32 = 40.0;
-const CLOUD_ZAPPERS_WORKERS_HEIGHT: f32 = 54.0;
-const CLOUD_ZAPPERS_FOOTER_HEIGHT: f32 = 26.0;
+/// A new Cloud Intern gives each worker its own computer.
+const CLOUD_INTERNS_WIDTH: f32 = 340.0;
+const CLOUD_INTERNS_HEIGHT: f32 = 160.0;
+const CLOUD_INTERNS_HEADER_HEIGHT: f32 = 30.0;
+const CLOUD_INTERNS_RUN_ON_HEIGHT: f32 = 40.0;
+const CLOUD_INTERNS_WORKERS_HEIGHT: f32 = 54.0;
+const CLOUD_INTERNS_FOOTER_HEIGHT: f32 = 26.0;
 
-fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
+fn cloud_interns_scene(theme: &Theme, k: Scale) -> AnyElement {
     let header = div()
         .flex_none()
-        .h(k.px(CLOUD_ZAPPERS_HEADER_HEIGHT))
+        .h(k.px(CLOUD_INTERNS_HEADER_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -3935,10 +3935,10 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .text_size(k.px(11.0))
         .text_color(theme.text_strong)
         .child(icon(icons::FAST_TIER).size(k.px(12.0)))
-        .child("New Zapper");
+        .child("New Intern");
     let run_on = div()
         .flex_none()
-        .h(k.px(CLOUD_ZAPPERS_RUN_ON_HEIGHT))
+        .h(k.px(CLOUD_INTERNS_RUN_ON_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -3962,7 +3962,7 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         );
     let workers = div()
         .flex_none()
-        .h(k.px(CLOUD_ZAPPERS_WORKERS_HEIGHT))
+        .h(k.px(CLOUD_INTERNS_WORKERS_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .gap(k.px(8.0))
@@ -3997,7 +3997,7 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         }));
     let footer = div()
         .flex_none()
-        .h(k.px(CLOUD_ZAPPERS_FOOTER_HEIGHT))
+        .h(k.px(CLOUD_INTERNS_FOOTER_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4005,10 +4005,10 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .text_size(k.px(10.0))
         .text_color(theme.text_muted)
         .child(icon(icons::SETTINGS_MINIMALISTIC).size(k.px(10.0)))
-        .child("Settings → Experimental → Zappers");
-    let panel = scene_panel(theme, k, CLOUD_ZAPPERS_WIDTH, 12.0)
+        .child("Settings → Experimental → Interns");
+    let panel = scene_panel(theme, k, CLOUD_INTERNS_WIDTH, 12.0)
         .flex_none()
-        .h(k.px(CLOUD_ZAPPERS_HEIGHT))
+        .h(k.px(CLOUD_INTERNS_HEIGHT))
         .flex_col()
         .overflow_hidden()
         .child(header)
@@ -4016,7 +4016,7 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .child(workers)
         .child(footer);
     div()
-        .w(k.px(CLOUD_ZAPPERS_WIDTH))
+        .w(k.px(CLOUD_INTERNS_WIDTH))
         .h_full()
         .pb(k.px(APPROVAL_MARGIN))
         .flex()
@@ -4026,17 +4026,17 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
-/// A team's cloud Zapper on its own computer, and one plan balance that covers
+/// A team's cloud Intern on its own computer, and one plan balance that covers
 /// machine time and credit models.
-const ZAPPERS_CREDITS_WIDTH: f32 = 340.0;
-const ZAPPERS_CREDITS_HEIGHT: f32 = 160.0;
-const ZAPPERS_CREDITS_ZAPPER_HEIGHT: f32 = 58.0;
-const ZAPPERS_CREDITS_USAGE_HEIGHT: f32 = 76.0;
+const INTERNS_CREDITS_WIDTH: f32 = 340.0;
+const INTERNS_CREDITS_HEIGHT: f32 = 160.0;
+const INTERNS_CREDITS_INTERN_HEIGHT: f32 = 58.0;
+const INTERNS_CREDITS_USAGE_HEIGHT: f32 = 76.0;
 
-fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
-    let zapper = div()
+fn interns_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let intern = div()
         .flex_none()
-        .h(k.px(ZAPPERS_CREDITS_ZAPPER_HEIGHT))
+        .h(k.px(INTERNS_CREDITS_INTERN_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4063,7 +4063,7 @@ fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .gap(k.px(3.0))
                 .text_size(k.px(11.0))
                 .text_color(theme.text_strong)
-                .child("Release Zapper")
+                .child("Release Intern")
                 .child(
                     div()
                         .flex()
@@ -4084,12 +4084,12 @@ fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
     let bar = |fraction: f32, color: gpui::Hsla| {
         div()
             .h_full()
-            .w(k.px(fraction * (ZAPPERS_CREDITS_WIDTH - 20.0)))
+            .w(k.px(fraction * (INTERNS_CREDITS_WIDTH - 20.0)))
             .bg(color)
     };
     let usage = div()
         .flex_none()
-        .h(k.px(ZAPPERS_CREDITS_USAGE_HEIGHT))
+        .h(k.px(INTERNS_CREDITS_USAGE_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .flex_col()
@@ -4130,15 +4130,15 @@ fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child(icon(icons::CLOUD_ACTIVITY).size(k.px(10.0)))
                 .child("Machine time 66h · Models 24h"),
         );
-    let panel = scene_panel(theme, k, ZAPPERS_CREDITS_WIDTH, 12.0)
+    let panel = scene_panel(theme, k, INTERNS_CREDITS_WIDTH, 12.0)
         .flex_none()
-        .h(k.px(ZAPPERS_CREDITS_HEIGHT))
+        .h(k.px(INTERNS_CREDITS_HEIGHT))
         .flex_col()
         .overflow_hidden()
-        .child(zapper)
+        .child(intern)
         .child(usage);
     div()
-        .w(k.px(ZAPPERS_CREDITS_WIDTH))
+        .w(k.px(INTERNS_CREDITS_WIDTH))
         .h_full()
         .pb(k.px(APPROVAL_MARGIN))
         .flex()
@@ -4242,19 +4242,19 @@ fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
-/// Zappers in a Slack thread: a teammate asks a Zapper by name, it answers in
+/// Interns in a Slack thread: a teammate asks an Intern by name, it answers in
 /// the thread with Slack's own formatting, and its running threads sit in the
-/// strip above the Zapper's composer.
-const SLACK_ZAPPERS_WIDTH: f32 = 340.0;
-const SLACK_ZAPPERS_HEIGHT: f32 = 160.0;
-const SLACK_ZAPPERS_HEADER_HEIGHT: f32 = 28.0;
-const SLACK_ZAPPERS_ASK_HEIGHT: f32 = 36.0;
-const SLACK_ZAPPERS_REPLY_HEIGHT: f32 = 58.0;
-const SLACK_ZAPPERS_STRIP_HEIGHT: f32 = 32.0;
-const SLACK_ZAPPERS_THREADS: [(&str, bool); 2] = [("Fix flaky test", true), ("Bump deps", false)];
+/// strip above the Intern's composer.
+const SLACK_INTERNS_WIDTH: f32 = 340.0;
+const SLACK_INTERNS_HEIGHT: f32 = 160.0;
+const SLACK_INTERNS_HEADER_HEIGHT: f32 = 28.0;
+const SLACK_INTERNS_ASK_HEIGHT: f32 = 36.0;
+const SLACK_INTERNS_REPLY_HEIGHT: f32 = 58.0;
+const SLACK_INTERNS_STRIP_HEIGHT: f32 = 32.0;
+const SLACK_INTERNS_THREADS: [(&str, bool); 2] = [("Fix flaky test", true), ("Bump deps", false)];
 
-fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
-    let avatar = |zapper: bool| {
+fn slack_interns_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let avatar = |intern: bool| {
         div()
             .flex_none()
             .size(k.px(22.0))
@@ -4264,11 +4264,11 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
             .justify_center()
             .text_size(k.px(10.0))
             .text_color(theme.text_strong)
-            .when(zapper, |el| {
+            .when(intern, |el| {
                 el.bg(theme.accent_fill())
                     .child(icon(icons::AGENT).size(k.px(12.0)))
             })
-            .when(!zapper, |el| el.bg(theme.pill_bg()).child("M"))
+            .when(!intern, |el| el.bg(theme.pill_bg()).child("M"))
     };
     let name = |label: &'static str| {
         div()
@@ -4279,7 +4279,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
     };
     let header = div()
         .flex_none()
-        .h(k.px(SLACK_ZAPPERS_HEADER_HEIGHT))
+        .h(k.px(SLACK_INTERNS_HEADER_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4304,7 +4304,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         );
     let ask = div()
         .flex_none()
-        .h(k.px(SLACK_ZAPPERS_ASK_HEIGHT))
+        .h(k.px(SLACK_INTERNS_ASK_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4346,7 +4346,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         );
     let reply = div()
         .flex_none()
-        .h(k.px(SLACK_ZAPPERS_REPLY_HEIGHT))
+        .h(k.px(SLACK_INTERNS_REPLY_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_start()
@@ -4394,7 +4394,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         );
     let strip = div()
         .flex_none()
-        .h(k.px(SLACK_ZAPPERS_STRIP_HEIGHT))
+        .h(k.px(SLACK_INTERNS_STRIP_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4402,7 +4402,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .border_t_1()
         .border_color(theme.border)
         .text_size(k.px(10.0))
-        .children(SLACK_ZAPPERS_THREADS.into_iter().map(|(label, working)| {
+        .children(SLACK_INTERNS_THREADS.into_iter().map(|(label, working)| {
             div()
                 .flex_none()
                 .px(k.px(8.0))
@@ -4424,9 +4424,9 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child(label)
         }))
         .child(div().text_color(theme.text_muted).child("+2"));
-    let panel = scene_panel(theme, k, SLACK_ZAPPERS_WIDTH, 12.0)
+    let panel = scene_panel(theme, k, SLACK_INTERNS_WIDTH, 12.0)
         .flex_none()
-        .h(k.px(SLACK_ZAPPERS_HEIGHT))
+        .h(k.px(SLACK_INTERNS_HEIGHT))
         .flex_col()
         .overflow_hidden()
         .child(header)
@@ -4435,7 +4435,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .child(div().flex_1())
         .child(strip);
     div()
-        .w(k.px(SLACK_ZAPPERS_WIDTH))
+        .w(k.px(SLACK_INTERNS_WIDTH))
         .h_full()
         .pb(k.px(APPROVAL_MARGIN))
         .flex()
@@ -4445,22 +4445,22 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
-/// A cloud Zapper ready to work: it opens in the Zapper view, asks its first
+/// A cloud Intern ready to work: it opens in the Intern view, asks its first
 /// question on its own, and its worker thread runs in the strip below.
-const ZAPPER_READY_WIDTH: f32 = 340.0;
-const ZAPPER_READY_HEIGHT: f32 = 160.0;
-const ZAPPER_READY_HEADER_HEIGHT: f32 = 28.0;
-const ZAPPER_READY_QUESTION_HEIGHT: f32 = 84.0;
-const ZAPPER_READY_STRIP_HEIGHT: f32 = 32.0;
-const ZAPPER_READY_OPTIONS: [(&str, bool); 2] = [
+const INTERN_READY_WIDTH: f32 = 340.0;
+const INTERN_READY_HEIGHT: f32 = 160.0;
+const INTERN_READY_HEADER_HEIGHT: f32 = 28.0;
+const INTERN_READY_QUESTION_HEIGHT: f32 = 84.0;
+const INTERN_READY_STRIP_HEIGHT: f32 = 32.0;
+const INTERN_READY_OPTIONS: [(&str, bool); 2] = [
     ("Fix the flaky test", true),
     ("Review open pull requests", false),
 ];
 
-fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
+fn intern_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
     let header = div()
         .flex_none()
-        .h(k.px(ZAPPER_READY_HEADER_HEIGHT))
+        .h(k.px(INTERN_READY_HEADER_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4526,7 +4526,7 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
     };
     let question = div()
         .flex_none()
-        .h(k.px(ZAPPER_READY_QUESTION_HEIGHT))
+        .h(k.px(INTERN_READY_QUESTION_HEIGHT))
         .px(k.px(10.0))
         .pt(k.px(8.0))
         .child(
@@ -4548,7 +4548,7 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
                         .child("Where should we start?"),
                 )
                 .children(
-                    ZAPPER_READY_OPTIONS
+                    INTERN_READY_OPTIONS
                         .into_iter()
                         .enumerate()
                         .map(|(index, (label, picked))| option(index, label, picked)),
@@ -4556,7 +4556,7 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
         );
     let strip = div()
         .flex_none()
-        .h(k.px(ZAPPER_READY_STRIP_HEIGHT))
+        .h(k.px(INTERN_READY_STRIP_HEIGHT))
         .px(k.px(10.0))
         .flex()
         .items_center()
@@ -4585,9 +4585,9 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child("Fix flaky test"),
         )
         .child(div().text_color(theme.text_muted).child("Own computer"));
-    let panel = scene_panel(theme, k, ZAPPER_READY_WIDTH, 12.0)
+    let panel = scene_panel(theme, k, INTERN_READY_WIDTH, 12.0)
         .flex_none()
-        .h(k.px(ZAPPER_READY_HEIGHT))
+        .h(k.px(INTERN_READY_HEIGHT))
         .flex_col()
         .overflow_hidden()
         .child(header)
@@ -4595,7 +4595,7 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
         .child(div().flex_1())
         .child(strip);
     div()
-        .w(k.px(ZAPPER_READY_WIDTH))
+        .w(k.px(INTERN_READY_WIDTH))
         .h_full()
         .pb(k.px(APPROVAL_MARGIN))
         .flex()
@@ -4605,7 +4605,7 @@ fn zapper_ready_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
-/// A Zapper that just set up an automation: its reply, then the muted
+/// An Intern that just set up an automation: its reply, then the muted
 /// "Created automation" row with the automation's name, already on.
 const AUTOMATION_CREATED_WIDTH: f32 = 340.0;
 const AUTOMATION_CREATED_HEIGHT: f32 = 130.0;
@@ -4887,24 +4887,24 @@ fn stage(
             zuse_in_browser_scene(theme, fit_scale(k, height, ZUSE_IN_BROWSER_HEIGHT)),
             None,
         ),
-        "slack-zappers" => (
-            slack_zappers_scene(theme, fit_scale(k, height, SLACK_ZAPPERS_HEIGHT)),
+        "slack-interns" => (
+            slack_interns_scene(theme, fit_scale(k, height, SLACK_INTERNS_HEIGHT)),
             None,
         ),
-        "zapper-ready" => (
-            zapper_ready_scene(theme, fit_scale(k, height, ZAPPER_READY_HEIGHT)),
+        "intern-ready" => (
+            intern_ready_scene(theme, fit_scale(k, height, INTERN_READY_HEIGHT)),
             None,
         ),
         "automation-created" => (
             automation_created_scene(theme, fit_scale(k, height, AUTOMATION_CREATED_HEIGHT)),
             None,
         ),
-        "zappers-and-credits" => (
-            zappers_and_credits_scene(theme, fit_scale(k, height, ZAPPERS_CREDITS_HEIGHT)),
+        "interns-and-credits" => (
+            interns_and_credits_scene(theme, fit_scale(k, height, INTERNS_CREDITS_HEIGHT)),
             None,
         ),
-        "cloud-zappers" => (
-            cloud_zappers_scene(theme, fit_scale(k, height, CLOUD_ZAPPERS_HEIGHT)),
+        "cloud-interns" => (
+            cloud_interns_scene(theme, fit_scale(k, height, CLOUD_INTERNS_HEIGHT)),
             None,
         ),
         "background-updates" => (
@@ -5617,11 +5617,11 @@ mod tests {
         "every-workspace",
         "running-turn",
         "background-updates",
-        "cloud-zappers",
-        "zappers-and-credits",
+        "cloud-interns",
+        "interns-and-credits",
         "zuse-in-browser",
-        "slack-zappers",
-        "zapper-ready",
+        "slack-interns",
+        "intern-ready",
         "automation-created",
         "icon-rail",
     ];
@@ -5822,46 +5822,46 @@ mod tests {
     }
 
     #[test]
-    fn cloud_zappers_scene_fits_short_stages_and_its_width() {
+    fn cloud_interns_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, CLOUD_ZAPPERS_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, CLOUD_INTERNS_HEIGHT).0,
             1.0
         );
         let compact = fit_scale(
             Scale(COMPACT_SCALE),
             CARD_THUMB_HEIGHT,
-            CLOUD_ZAPPERS_HEIGHT,
+            CLOUD_INTERNS_HEIGHT,
         )
         .0;
-        assert!((CLOUD_ZAPPERS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
-        assert!(CLOUD_ZAPPERS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!((CLOUD_INTERNS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(CLOUD_INTERNS_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
-            CLOUD_ZAPPERS_HEADER_HEIGHT
-                + CLOUD_ZAPPERS_RUN_ON_HEIGHT
-                + CLOUD_ZAPPERS_WORKERS_HEIGHT
-                + CLOUD_ZAPPERS_FOOTER_HEIGHT
+            CLOUD_INTERNS_HEADER_HEIGHT
+                + CLOUD_INTERNS_RUN_ON_HEIGHT
+                + CLOUD_INTERNS_WORKERS_HEIGHT
+                + CLOUD_INTERNS_FOOTER_HEIGHT
                 + 10.0
-                <= CLOUD_ZAPPERS_HEIGHT
+                <= CLOUD_INTERNS_HEIGHT
         );
     }
 
     #[test]
-    fn zappers_and_credits_scene_fits_short_stages_and_its_width() {
+    fn interns_and_credits_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, ZAPPERS_CREDITS_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, INTERNS_CREDITS_HEIGHT).0,
             1.0
         );
         let compact = fit_scale(
             Scale(COMPACT_SCALE),
             CARD_THUMB_HEIGHT,
-            ZAPPERS_CREDITS_HEIGHT,
+            INTERNS_CREDITS_HEIGHT,
         )
         .0;
-        assert!((ZAPPERS_CREDITS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
-        assert!(ZAPPERS_CREDITS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!((INTERNS_CREDITS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(INTERNS_CREDITS_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
-            ZAPPERS_CREDITS_ZAPPER_HEIGHT + ZAPPERS_CREDITS_USAGE_HEIGHT + 10.0
-                <= ZAPPERS_CREDITS_HEIGHT
+            INTERNS_CREDITS_INTERN_HEIGHT + INTERNS_CREDITS_USAGE_HEIGHT + 10.0
+                <= INTERNS_CREDITS_HEIGHT
         );
     }
 
@@ -5888,40 +5888,40 @@ mod tests {
     }
 
     #[test]
-    fn slack_zappers_scene_fits_short_stages_and_its_width() {
+    fn slack_interns_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, SLACK_ZAPPERS_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, SLACK_INTERNS_HEIGHT).0,
             1.0
         );
         let compact = fit_scale(
             Scale(COMPACT_SCALE),
             CARD_THUMB_HEIGHT,
-            SLACK_ZAPPERS_HEIGHT,
+            SLACK_INTERNS_HEIGHT,
         )
         .0;
-        assert!((SLACK_ZAPPERS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
-        assert!(SLACK_ZAPPERS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!((SLACK_INTERNS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(SLACK_INTERNS_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
-            SLACK_ZAPPERS_HEADER_HEIGHT
-                + SLACK_ZAPPERS_ASK_HEIGHT
-                + SLACK_ZAPPERS_REPLY_HEIGHT
-                + SLACK_ZAPPERS_STRIP_HEIGHT
-                <= SLACK_ZAPPERS_HEIGHT
+            SLACK_INTERNS_HEADER_HEIGHT
+                + SLACK_INTERNS_ASK_HEIGHT
+                + SLACK_INTERNS_REPLY_HEIGHT
+                + SLACK_INTERNS_STRIP_HEIGHT
+                <= SLACK_INTERNS_HEIGHT
         );
     }
 
     #[test]
-    fn zapper_ready_scene_fits_short_stages_and_its_width() {
+    fn intern_ready_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, ZAPPER_READY_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, INTERN_READY_HEIGHT).0,
             1.0
         );
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, ZAPPER_READY_HEIGHT).0;
-        assert!((ZAPPER_READY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
-        assert!(ZAPPER_READY_WIDTH <= STAGE_DESIGN_WIDTH);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, INTERN_READY_HEIGHT).0;
+        assert!((INTERN_READY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(INTERN_READY_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
-            ZAPPER_READY_HEADER_HEIGHT + ZAPPER_READY_QUESTION_HEIGHT + ZAPPER_READY_STRIP_HEIGHT
-                <= ZAPPER_READY_HEIGHT
+            INTERN_READY_HEADER_HEIGHT + INTERN_READY_QUESTION_HEIGHT + INTERN_READY_STRIP_HEIGHT
+                <= INTERN_READY_HEIGHT
         );
     }
 

@@ -76,7 +76,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
             zuse_protocol::machine_setup::PURPOSE
                 | zuse_protocol::handoff::WORKSPACE_PURPOSE
                 | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
-                | zuse_protocol::zappers::COMPUTER_PURPOSE
+                | zuse_protocol::interns::COMPUTER_PURPOSE
         )
     }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
@@ -164,7 +164,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
 }
 
 /// The one start decision every entry point shares: the desktop or web app,
-/// a Zapper, a Zapper's thread, Slack and automations all reach it. A managed
+/// an Intern, an Intern's thread, Slack and automations all reach it. A managed
 /// computer whose agent access the server brokers starts its agent alongside
 /// the GitHub checkout instead of after it. Zuse credits are brokered access
 /// too (the inference grant), so a credit model starts the same way as a
@@ -331,24 +331,30 @@ impl RuntimeControl {
         }
         let launch_choice = launch_choice(&body, credits)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
-        let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
-        // A Zapper runs on "Approve for me" whatever the app sent: routine
+        let intern = matches!(
+            body.purpose.as_deref(),
+            Some(
+                zuse_protocol::interns::COMPUTER_PURPOSE
+                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
+            )
+        );
+        // An Intern runs on "Approve for me" whatever the app sent: routine
         // work goes ahead, what is hard to take back asks (the engine's
-        // `zappers::autonomy`). Its threads inherit this computer's mode.
-        if zapper {
+        // `interns::autonomy`). Its threads inherit this computer's mode.
+        if intern {
             body.runtime_mode = Some(CloudRuntimeMode::Auto);
         }
-        // A Zapper computer's launch carries its Zapper: checked once here,
+        // An Intern computer's launch carries its Intern: checked once here,
         // sealed with the computer, created by the computer when it starts.
-        let zapper_launch = zapper_launch(&body, zapper)?;
-        if zapper_launch.is_some()
+        let intern_launch = intern_launch(&body, intern)?;
+        if intern_launch.is_some()
             && !crate::model_catalog::runtime_capability_available(
                 &self.pool,
-                zuse_protocol::zappers::LAUNCH_CAPABILITY,
+                zuse_protocol::interns::LAUNCH_CAPABILITY,
             )
             .await?
         {
-            return Err(ApiError::conflict("zapper_launch_runtime_required"));
+            return Err(ApiError::conflict("intern_launch_runtime_required"));
         }
         let staged_checkpoint =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
@@ -473,12 +479,12 @@ impl RuntimeControl {
             &serde_json::to_string(&body)
                 .map_err(|_| ApiError::bad_request("invalid_cloud_workspace_request"))?,
         );
-        let zapper_thread = source_fence
+        let intern_thread = source_fence
             .as_ref()
-            .and_then(|fence| fence.zapper_thread)
+            .and_then(|fence| fence.intern_thread)
             .map(serde_json::to_value)
             .transpose()
-            .map_err(|_| ApiError::bad_request("zapper_thread_invalid"))?;
+            .map_err(|_| ApiError::bad_request("intern_thread_invalid"))?;
         let batched = self.authority.is_some() && self.admission_batch_available().await?;
         let mut tx = self
             .pool
@@ -1252,20 +1258,20 @@ impl RuntimeControl {
                 .collect();
             config["automationAuthor"] = json!(format!("{name} (automation)"));
         }
-        if zapper {
-            config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        if intern {
+            config["computerPurpose"] = json!(zuse_protocol::interns::COMPUTER_PURPOSE);
         }
-        // A Zapper's thread computer is its Zapper's from the first listing.
-        if let Some(link) = zapper_thread {
-            config["computerPurpose"] = json!(zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE);
+        // An Intern's thread computer is its Intern's from the first listing.
+        if let Some(link) = intern_thread {
+            config["computerPurpose"] = json!(zuse_protocol::interns::THREAD_COMPUTER_PURPOSE);
             // Named for its task, not the attributed first message.
             if let Some(name) = link["name"].as_str().filter(|n| !n.trim().is_empty()) {
                 config["title"] = json!(name.chars().take(160).collect::<String>());
             }
-            config[zuse_protocol::zappers::THREAD_FIELD] = link;
+            config[zuse_protocol::interns::THREAD_FIELD] = link;
         }
-        if let Some(command) = zapper_launch {
-            config[zuse_protocol::zappers::LAUNCH_KEY] = command;
+        if let Some(command) = intern_launch {
+            config[zuse_protocol::interns::LAUNCH_KEY] = command;
         }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
@@ -1687,23 +1693,23 @@ mod purpose_tests;
 
 /// The sealed Launch choice of an admitted create request. `None` only for
 /// legacy-image launches, which carry no connection and no credits.
-/// The Zapper a Zapper computer's launch carries, as sealed in its config.
-/// Only a Zapper computer carries one, and only a new Zapper whose
+/// The Intern an Intern computer's launch carries, as sealed in its config.
+/// Only an Intern computer carries one, and only a new Intern whose
 /// coordinator runs on the computer's own launch model.
-fn zapper_launch(body: &CreateWorkspace, zapper: bool) -> Result<Option<Value>, ApiError> {
-    let Some(command) = &body.zapper else {
+fn intern_launch(body: &CreateWorkspace, intern: bool) -> Result<Option<Value>, ApiError> {
+    let Some(command) = &body.intern else {
         return Ok(None);
     };
-    if !zapper {
+    if !intern {
         return Err(ApiError::bad_request(
-            "zapper_launch_requires_zapper_computer",
+            "intern_launch_requires_intern_computer",
         ));
     }
     let agent = agent_id(&body.agent)
         .ok_or_else(|| ApiError::bad_request("cloud_task_agent_not_installed"))?;
     let options = body.model_options.clone().into_iter().collect();
-    let coordinator = zuse_protocol::zappers::ZapperModel::for_launch(agent, &body.model, &options);
-    if let Some(code) = zuse_protocol::zappers::launch_refusal(command, &coordinator) {
+    let coordinator = zuse_protocol::interns::InternModel::for_launch(agent, &body.model, &options);
+    if let Some(code) = zuse_protocol::interns::launch_refusal(command, &coordinator) {
         return Err(ApiError::bad_request(code));
     }
     Ok(Some(json!(command)))

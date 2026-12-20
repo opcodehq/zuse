@@ -28,7 +28,7 @@ use gpui::{
 use gpui_tokio::Tokio;
 use zuse_engine::InstanceLock;
 use zuse_protocol::WorkspaceScope;
-use zuse_protocol::presentation::zapper_panel;
+use zuse_protocol::presentation::intern_panel;
 use zuse_rpc::methods;
 
 use crate::changes::{Changes, ChangesEvent, DiscardWorkingTreeRequest};
@@ -137,10 +137,10 @@ mod thread_search;
 mod usage_dashboard;
 mod workspace_identity;
 mod workspace_layout;
-mod zapper_avatar;
-mod zapper_forms;
-mod zapper_thread_strip;
-mod zappers;
+mod intern_avatar;
+mod intern_forms;
+mod intern_thread_strip;
+mod interns;
 use side_chats::SideChatTab;
 use sidebar_model::RowId;
 mod cloud_activity;
@@ -890,8 +890,8 @@ pub enum Route {
     Automations,
     Archives,
     Usage,
-    /// The New Zapper page; [`zappers::ZapperUi`] holds the form.
-    Zapper,
+    /// The New Intern page; [`interns::InternUi`] holds the form.
+    Intern,
     Settings(SettingsSection),
 }
 
@@ -1118,7 +1118,7 @@ pub enum NavEntry {
     Skills,
     Automations,
     Archives(String),
-    NewZapper,
+    NewIntern,
     Usage {
         project: Option<String>,
         project_scope: bool,
@@ -1514,7 +1514,7 @@ enum PaneResizeKind {
     Right,
     Terminal,
     PullRequests,
-    Zapper,
+    Intern,
 }
 
 /// Resolve one pointer sample while keeping the persisted width legal. The
@@ -1791,10 +1791,10 @@ fn departing_transcript(has_selection: bool, cloud_starting: bool, transcript: f
 impl ChatSurface {
     /// Whether the conversation in front shows the session composer: a
     /// project (this computer's or a cloud one), no project at all, staged
-    /// captures, or a Zapper's coordinator (whose cloud computer may list no
+    /// captures, or an Intern's coordinator (whose cloud computer may list no
     /// project). One answer for drawing the composer and for the
     /// transcript's bottom clearance, so the last message never sits under
-    /// the composer (it did for cloud Zappers: the clearance read projects
+    /// the composer (it did for cloud Interns: the clearance read projects
     /// only, and was never set).
     pub(super) fn shows_session_composer(&self, cx: &App) -> bool {
         let source = self.source().read(cx);
@@ -1802,7 +1802,7 @@ impl ChatSurface {
             || source.has_cloud_sidebar_projects(cx)
             || source.no_project
             || !self.chat.composer().read(cx).staged_appshots().is_empty()
-            || self.front_is_zapper_coordinator(cx)
+            || self.front_is_intern_coordinator(cx)
     }
 }
 
@@ -2261,9 +2261,9 @@ pub(super) struct ChatChrome {
     /// whether it names a project only another computer holds.
     project_filter: Option<String>,
     filter_elsewhere: bool,
-    /// The Zapper panel's open pages, which host a coordinator chat's
+    /// The Intern panel's open pages, which host a coordinator chat's
     /// subagents and diffs.
-    zapper_pages: Vec<zapper_panel::ZapperPage>,
+    intern_pages: Vec<intern_panel::InternPage>,
     linked_prs: pull_request_links::LinkedPrSnapshot,
     /// The guide a first cloud chat shows, and the window's recovery card.
     cloud_first_chat: Option<settings_cloud::FirstCloudChat>,
@@ -2287,7 +2287,7 @@ pub(super) struct ChatChrome {
 /// How the window lays its chat area out this frame (`Shell::chat_frame`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ChatFrame {
-    /// The width of the window's own right column (the Zapper panel or the
+    /// The width of the window's own right column (the Intern panel or the
     /// pull request pane), or `None` when the chat area draws its right pane.
     right_override: Option<f32>,
     /// Whether the conversation tab row shows.
@@ -2364,7 +2364,7 @@ impl ChatSurface {
             navigation_focus: navigation_focus::NavigationFocus::new(cx),
             project_filter: None,
             filter_elsewhere: false,
-            zapper_pages: Vec::new(),
+            intern_pages: Vec::new(),
             linked_prs: Default::default(),
             cloud_first_chat: None,
             base_computer: None,
@@ -2601,7 +2601,7 @@ pub struct Shell {
     local_computer_collapsed: bool,
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
-    zapper_ui: zappers::ZapperUi,
+    intern_ui: interns::InternUi,
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
     onboarding: Entity<crate::onboarding::FirstRun>,
@@ -2760,7 +2760,7 @@ pub struct Shell {
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
     chat_submenu: submenu::Submenu,
-    /// Slack links of chats and Zappers, fetched as their menus open.
+    /// Slack links of chats and Interns, fetched as their menus open.
     slack_links: slack_link::SlackLinks,
     discord_links: discord_link::DiscordLinks,
     /// The chat title being edited in place on its row.
@@ -3026,16 +3026,16 @@ impl ConversationViews {
         let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        // A Zapper's working threads show in its Background work row.
+        // An Intern's working threads show in its Background work row.
         let surface = cx.weak_entity();
         composer.update(cx, |composer, _| {
-            composer.set_zapper_threads(std::rc::Rc::new(move |cx| {
+            composer.set_intern_threads(std::rc::Rc::new(move |cx| {
                 surface.upgrade().map_or_else(Vec::new, |surface| {
                     surface
                         .read(cx)
-                        .working_zapper_threads(cx)
+                        .working_intern_threads(cx)
                         .into_iter()
-                        .map(|entry| crate::composer::ZapperThreadRow {
+                        .map(|entry| crate::composer::InternThreadRow {
                             thread: entry.chat_id,
                             name: entry.name,
                         })
@@ -3058,8 +3058,8 @@ impl ConversationViews {
         );
         cx.subscribe(
             &composer,
-            |this: &mut ChatSurface, _, event: &crate::composer::ZapperDecisionAnswer, cx| {
-                this.answer_zapper_decision(event, cx)
+            |this: &mut ChatSurface, _, event: &crate::composer::InternDecisionAnswer, cx| {
+                this.answer_intern_decision(event, cx)
             },
         )
         .detach();
@@ -3162,8 +3162,8 @@ impl ConversationViews {
                     false,
                     cx,
                 ),
-                ComposerEvent::OpenZapperThread { thread, title } => {
-                    this.open_zapper_thread_beside(thread, title.clone(), cx)
+                ComposerEvent::OpenInternThread { thread, title } => {
+                    this.open_intern_thread_beside(thread, title.clone(), cx)
                 }
                 ComposerEvent::Sent {
                     chat_id,
@@ -3429,7 +3429,7 @@ impl Shell {
             });
         let pr_watch_defaults =
             cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Shell, cx| {
-                if this.state.read(cx).zappers_enabled(cx) != this.zapper_ui.enabled_scope.is_some()
+                if this.state.read(cx).interns_enabled(cx) != this.intern_ui.enabled_scope.is_some()
                 {
                     cx.notify();
                 }
@@ -3451,7 +3451,7 @@ impl Shell {
         let route = match open_route.as_deref() {
             Some("pull-requests") => Route::PullRequests,
             Some("plugins" | "skills") => Route::Plugins,
-            Some("zappers/new") if state.read(cx).zappers_enabled(cx) => Route::Zapper,
+            Some("interns/new") if state.read(cx).interns_enabled(cx) => Route::Intern,
             Some("automations") => Route::Automations,
             Some(route) if route == "settings" || route.starts_with("settings/") => {
                 match settings_open_route(
@@ -3503,7 +3503,7 @@ impl Shell {
             Route::Plugins => NavEntry::Plugins,
             Route::Automations => NavEntry::Automations,
             Route::Archives => NavEntry::Archives(String::new()),
-            Route::Zapper => NavEntry::NewZapper,
+            Route::Intern => NavEntry::NewIntern,
             Route::Usage => NavEntry::Usage {
                 project: None,
                 project_scope: false,
@@ -3542,7 +3542,7 @@ impl Shell {
             workspace_switch_landing: false,
             onboarding,
             pending_open_chat: None,
-            zapper_ui: zappers::ZapperUi::default(),
+            intern_ui: interns::InternUi::default(),
             sidebar_pane,
             rail_pane,
             last_conversations: Default::default(),
@@ -4004,7 +4004,7 @@ impl Shell {
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
-        self.restore_cloud_zapper_front(cx);
+        self.restore_cloud_intern_front(cx);
         // Voice is an orchestrator over every thread: navigation keeps it,
         // only losing the engine that hosts it ends the session.
         if self.voice.read(cx).chat_id.is_some()
@@ -4613,13 +4613,13 @@ impl ChatSurface {
 }
 
 impl Shell {
-    /// Whether a Zapper coordinator chat's right side shows the Zapper panel.
+    /// Whether an Intern coordinator chat's right side shows the Intern panel.
     /// Open surface tabs (a subagent chip's transcript) take the side over
     /// until they close, so the titlebar's surface strip always lists what
     /// the pane below it shows.
-    fn zapper_panel_on_right(&self, cx: &App) -> bool {
+    fn intern_panel_on_right(&self, cx: &App) -> bool {
         matches!(self.route, Route::Chat)
-            && self.selected_zapper(cx).is_some()
+            && self.selected_intern(cx).is_some()
             && !self.right_pane_shown(cx)
     }
 }
@@ -4705,15 +4705,15 @@ impl Shell {
     /// it opens the surface host beside it, and it never hides the explorer —
     /// only the explorer's own toggle undocks that portion.
     fn toggle_right_pane(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.route, Route::Chat) && self.selected_zapper(cx).is_some() {
+        if matches!(self.route, Route::Chat) && self.selected_intern(cx).is_some() {
             // Surface tabs (a subagent opened from a chip) stand in for the
-            // Zapper panel; the toggle closes them back to it first.
+            // Intern panel; the toggle closes them back to it first.
             if self.right_pane_open(cx) {
                 self.set_surfaces_open(false, cx);
                 return;
             }
-            if self.zapper_ui.panel_chat.take().is_none() {
-                self.zapper_ui.panel_chat = self.front_zapper_chat(cx);
+            if self.intern_ui.panel_chat.take().is_none() {
+                self.intern_ui.panel_chat = self.front_intern_chat(cx);
             }
             cx.notify();
             return;
@@ -5117,7 +5117,7 @@ impl ChatSurface {
     /// Add a new surface to this chat's strip and show it. Every opener (a
     /// subagent chip, a workflow agent, a diff) goes through here.
     fn add_right_tab(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        if self.zapper_page_for(surface, cx).is_none() {
+        if self.intern_page_for(surface, cx).is_none() {
             let key = self.panel_key(cx);
             self.chat.right_tabs.entry(key).or_default().push(surface);
         }
@@ -5125,28 +5125,28 @@ impl ChatSurface {
     }
 
     /// Show an open surface: focus its tab in the surface host, opening the
-    /// host, or in a Zapper coordinator chat its tab in the Zapper panel.
+    /// host, or in an Intern coordinator chat its tab in the Intern panel.
     fn show_right_surface(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        if let Some(page) = self.zapper_page_for(surface, cx) {
+        if let Some(page) = self.intern_page_for(surface, cx) {
             if let RightSurface::Subagent(id) = surface
                 && let Some(tab) = self.chat.subagent_tabs.get(&id)
             {
                 let (doc_id, state) = (tab.doc_id.clone(), tab.state.clone());
                 state.update(cx, |state, cx| state.focus_subagent_sync(&doc_id, cx));
             }
-            self.show_in_zapper_panel(page, cx);
+            self.show_in_intern_panel(page, cx);
             return;
         }
         self.set_surfaces_open(true, cx);
         self.set_right_active(surface, cx);
     }
 
-    /// Drop what a closed Zapper panel tab held: a subagent's transcript
+    /// Drop what a closed Intern panel tab held: a subagent's transcript
     /// (and its doc watch) unless a surface strip still lists it, a diff and
     /// its watch.
-    fn release_zapper_page(&mut self, page: &zapper_panel::ZapperPage, cx: &mut Context<Self>) {
+    fn release_intern_page(&mut self, page: &intern_panel::InternPage, cx: &mut Context<Self>) {
         match *page {
-            zapper_panel::ZapperPage::Subagent(id) => {
+            intern_panel::InternPage::Subagent(id) => {
                 let surface = RightSurface::Subagent(id);
                 if !self
                     .chat
@@ -5159,7 +5159,7 @@ impl ChatSurface {
                         .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
                 }
             }
-            zapper_panel::ZapperPage::Diff(id) => {
+            intern_panel::InternPage::Diff(id) => {
                 self.chat.diffs.remove(&id);
                 self.chat.diff_subs.remove(&id);
             }
@@ -6060,10 +6060,10 @@ impl ChatSurface {
             TranscriptEvent::OpenChildChat { chat_id } => {
                 self.open_child_chat_tab(chat_id, cx);
             }
-            TranscriptEvent::OpenZapperAutomation { automation_id } => {
+            TranscriptEvent::OpenInternAutomation { automation_id } => {
                 let automation_id = automation_id.clone();
                 self.defer_root(cx, move |shell, cx| {
-                    shell.open_zapper_automation(&automation_id, cx)
+                    shell.open_intern_automation(&automation_id, cx)
                 });
             }
             TranscriptEvent::OpenWorkflowAgent {
@@ -6232,7 +6232,7 @@ impl ChatSurface {
             return false;
         };
         let surface = RightSurface::Subagent(id);
-        if self.zapper_page_for(surface, cx).is_some() {
+        if self.intern_page_for(surface, cx).is_some() {
             self.show_right_surface(surface, cx);
             return true;
         }
@@ -7023,7 +7023,7 @@ impl Shell {
                 .chat_surface
                 .update(cx, |chat, _| chat.chat.right_resize_edge = None),
             PaneResizeKind::PullRequests => self.pull_request_pane.resize_edge = None,
-            PaneResizeKind::Zapper => {}
+            PaneResizeKind::Intern => {}
         }
     }
 
@@ -7136,7 +7136,7 @@ impl Shell {
             Route::Plugins => (Screen::Plugins, None),
             Route::Archives => (Screen::Archives, None),
             Route::Usage => (Screen::Usage, None),
-            Route::Zapper => (Screen::Zapper, None),
+            Route::Intern => (Screen::Intern, None),
             Route::Settings(section) => (
                 Screen::Settings,
                 Some(match section.canonical() {
@@ -7177,7 +7177,7 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        let route = if route == Route::Zapper && !self.state.read(cx).zappers_enabled(cx) {
+        let route = if route == Route::Intern && !self.state.read(cx).interns_enabled(cx) {
             Route::Chat
         } else {
             route
@@ -7768,7 +7768,7 @@ impl Shell {
             }
         }
         while let Some(entry) = self.nav.back() {
-            if self.hidden_zapper_entry(&entry, cx) {
+            if self.hidden_intern_entry(&entry, cx) {
                 continue;
             }
             self.apply_nav(entry, cx);
@@ -7778,7 +7778,7 @@ impl Shell {
 
     fn navigate_forward(&mut self, cx: &mut Context<Self>) {
         while let Some(entry) = self.nav.forward() {
-            if self.hidden_zapper_entry(&entry, cx) {
+            if self.hidden_intern_entry(&entry, cx) {
                 continue;
             }
             self.apply_nav(entry, cx);
@@ -7827,7 +7827,7 @@ impl Shell {
                 self.pending_pull_request = Some((url, device));
             }
             NavEntry::Plugins | NavEntry::Skills => self.set_route(Route::Plugins, cx),
-            NavEntry::NewZapper => self.show_new_zapper(cx),
+            NavEntry::NewIntern => self.show_new_intern(cx),
             NavEntry::Usage {
                 project,
                 project_scope,
@@ -8720,7 +8720,7 @@ impl Shell {
         archived: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.read(cx).zappers_enabled(cx) && on.source.read(cx).is_zapper_chat(&chat_id) {
+        if !self.state.read(cx).interns_enabled(cx) && on.source.read(cx).is_intern_chat(&chat_id) {
             return;
         }
         // Cloud task rows archive through the account control plane; they
@@ -8833,7 +8833,7 @@ impl Shell {
     /// is not one: navigating leaves it, and its shortcut recorder intercepts
     /// the keys it records before they can dispatch.
     pub(super) fn overlay_owns_keyboard(&self, cx: &App) -> bool {
-        self.creating_zapper()
+        self.creating_intern()
             || self.command_palette.is_some()
             || self.shortcuts_panel_open
             || self.voice.read(cx).stage_open
@@ -8906,7 +8906,7 @@ impl Shell {
     /// own failures come back as notices.
     fn delete_chat_on(&mut self, state: Entity<AppState>, chat_id: String, cx: &mut Context<Self>) {
         if self.deleting_chat
-            || (!self.state.read(cx).zappers_enabled(cx) && state.read(cx).is_zapper_chat(&chat_id))
+            || (!self.state.read(cx).interns_enabled(cx) && state.read(cx).is_intern_chat(&chat_id))
         {
             return;
         }
@@ -8915,18 +8915,18 @@ impl Shell {
             cx.notify();
             return;
         };
-        // Take a Zapper thread off its Zapper first, so the Zapper stops
+        // Take an Intern thread off its Intern first, so the Intern stops
         // counting it and sending it work.
         if state == self.state
-            && let Some(zapper) = self.zapper_of_thread(&chat_id, cx)
+            && let Some(intern) = self.intern_of_thread(&chat_id, cx)
         {
-            self.send_zapper_command(
-                zapper.id.clone(),
-                Some(zapper.revision),
-                zuse_protocol::zappers::ZapperAction::ReleaseWorker {
+            self.send_intern_command(
+                intern.id.clone(),
+                Some(intern.revision),
+                zuse_protocol::interns::InternAction::ReleaseWorker {
                     chat_id: chat_id.clone(),
                 },
-                zapper_forms::ZapperAfter::Stay,
+                intern_forms::InternAfter::Stay,
                 cx,
             );
         }
@@ -9353,7 +9353,7 @@ impl Shell {
         }
         if matches!(
             self.route,
-            Route::Automations | Route::Archives | Route::Usage | Route::Zapper
+            Route::Automations | Route::Archives | Route::Usage | Route::Intern
         ) {
             return self
                 .titlebar_drag_region("plugins-titlebar", div().size_full(), cx)
@@ -10693,7 +10693,7 @@ impl Shell {
                     | Route::Automations
                     | Route::Archives
                     | Route::Usage
-                    | Route::Zapper
+                    | Route::Intern
             );
         #[cfg(test)]
         if selected && search_query.is_none() {
@@ -12767,8 +12767,8 @@ impl Shell {
     }
 
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if self.list_section(cx) == navigation_rail::ListSection::Zappers {
-            return self.render_zappers_column(theme, cx);
+        if self.list_section(cx) == navigation_rail::ListSection::Interns {
+            return self.render_interns_column(theme, cx);
         }
         if !self.computers.remote().is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
@@ -12861,7 +12861,7 @@ impl Shell {
                         // is the whole column; a little air stands in.
                         .pt(px(SIDEBAR_LIST_PAD_TOP))
                         .children(
-                            (!self.rail_enabled()).then(|| self.render_computer_zappers(theme, cx)),
+                            (!self.rail_enabled()).then(|| self.render_computer_interns(theme, cx)),
                         )
                         .child(self.render_sidebar_list_heading(theme, cx))
                         .child(active_list)
@@ -13889,11 +13889,11 @@ impl Shell {
         {
             return true;
         }
-        if self.zapper_ui.dialog.take().is_some() {
+        if self.intern_ui.dialog.take().is_some() {
             cx.notify();
             return true;
         }
-        if self.dismiss_zapper_overlay(cx) {
+        if self.dismiss_intern_overlay(cx) {
             return true;
         }
         if self.harness_update_expanded {
@@ -13957,8 +13957,8 @@ impl Shell {
         if self.chat(cx).right_plus.get().is_some() {
             return true;
         }
-        if matches!(self.route, Route::Zapper) || self.zapper_editor_open(cx) {
-            self.leave_zapper_page(cx);
+        if matches!(self.route, Route::Intern) || self.intern_editor_open(cx) {
+            self.leave_intern_page(cx);
             return true;
         }
         self.active_changes(cx)
@@ -14183,11 +14183,11 @@ impl Shell {
         let mut overlays: Vec<AnyElement> = Vec::new();
         overlays.push(self.desktop_import.clone().into_any_element());
         overlays.extend(self.render_shortcuts_panel(viewport, cx));
-        if self.creating_zapper() && self.add_space.is_none() && self.project_setup.is_none() {
-            overlays.push(self.render_new_zapper_dialog(viewport, window, cx));
+        if self.creating_intern() && self.add_space.is_none() && self.project_setup.is_none() {
+            overlays.push(self.render_new_intern_dialog(viewport, window, cx));
         }
-        overlays.extend(self.render_zapper_dialog(viewport, window, cx));
-        overlays.extend(self.render_zapper_overlays(viewport, cx));
+        overlays.extend(self.render_intern_dialog(viewport, window, cx));
+        overlays.extend(self.render_intern_overlays(viewport, cx));
 
         if let Some(menu_state) = self.chat_menu.get().cloned()
             && let Some(on) = self.row_computer(&menu_state.computer, cx)
@@ -14204,9 +14204,9 @@ impl Shell {
                     .iter()
                     .any(|chat| chat.id == chat_id && chat.parent_chat_id.is_some());
             let is_pinned = self.active_sidebar_pins(on, cx).contains(&chat_id);
-            // A Zapper thread lives under its Zapper, so it has no pin, and
-            // archiving goes through the Zapper so it stops sending work.
-            let thread_zapper = self.zapper_of_thread(&chat_id, cx);
+            // An Intern thread lives under its Intern, so it has no pin, and
+            // archiving goes through the Intern so it stops sending work.
+            let thread_intern = self.intern_of_thread(&chat_id, cx);
             let rename_id = chat_id.clone();
             let pin_id = chat_id.clone();
             let archive_id = chat_id.clone();
@@ -14289,11 +14289,11 @@ impl Shell {
                         popover::menu_row(&theme, false, format!("chat-menu-archive-{chat_id}"))
                             .id("chat-menu-archive")
                             .on_click({
-                                let thread_zapper = thread_zapper.clone();
-                                cx.listener(move |this, _, _, cx| match &thread_zapper {
-                                    Some(zapper) => {
+                                let thread_intern = thread_intern.clone();
+                                cx.listener(move |this, _, _, cx| match &thread_intern {
+                                    Some(intern) => {
                                         this.close_chat_menu(cx);
-                                        this.archive_zapper_thread(zapper, archive_id.clone(), cx);
+                                        this.archive_intern_thread(intern, archive_id.clone(), cx);
                                     }
                                     None => {
                                         let id = archive_id.clone();
@@ -14320,7 +14320,7 @@ impl Shell {
                         &theme,
                         cx,
                     );
-                    let menu = if thread_zapper.is_some() {
+                    let menu = if thread_intern.is_some() {
                         menu
                     } else {
                         menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
@@ -14623,7 +14623,7 @@ impl Shell {
 
     /// The window's own page in the main column: everything but a chat.
     fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(self.route, Route::Zapper) {
+        if matches!(self.route, Route::Intern) {
             // Keep the conversation visible underneath the creation dialog.
             return self.chat_surface.clone().into_any_element();
         }
@@ -14701,7 +14701,7 @@ impl Shell {
 }
 
 impl ChatSurface {
-    /// The chat column: the cloud chat in front, a Zapper thread's
+    /// The chat column: the cloud chat in front, an Intern thread's
     /// placeholder, or the conversation with its composer and terminal.
     fn render_chat_main(
         &mut self,
@@ -14735,7 +14735,7 @@ impl ChatSurface {
                 .children(card)
                 .into_any_element();
         }
-        // A Zapper thread waiting for a slot (or still starting) has no
+        // An Intern thread waiting for a slot (or still starting) has no
         // conversation yet; say so instead of showing an empty transcript.
         if let Some(placeholder) = self.selected_thread_placeholder(cx) {
             return self.render_thread_placeholder(placeholder, cx);
@@ -14747,7 +14747,7 @@ impl ChatSurface {
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let no_project = self.source().read(cx).no_project;
-        let zapper_coordinator = self.front_is_zapper_coordinator(cx);
+        let intern_coordinator = self.front_is_intern_coordinator(cx);
         // The same answer the transcript's bottom clearance reads.
         let show_composer = self.shows_session_composer(cx);
         let sleeping_without_composer = (!show_composer)
@@ -14861,14 +14861,14 @@ impl ChatSurface {
         let session_reveal = self.session_info_reveal(has_selection);
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
-        // The Zapper panel leaves a narrow column; keep the composer off its edges.
+        // The Intern panel leaves a narrow column; keep the composer off its edges.
         let direct_width = self.chrome.reduced_motion
             || self.chrome.viewport_resized
             || self.chrome.pane_resize_dragging.is_some();
         let composer_width = self.chat.composer_dock.borrow_mut().layout_width(
             composer_target_width(
                 main_content_width
-                    - if (has_selection && !zapper_coordinator) || cloud_starting {
+                    - if (has_selection && !intern_coordinator) || cloud_starting {
                         0.
                     } else {
                         2. * if self.chrome.viewport_width <= 800. {
@@ -14879,10 +14879,10 @@ impl ChatSurface {
                     },
                 // A starting cloud chat already sits at the width the conversation will have.
                 // A wider card here would glide down to it once the conversation opens.
-                if zapper_coordinator && !cloud_starting {
+                if intern_coordinator && !cloud_starting {
                     ui_settings
                         .transcript_width
-                        .min(transcript::ZAPPER_CONVERSATION_WIDTH)
+                        .min(transcript::INTERN_CONVERSATION_WIDTH)
                 } else {
                     ui_settings.transcript_width
                 },
@@ -15285,7 +15285,7 @@ impl ChatSurface {
                                     .w(px(composer_width))
                                     .pb(px(if cloud_starting {
                                         16.
-                                    } else if zapper_coordinator {
+                                    } else if intern_coordinator {
                                         12.
                                     } else {
                                         0.
@@ -15677,7 +15677,7 @@ impl ChatSurface {
     /// default, drag-resizable. Content is the ACTIVE surface — the Diff
     /// page (its options row + the lazy [`Changes`] viewer), workspace Files,
     /// an embedded terminal, or the surface picker when no tabs exist.
-    /// A diff's or a subagent's content, for the surface host or the Zapper
+    /// A diff's or a subagent's content, for the surface host or the Intern
     /// panel tab that shows it. `None` once its entity is gone.
     fn render_surface_body(
         &mut self,
@@ -17137,7 +17137,7 @@ impl Render for Shell {
         self.sync_computer_choices(cx);
         self.schedule_computer_snapshot(cx);
         self.computers.note_health(cx);
-        self.reconcile_zapper_experiment(cx);
+        self.reconcile_intern_experiment(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
         #[cfg(debug_assertions)]
@@ -17176,20 +17176,20 @@ impl Render for Shell {
         self.sync_desktop_panel(simulator_active && selected == RightSurface::Desktop, cx);
         let source_control_active = window.is_window_active();
         let active_review = self.active_main_diff(cx);
-        let zapper_panel_active = on_chat
-            && self.zapper_panel_on_right(cx)
-            && self.zapper_ui.panel_chat.is_some()
-            && self.zapper_ui.panel_chat.as_ref() == self.front_zapper_chat(cx).as_ref();
-        let active_zapper_page = zapper_panel_active.then(|| self.zapper_ui.tabs.active().clone());
-        let active_zapper_diff = active_zapper_page.as_ref().and_then(|page| match page {
-            zuse_protocol::presentation::zapper_panel::ZapperPage::Diff(id) => Some(*id),
+        let intern_panel_active = on_chat
+            && self.intern_panel_on_right(cx)
+            && self.intern_ui.panel_chat.is_some()
+            && self.intern_ui.panel_chat.as_ref() == self.front_intern_chat(cx).as_ref();
+        let active_intern_page = intern_panel_active.then(|| self.intern_ui.tabs.active().clone());
+        let active_intern_diff = active_intern_page.as_ref().and_then(|page| match page {
+            zuse_protocol::presentation::intern_panel::InternPage::Diff(id) => Some(*id),
             _ => None,
         });
         for (id, changes) in self.chat(cx).diffs.clone() {
             let visible = on_chat
                 && (active_review == Some(id)
                     || (simulator_active && selected == RightSurface::Diff(id))
-                    || active_zapper_diff == Some(id));
+                    || active_intern_diff == Some(id));
             changes.update(cx, |changes, cx| {
                 changes.set_active(visible, source_control_active && visible, cx)
             });
@@ -17206,12 +17206,12 @@ impl Render for Shell {
                 page.set_active(source_control_active && visible, cx)
             });
         }
-        if let Some((url, page)) = self.zapper_ui.pull_request_page.clone() {
-            let visible = zapper_panel_active
-                && !self.zapper_editor_open(cx)
-                && active_zapper_page.as_ref()
+        if let Some((url, page)) = self.intern_ui.pull_request_page.clone() {
+            let visible = intern_panel_active
+                && !self.intern_editor_open(cx)
+                && active_intern_page.as_ref()
                     == Some(
-                        &zuse_protocol::presentation::zapper_panel::ZapperPage::PullRequest(url),
+                        &zuse_protocol::presentation::intern_panel::InternPage::PullRequest(url),
                     );
             page.update(cx, |page, cx| {
                 page.set_active(source_control_active && visible, cx)
@@ -17683,7 +17683,7 @@ impl Render for Shell {
             .on_drag_move(cx.listener(Self::on_sidebar_drag))
             .on_drag_move(cx.listener(Self::on_right_pane_drag))
             .on_drag_move(cx.listener(Self::on_pull_request_pane_drag))
-            .on_drag_move(cx.listener(Self::on_zapper_pane_drag))
+            .on_drag_move(cx.listener(Self::on_intern_pane_drag))
             .on_drag_move(cx.listener(Self::on_terminal_drag))
             // The panel shortcuts are chat-scoped chrome: in Settings they are
             // no-ops (zuse __root.tsx gates the hotkey on `!isSettings`, and
@@ -18067,30 +18067,30 @@ impl Render for Shell {
                 if on_pull_requests && let Some((url, device)) = self.pending_pull_request.take() {
                     self.show_pull_request_detail(url, device, window, cx);
                 }
-                // The Zapper panel replaces the right pane but takes the same room.
+                // The Intern panel replaces the right pane but takes the same room.
                 // It stays open for the way back from another page.
-                if self.zapper_ui.panel_chat.as_ref() != self.front_zapper_chat(cx).as_ref() {
-                    self.zapper_ui.panel_chat = None;
+                if self.intern_ui.panel_chat.as_ref() != self.front_intern_chat(cx).as_ref() {
+                    self.intern_ui.panel_chat = None;
                 }
-                let on_zapper_panel = on_chat && self.zapper_panel_on_right(cx);
+                let on_intern_panel = on_chat && self.intern_panel_on_right(cx);
                 // The window draws the right column itself unless it is the
                 // chat's own right pane.
                 // Animate the reveal fraction only. A manual resize changes
                 // the full width directly, with no easing behind the pointer.
-                let zapper_reveal = if on_zapper_panel {
-                    let selected = self.front_zapper_chat(cx);
+                let intern_reveal = if on_intern_panel {
+                    let selected = self.front_intern_chat(cx);
                     let chat = selected.as_deref().unwrap_or_default();
                     motion::state_t(
-                        &format!("zapper-pane-{chat}"),
-                        self.zapper_ui.panel_chat.is_some(),
+                        &format!("intern-pane-{chat}"),
+                        self.intern_ui.panel_chat.is_some(),
                         motion::PANEL_RESIZE,
                         self.reduced_motion,
                     )
                 } else {
                     0.
                 };
-                let right_override = if on_zapper_panel {
-                    Some(self.zapper_panel_width(cx) * zapper_reveal)
+                let right_override = if on_intern_panel {
+                    Some(self.intern_panel_width(cx) * intern_reveal)
                 } else if on_chat {
                     None
                 } else if on_pull_requests {
@@ -18152,10 +18152,10 @@ impl Render for Shell {
                     );
                     chat_surface::main_column(card, canvas_gutter).into_any_element()
                 };
-                let right: Option<AnyElement> = if on_zapper_panel && zapper_reveal <= 0. {
+                let right: Option<AnyElement> = if on_intern_panel && intern_reveal <= 0. {
                     Some(Empty.into_any_element())
-                } else if on_zapper_panel {
-                    Some(self.render_zapper_inspector(window, cx))
+                } else if on_intern_panel {
+                    Some(self.render_intern_inspector(window, cx))
                 } else if on_pull_requests {
                     Some(self.render_pull_request_pane(window, cx))
                 } else if on_chat {
@@ -18163,11 +18163,11 @@ impl Render for Shell {
                 } else {
                     Some(Empty.into_any_element())
                 };
-                let right_handle = if on_zapper_panel
-                    && zapper_reveal >= 1.
-                    && self.zapper_ui.panel_chat.is_some()
+                let right_handle = if on_intern_panel
+                    && intern_reveal >= 1.
+                    && self.intern_ui.panel_chat.is_some()
                 {
-                    self.zapper_pane_handle(cx)
+                    self.intern_pane_handle(cx)
                 } else if on_pull_requests {
                     self.pull_request_pane_handle(cx)
                 } else {
@@ -18208,9 +18208,9 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
-                // Keep update notifications clear of the Zapper navigation
+                // Keep update notifications clear of the Intern navigation
                 // throughout the panel's reveal and while dragging its edge.
-                let update_inset = if on_zapper_panel {
+                let update_inset = if on_intern_panel {
                     right_override.unwrap_or_default()
                 } else {
                     0.
@@ -18505,12 +18505,12 @@ impl Shell {
         })
     }
 
-    pub(super) fn release_zapper_page(
+    pub(super) fn release_intern_page(
         &mut self,
-        page: &zapper_panel::ZapperPage,
+        page: &intern_panel::InternPage,
         cx: &mut Context<Self>,
     ) {
-        self.with_chat(cx, |chat, cx| chat.release_zapper_page(page, cx))
+        self.with_chat(cx, |chat, cx| chat.release_intern_page(page, cx))
     }
 
     pub(super) fn render_right_tab_strip(

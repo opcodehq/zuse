@@ -309,7 +309,7 @@ struct PullRequestMergeSheet: View {
       } catch {
         // A lost reply may still mean GitHub applied it: never invite a blind retry.
         failure =
-          ZapperCommands.outcomeUnknown(error)
+          InternCommands.outcomeUnknown(error)
           ? "Couldn’t confirm the change. It may already have gone through; refresh before trying again."
           : PullRequestErrorText.readable(error)
       }

@@ -192,7 +192,7 @@ phase 1:
 
 One definition, in the engine (`sessions.rs` `is_working`): a turn is busy
 while it *works* (streams, runs tools). A turn waiting for the user's answer is
-not work, however long it waits (2026-12-16: an unanswered Zapper question
+not work, however long it waits (2026-12-16: an unanswered Intern question
 kept a computer awake and every update at 0 bytes for 15 hours).
 
 | Decision | Waits for |

@@ -126,7 +126,7 @@ fn harness(root: &std::path::Path, fixture: Arc<ModelFixture>) -> NativeHarness 
         models: fixture,
         command_host: std::env::current_exe().unwrap(),
         uploads: crate::Uploads::from_root(&root.join("uploads")),
-        zappers: None,
+        interns: None,
     }
 }
 fn request(root: &std::path::Path) -> RunRequest {
@@ -623,7 +623,7 @@ async fn application_tools_retain_host_identity_and_read_only_policy() {
         uploads: crate::Uploads::from_root(&root.path().join("uploads")),
     };
     use zuse_harness::Host;
-    assert!(!app.tools().contains_key("zuse_zapper_review_pr"));
+    assert!(!app.tools().contains_key("zuse_intern_review_pr"));
     let context = zuse_harness::ToolContext {
         agent_id: "child".into(),
         call_id: "call".into(),
@@ -1132,15 +1132,15 @@ async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupted_zapper_command_reaches_authorization_after_native_restart() {
+async fn interrupted_intern_command_reaches_authorization_after_native_restart() {
     let root = tempfile::tempdir().unwrap();
     let fixture = ModelFixture::new(vec![output(
         "Updating",
         vec![call(
             "digest",
-            "zuse_zapper_command",
+            "zuse_intern_command",
             json!({
-                "commandId":"digest-v2", "zapperId":"board",
+                "commandId":"digest-v2", "internId":"board",
                 "action":{"type":"writeFile","path":"DIGEST.md","content":"ready","expectedVersion":1}
             }),
         )],
@@ -1153,7 +1153,7 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
             ("ZUSE_IPC_PORT".into(), "9".into()),
             ("ZUSE_CHAT_ID".into(), "parent-chat".into()),
             ("ZUSE_DEVICE_ID".into(), "device".into()),
-            ("ZUSE_ZAPPER_ID".into(), "board".into()),
+            ("ZUSE_INTERN_ID".into(), "board".into()),
         ]
         .into_iter()
         .collect(),
@@ -1240,7 +1240,7 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
             .unwrap()
             .tools
             .iter()
-            .any(|name| name == "zuse_zapper_review_pr")
+            .any(|name| name == "zuse_intern_review_pr")
     );
     assert!(
         lock(&fixture.seen)
@@ -1254,7 +1254,7 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
     retired(&fixture).await;
 }
 
-fn zapper_request(root: &std::path::Path) -> RunRequest {
+fn intern_request(root: &std::path::Path) -> RunRequest {
     let mut req = request(root);
     req.mcp = Some(McpServer {
         name: "zuse".into(),
@@ -1262,7 +1262,7 @@ fn zapper_request(root: &std::path::Path) -> RunRequest {
             ("ZUSE_IPC_PORT".into(), "9".into()),
             ("ZUSE_CHAT_ID".into(), "parent-chat".into()),
             ("ZUSE_DEVICE_ID".into(), "device".into()),
-            ("ZUSE_ZAPPER_ID".into(), "board".into()),
+            ("ZUSE_INTERN_ID".into(), "board".into()),
         ]
         .into_iter()
         .collect(),
@@ -1272,8 +1272,8 @@ fn zapper_request(root: &std::path::Path) -> RunRequest {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
-    for zapper in [true, false] {
+async fn a_long_intern_conversation_is_summarized_after_the_reply() {
+    for intern in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let fixture = ModelFixture::new(
             (0..5)
@@ -1281,8 +1281,8 @@ async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
                 .collect(),
         );
         let harness = harness(root.path(), fixture.clone());
-        let req = if zapper {
-            zapper_request(root.path())
+        let req = if intern {
+            intern_request(root.path())
         } else {
             request(root.path())
         };
@@ -1297,7 +1297,7 @@ async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
             turn(&mut stream).await;
         }
         let asked = lock(&fixture.seen).len();
-        // Nobody asks anything: only a Zapper's conversation gets smaller.
+        // Nobody asks anything: only an Intern's conversation gets smaller.
         let update = tokio::time::timeout(Duration::from_secs(6), async {
             loop {
                 match stream.next().await {
@@ -1308,7 +1308,7 @@ async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
             }
         })
         .await;
-        if zapper {
+        if intern {
             let tokens = update.unwrap();
             assert!(tokens < 60_000, "{tokens}");
             assert!(lock(&fixture.seen).len() > asked);

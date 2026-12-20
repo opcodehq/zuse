@@ -141,7 +141,7 @@ pub enum SessionSort {
     LastActive,
 }
 
-pub use crate::methods::{USAGE_SUMMARY as SUMMARY, ZAPPER_USAGE_SUMMARY as ZAPPER_SUMMARY};
+pub use crate::methods::{USAGE_SUMMARY as SUMMARY, INTERN_USAGE_SUMMARY as INTERN_SUMMARY};
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -251,8 +251,8 @@ fn is_zero(value: &i64) -> bool {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct ZapperSummaryRequest {
-    pub zapper_id: String,
+pub struct InternSummaryRequest {
+    pub intern_id: String,
     pub cloud_only: bool,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,

@@ -3,17 +3,17 @@ import ZuseCore
 
 /// What a chat's ··· sheet acts on.
 enum ChatActionsTarget: Identifiable {
-  case zapper(String)
+  case intern(String)
   case chat(SessionRow)
   var id: String {
     switch self {
-    case .zapper(let id): return "zapper:" + id
+    case .intern(let id): return "intern:" + id
     case .chat(let session): return "chat:" + session.id
     }
   }
 }
 
-/// The chat header's ··· sheet. A Zapper's conversation offers its profile and the Zapper's
+/// The chat header's ··· sheet. An Intern's conversation offers its profile and the Intern's
 /// controls; an ordinary chat offers its changes, its title and archiving.
 struct ChatActionsSheet: View {
   let workspace: WorkspaceModel
@@ -24,13 +24,13 @@ struct ChatActionsSheet: View {
   let showPanes: () -> Void
   /// Adds a session to the chat.
   let newSession: () -> Void
-  /// The chat or Zapper left the screen (archived or deleted).
+  /// The chat or Intern left the screen (archived or deleted).
   let left: () -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var confirmation: Confirmation?
   /// The chat's access level, loaded from the host; nil until known or when unsupported.
   @State private var accessLevel: String?
-  private var store: ZapperStore { workspace.zappers }
+  private var store: InternStore { workspace.interns }
 
   enum Confirmation: Identifiable {
     case fresh, archive, delete
@@ -41,8 +41,8 @@ struct ChatActionsSheet: View {
     NavigationStack {
       List {
         switch target {
-        case .zapper(let id):
-          if let zapper = store.zapper(id) { zapperActions(zapper) }
+        case .intern(let id):
+          if let intern = store.intern(id) { internActions(intern) }
         case .chat(let session):
           chatActions(session)
         }
@@ -73,38 +73,38 @@ struct ChatActionsSheet: View {
   }
 
   private var height: CGFloat {
-    if case .zapper = target { return 430 }
+    if case .intern = target { return 430 }
     return accessLevel == nil ? 280 : 470
   }
 
   private var title: String {
     switch target {
-    case .zapper(let id): return store.zapper(id)?.config.name ?? "Zapper"
+    case .intern(let id): return store.intern(id)?.config.name ?? "Intern"
     case .chat(let session): return session.title.isEmpty ? "Chat" : session.title
     }
   }
 
-  @ViewBuilder private func zapperActions(_ zapper: Zapper) -> some View {
-    let busy = store.busy[zapper.id] != nil
+  @ViewBuilder private func internActions(_ intern: Intern) -> some View {
+    let busy = store.busy[intern.id] != nil
     Section {
       panesButton
       Button {
         dismiss()
         openProfile()
       } label: {
-        ActionRow(title: "Zapper profile", icon: "person", chevron: true) {
-          if zapper.needsYouCount > 0 { ZapperNeedsYouBadge(count: zapper.needsYouCount) }
+        ActionRow(title: "Intern profile", icon: "person", chevron: true) {
+          if intern.needsYouCount > 0 { InternNeedsYouBadge(count: intern.needsYouCount) }
         }
       }
       .accessibilityIdentifier("chat-actions-profile")
     }
     Section {
-      if zapper.status == .active || zapper.status == .paused {
-        let pausing = zapper.status == .active
+      if intern.status == .active || intern.status == .paused {
+        let pausing = intern.status == .active
         Button {
           Task {
             await store.perform(
-              .setStatus(pausing ? .paused : .active), on: zapper,
+              .setStatus(pausing ? .paused : .active), on: intern,
               label: pausing ? "Pause" : "Resume")
           }
         } label: {
@@ -120,7 +120,7 @@ struct ChatActionsSheet: View {
       .disabled(busy)
     }
     Section {
-      if zapper.status != .archived {
+      if intern.status != .archived {
         Button {
           confirmation = .archive
         } label: {
@@ -212,15 +212,15 @@ struct ChatActionsSheet: View {
     }
   }
 
-  private var zapper: Zapper? {
-    if case .zapper(let id) = target { return store.zapper(id) }
+  private var intern: Intern? {
+    if case .intern(let id) = target { return store.intern(id) }
     return nil
   }
   private var confirmationPresented: Binding<Bool> {
     Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } })
   }
   private var confirmationTitle: String {
-    let name = zapper?.config.name ?? "Zapper"
+    let name = intern?.config.name ?? "Intern"
     switch confirmation {
     case .fresh: return "Start a fresh conversation?"
     case .archive: return "Archive \(name)?"
@@ -231,34 +231,34 @@ struct ChatActionsSheet: View {
   private func confirmationButton(_ action: Confirmation) -> String {
     switch action {
     case .fresh: return "Start fresh"
-    case .archive: return "Archive Zapper and threads"
-    case .delete: return "Delete Zapper"
+    case .archive: return "Archive Intern and threads"
+    case .delete: return "Delete Intern"
     }
   }
   private func confirmationMessage(_ action: Confirmation) -> String {
-    let name = zapper?.config.name ?? "The Zapper"
+    let name = intern?.config.name ?? "The Intern"
     switch action {
     case .fresh:
       return
         "\(name) keeps its threads, documents and decisions. This conversation moves to Earlier conversations."
-    case .archive: return "Its threads are archived too. You can resume the Zapper later."
+    case .archive: return "Its threads are archived too. You can resume the Intern later."
     case .delete: return "Its threads and documents are kept."
     }
   }
   private func perform(_ action: Confirmation) {
-    guard let zapper else { return }
+    guard let intern else { return }
     Task {
       switch action {
       case .fresh:
-        if await store.perform(.freshConversation, on: zapper, label: "Fresh conversation") {
+        if await store.perform(.freshConversation, on: intern, label: "Fresh conversation") {
           dismiss()
         }
       case .archive:
-        if await store.perform(.setStatus(.archived), on: zapper, label: "Archive") {
+        if await store.perform(.setStatus(.archived), on: intern, label: "Archive") {
           dismiss()
         }
       case .delete:
-        if await store.perform(.delete, on: zapper, label: "Delete") {
+        if await store.perform(.delete, on: intern, label: "Delete") {
           dismiss()
           left()
         }

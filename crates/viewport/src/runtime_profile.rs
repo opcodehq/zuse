@@ -135,7 +135,7 @@ impl WorkspaceView {
         self.usage_pending = false;
         self.usage_project = None;
         self.usage_requests.clear();
-        self.zappers = Default::default();
+        self.interns = Default::default();
         self.plugin_state = Default::default();
         self.plugin_request = None;
         self.plugin_setup = None;

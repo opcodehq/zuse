@@ -1149,7 +1149,7 @@ function DemoSidebar({
 			</nav>
 
 			<div className="flex items-center gap-0.5 pl-3.5 pr-2 pt-2 pb-1 text-[12px] font-medium text-muted-foreground">
-				<span className="flex-1">Zappers</span>
+				<span className="flex-1">Interns</span>
 				<SidebarIconButton label={t("demo:new_project")}>
 					<HugeiconsIcon icon={Add01Icon} size={14} />
 				</SidebarIconButton>

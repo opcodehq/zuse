@@ -262,9 +262,9 @@ fn category(name: &str) -> ToolCategory {
             | "plugins_list"
             | "plugins_search"
             | "plugins_schema"
-            | "zapper_issue"
-            | "zapper_events"
-            | "zapper_files"
+            | "intern_issue"
+            | "intern_events"
+            | "intern_files"
     ) {
         ToolCategory::Read
     } else {
@@ -277,46 +277,46 @@ fn application_verdict(
     name: &str,
     input: &Value,
 ) -> Verdict {
-    use zuse_protocol::zappers::{ZapperAction, ZapperCommand};
+    use zuse_protocol::interns::{InternAction, InternCommand};
 
     // The RPC layer still enforces actor and board ownership. Decode with
     // the same schema as execution, including JSON-encoded actions. What is
-    // left to ask still passes the session's policy for Zapper chats
-    // (`zappers/autonomy.rs`) before it reaches anyone.
+    // left to ask still passes the session's policy for Intern chats
+    // (`interns/autonomy.rs`) before it reaches anyone.
     if runtime == RuntimeMode::Auto && mode != PermissionMode::Plan {
         let routine = match name {
-            "zapper_acknowledge" | pr_review::TOOL => true,
+            "intern_acknowledge" | pr_review::TOOL => true,
             // The owner turns automations on; the cloud bounds Slack posts.
-            "zapper_automation" | "zapper_slack" | "zapper_discord" => true,
-            "zapper_command" => {
-                serde_json::from_value::<ZapperCommand>(input.clone()).is_ok_and(|command| {
+            "intern_automation" | "intern_slack" | "intern_discord" => true,
+            "intern_command" => {
+                serde_json::from_value::<InternCommand>(input.clone()).is_ok_and(|command| {
                     match command.action {
-                        // Drive writes are versioned and scoped to this Zapper.
+                        // Drive writes are versioned and scoped to this Intern.
                         // Keep changes to standing user and worker rules explicit.
-                        ZapperAction::WriteFile { path, .. } => !matches!(
+                        InternAction::WriteFile { path, .. } => !matches!(
                             path.as_str(),
                             "AGENTS.md" | "WORKERS.md" | "INSTRUCTIONS.md" | "SOUL.md"
                         ),
                         // Delegation is restricted to the board's repositories.
                         // Automatic follow-ups also enforce the board's limit.
-                        ZapperAction::Delegate { .. }
-                        | ZapperAction::MessageWorker {
+                        InternAction::Delegate { .. }
+                        | InternAction::MessageWorker {
                             automatic: true, ..
                         }
-                        | ZapperAction::Create { .. }
-                        | ZapperAction::CreateFolder { .. }
-                        | ZapperAction::Consult { .. }
-                        | ZapperAction::TrackWork { .. }
-                        | ZapperAction::RecordDecision { .. }
-                        | ZapperAction::CreateIssue { .. }
-                        | ZapperAction::EditIssue { .. }
-                        | ZapperAction::CommentIssue { .. }
-                        | ZapperAction::LinkIssueThread { .. }
-                        | ZapperAction::UnlinkIssueThread { .. }
-                        | ZapperAction::LinkIssuePullRequest { .. }
-                        | ZapperAction::UnlinkIssuePullRequest { .. }
-                        | ZapperAction::CloseIssue { .. }
-                        | ZapperAction::AskUser { .. } => true,
+                        | InternAction::Create { .. }
+                        | InternAction::CreateFolder { .. }
+                        | InternAction::Consult { .. }
+                        | InternAction::TrackWork { .. }
+                        | InternAction::RecordDecision { .. }
+                        | InternAction::CreateIssue { .. }
+                        | InternAction::EditIssue { .. }
+                        | InternAction::CommentIssue { .. }
+                        | InternAction::LinkIssueThread { .. }
+                        | InternAction::UnlinkIssueThread { .. }
+                        | InternAction::LinkIssuePullRequest { .. }
+                        | InternAction::UnlinkIssuePullRequest { .. }
+                        | InternAction::CloseIssue { .. }
+                        | InternAction::AskUser { .. } => true,
                         _ => false,
                     }
                 })
@@ -352,7 +352,7 @@ fn application_output(name: &str, value: Value) -> ToolOutput {
 // response. A subsequent empty completion has nothing left to add. Only
 // accept the immediately preceding exchange, never a prior turn or a batch.
 fn acknowledged_reply(messages: &[Message]) -> Option<String> {
-    const ACK: &str = "zuse_zapper_acknowledge";
+    const ACK: &str = "zuse_intern_acknowledge";
     let [.., answer, receipt] = messages else {
         return None;
     };
@@ -398,10 +398,10 @@ pub(super) struct Application {
 impl Host for Application {
     fn replay_safe(&self, name: &str) -> bool {
         // The harness verifies the saved call signature before recovery.
-        // Acknowledgements set a flag. Zapper commands require a stable
+        // Acknowledgements set a flag. Intern commands require a stable
         // commandId and atomically store their input and result with the
         // mutation. RPC returns that receipt or rejects a changed payload.
-        let Some(tool @ ("zapper_acknowledge" | "zapper_command")) = name.strip_prefix("zuse_")
+        let Some(tool @ ("intern_acknowledge" | "intern_command")) = name.strip_prefix("zuse_")
         else {
             return false;
         };
@@ -428,7 +428,7 @@ impl Host for Application {
                     .collect()
             })
             .unwrap_or_else(BTreeMap::new);
-        if definitions.contains_key("zuse_zapper_issue") {
+        if definitions.contains_key("zuse_intern_issue") {
             definitions.insert(format!("zuse_{}", pr_review::TOOL), pr_review::definition());
         }
         definitions.insert("zuse_read_upload".into(), ToolDefinition { description: "Read a file uploaded to this profile. Text is decoded; binary data is a bounded base64 chunk. Continue with nextOffset when done is false.".into(), parameters: json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}), category: ToolCategory::Read });
@@ -443,7 +443,7 @@ impl Host for Application {
     fn coordinator(&self) -> bool {
         self.tools
             .as_ref()
-            .is_some_and(|tools| tools.has("zapper_issue"))
+            .is_some_and(|tools| tools.has("intern_issue"))
     }
     async fn instructions(&self) -> Result<String, Error> {
         let mut result = String::new();
@@ -468,7 +468,7 @@ impl Host for Application {
             result.push_str(&format!("\nRepository instructions ({name}):\n{text}\n"));
         }
         if self.coordinator() {
-            result.push_str("\nFor public GitHub PR checks use zuse_zapper_review_pr. Never use shell as a fallback.\n");
+            result.push_str("\nFor public GitHub PR checks use zuse_intern_review_pr. Never use shell as a fallback.\n");
         }
         Ok(result)
     }
@@ -542,7 +542,7 @@ impl Host for Application {
             .as_ref()
             .filter(|tools| {
                 tools.has(if name == pr_review::TOOL {
-                    "zapper_issue"
+                    "intern_issue"
                 } else {
                     name
                 })
@@ -637,9 +637,9 @@ pub(super) fn tools(
         )
         .with_control_context(
             mcp.env.get("ZUSE_CONTROL_TOKEN").cloned(),
-            mcp.env.contains_key("ZUSE_ZAPPER_ID"),
+            mcp.env.contains_key("ZUSE_INTERN_ID"),
         )
-        .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID"))
+        .with_worker_context(mcp.env.contains_key("ZUSE_INTERN_WORKER_ID"))
         .with_external_context(mcp.env.get("ZUSE_EXTERNAL_MCP_TOKEN").cloned()),
     );
     let tools = zuse_mcp::Tools::new(zuse)
@@ -671,10 +671,10 @@ mod simulator_tests {
     use super::*;
 
     #[test]
-    fn zapper_empty_completion_requires_an_answer_and_its_successful_ack() {
+    fn intern_empty_completion_requires_an_answer_and_its_successful_ack() {
         let call = Call {
             id: "ack".into(),
-            name: "zuse_zapper_acknowledge".into(),
+            name: "zuse_intern_acknowledge".into(),
             input: json!({}),
         };
         let answer = |text: &str| Message {
@@ -809,16 +809,16 @@ mod simulator_tests {
         assert!(other.attached_image("/uploads/63.png").is_none());
     }
     #[test]
-    fn zapper_auto_limits_command_approvals_to_nonroutine_actions() {
+    fn intern_auto_limits_command_approvals_to_nonroutine_actions() {
         let decide = |runtime, mode, action: Value| {
-            let input = json!({"commandId":"one","zapperId":"board","action":action});
-            application_verdict(runtime, mode, "zapper_command", &input)
+            let input = json!({"commandId":"one","internId":"board","action":action});
+            application_verdict(runtime, mode, "intern_command", &input)
         };
         for name in [
-            "zapper_issue",
-            "zapper_files",
-            "zapper_events",
-            "zapper_acknowledge",
+            "intern_issue",
+            "intern_files",
+            "intern_events",
+            "intern_acknowledge",
             pr_review::TOOL,
         ] {
             assert_eq!(
@@ -851,8 +851,8 @@ mod simulator_tests {
         );
         let details = json!({"title":"Check release", "description":"Check the release notes."});
         for action in [
-            json!({"type":"create","config":crate::zappers::tests::config()}),
-            json!({"type":"delegate","issueId":"a","worker":{"chatId":"zapper-worker-one","deviceId":"local","spaceId":"repo","objective":"Review","followups":0},"model":{"harness":"mock"},"base":"main"}),
+            json!({"type":"create","config":crate::interns::tests::config()}),
+            json!({"type":"delegate","issueId":"a","worker":{"chatId":"intern-worker-one","deviceId":"local","spaceId":"repo","objective":"Review","followups":0},"model":{"harness":"mock"},"base":"main"}),
             json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":true}),
             json!({"type":"createFolder","path":"reports"}),
             json!({"type":"trackWork","requestId":"request-one","outcomes":["Review"]}),
@@ -907,7 +907,7 @@ mod simulator_tests {
             application_verdict(
                 RuntimeMode::Auto,
                 PermissionMode::Plan,
-                "zapper_acknowledge",
+                "intern_acknowledge",
                 &Value::Null
             ),
             Verdict::Deny
@@ -916,7 +916,7 @@ mod simulator_tests {
             application_verdict(
                 RuntimeMode::ApprovalRequired,
                 PermissionMode::Default,
-                "zapper_acknowledge",
+                "intern_acknowledge",
                 &Value::Null
             ),
             Verdict::Prompt

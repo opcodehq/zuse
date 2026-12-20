@@ -115,7 +115,7 @@ impl CloudTabs {
             })
             .cloned()
     }
-    /// Forget every conversation on a computer `gone` names (its Zapper or
+    /// Forget every conversation on a computer `gone` names (its Intern or
     /// computer deleted, its chat archived), tabs and remembered tab alike.
     pub(super) fn forget_where(&mut self, gone: impl Fn(&str, &App) -> bool, cx: &App) {
         self.views

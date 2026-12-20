@@ -338,8 +338,8 @@ pub const ENTRIES: &[SettingEntry] = &[
     SettingEntry {
         section: SettingsSection::Experimental,
         group: "Experimental",
-        title: "Zappers",
-        description: "Show Zappers in the sidebar to coordinate work across multiple threads.",
+        title: "Interns",
+        description: "Show Interns in the sidebar to coordinate work across multiple threads.",
         keywords: &[
             "beta",
             "labs",

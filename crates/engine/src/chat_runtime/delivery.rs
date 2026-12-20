@@ -1,5 +1,5 @@
 //! One path for messages that come from outside a chat: Slack replies, pull
-//! request activity and Zapper turns. A source only says what arrived; this
+//! request activity and Intern turns. A source only says what arrived; this
 //! module decides whether it starts a turn, writes it once, keeps context
 //! for the next turn and queues the run through the chat's command queue.
 //!
@@ -41,10 +41,10 @@ pub struct Delivery {
     pub instruction: Option<&'static str>,
     /// Who sent it, written on the message before any run so the transcript
     /// attributes it. `None` when the run attributes the turn itself
-    /// (Zapper turns are tagged at dispatch).
+    /// (Intern turns are tagged at dispatch).
     pub source: Option<MessageSource>,
     pub wake: Wake,
-    /// Start the turn in this worktree (a Zapper worker's first turn).
+    /// Start the turn in this worktree (an Intern worker's first turn).
     pub worktree: Option<WorktreeSpec>,
 }
 
@@ -69,7 +69,7 @@ pub enum Admission {
     /// Handled like [`ChatRuntime::deliver`].
     Done(Delivered),
     /// This computer runs only admitted commands: the turn, for
-    /// [`DocHost::admit_computer_command`], as a Zapper's introduction is.
+    /// [`DocHost::admit_computer_command`], as an Intern's introduction is.
     ///
     /// [`DocHost::admit_computer_command`]: crate::DocHost::admit_computer_command
     Admit(zuse_doc::SessionCommandEntry),
@@ -106,7 +106,7 @@ impl ChatRuntime {
     }
 
     /// [`Self::deliver`] for a source of this computer's own, `issuer`
-    /// (`zapper:<id>`). A computer that runs only admitted commands gets the
+    /// (`intern:<id>`). A computer that runs only admitted commands gets the
     /// turn back for [`DocHost::admit_computer_command`] instead of queueing
     /// it locally, which it would refuse.
     ///

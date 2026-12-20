@@ -12,7 +12,7 @@ use sqlx::Row;
 use std::collections::HashMap;
 use zuse_protocol::{
     slack::{Channel, ChatLink, LinkRequest, Persona, PostRequest, avatar_id_ok, mirror_text},
-    zappers::ZapperAvatar,
+    interns::InternAvatar,
 };
 
 /// Largest accepted chat key, message ID or Slack identifier.
@@ -307,7 +307,7 @@ fn slack_error(error: &str) -> ApiError {
         _ => unavailable(),
     }
 }
-pub(super) fn avatar_url(base: &str, avatar: &ZapperAvatar) -> String {
+pub(super) fn avatar_url(base: &str, avatar: &InternAvatar) -> String {
     format!(
         "{base}/slack/avatars/{}/{}.png?v=2",
         avatar.mascot, avatar.color

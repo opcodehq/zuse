@@ -6,7 +6,7 @@ A PR shows "Merged" on GitHub, but its change never reached `main`. This happens
 
 - The owner tested a release or staging build that should have had a fix, and the bug was still there. The PR for the fix showed "Merged" and its description described the fix.
 - 2026-11-22: the first cloud message still sat at the bottom of a new chat in 0.27.3. #290 said it "anchors like any send", and its screenshot came from a commit that never reached `main`.
-- 2026-12-16: a cloud Zapper coordinator still failed with `Path is outside the checkout` when asked to list files in its repository. #1024 ("Zapper coordinators read the repositories they work on") showed as merged, but `main` did not contain it.
+- 2026-12-16: a cloud Intern coordinator still failed with `Path is outside the checkout` when asked to list files in its repository. #1024 ("Intern coordinators read the repositories they work on") showed as merged, but `main` did not contain it.
 - Stacks merged one PR at a time hit conflicts that the squashes had created, and someone had to fix them by hand (#614 to #618).
 
 ## Occurrences
@@ -19,7 +19,7 @@ Dates are UTC, taken from `gh pr view <n> --json mergedAt,baseRefName`. To list 
 | 2026-12-06 | #614, #615, #616, #617, #618 | The handoff stack was squash-merged one PR at a time, between 10:46Z and 10:48Z. Each squash rewrote history under the next PR, which caused conflicts that had to be resolved by hand. | Owner: "you could have just merged it as stack?" Memory rule: merge a stack as a stack. |
 | 2026-12-07 | #639 into #636's branch, #641 into #639's branch | Both merged one second after their base PRs. | Not lost. They merged without squashing, so the commits are on `main` (`79401c65f`, `60681136e`). This is the safe pattern. |
 | 2026-12-07 to 2026-12-11 | #646, #678, #684, #687, #759 | Merged into stacked bases. | Not lost. #646, #678, #684 and #687 merged into their base while the base PR was still open, so the base's squash carried them (#592, #675, #683, #667). #759's merge commit `4140a3874` is on `main`. |
-| 2026-12-16 | #1024 (`7e7c99b89`, not on `main`) | Stacked on #1017 (base `swarajbachu/cloud-zapper-repo-and-access`). #1017 squash-merged into `main` at 18:56Z. #1024 was squash-merged into the dead base branch at 20:27Z, together with #1025 and #1026, which targeted `main`. The coordinator's repository access never shipped. | Re-landed as #1030 (`429481111`, created 21:20Z, merged 21:32Z) by cherry-picking `7e7c99b89` onto `main`, then verified on staging. Guard added: `stacked-base.yml` (below). |
+| 2026-12-16 | #1024 (`7e7c99b89`, not on `main`) | Stacked on #1017 (base `swarajbachu/cloud-intern-repo-and-access`). #1017 squash-merged into `main` at 18:56Z. #1024 was squash-merged into the dead base branch at 20:27Z, together with #1025 and #1026, which targeted `main`. The coordinator's repository access never shipped. | Re-landed as #1030 (`429481111`, created 21:20Z, merged 21:32Z) by cherry-picking `7e7c99b89` onto `main`, then verified on staging. Guard added: `stacked-base.yml` (below). |
 
 ## Root causes
 
@@ -78,7 +78,7 @@ cd scripts && python3 -m unittest test_check_stacked_base
 ## Related
 
 - [verification-gaps.md](verification-gaps.md): a lost merge is found only by using the real app.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): #1024 and #1030 were part of the cloud Zapper fixes.
+- [cloud-intern-parity.md](cloud-intern-parity.md): #1024 and #1030 were part of the cloud Intern fixes.
 - [version-skew.md](version-skew.md)
 - [updates.md](updates.md)
 - [startup-speed.md](startup-speed.md)

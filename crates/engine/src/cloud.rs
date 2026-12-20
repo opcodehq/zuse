@@ -23,8 +23,8 @@ mod runtime_update;
 mod sidebar_cache;
 #[cfg(unix)]
 pub mod sync;
-mod zapper_relay;
-pub(crate) use zapper_relay::call as zapper_call;
+mod intern_relay;
+pub(crate) use intern_relay::call as intern_call;
 pub mod task_commands;
 mod unknown_outcome;
 #[cfg(test)]
@@ -127,12 +127,12 @@ fn withdraws_access(failure: &CloudHttpFailure) -> bool {
 fn is_catalog_list(path: &[&str]) -> bool {
     matches!(path, ["v1", "cloud", "projects" | "workspaces"])
 }
-/// The chat list asks for chats only: Zapper computers belong to their
-/// Zappers (`CloudZapperComputers`), never to the chat list.
+/// The chat list asks for chats only: Intern computers belong to their
+/// Interns (`CloudInternComputers`), never to the chat list.
 fn catalog_query(path: &[&str]) -> Vec<(String, String)> {
     if path == ["v1", "cloud", "workspaces"] {
         vec![(
-            zuse_protocol::zappers::CHATS_ONLY_QUERY.into(),
+            zuse_protocol::interns::CHATS_ONLY_QUERY.into(),
             "true".into(),
         )]
     } else {
@@ -1072,26 +1072,26 @@ impl CloudApi {
                         Some("discord_token_invalid") =>
                             "Discord didn't accept that token. On your bot's page in Discord, reset the token and paste the new one.",
                         Some("discord_bot_already_connected") =>
-                            "That bot already belongs to another Zapper. Disconnect it there, or create a new bot for this one.",
+                            "That bot already belongs to another Intern. Disconnect it there, or create a new bot for this one.",
                         Some("discord_bot_not_connected") => "Connect a Discord bot first.",
                         Some("workspace_admin_required") =>
                             "Only a workspace admin can add Zuse to a Discord server.",
-                        Some("zapper_owner_required") =>
-                            "Only this Zapper's owner or a workspace admin can change its Discord bot.",
+                        Some("intern_owner_required") =>
+                            "Only this Intern's owner or a workspace admin can change its Discord bot.",
                         Some("discord_server_connected_elsewhere") =>
                             "That Discord server is already connected to another Zuse workspace.",
                         Some("discord_server_not_connected") =>
                             "Zuse is no longer in that Discord server. Add it again.",
                         Some("discord_permission_missing") =>
-                            "Discord didn't let Zuse create this Zapper's name. Give the Zuse bot the Manage Roles permission in that server.",
+                            "Discord didn't let Zuse create this Intern's name. Give the Zuse bot the Manage Roles permission in that server.",
                         Some("discord_role_refused") =>
-                            "Discord refused this Zapper's name. Rename the Zapper, or remove unused roles in that server.",
+                            "Discord refused this Intern's name. Rename the Intern, or remove unused roles in that server.",
                         Some("discord_confirmation_expired") =>
                             "That request expired. Connect Discord again.",
                         Some("discord_rate_limited") =>
                             "Discord is limiting requests. Try again in a minute.",
-                        Some("cloud_zapper_not_found" | "cloud_workspace_not_found") =>
-                            "This Zapper is no longer available.",
+                        Some("cloud_intern_not_found" | "cloud_workspace_not_found") =>
+                            "This Intern is no longer available.",
                         _ if status.as_u16() == 404 =>
                             "Discord is not enabled on this cloud service.",
                         _ =>
@@ -2848,12 +2848,12 @@ impl CloudApi {
                         self.local_cleanup(&account, &mut row.workspace, false);
                     }
                 }
-                // A Zapper's computer is its Zapper's, never a chat, even
+                // An Intern's computer is its Intern's, never a chat, even
                 // from a server that ignores the chats-only ask.
                 rows.retain(|row| {
                     row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
                         && row.workspace.computer_purpose.as_deref()
-                            != Some(zuse_protocol::zappers::COMPUTER_PURPOSE)
+                            != Some(zuse_protocol::interns::COMPUTER_PURPOSE)
                 });
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
@@ -3358,35 +3358,35 @@ impl CloudApi {
                 value["localMirrorCleanup"] = serde_json::to_value(row.local_mirror_cleanup)?;
                 json!({"accountId": account, "workspace": value})
             }
-            zuse_protocol::methods::CLOUD_ZAPPERS => {
+            zuse_protocol::methods::CLOUD_INTERNS => {
                 let id = params["workspaceId"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
-                let zappers = self
+                let interns = self
                     .request_scoped(
                         &token,
-                        &["v1", "cloud", "workspaces", id, "zappers"],
+                        &["v1", "cloud", "workspaces", id, "interns"],
                         None,
                         organization.as_deref(),
                         &[],
                     )
                     .await?;
-                json!({"accountId":account,"zappers":zappers})
+                json!({"accountId":account,"interns":interns})
             }
-            zuse_protocol::methods::CLOUD_ZAPPER_COMPUTERS => {
+            zuse_protocol::methods::CLOUD_INTERN_COMPUTERS => {
                 let computers = match self
                     .request_unmapped(
                         &token,
-                        &["v1", "cloud", "zapper-computers"],
+                        &["v1", "cloud", "intern-computers"],
                         None,
                         organization.as_deref(),
                         reqwest::Method::GET,
                     )
                     .await
                 {
-                    Ok(value) => value["zapperComputers"].clone(),
-                    // A server from before Zapper computers were their own
+                    Ok(value) => value["internComputers"].clone(),
+                    // A server from before Intern computers were their own
                     // lists none; it is deployed before apps that ask.
                     Err(error)
                         if error
@@ -3397,22 +3397,22 @@ impl CloudApi {
                     }
                     Err(error) => return Err(error),
                 };
-                json!({"accountId":account,"organizationId":organization,"zapperComputers":computers})
+                json!({"accountId":account,"organizationId":organization,"internComputers":computers})
             }
-            zuse_protocol::methods::CLOUD_ZAPPER_COMPUTER_DELETE => {
-                let zapper = params["zapperId"]
+            zuse_protocol::methods::CLOUD_INTERN_COMPUTER_DELETE => {
+                let intern = params["internId"]
                     .as_str()
                     .filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("Select a Zapper."))?;
+                    .ok_or_else(|| anyhow::anyhow!("Select an Intern."))?;
                 ensure!(
                     params["expectedAccountId"].as_str() == Some(account.as_str())
                         && params["expectedOrganizationId"].as_str() == organization.as_deref(),
-                    "The account changed. Select the Zapper again."
+                    "The account changed. Select the Intern again."
                 );
                 let deleted = self
                     .request_scoped_verb(
                         &token,
-                        &["v1", "cloud", "zapper-computers", zapper],
+                        &["v1", "cloud", "intern-computers", intern],
                         None,
                         organization.as_deref(),
                         &[],
@@ -3504,25 +3504,25 @@ impl CloudApi {
         Ok(result)
     }
 }
-/// Discord settings of one cloud Zapper: which bot it answers as, and which
+/// Discord settings of one cloud Intern: which bot it answers as, and which
 /// Discord user the caller is.
-pub(crate) async fn discord_zapper(auth: &Auth, method: &str, params: &Value) -> Result<Value> {
+pub(crate) async fn discord_intern(auth: &Auth, method: &str, params: &Value) -> Result<Value> {
     use anyhow::Context as _;
     let workspace = params["cloudWorkspaceId"]
         .as_str()
-        .context("Discord bots need a cloud Zapper.")?;
-    let zapper = params["zapperId"].as_str().context("Choose a Zapper.")?;
-    let path = ["v1", "cloud", "discord", "zappers"];
-    let data = if method == zuse_protocol::methods::DISCORD_ZAPPER {
+        .context("Discord bots need a cloud Intern.")?;
+    let intern = params["internId"].as_str().context("Choose an Intern.")?;
+    let path = ["v1", "cloud", "discord", "interns"];
+    let data = if method == zuse_protocol::methods::DISCORD_INTERN {
         let query = [
             ("workspaceId".to_owned(), workspace.to_owned()),
-            ("zapperId".to_owned(), zapper.to_owned()),
+            ("internId".to_owned(), intern.to_owned()),
         ];
         link_request(auth, reqwest::Method::GET, &path, None, &query).await?
     } else {
         let mut body = json!({
             "workspaceId": workspace,
-            "zapperId": zapper,
+            "internId": intern,
             "action": params["action"],
         });
         for key in ["token", "install", "pendingId", "accept", "guildId", "on"] {

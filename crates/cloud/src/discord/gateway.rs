@@ -345,7 +345,7 @@ impl Discord {
         if tagged.is_empty() {
             return self.store(bot, &conversation, &event, None).await;
         }
-        // One message can ask several Zappers; each gets its own request and
+        // One message can ask several Interns; each gets its own request and
         // they share the thread.
         let mut stored = false;
         for (_, target) in &tagged {
@@ -353,7 +353,7 @@ impl Discord {
             event.id = format!(
                 "{}-{}",
                 event.message,
-                &hash(&format!("{}:{}", target.workspace, target.zapper))[..16]
+                &hash(&format!("{}:{}", target.workspace, target.intern))[..16]
             );
             let own = format!("@{}", target.name);
             if let Some(rest) = event.text.strip_prefix(&own) {
@@ -374,7 +374,7 @@ impl Discord {
         let stored = sqlx::query("INSERT INTO zuse_rust_discord_jobs(bot_id,event_id,conversation_id,result_message,payload,next_at,created_at,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
             .bind(bot).bind(&event.id).bind(conversation).bind(message)
             .bind(self.seal(&job_context(bot, &event.id), event)?).bind(now())
-            .bind(target.map(|t| &t.account)).bind(target.map(|t| &t.workspace)).bind(target.map(|t| &t.zapper))
+            .bind(target.map(|t| &t.account)).bind(target.map(|t| &t.workspace)).bind(target.map(|t| &t.intern))
             .execute(&self.pool).await?.rows_affected();
         Ok(stored > 0)
     }

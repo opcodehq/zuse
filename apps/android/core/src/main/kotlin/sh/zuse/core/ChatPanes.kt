@@ -9,19 +9,19 @@ import kotlinx.serialization.Serializable
 enum class ChatPaneKind {
     /** A further session of the chat, by its ID. */
     @SerialName("session") Session,
-    /** A Zapper's worker threads. */
+    /** An Intern's worker threads. */
     @SerialName("threads") Threads,
-    /** Pull requests linked from a Zapper's issues. */
+    /** Pull requests linked from an Intern's issues. */
     @SerialName("pullRequests") PullRequests,
-    /** A Zapper's issues. */
+    /** An Intern's issues. */
     @SerialName("issues") Issues,
     /** One live shell on the chat's computer, in the chat's folder. */
     @SerialName("terminal") Terminal,
     /** The chat checkout's file tree. */
     @SerialName("files") Files,
-    /** A Zapper's Drive documents. */
+    /** An Intern's Drive documents. */
     @SerialName("docs") Docs,
-    /** A Zapper's overview page. */
+    /** An Intern's overview page. */
     @SerialName("overview") Overview,
     /** The chat checkout's uncommitted changes. */
     @SerialName("changes") Changes,

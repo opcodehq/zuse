@@ -106,13 +106,13 @@ if ! cargo test "${cargo_args[@]}" --no-run; then
 fi
 
 declare -A names=(
-  [1]=flow_1_new_zapper_on_cloud
+  [1]=flow_1_new_intern_on_cloud
   [2]=flow_2_new_cloud_chat
   [3]=flow_3_cloud_chat_reconnects
   [4]=flow_4_slack_settings
   [5]=flow_5_agent_accounts
-  [6]=flow_6_zapper_kickoff_and_question
-  [7]=flow_7_zapper_worker_thread
+  [6]=flow_6_intern_kickoff_and_question
+  [7]=flow_7_intern_worker_thread
   [8]=flow_8_team_chat_stays_connected
   [9]=flow_9_deploy_shows_no_reconnect
   [10]=flow_10_slack_started_chat

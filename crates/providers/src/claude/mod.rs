@@ -220,7 +220,7 @@ pub fn asks_computer(options: &serde_json::Map<String, Value>) -> bool {
 }
 
 /// Run option the host stamps on a request whose standing instructions belong
-/// in the system prompt rather than in every user turn (a Zapper's brief).
+/// in the system prompt rather than in every user turn (an Intern's brief).
 /// It launches as `--append-system-prompt`, so Claude Code's own prompt and
 /// tools stay intact. It is fixed at spawn: a different value needs a new
 /// process, which resumes the same session with the new instructions.

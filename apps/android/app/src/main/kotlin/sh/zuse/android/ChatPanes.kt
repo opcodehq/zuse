@@ -128,7 +128,7 @@ class ChatPaneScope(val workspace: WorkspaceViewModel, val chat: Session) {
         }
 }
 
-/** A picker row another part of the app adds, like a Zapper's issues or a chat's pull request. */
+/** A picker row another part of the app adds, like an Intern's issues or a chat's pull request. */
 data class ChatPaneTile(
     val kind: ChatPaneKind,
     val title: String,
@@ -137,7 +137,7 @@ data class ChatPaneTile(
 )
 
 /**
- * Content for pane kinds that other parts of the app provide (pull requests and Zappers). Each
+ * Content for pane kinds that other parts of the app provide (pull requests and Interns). Each
  * registers what its panes show and which tiles the picker offers for a chat; kinds nobody provides
  * show a quiet placeholder.
  */
@@ -593,10 +593,10 @@ private fun PaneSelection(scope: ChatPaneScope) {
         terminals =
             client?.let { runCatching { TerminalClient(it).list(scope.chatId) }.getOrNull() } ?: emptyList()
     }
-    // A Zapper's conversation has no checkout of its own to review.
-    val zapperChat = workspace.zappers.keepsChat(scope.chatId)
+    // An Intern's conversation has no checkout of its own to review.
+    val internChat = workspace.interns.keepsChat(scope.chatId)
     val tiles = buildList {
-        if (workspace.connected && !zapperChat) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
+        if (workspace.connected && !internChat) add(ChatPaneTile(ChatPaneKind.Changes, "Changes"))
         // Terminals and files need the current engine protocol.
         if (client != null) {
             add(ChatPaneTile(ChatPaneKind.Terminal, "Terminals", terminals.size.takeIf { it > 0 }))
@@ -609,8 +609,8 @@ private fun PaneSelection(scope: ChatPaneScope) {
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
-        // A Zapper's conversation is its only session.
-        if (workspace.addsSessions && !zapperChat) {
+        // An Intern's conversation is its only session.
+        if (workspace.addsSessions && !internChat) {
             item("new-session") {
                 val adding = scope.chatId in scope.store.addingSession
                 PaneTile(

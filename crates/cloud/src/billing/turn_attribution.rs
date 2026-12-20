@@ -1,5 +1,5 @@
 //! Split workspace machine time by the sender of the active turn (a team
-//! Zapper's owner on its computer).
+//! Intern's owner on its computer).
 use crate::error::ApiError;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -45,8 +45,8 @@ pub(crate) async fn start(
     .bind(command)
     .bind(now)
     .bind(row["request_config"]["sharingPolicy"]["creatorMembershipId"].as_str())
-    // A team Zapper's turns run as, and spend for, its owner.
-    .bind(crate::access::WorkspaceChat::from_row(row).is_ok_and(|chat| chat.team_zapper()))
+    // A team Intern's turns run as, and spend for, its owner.
+    .bind(crate::access::WorkspaceChat::from_row(row).is_ok_and(|chat| chat.team_intern()))
     .execute(&mut **tx)
     .await?;
     Ok(())

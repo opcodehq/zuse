@@ -88,10 +88,10 @@ pub(crate) fn interrupted_tool(message: &str) -> Option<&str> {
         .strip_suffix(" has an unknown outcome. Inspect it before retrying.")
 }
 
-pub(crate) fn interrupted_zapper_action(message: &str) -> bool {
+pub(crate) fn interrupted_intern_action(message: &str) -> bool {
     matches!(
         interrupted_tool(message),
-        Some("zuse_zapper_acknowledge" | "zuse_zapper_command")
+        Some("zuse_intern_acknowledge" | "zuse_intern_command")
     )
 }
 
@@ -938,9 +938,9 @@ pub(crate) struct TrayState {
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
     pub(super) background_stops: std::collections::HashSet<String>,
-    /// The working threads of the Zapper whose coordinator is in front
-    /// (see `Composer::set_zapper_threads`).
-    pub(super) zapper_threads: Option<super::background_tray::ZapperThreads>,
+    /// The working threads of the Intern whose coordinator is in front
+    /// (see `Composer::set_intern_threads`).
+    pub(super) intern_threads: Option<super::background_tray::InternThreads>,
 }
 
 #[derive(Default, PartialEq, serde::Deserialize)]
@@ -1364,7 +1364,7 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
-        // A cloud computer (a cloud Zapper's) says nothing about itself
+        // A cloud computer (a cloud Intern's) says nothing about itself
         // here, as a local chat says nothing about its engine: asleep,
         // waking, starting or reconnecting, its chat reads from what it has
         // and a message sent meanwhile shows in the chat with the working
@@ -1379,9 +1379,9 @@ impl Composer {
         if let Some(row) = saved_history_failed_row(&self.state, cx) {
             return Some(row);
         }
-        // A cloud computer still coming up (a new Zapper's, or one woken)
-        // is starting, not offline: its chat shows the Zapper starting, as
-        // a local Zapper's does, and no row here says otherwise. A message
+        // A cloud computer still coming up (a new Intern's, or one woken)
+        // is starting, not offline: its chat shows the Intern starting, as
+        // a local Intern's does, and no row here says otherwise. A message
         // sent meanwhile waits for it (its held row says so).
         if state.computer_starting() {
             return None;
@@ -2705,8 +2705,8 @@ impl Composer {
         }
         // The harness already queued the owner's message before recovering
         // the interrupted call. Sending the original prompt again duplicates it.
-        let resume_zapper = interrupted_zapper_action(&message);
-        let retry = if resume_zapper {
+        let resume_intern = interrupted_intern_action(&message);
+        let retry = if resume_intern {
             Some("Continue".to_string())
         } else {
             entries_prompt.filter(|_| interrupted_tool(&message).is_none())
@@ -2744,7 +2744,7 @@ impl Composer {
             actions.push(
                 tray_text_action(
                     "tray-error-retry",
-                    if resume_zapper { "Continue" } else { "Retry" },
+                    if resume_intern { "Continue" } else { "Retry" },
                     None,
                     theme,
                 )
@@ -2782,7 +2782,7 @@ impl Composer {
         }
         let dismiss_chat = chat.clone();
         let dismiss_id = error_id.clone();
-        let (title, subtitle) = if resume_zapper {
+        let (title, subtitle) = if resume_intern {
             (
                 "Paused".into(),
                 "Continue to pick up your last request.".to_string(),
@@ -4025,15 +4025,15 @@ mod tests {
     #[test]
     fn interrupted_actions_are_not_connection_retries() {
         let ack =
-            "Tool zuse_zapper_acknowledge has an unknown outcome. Inspect it before retrying.";
+            "Tool zuse_intern_acknowledge has an unknown outcome. Inspect it before retrying.";
         assert_eq!(classify_provider_error(ack), ProviderErrorKind::Generic);
-        assert!(interrupted_zapper_action(ack));
+        assert!(interrupted_intern_action(ack));
         let command = ack.replace("acknowledge", "command");
-        assert!(interrupted_zapper_action(&command));
-        assert!(!interrupted_zapper_action(
-            &ack.replace("zuse_zapper_acknowledge", "shell")
+        assert!(interrupted_intern_action(&command));
+        assert!(!interrupted_intern_action(
+            &ack.replace("zuse_intern_acknowledge", "shell")
         ));
-        assert_eq!(interrupted_tool(&command), Some("zuse_zapper_command"));
+        assert_eq!(interrupted_tool(&command), Some("zuse_intern_command"));
         assert_eq!(
             classify_provider_error("Retrying connection"),
             ProviderErrorKind::Reconnecting
@@ -4072,7 +4072,7 @@ mod tests {
         );
     }
 
-    /// INCIDENT (2026-12-17, Zapper 0c664883): a cloud turn ended errored on
+    /// INCIDENT (2026-12-17, Intern 0c664883): a cloud turn ended errored on
     /// its computer ("Model request failed (managed_inference_stream_interrupted)")
     /// while the desktop showed neither a reply nor an error. A cloud chat
     /// whose turn ends errored shows that error above the composer, with
@@ -4132,7 +4132,7 @@ mod tests {
                 .unwrap(),
             ]);
         });
-        // Without a command row (a Zapper's own first turn) and with a
+        // Without a command row (an Intern's own first turn) and with a
         // stale running one (an end event the server never got).
         for rows in [
             serde_json::json!([]),

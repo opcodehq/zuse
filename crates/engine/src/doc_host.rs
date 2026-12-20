@@ -5319,7 +5319,7 @@ impl DocHost {
             .await
     }
 
-    /// A turn this computer starts by itself (an automation's run, a Zapper's
+    /// A turn this computer starts by itself (an automation's run, an Intern's
     /// introduction) uses the same durable queue transaction and exact-ID
     /// replay as cloud mailbox commands; the caller persists the entry first.
     /// On a cloud host this is the only way such a turn runs: opaque local
@@ -7372,7 +7372,7 @@ impl DocHost {
     /// [`Self::request_from_chat_row`] for continuing the user's own chat
     /// after a restart. The row saves the sandbox but not `auto_approve`, so
     /// derive it the way the composer does; otherwise a Full access chat
-    /// comes back asking for approval. Automated runs (Zappers, CI repair,
+    /// comes back asking for approval. Automated runs (Interns, CI repair,
     /// voice) keep using the row as-is and never gain the bypass here.
     pub(crate) fn continuation_request_from_chat_row(
         &self,
@@ -8161,10 +8161,10 @@ mod stop_target_tests {
 
 /// Issuers of turns a computer starts by itself; see
 /// [`DocHost::admit_computer_command`].
-const COMPUTER_ISSUERS: &[&str] = &["automation:", "zapper:"];
+const COMPUTER_ISSUERS: &[&str] = &["automation:", "intern:"];
 
 /// A turn this computer starts by itself, as
-/// [`DocHost::admit_computer_command`] admits it: a Zapper's introduction
+/// [`DocHost::admit_computer_command`] admits it: an Intern's introduction
 /// and its wakes are built here, so both take the same admitted path.
 /// `issuer` starts with one of [`COMPUTER_ISSUERS`].
 pub(crate) fn computer_turn(

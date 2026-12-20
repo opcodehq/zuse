@@ -1,7 +1,7 @@
-//! Cloud Zappers on Discord.
+//! Cloud Interns on Discord.
 //!
-//! One shared Zuse bot serves every Zapper: people tag a role named after the
-//! Zapper, and answers are posted under its name ([`shared`]). A Zapper can
+//! One shared Zuse bot serves every Intern: people tag a role named after the
+//! Intern, and answers are posted under its name ([`shared`]). An Intern can
 //! instead have a bot its owner created; Discord has no API for creating one,
 //! so the owner pastes its token. Both use the same gateway connection
 //! (Discord only delivers messages over one) and durable request delivery.
@@ -75,7 +75,7 @@ impl Discord {
                 .await?;
         anyhow::ensure!(
             exists,
-            "Apply 0110_discord_zappers.sql before enabling Discord"
+            "Apply 0110_discord_interns.sql before enabling Discord"
         );
         let shared = shared::Config::from_env()?.map(Arc::new);
         let master = MasterKey::parse(
@@ -120,7 +120,7 @@ impl Discord {
                 post(http::account_disconnect),
             )
             .route(
-                "/v1/cloud/discord/zappers",
+                "/v1/cloud/discord/interns",
                 get(http::get).post(http::change),
             )
             .route(
@@ -132,10 +132,10 @@ impl Discord {
             .route("/discord/oauth/callback", get(oauth::callback))
             .route(
                 "/discord/avatars/{mascot}/{file}",
-                get(crate::zapper_chat::avatars::avatar),
+                get(crate::intern_chat::avatars::avatar),
             )
             .route(
-                "/discord/pictures/{workspace}/{zapper}/{file}",
+                "/discord/pictures/{workspace}/{intern}/{file}",
                 get(picture),
             )
             .layer(DefaultBodyLimit::max(16 * 1024))
@@ -156,13 +156,13 @@ impl Discord {
     async fn access(&self, headers: &axum::http::HeaderMap) -> Result<Access, ApiError> {
         self.app.access(headers, AccessKind::Content).await
     }
-    async fn cloud_zapper(
+    async fn cloud_intern(
         &self,
         access: &Access,
         workspace: &str,
-        zapper: &str,
-    ) -> Result<zuse_protocol::zappers::Zapper, ApiError> {
-        crate::zapper_chat::cloud_zapper(&self.app, access, workspace, zapper).await
+        intern: &str,
+    ) -> Result<zuse_protocol::interns::Intern, ApiError> {
+        crate::intern_chat::cloud_intern(&self.app, access, workspace, intern).await
     }
     fn seal<T: Serialize>(&self, context: &str, value: &T) -> Result<String, ApiError> {
         seal(&self.master, context, value)
@@ -218,7 +218,7 @@ impl From<Refusal> for ApiError {
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {
     /// The Discord message id, with a suffix when the message asks several
-    /// Zappers, or a derived id for a worker report.
+    /// Interns, or a derived id for a worker report.
     id: String,
     /// The Discord message itself.
     message: String,
@@ -251,7 +251,7 @@ struct Event {
     /// Whether the progress message was posted through the webhook.
     #[serde(default)]
     progress_as_persona: bool,
-    /// Zappers offered as buttons when the request named none.
+    /// Interns offered as buttons when the request named none.
     #[serde(default)]
     choices: Vec<shared::Target>,
     /// `result` explains why nothing ran, so it needs no workspace access.
@@ -269,7 +269,7 @@ struct Event {
     /// The input request id already posted to Discord as a question.
     #[serde(default)]
     asked: Option<String>,
-    /// The user's reply text before wrapping in `ZapperRequest::prompt()`,
+    /// The user's reply text before wrapping in `InternRequest::prompt()`,
     /// kept so a thread reply can answer a pending agent question directly.
     #[serde(default)]
     raw_text: Option<String>,
@@ -323,14 +323,14 @@ fn open<T: for<'de> Deserialize<'de>>(
 fn command_id(bot: &str, event: &str) -> String {
     format!(
         "{}discord-{}",
-        zuse_protocol::chat_bridges::ZapperRequest::RECEIPT_PREFIX,
+        zuse_protocol::chat_bridges::InternRequest::RECEIPT_PREFIX,
         &hash(&format!("{bot}:{event}"))[..40]
     )
 }
 
 async fn picture(
     axum::extract::State(discord): axum::extract::State<Discord>,
-    axum::extract::Path((workspace, zapper, file)): axum::extract::Path<(String, String, String)>,
+    axum::extract::Path((workspace, intern, file)): axum::extract::Path<(String, String, String)>,
 ) -> axum::response::Response {
-    crate::zapper_chat::avatars::picture(&discord.app, &workspace, &zapper, &file).await
+    crate::intern_chat::avatars::picture(&discord.app, &workspace, &intern, &file).await
 }

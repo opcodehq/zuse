@@ -1,17 +1,17 @@
 // One message entry: a user bubble or an assistant turn, plus its hover metadata strip.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
-import { zappersEnabled } from "@/core/experiments";
-import { Avatar, avatarOf, defaultAvatar } from "@/features/zappers/Avatar";
-import { attribution, isIntroduction, reactionReply } from "@/features/zappers/messages";
-import { ReactButton, ReactionBadge } from "@/features/zappers/Reactions";
-import { coordinatorOf } from "@/features/zappers/state";
-import { Summary } from "@/features/zappers/Summary";
+import { internsEnabled } from "@/core/experiments";
+import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
+import { attribution, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
+import { coordinatorOf } from "@/features/interns/state";
+import { Summary } from "@/features/interns/Summary";
 import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
-import { inCloudComputer } from "@/features/zappers/cloud";
+import { inCloudComputer } from "@/features/interns/cloud";
 import { forkChat, forkMenu } from "./actions";
 import { copyText } from "./clipboard";
 import { frameThrottled } from "./frame";
@@ -55,7 +55,7 @@ export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) 
 // User
 // ---------------------------------------------------------------------------
 
-const pictureOf = (zapperId: string) => state.zappers.find(z => z.id === zapperId)?.config.avatar ?? defaultAvatar(zapperId);
+const pictureOf = (internId: string) => state.interns.find(z => z.id === internId)?.config.avatar ?? defaultAvatar(internId);
 
 function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const attributed = createMemo(() => attribution(props.entry, userRawText(props.entry)));
@@ -71,8 +71,8 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const bodyId = () => `${props.entry.id}-body`;
   const reactable = () => !!coordinatorOf(props.ctx.chatId) && !attributed()?.sender && !attributed()?.label;
   return (
-    <div class="t-entry" data-role="user" data-zapper-message={attributed()?.sender ? "true" : undefined}>
-      <Show when={zappersEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().zapperId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
+    <div class="t-entry" data-role="user" data-intern-message={attributed()?.sender ? "true" : undefined}>
+      <Show when={internsEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().internId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
       <Show when={attributed()?.label}>{label => <span class="zp-message-sender" data-plain="true">Sent by {label()}</span>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>
@@ -106,11 +106,11 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const streaming = () => props.entry.status === "streaming";
   // Visibility of text parts only flips once per part, so this never rebuilds items on a token.
   const filled = createMemo(() => props.entry.parts.map((p) => (p.kind === "text" || p.kind === "reasoning" ? /\S/.test(p.text) : true)), { equals: sameList });
-  const zapper = () => view.route.kind === "zappers";
-  const compact = () => zapper() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
-  const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), zapper()));
+  const intern = () => view.route.kind === "interns";
+  const compact = () => intern() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
+  const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), intern()));
   const settledCopy = () => (streaming() ? "" : assistantCopyText(props.entry));
-  // In a Zapper's own conversation its replies carry its name, and a lone emoji is its reaction.
+  // In an Intern's own conversation its replies carry its name, and a lone emoji is its reaction.
   const speaker = () => coordinatorOf(props.ctx.chatId);
   const speaks = createMemo(() => props.entry.parts.some((p, i) => p.kind === "text" && filled()[i]));
   const reacted = createMemo(() => (speaker() ? reactionReply(props.entry, props.ctx.previous?.()) : null));
@@ -171,12 +171,12 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <VisualPart chatId={props.ctx.chatId} part={it().part} />}
         </Match>
         <Match when={props.item.kind === "uiBlock" && props.item}>
-          {(it) => <Show when={view.route.kind === "zappers"} fallback={<UiBlockNotice part={it().part} />}>
+          {(it) => <Show when={view.route.kind === "interns"} fallback={<UiBlockNotice part={it().part} />}>
             <Summary spec={it().part.spec} fallback={<UiBlockNotice part={it().part} />} />
           </Show>}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
-          {(it) => <Show when={view.route.kind !== "zappers" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} /></Show>}
+          {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} /></Show>}
         </Match>
         <Match when={props.item.kind === "error" && props.item}>
           {(it) => <ErrorChip part={it().part} />}
@@ -203,7 +203,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
 // Metadata strip: timestamp, worked time, copy and fork, revealed on hover or focus
 // ---------------------------------------------------------------------------
 
-function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The Zapper conversation a reaction belongs to. */ react?: string }) {
+function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The Intern conversation a reaction belongs to. */ react?: string }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));

@@ -2,7 +2,7 @@
 title: Operations
 icon: ListTree
 navTitle: "Operations"
-description: The control API's operation catalog, grouped by area, and every action a Zapper command accepts.
+description: The control API's operation catalog, grouped by area, and every action an Intern command accepts.
 section: api
 order: 5
 platforms: [desktop, serve]
@@ -30,19 +30,19 @@ These are the operations in API version `1`. `ControlInfo.methods` returns the s
 | `UpdateStatus` | Subscription |
 | `ApplyUpdate` | Call |
 
-## Zappers
+## Interns
 
-A Zapper is a persistent coordinator. It owns a purpose, repository scope, versioned files, decisions, issues, and worker conversations.
+An Intern is a persistent coordinator. It owns a purpose, repository scope, versioned files, decisions, issues, and worker conversations.
 
 | Operation | Kind | Parameters | Returns |
 | --- | --- | --- | --- |
-| `WatchZappers` | Subscription | none | `Zapper[]` whenever a Zapper changes |
-| `ZapperCommand` | Call | A [Zapper command](#zapper-commands) | The updated `Zapper`, or `null` |
-| `ZapperFiles` | Call | `zapperId`, optional `history` (boolean) | `ZapperFile[]`: `path`, `version`, `content` |
-| `ZapperEvents` | Call | `zapperId` | `ZapperEvent[]`: `id`, `zapperId`, `workerChatId`, `kind`, `summary`, `acknowledged` |
-| `ZapperIssue` | Call | `zapperId`, `issueId` | One `ZapperIssue` in full, including its activity |
-| `AckZapperEvents` | Call | `zapperId`, `eventIds` | Marks events acknowledged |
-| `ZapperThread` | Call | `zapperId`, `chatId` | A thread running on its own cloud computer: its visible messages, `pendingInput` and `status`; `null` for any other chat |
+| `WatchInterns` | Subscription | none | `Intern[]` whenever an Intern changes |
+| `InternCommand` | Call | A [Intern command](#intern-commands) | The updated `Intern`, or `null` |
+| `InternFiles` | Call | `internId`, optional `history` (boolean) | `InternFile[]`: `path`, `version`, `content` |
+| `InternEvents` | Call | `internId` | `InternEvent[]`: `id`, `internId`, `workerChatId`, `kind`, `summary`, `acknowledged` |
+| `InternIssue` | Call | `internId`, `issueId` | One `InternIssue` in full, including its activity |
+| `AckInternEvents` | Call | `internId`, `eventIds` | Marks events acknowledged |
+| `InternThread` | Call | `internId`, `chatId` | A thread running on its own cloud computer: its visible messages, `pendingInput` and `status`; `null` for any other chat |
 
 ## Devices, environments, and chats
 
@@ -150,23 +150,23 @@ A Zapper is a persistent coordinator. It owns a purpose, repository scope, versi
 | `InspectRecovery` | Call |
 | `ResolveRecovery` | Call |
 
-## Zapper commands
+## Intern commands
 
-`ZapperCommand` changes a Zapper. Its parameters are:
+`InternCommand` changes an Intern. Its parameters are:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `commandId` | string | ID you choose for this command. Reuse it only to retry the same input. See [Retrying Zapper commands safely](/api-reference#retrying-zapper-commands-safely). |
-| `zapperId` | string | The Zapper to change. For `create`, the new Zapper's ID. |
-| `expectedRevision` | number or null | Optional. The Zapper `revision` you based this command on. The command fails only if something it depends on changed after that revision. |
+| `commandId` | string | ID you choose for this command. Reuse it only to retry the same input. See [Retrying Intern commands safely](/api-reference#retrying-intern-commands-safely). |
+| `internId` | string | The Intern to change. For `create`, the new Intern's ID. |
+| `expectedRevision` | number or null | Optional. The Intern `revision` you based this command on. The command fails only if something it depends on changed after that revision. |
 | `action` | object | One of the actions below, or the same object encoded as a JSON string. |
 
-IDs use letters, digits, `-`, and `_`, up to 160 characters. The full JSON Schema is in `ControlInfo.schemas.ZapperCommand`.
+IDs use letters, digits, `-`, and `_`, up to 160 characters. The full JSON Schema is in `ControlInfo.schemas.InternCommand`.
 
 ```json title="command.json"
 {
   "commandId": "pause-release-1",
-  "zapperId": "release",
+  "internId": "release",
   "expectedRevision": 12,
   "action": { "type": "setStatus", "status": "paused" }
 }
@@ -208,9 +208,9 @@ The **Conflicts on** column says what `expectedRevision` protects. **Any change*
 
 | Shape | Fields |
 | --- | --- |
-| `config` (`ZapperConfig`) | `name`, `purpose`, `homeDeviceId`, `repositories` (`deviceId`, `spaceId`), `coordinatorModel`, `workerDeviceId`, `maxConcurrentWorkers`, `maxFollowups`, optional `avatar` (`mascot`, `color`) and `avatarImage` |
-| `worker` (`ZapperWorker`) | `chatId`, `deviceId`, `spaceId`, `objective`, `followups` |
-| `model` (`ZapperModel`) | `harness`, `model` (string or null) |
-| `details` (`ZapperIssueDetails`) | `title`, `description`, `status`, `priority`, `assigned`, `dueDate`, `labels`, `relations`, optional `owner`, `doneCriteria`, `outOfScope`, optional `parent` |
+| `config` (`InternConfig`) | `name`, `purpose`, `homeDeviceId`, `repositories` (`deviceId`, `spaceId`), `coordinatorModel`, `workerDeviceId`, `maxConcurrentWorkers`, `maxFollowups`, optional `avatar` (`mascot`, `color`) and `avatarImage` |
+| `worker` (`InternWorker`) | `chatId`, `deviceId`, `spaceId`, `objective`, `followups` |
+| `model` (`InternModel`) | `harness`, `model` (string or null) |
+| `details` (`InternIssueDetails`) | `title`, `description`, `status`, `priority`, `assigned`, `dueDate`, `labels`, `relations`, optional `owner`, `doneCriteria`, `outOfScope`, optional `parent` |
 
-Issue `status` is one of `backlog`, `todo`, `inProgress`, `needsYou`, `blocked`, `inReview`, `done`, or `canceled`. `priority` is `urgent`, `high`, `normal`, or `low`. `owner` is `{ "type": "zapper" }`, `{ "type": "user" }`, or `{ "type": "thread", "chatId": "..." }`.
+Issue `status` is one of `backlog`, `todo`, `inProgress`, `needsYou`, `blocked`, `inReview`, `done`, or `canceled`. `priority` is `urgent`, `high`, `normal`, or `low`. `owner` is `{ "type": "intern" }`, `{ "type": "user" }`, or `{ "type": "thread", "chatId": "..." }`.

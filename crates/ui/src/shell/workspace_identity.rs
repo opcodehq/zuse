@@ -85,10 +85,10 @@ impl Shell {
         }
         if home == self.state
             && cx
-                .try_global::<zuse_viewport::zapper_issues::ViewerAccount>()
+                .try_global::<zuse_viewport::intern_issues::ViewerAccount>()
                 .is_none_or(|current| current.0 != viewer)
         {
-            cx.set_global(zuse_viewport::zapper_issues::ViewerAccount(viewer));
+            cx.set_global(zuse_viewport::intern_issues::ViewerAccount(viewer));
         }
         let account_name = {
             let state = home.read(cx);

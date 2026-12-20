@@ -665,8 +665,8 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
     .await
     .unwrap();
     let ids: Vec<(String, Option<i64>)> = vec![
-        ("zapper-release-0".to_owned(), Some(t - 5_000)),
-        ("zapper-worker-a".to_owned(), None),
+        ("intern-release-0".to_owned(), Some(t - 5_000)),
+        ("intern-worker-a".to_owned(), None),
     ];
     assert!(
         f.control
@@ -772,8 +772,8 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
-    use zuse_protocol::zappers::{Zapper, ZapperFile, ZapperSnapshot};
+async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
+    use zuse_protocol::interns::{Intern, InternFile, InternSnapshot};
     let f = Fixture::new().await;
     sqlx::raw_sql(include_str!(
         "../../../migrations/0092_zapper_snapshots.sql"
@@ -782,13 +782,13 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     .await
     .unwrap();
     let t = now();
-    let zapper: Zapper = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"zapper-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
-    let mut zapper = zapper;
-    zapper.id = "z".repeat(160);
-    let snapshot = |zapper: Zapper, notes: &str| ZapperSnapshot {
+    let intern: Intern = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"intern-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
+    let mut intern = intern;
+    intern.id = "z".repeat(160);
+    let snapshot = |intern: Intern, notes: &str| InternSnapshot {
         threads: Default::default(),
-        zapper,
-        files: vec![ZapperFile {
+        intern,
+        files: vec![InternFile {
             item_id: None,
             path: "NOTES.md".into(),
             version: 2,
@@ -807,26 +807,26 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     };
     assert!(
         f.control
-            .runtime_publish_zappers("ws-bob", "wrong", vec![], t)
+            .runtime_publish_interns("ws-bob", "wrong", vec![], t)
             .await
             .is_err()
     );
     f.control
-        .runtime_publish_zappers(
+        .runtime_publish_interns(
             "ws-bob",
             "fixture-credential",
-            vec![snapshot(zapper.clone(), "plan")],
+            vec![snapshot(intern.clone(), "plan")],
             t,
         )
         .await
         .unwrap();
     let read = f
         .control
-        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .workspace_interns("ws-bob", &bob("user-bob"))
         .await
         .unwrap();
     assert_eq!(read.len(), 1);
-    assert_eq!(read[0].zapper.revision, 3);
+    assert_eq!(read[0].intern.revision, 3);
     assert_eq!(read[0].files[0].content, "plan");
     // Stored sealed, and other accounts can't read it.
     let sealed: String = sqlx::query_scalar("SELECT sealed FROM zuse_rust_zapper_snapshots")
@@ -836,28 +836,28 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     assert!(!sealed.contains("plan"));
     assert!(
         f.control
-            .workspace_zappers("ws-bob", &bob("user-eve"))
+            .workspace_interns("ws-bob", &bob("user-eve"))
             .await
             .is_err()
     );
     // Oversized files are refused; a newer copy replaces the old one; a
-    // Zapper missing from the list was deleted.
-    let huge = "x".repeat(zuse_protocol::zappers::SNAPSHOT_FILE_BYTES + 1);
+    // Intern missing from the list was deleted.
+    let huge = "x".repeat(zuse_protocol::interns::SNAPSHOT_FILE_BYTES + 1);
     assert!(
         f.control
-            .runtime_publish_zappers(
+            .runtime_publish_interns(
                 "ws-bob",
                 "fixture-credential",
-                vec![snapshot(zapper.clone(), &huge)],
+                vec![snapshot(intern.clone(), &huge)],
                 t
             )
             .await
             .is_err()
     );
-    let mut newer = zapper.clone();
+    let mut newer = intern.clone();
     newer.revision = 4;
     f.control
-        .runtime_publish_zappers(
+        .runtime_publish_interns(
             "ws-bob",
             "fixture-credential",
             vec![snapshot(newer, "done")],
@@ -867,25 +867,25 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         .unwrap();
     let read = f
         .control
-        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .workspace_interns("ws-bob", &bob("user-bob"))
         .await
         .unwrap();
     assert_eq!(
-        (read[0].zapper.revision, read[0].files[0].content.as_str()),
+        (read[0].intern.revision, read[0].files[0].content.as_str()),
         (4, "done")
     );
     // Accepted large sets retain coordinator metadata while file previews
     // stay within both sealed-row and client response limits.
     let large: Vec<_> = (0..4)
         .map(|n| {
-            let mut item = snapshot(zapper.clone(), "unused");
-            item.zapper.id = format!("large-{n}");
+            let mut item = snapshot(intern.clone(), "unused");
+            item.intern.id = format!("large-{n}");
             item.files = (0..40)
-                .map(|file| ZapperFile {
+                .map(|file| InternFile {
                     item_id: None,
                     path: format!("file-{file}.md"),
                     version: 1,
-                    content: "x".repeat(zuse_protocol::zappers::SNAPSHOT_FILE_BYTES),
+                    content: "x".repeat(zuse_protocol::interns::SNAPSHOT_FILE_BYTES),
                     deleted: false,
                 })
                 .collect();
@@ -893,12 +893,12 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         })
         .collect();
     f.control
-        .runtime_publish_zappers("ws-bob", "fixture-credential", large, t + 2)
+        .runtime_publish_interns("ws-bob", "fixture-credential", large, t + 2)
         .await
         .unwrap();
     let bounded = f
         .control
-        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .workspace_interns("ws-bob", &bob("user-bob"))
         .await
         .unwrap();
     assert_eq!(bounded.len(), 4);
@@ -908,10 +908,10 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     // must not repeatedly serialize it or get stuck on an exhausted row.
     let empty_files: Vec<_> = (0..5)
         .map(|n| {
-            let mut item = snapshot(zapper.clone(), "unused");
-            item.zapper.id = format!("empty-{n}");
+            let mut item = snapshot(intern.clone(), "unused");
+            item.intern.id = format!("empty-{n}");
             item.files = (0..5000)
-                .map(|file| ZapperFile {
+                .map(|file| InternFile {
                     item_id: None,
                     path: format!("{}-{file}.md", "f".repeat(230)),
                     version: 1,
@@ -923,24 +923,24 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         })
         .collect();
     f.control
-        .runtime_publish_zappers("ws-bob", "fixture-credential", empty_files, t + 3)
+        .runtime_publish_interns("ws-bob", "fixture-credential", empty_files, t + 3)
         .await
         .unwrap();
     let bounded = f
         .control
-        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .workspace_interns("ws-bob", &bob("user-bob"))
         .await
         .unwrap();
     assert_eq!(bounded.len(), 5);
     assert!(bounded.iter().map(|s| s.files.len()).sum::<usize>() < 25_000);
     assert!(serde_json::to_vec(&bounded).unwrap().len() <= 6 * 1024 * 1024);
     f.control
-        .runtime_publish_zappers("ws-bob", "fixture-credential", vec![], t + 2)
+        .runtime_publish_interns("ws-bob", "fixture-credential", vec![], t + 2)
         .await
         .unwrap();
     assert!(
         f.control
-            .workspace_zappers("ws-bob", &bob("user-bob"))
+            .workspace_interns("ws-bob", &bob("user-bob"))
             .await
             .unwrap()
             .is_empty()
@@ -951,7 +951,7 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
         .unwrap();
     assert!(
         f.control
-            .workspace_zappers("ws-bob", &bob("user-bob"))
+            .workspace_interns("ws-bob", &bob("user-bob"))
             .await
             .is_err()
     );
@@ -982,8 +982,8 @@ impl crate::objects::Objects for MemoryObjects {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn zapper_files_live_on_drive_and_retries_apply_once() {
-    use crate::runtime::zapper_files::Request;
+async fn intern_files_live_on_drive_and_retries_apply_once() {
+    use crate::runtime::intern_files::Request;
     let objects = Arc::new(MemoryObjects::default());
     let f = Fixture::build(Some(objects.clone())).await;
     for migration in [
@@ -998,11 +998,11 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
             .unwrap();
     }
     let t = now();
-    let call = |zapper: &'static str, request: Request| {
+    let call = |intern: &'static str, request: Request| {
         let control = &f.control;
         async move {
             control
-                .runtime_zapper_files("ws-bob", "fixture-credential", zapper, request, t)
+                .runtime_intern_files("ws-bob", "fixture-credential", intern, request, t)
                 .await
         }
     };
@@ -1015,7 +1015,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     };
     assert!(
         f.control
-            .runtime_zapper_files("ws-bob", "wrong", "release", Request::List, t)
+            .runtime_intern_files("ws-bob", "wrong", "release", Request::List, t)
             .await
             .is_err()
     );
@@ -1081,16 +1081,16 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     // IDs accepted by the engine must also fit the remote folder mapping.
     let longest = "z".repeat(160);
     f.control
-        .runtime_zapper_files(
+        .runtime_intern_files(
             "ws-bob",
             "fixture-credential",
             &longest,
-            write("long-zapper-id", "NOTES.md", "supported", 0),
+            write("long-intern-id", "NOTES.md", "supported", 0),
             t,
         )
         .await
         .unwrap();
-    // A new Zapper's empty files, then a real edit.
+    // A new Intern's empty files, then a real edit.
     call("release", write("c1", "NOTES.md", "", 0))
         .await
         .unwrap();
@@ -1110,7 +1110,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
             .await
             .unwrap_err()
             .code,
-        "zapper_file_version_conflict"
+        "intern_file_version_conflict"
     );
     let read = call(
         "release",
@@ -1220,9 +1220,9 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         .await
         .unwrap_err()
         .code,
-        "zapper_file_not_found"
+        "intern_file_not_found"
     );
-    // Each Zapper has its own folder; paths can't climb out of it.
+    // Each Intern has its own folder; paths can't climb out of it.
     assert_eq!(
         call("other", Request::List).await.unwrap()["files"],
         json!([])
@@ -1245,7 +1245,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call("release", write("snapshot-a2", "batch/a.md", "two", 1))
         .await
         .unwrap();
-    let folder_entry = |listing: &Value, path: &str| zuse_protocol::zappers::ZapperFileVersion {
+    let folder_entry = |listing: &Value, path: &str| zuse_protocol::interns::InternFileVersion {
         path: path.into(),
         version: 0,
         item_id: Some(listing["folderIds"][path].as_str().unwrap().into()),
@@ -1253,7 +1253,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     let batch = folder_entry(&call("release", Request::List).await.unwrap(), "batch");
     let old = vec![
         batch.clone(),
-        zuse_protocol::zappers::ZapperFileVersion {
+        zuse_protocol::interns::InternFileVersion {
             item_id: Some(first_id.clone()),
             path: "batch/a.md".into(),
             version: 1,
@@ -1289,7 +1289,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     assert!(listing["folderIds"]["new-parent"].is_null());
     let reviewed = vec![
         batch.clone(),
-        zuse_protocol::zappers::ZapperFileVersion {
+        zuse_protocol::interns::InternFileVersion {
             item_id: Some(first_id.clone()),
             path: "batch/a.md".into(),
             version: 2,
@@ -1427,7 +1427,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
                 expected_item_id: None,
                 files: vec![
                     folder_entry(&call("release", Request::List).await.unwrap(), "replace"),
-                    zuse_protocol::zappers::ZapperFileVersion {
+                    zuse_protocol::interns::InternFileVersion {
                         path: "replace/a.md".into(),
                         version: 1,
                         item_id: Some(prior_id)
@@ -1452,8 +1452,8 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn() {
-    use zuse_protocol::cloud_orchestration::ZapperThread;
+async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn() {
+    use zuse_protocol::cloud_orchestration::InternThread;
     use zuse_protocol::cloud_task_commands::ExecutionState;
     let f = Fixture::new().await;
     let t = now();
@@ -1463,7 +1463,7 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         async move {
             let mut tx = control.pool.begin().await.unwrap();
             control
-                .queue_zapper_report_tx(&mut tx, "ws-alice", command, state, None, t)
+                .queue_intern_report_tx(&mut tx, "ws-alice", command, state, None, t)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1485,15 +1485,15 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     .execute(&f.control.pool)
     .await
     .unwrap();
-    let link = |coordinator: &str| ZapperThread {
-        zapper_id: "release".into(),
+    let link = |coordinator: &str| InternThread {
+        intern_id: "release".into(),
         coordinator_chat_id: coordinator.into(),
-        worker_chat_id: "zapper-worker-1".into(),
+        worker_chat_id: "intern-worker-1".into(),
         name: "Fix login".into(),
     };
     assert!(
         f.control
-            .link_zapper_thread("ws-bob", "ws-alice", &link("unknown-chat"), "delegate-1", t)
+            .link_intern_thread("ws-bob", "ws-alice", &link("unknown-chat"), "delegate-1", t)
             .await
             .is_err()
     );
@@ -1503,29 +1503,29 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,session_id text,state text,error_code text,updated_at bigint); CREATE TABLE zuse_rust_mailbox_commands(workspace_id text,command_id text,lane text); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','worker','completed',NULL,1),('ws-alice','fast-answer','worker','completed',NULL,1),('ws-alice','turn-1','worker','running',NULL,1),('ws-alice','answer-1','worker','running',NULL,1); INSERT INTO zuse_rust_mailbox_commands VALUES('ws-alice','fast-turn','task-execution:worker'),('ws-alice','fast-answer','task-control:worker'),('ws-alice','turn-1','task-execution:worker'),('ws-alice','answer-1','task-control:worker')")
         .execute(&f.control.pool).await.unwrap();
     f.control
-        .link_zapper_thread(
+        .link_intern_thread(
             "ws-bob",
             "ws-alice",
-            &link("zapper-release-0"),
+            &link("intern-release-0"),
             "delegate-1",
             t,
         )
         .await
         .unwrap();
     // The one resolver: the thread's computer and its coordinator. Only
-    // the Zapper's own computer may wake this thread.
+    // the Intern's own computer may wake this thread.
     let resolved = f
         .control
-        .zapper_thread_of("ws-bob", "ws-alice")
+        .intern_thread_of("ws-bob", "ws-alice")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(resolved.coordinator_chat, "zapper-release-0");
-    assert_eq!(resolved.worker_chat, "zapper-worker-1");
+    assert_eq!(resolved.coordinator_chat, "intern-release-0");
+    assert_eq!(resolved.worker_chat, "intern-worker-1");
     assert_eq!(resolved.initial_delivery, "delegate-1");
     assert!(
         f.control
-            .zapper_thread_of("ws-alice", "ws-bob")
+            .intern_thread_of("ws-alice", "ws-bob")
             .await
             .unwrap()
             .is_none()
@@ -1558,9 +1558,9 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn zapper_drive_containers_are_member_private_and_removed_members_lose_runtime_access() {
+async fn intern_drive_containers_are_member_private_and_removed_members_lose_runtime_access() {
     use crate::auth::{Identity, Membership, MembershipRole, Principal};
-    use crate::runtime::zapper_files::Request;
+    use crate::runtime::intern_files::Request;
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Members(AtomicBool);
     #[async_trait::async_trait]
@@ -1609,7 +1609,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
         let extra = json!({"rustActorId":actor,"sharingPolicy":{"audience":"private","permission":"view","creatorSubject":actor,"creatorMembershipId":format!("member-{actor}"),"grants":[]}});
         sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:team',request_config=request_config || $1 WHERE workspace_id='ws-bob'").bind(extra).execute(&f.control.pool).await.unwrap();
         f.control
-            .runtime_zapper_files(
+            .runtime_intern_files(
                 "ws-bob",
                 "fixture-credential",
                 actor,
@@ -1631,7 +1631,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
     // Old organization rows identify their creator through the sharing policy.
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-'rustActorId' WHERE workspace_id='ws-bob'").execute(&f.control.pool).await.unwrap();
     f.control
-        .runtime_zapper_files("ws-bob", "fixture-credential", "bob", Request::List, t)
+        .runtime_intern_files("ws-bob", "fixture-credential", "bob", Request::List, t)
         .await
         .unwrap();
     members.0.store(true, Ordering::SeqCst);
@@ -1646,7 +1646,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
             .unwrap();
         assert!(
             f.control
-                .runtime_zapper_files("ws-bob", "fixture-credential", "bob", Request::List, t)
+                .runtime_intern_files("ws-bob", "fixture-credential", "bob", Request::List, t)
                 .await
                 .is_err()
         );
@@ -1656,8 +1656,8 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn zapper_snapshot_reuses_the_three_available_connections_and_returns_version_refs() {
-    use crate::runtime::zapper_files::Request;
+async fn intern_snapshot_reuses_the_three_available_connections_and_returns_version_refs() {
+    use crate::runtime::intern_files::Request;
     let f = Fixture::build(Some(Arc::new(MemoryObjects::default()))).await;
     for migration in [
         include_str!("../../../migrations/0091_drive.sql"),
@@ -1673,7 +1673,7 @@ async fn zapper_snapshot_reuses_the_three_available_connections_and_returns_vers
     let text = "\u{1}".repeat(768 * 1024);
     for (command, path) in [("notes", "NOTES.md"), ("rules", "AGENTS.md")] {
         f.control
-            .runtime_zapper_files(
+            .runtime_intern_files(
                 "ws-bob",
                 "fixture-credential",
                 "release",
@@ -1695,7 +1695,7 @@ async fn zapper_snapshot_reuses_the_three_available_connections_and_returns_vers
         held.push(f.control.pool.acquire().await.unwrap());
     }
     let read = || {
-        f.control.runtime_zapper_files(
+        f.control.runtime_intern_files(
             "ws-bob",
             "fixture-credential",
             "release",

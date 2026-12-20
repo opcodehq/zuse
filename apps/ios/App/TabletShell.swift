@@ -114,7 +114,7 @@ enum TabletMeasure {
             }
           }
           .overlay(alignment: .topTrailing) {
-            if tab == .zappers && needsYou > 0 {
+            if tab == .interns && needsYou > 0 {
               Text(needsYou > 99 ? "99+" : "\(needsYou)")
                 .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(.white)
@@ -129,7 +129,7 @@ enum TabletMeasure {
       .buttonStyle(.plain)
       .hoverEffect(.highlight)
       .accessibilityLabel(Self.title(tab))
-      .accessibilityValue(tab == .zappers && needsYou > 0 ? "\(needsYou) waiting for you" : "")
+      .accessibilityValue(tab == .interns && needsYou > 0 ? "\(needsYou) waiting for you" : "")
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityIdentifier("tab-" + tab.rawValue)
       .keyboardShortcut(Self.shortcut(tab), modifiers: .command)
@@ -137,7 +137,7 @@ enum TabletMeasure {
 
     @ViewBuilder private func icon(_ tab: AppTab, selected: Bool) -> some View {
       switch tab {
-      case .zappers: AppIcon(name: AppIcon.zapper, size: 19)
+      case .interns: AppIcon(name: AppIcon.intern, size: 19)
       case .chats:
         Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 17))
       case .prs: AppIcon(name: AppIcon.pullRequest, size: 18)
@@ -158,7 +158,7 @@ enum TabletMeasure {
 
     static func title(_ tab: AppTab) -> String {
       switch tab {
-      case .zappers: return "Zappers"
+      case .interns: return "Interns"
       case .chats: return "Chats"
       case .prs: return "Pull requests"
       case .more: return "More"
@@ -169,7 +169,7 @@ enum TabletMeasure {
     private static func shortcut(_ tab: AppTab) -> KeyEquivalent {
       switch tab {
       case .chats: return "1"
-      case .zappers: return "2"
+      case .interns: return "2"
       case .prs: return "3"
       case .more: return "4"
       case .search: return "f"

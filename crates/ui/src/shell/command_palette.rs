@@ -789,7 +789,7 @@ impl ChatSurface {
     /// Unarchived top-level chats by latest activity, the focused one aside.
     fn recent_threads(&self, limit: usize, cx: &App) -> Vec<String> {
         let state = self.source().read(cx);
-        let zappers = self.local_state.read(cx).zappers_enabled(cx);
+        let interns = self.local_state.read(cx).interns_enabled(cx);
         let now = Utc::now();
         // Snoozed and settled threads stay out of the unprompted list; typing
         // (or `is:quiet`) finds them.
@@ -799,7 +799,7 @@ impl ChatSurface {
             .filter(|chat| {
                 chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
             })
-            .filter(|chat| zappers || !state.is_zapper_row(chat))
+            .filter(|chat| interns || !state.is_intern_row(chat))
             .filter(|chat| {
                 state
                     .conversation_gone(crate::state::Conversation::Chat(&chat.id))
@@ -820,7 +820,7 @@ impl ChatSurface {
     /// (see `thread_search`).
     fn thread_matches(&self, query: &str, limit: usize, cx: &App) -> Vec<String> {
         let state = self.source().read(cx);
-        let zappers = self.local_state.read(cx).zappers_enabled(cx);
+        let interns = self.local_state.read(cx).interns_enabled(cx);
         let mut terms = thread_search::search_terms(query);
         let filter = thread_search::take_attention_filter(&mut terms);
         let now = Utc::now();
@@ -832,7 +832,7 @@ impl ChatSurface {
             .chats
             .iter()
             .filter(|chat| chat.is_top_level())
-            .filter(|chat| zappers || !state.is_zapper_row(chat))
+            .filter(|chat| interns || !state.is_intern_row(chat))
             .filter(|chat| {
                 state
                     .conversation_gone(crate::state::Conversation::Chat(&chat.id))

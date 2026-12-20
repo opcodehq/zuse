@@ -1125,13 +1125,13 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     );
 }
 
-/// A team Zapper always acts as its owner: a teammate's message makes the
+/// A team Intern always acts as its owner: a teammate's message makes the
 /// teammate its author, never the person whose computers, GitHub access and
 /// agent accounts the turn uses. An ordinary team chat still acts as its
 /// sender.
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
-async fn a_team_zapper_acts_as_its_owner_whoever_sent_the_message() {
+async fn a_team_intern_acts_as_its_owner_whoever_sent_the_message() {
     let Some(pool) = database().await else { return };
     let sender = || async {
         let mut conn = pool.acquire().await.unwrap();

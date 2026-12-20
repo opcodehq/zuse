@@ -7,8 +7,8 @@ import { M } from "./methods";
 import { RpcClient, type Subscription } from "./rpc";
 import { applyListUpdate, isResetListFrame, ListDesync, setState, state, type ConnectionStatus, type ListDomain } from "./store";
 import { OwnerTransport, type Transport } from "./transport";
-import type { Zapper } from "./zapper-types";
-import { wireMethod } from "./zapper-legacy";
+import type { Intern } from "./intern-types";
+import { wireMethod } from "./intern-legacy";
 import { reconcile } from "solid-js";
 
 export const rpc = new RpcClient();
@@ -205,25 +205,25 @@ function watchList(method: string, domain: ListDomain, onApplied?: () => void): 
 onConnected(() => watchList(M.WATCH_CHATS, "chats", () => setState(draft => { draft["workspaceSynced"] = true; })));
 onConnected(() => watchList(M.WATCH_SESSIONS, "sessions"));
 onConnected(() => {
-  // The hosted app has no engine of its own to watch: its Zappers live in the cloud (features/zappers/cloud.ts).
+  // The hosted app has no engine of its own to watch: its Interns live in the cloud (features/interns/cloud.ts).
   const hosted = hostedBrowser() && !location.hash.startsWith("#cloud=");
-  setState(draft => { draft.zappersReady = hosted; draft.zappersError = null; });
+  setState(draft => { draft.internsReady = hosted; draft.internsError = null; });
   if (hosted) return;
-  return rpc.subscribe<Zapper[]>(wireMethod(M.CONTROL_WATCH_ZAPPERS), {}, rows => {
+  return rpc.subscribe<Intern[]>(wireMethod(M.CONTROL_WATCH_INTERNS), {}, rows => {
     setState(draft => {
-      reconcile(rows, "id")(draft.zappers);
-      draft.zappersReady = true;
-      draft.zappersSupported = true;
-      draft.zappersError = null;
+      reconcile(rows, "id")(draft.interns);
+      draft.internsReady = true;
+      draft.internsSupported = true;
+      draft.internsError = null;
     });
   }, error => {
     setState(draft => {
-      draft.zappersReady = true;
+      draft.internsReady = true;
       if (error) {
         const unsupported = /capability|unknown method|not supported/i.test(error.message);
-        draft.zappersSupported = !unsupported;
-        if (unsupported) draft.zappers = [];
-        draft.zappersError = unsupported ? null : error.message;
+        draft.internsSupported = !unsupported;
+        if (unsupported) draft.interns = [];
+        draft.internsError = unsupported ? null : error.message;
       }
     });
   });

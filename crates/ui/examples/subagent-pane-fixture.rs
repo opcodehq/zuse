@@ -1,4 +1,4 @@
-//! A Zapper coordinator chat (or, with ZUSE_FIXTURE_PLAIN, a plain chat) in
+//! An Intern coordinator chat (or, with ZUSE_FIXTURE_PLAIN, a plain chat) in
 //! the production shell whose turn has a Thinking row, a subagent spawn chip
 //! and a command group. Isolated data, no agent runs. Prints `ready` once the
 //! transcript is on screen, then keeps presenting frames so an outside driver
@@ -83,7 +83,7 @@ fn main() -> anyhow::Result<()> {
         None,
         Some(workspace.to_string_lossy().into_owned()),
     )?;
-    core.workspace.rename_chat("coordinator", "zappers stuff")?;
+    core.workspace.rename_chat("coordinator", "interns stuff")?;
     let ipc_port = port();
     let _ipc = runtime.block_on(zuse_engine::serve_ipc(ipc_port, core.rpc_service()))?;
     let data = fixture_root
@@ -111,12 +111,12 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let device = core.device_id.clone();
-    let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(json!({
-        "id": "zapper", "revision": 1, "status": "active",
+    let intern: zuse_protocol::interns::Intern = serde_json::from_value(json!({
+        "id": "intern", "revision": 1, "status": "active",
         "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
         "workers": [], "decisions": [],
         "config": {
-            "name": "zappers stuff", "purpose": "Ship the Zapper polish", "homeDeviceId": device,
+            "name": "interns stuff", "purpose": "Ship the Intern polish", "homeDeviceId": device,
             "repositories": [], "workerDeviceId": device,
             "coordinatorModel": { "harness": "claude-code", "model": null },
             "maxConcurrentWorkers": 4, "maxFollowups": 3
@@ -235,7 +235,7 @@ fn main() -> anyhow::Result<()> {
                 ];
                 s.chats = chats;
                 if !plain {
-                    s.zappers = vec![zapper];
+                    s.interns = vec![intern];
                 }
                 s.selected_chat = Some("coordinator".into());
                 s.auto_selected = true;

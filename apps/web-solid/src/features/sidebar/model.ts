@@ -9,8 +9,8 @@ import { onScopeSwitch, pinnedIds, sections, type SidebarSection } from "./pins"
 import { isCollapsed, option, organization, shelfCollapsed, sidebarLayout } from "./prefs";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
-import { isZapperChat } from "@/core/zappers";
-import { captainTarget, coordinatorShaped, isZapperWorker, matchesFilter, takeSearchFilter } from "@/core/attention-model";
+import { isInternChat } from "@/core/interns";
+import { captainTarget, coordinatorShaped, isInternWorker, matchesFilter, takeSearchFilter } from "@/core/attention-model";
 import { attentionView, chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
 import { SHELF_EMPTY, SHELF_LABEL, activitySignals, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
@@ -66,7 +66,7 @@ export function workingThreads(at: number) {
   }
   const roots = new Set<string>();
   for (const chat of Object.values(state.chats)) {
-    if (chat.parentChatId || isArchived(chat) || isZapperChat(chat.id)) continue;
+    if (chat.parentChatId || isArchived(chat) || isInternChat(chat.id)) continue;
     if (liveStatus(state.sessions[chat.id], at) === "working") roots.add(chat.threadId ?? chat.id);
   }
   return roots.size;
@@ -226,7 +226,7 @@ export interface LayoutInput {
 
 /**
  * Search and its `is:` recovery filters see every thread, including quiet threads that
- * sidebar routes omit (Zapper captains and workers too): one row per thread root, side chats and
+ * sidebar routes omit (Intern captains and workers too): one row per thread root, side chats and
  * voice orchestrators aside.
  */
 export function searchCandidates(chats: Record<string, Chat> = state.chats): Chat[] {
@@ -246,7 +246,7 @@ export function layout(input: LayoutInput): Layout {
   const ownership = attentionView();
   const all = Object.values(state.chats).filter(chat => {
     const root = threadRoot(chat.id, state.chats) ?? chat.id;
-    return (state.zappersReady || !coordinatorShaped(root)) && !isZapperChat(chat.id) && !captainTarget(ownership, root) && !isZapperWorker(ownership, root);
+    return (state.internsReady || !coordinatorShaped(root)) && !isInternChat(chat.id) && !captainTarget(ownership, root) && !isInternWorker(ownership, root);
   });
   const topLevel = all.filter((chat) => !chat.parentChatId);
 
@@ -467,7 +467,7 @@ function cloudMatches(terms: string[], kind: ReturnType<typeof takeSearchFilter>
 /**
  * The optional unified list: Pinned and Active as two-line cards, then the collapsible Working,
  * Snoozed and Settled shelves (only parked rows are compact). Child work counts toward its
- * regular thread root. Zappers keep their own section. The open thread stays reachable when
+ * regular thread root. Interns keep their own section. The open thread stays reachable when
  * its shelf is collapsed.
  */
 export function activityBuckets(at: number, filter: string | null = option("spaceFilter"), showWorking = option("showWorking")) {
@@ -476,7 +476,7 @@ export function activityBuckets(at: number, filter: string | null = option("spac
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
   const signals = sidebarLayout() === "activity" ? activitySignalsSnapshot() : activitySignals(state.chats, state.sessions, at, id => deviceOnline(id, at));
-  const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.zappersReady);
+  const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.internsReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
   const status = new Map<string, Indicator>();

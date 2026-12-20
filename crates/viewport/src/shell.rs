@@ -872,27 +872,27 @@ impl WorkspaceView {
                             zuse_model::MessagePart::Text { id, text } => {
                                 let text = if user {
                                     let text = source.and_then(|s| s.text()).unwrap_or(text.as_str());
-                                    // The ids a Zapper gets with a Slack request are not for people.
-                                    zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
-                                        .then(|| zuse_protocol::slack::ZapperRequest::parse(text))
+                                    // The ids an Intern gets with a Slack request are not for people.
+                                    zuse_protocol::slack::InternRequest::is_message_id(&entry.id)
+                                        .then(|| zuse_protocol::slack::InternRequest::parse(text))
                                         .flatten()
                                         .map_or(text, |request| request.text)
                                 } else {
                                     text.as_str()
                                 };
                                 Some(if user {
-                                    let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.and_then(|s| crate::zapper_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
+                                    let attribution = zuse_protocol::presentation::intern_message::parse_display(text).or_else(|| source.and_then(|s| crate::intern_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
                                     let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_, body)| *body).unwrap_or(text));
                                     if let Some((sender, body)) = attribution.as_ref().filter(|(s, _)| s.activity) {
-                                        crate::zapper_issues::activity_notice(sender, body, entry.created_at).into_any_element()
+                                        crate::intern_issues::activity_notice(sender, body, entry.created_at).into_any_element()
                                     } else {
                                         column().when(attribution.is_none(), |d| d.items_end()).gap_3()
                                             .when(!parsed.text.is_empty(), |d| d.child(
                                                 div().max_w(relative(if attribution.is_some() { 1.0 } else { 0.85 })).px_4().py_3().rounded_xl()
                                                     .bg(rgb(0x1d1d1d)).text_size(px(if attribution.is_some() { 13. } else { 14. })).line_height(px(20.))
-                                                    .when_some(attribution.as_ref(), |d, (sender, _)| d.child(if matches!(source, Some(zuse_protocol::slack::MessageSource::Zapper { .. })) { crate::zapper_issues::sender_header_labeled(sender, zuse_protocol::slack::MessageSource::ZAPPER_LABEL) } else { crate::zapper_issues::sender_header(sender, entry.created_at) }))
+                                                    .when_some(attribution.as_ref(), |d, (sender, _)| d.child(if matches!(source, Some(zuse_protocol::slack::MessageSource::Intern { .. })) { crate::intern_issues::sender_header_labeled(sender, zuse_protocol::slack::MessageSource::INTERN_LABEL) } else { crate::intern_issues::sender_header(sender, entry.created_at) }))
                                                     .child(parsed.text.clone())))
-                                            .when(attribution.is_some(), |d| d.child(crate::zapper_issues::sender_footer(parsed.text.clone(), entry.created_at)))
+                                            .when(attribution.is_some(), |d| d.child(crate::intern_issues::sender_footer(parsed.text.clone(), entry.created_at)))
                                             .children(parsed.attachments.iter().map(|attachment| {
                                                 if zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
                                                     self.image_preview(&attachment.path, &attachment.name, 384., cx)
@@ -1379,10 +1379,10 @@ impl Render for WorkspaceView {
         // Transcripts skip "sent by" on the signed-in person's own messages.
         let viewer = self.cloud_account["user"]["id"].as_str().map(str::to_owned);
         if cx
-            .try_global::<crate::zapper_issues::ViewerAccount>()
+            .try_global::<crate::intern_issues::ViewerAccount>()
             .is_none_or(|current| current.0 != viewer)
         {
-            cx.set_global(crate::zapper_issues::ViewerAccount(viewer));
+            cx.set_global(crate::intern_issues::ViewerAccount(viewer));
         }
         let light = match self.preferences.appearance {
             zuse_protocol::presentation::AppearanceMode::Light => true,
@@ -1454,8 +1454,8 @@ impl Render for WorkspaceView {
         });
 
         let panel_width =
-            if self.selected_zapper().is_some() && !self.settings && !self.project_picker {
-                crate::zappers::ZAPPER_PANEL_WIDTH
+            if self.selected_intern().is_some() && !self.settings && !self.project_picker {
+                crate::interns::INTERN_PANEL_WIDTH
             } else if !self.right_open || self.settings || self.project_picker {
                 0.
             } else if self.right_tab == "browser" {
@@ -1722,12 +1722,12 @@ impl Render for WorkspaceView {
                     && !self.project_picker
                     && self.project_archive.project.is_none()
                     && !self.usage_open
-                    && self.selected_zapper().is_none(),
+                    && self.selected_intern().is_none(),
                 |d| d.child(self.workspace_panel(panel_width, cx)),
             )
             .when(
-                self.selected_zapper().is_some() && !self.settings && !self.project_picker,
-                |d| d.child(self.zapper_panel(window, cx)),
+                self.selected_intern().is_some() && !self.settings && !self.project_picker,
+                |d| d.child(self.intern_panel(window, cx)),
             )
             .when(self.preview_open.is_some() && !self.settings, |d| {
                 d.child(self.preview_overlay(window, cx))
@@ -1736,8 +1736,8 @@ impl Render for WorkspaceView {
             .when(self.thread_dialog.is_some(), |d| {
                 d.child(self.thread_dialog_view(cx))
             })
-            .when(self.zappers.form.is_some(), |d| {
-                d.child(self.zapper_form(cx))
+            .when(self.interns.form.is_some(), |d| {
+                d.child(self.intern_form(cx))
             })
             .when_some(self.onboarding_overlay(cx), |d, onboarding| {
                 d.child(onboarding)

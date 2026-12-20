@@ -534,7 +534,7 @@ mod publications;
 mod update_contracts;
 
 mod review_contracts;
-mod zapper_calls;
+mod intern_calls;
 
 #[test]
 fn fresh_organization_credit_admission_needs_no_agent_account() {

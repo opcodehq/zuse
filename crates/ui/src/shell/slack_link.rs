@@ -1,7 +1,7 @@
 //! Linking a chat to a Slack thread from a right-click menu. The chat menu
-//! links the chat itself; the Zapper menu links its coordinator chat (the
-//! engine posts those replies under the Zapper's own name and avatar).
-use super::submenu::{SubmenuHost, Trigger, ZAPPER_MENU_ROW_SLACK};
+//! links the chat itself; the Intern menu links its coordinator chat (the
+//! engine posts those replies under the Intern's own name and avatar).
+use super::submenu::{SubmenuHost, Trigger, INTERN_MENU_ROW_SLACK};
 use super::*;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{Channel, ChatLink};
@@ -12,7 +12,7 @@ const SLACK_SUBMENU_WIDTH: f32 = 264.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LinkState {
     pub(super) link: Option<ChatLink>,
-    /// All linked channels for a cloud Zapper (one for a desktop chat).
+    /// All linked channels for a cloud Intern (one for a desktop chat).
     pub(super) links: Vec<ChatLink>,
     /// False until Slack is connected in Settings → Cloud.
     pub(super) connected: bool,
@@ -138,11 +138,11 @@ impl Shell {
         let submenu = open.then(|| self.render_slack_submenu(host, chat_id, theme, cx));
         let key = match host {
             SubmenuHost::Chat => CHAT_MENU_ROW_SLACK,
-            SubmenuHost::Zapper => ZAPPER_MENU_ROW_SLACK,
+            SubmenuHost::Intern => INTERN_MENU_ROW_SLACK,
         };
         let id = match host {
             SubmenuHost::Chat => "chat-menu-slack",
-            SubmenuHost::Zapper => "zapper-menu-slack",
+            SubmenuHost::Intern => "intern-menu-slack",
         };
         self.render_submenu_trigger(
             Trigger {
@@ -171,7 +171,7 @@ impl Shell {
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
-        self.spawn_zapper_link_rpc(method, params, unavailable, cx, apply)
+        self.spawn_intern_link_rpc(method, params, unavailable, cx, apply)
     }
 
     /// Load `chat_id`'s link once per menu opening.
@@ -311,16 +311,16 @@ impl Shell {
                 Some(menu.chat_id.clone())
             }
             _ => self
-                .zapper_ui
+                .intern_ui
                 .menu
                 .as_open()
-                .and_then(|(computer, zapper_id, _)| {
+                .and_then(|(computer, intern_id, _)| {
                     self.row_computer(computer, cx)?
                         .source
                         .read(cx)
-                        .zappers
+                        .interns
                         .iter()
-                        .find(|z| &z.id == zapper_id)
+                        .find(|z| &z.id == intern_id)
                         .map(|z| z.coordinator_chat_id.clone())
                 }),
         };
@@ -393,7 +393,7 @@ impl Shell {
                 links,
                 ..
             }) if link.thread_ts.is_empty() => {
-                // Cloud Zappers can bind to multiple Slack channels. Show the
+                // Cloud Interns can bind to multiple Slack channels. Show the
                 // linked ones with per-channel unlink, plus the picker to add more.
                 self.ensure_slack_channels(cx);
                 let search = self.slack_search(cx);

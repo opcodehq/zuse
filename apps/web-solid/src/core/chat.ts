@@ -8,7 +8,7 @@ import type { Subscription } from "./rpc";
 import { setState, state } from "./store";
 import { applyTranscriptFrame, TranscriptDesync } from "./transcript";
 import { restoredChatId, setView, view } from "./view";
-import { hiddenZapperChat } from "./zappers";
+import { hiddenInternChat } from "./interns";
 
 /** Chat-scoped requests name the chat's host so remote devices route correctly. */
 export function chatRequest(chatId: string, params: Record<string, unknown> = {}) {
@@ -80,8 +80,8 @@ function watchTranscript(chatId: string): Subscription {
 
 createRoot(() => {
   createEffect(() => {
-    const chatId = hiddenZapperChat(view.selectedChatId) ? null : view.selectedChatId;
-    const worker=chatId ? state.zappers.flatMap(zapper=>zapper.workers).find(worker=>worker.chatId===chatId) : undefined;
+    const chatId = hiddenInternChat(view.selectedChatId) ? null : view.selectedChatId;
+    const worker=chatId ? state.interns.flatMap(intern=>intern.workers).find(worker=>worker.chatId===chatId) : undefined;
     const waiting=!!worker && (worker.queuePosition !== undefined || !state.chats[worker.chatId]);
     return [chatId,state.epoch,state.connection.kind === "connected",waiting] as const;
   }, ([chatId, , connected, waiting]) => {
@@ -93,7 +93,7 @@ createRoot(() => {
     if (state.transcript?.chatId !== chatId)
       setState(draft => { draft["transcript"] = { chatId, ready: false, messages: [], contextUsage: null, notice: null }; });
     // A queued/not-yet-created worker has no document to subscribe to. Its
-    // Zapper watch will start this effect once the conversation is ready.
+    // Intern watch will start this effect once the conversation is ready.
     if (!connected || waiting) return;
     const transcript = watchTranscript(chatId);
     const queue = rpc.subscribe<{ items?: unknown[]; paused?: boolean; queuePaused?: boolean; queueError?: string | null }>(M.WATCH_QUEUE, chatRequest(chatId), (value) => {

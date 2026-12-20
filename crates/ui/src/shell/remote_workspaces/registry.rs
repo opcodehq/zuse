@@ -475,7 +475,7 @@ impl Shell {
             .map(|tab| &tab.page)
             .chain(self.pull_request_pane.tabs.iter().map(|tab| &tab.page))
             .chain(
-                self.zapper_ui
+                self.intern_ui
                     .pull_request_page
                     .iter()
                     .map(|(_, page)| page),
@@ -499,8 +499,8 @@ impl Shell {
                 "A rename",
             ),
             (
-                self.zapper_ui.page.is_some() || self.zapper_ui.dialog.is_some(),
-                "A Zapper form",
+                self.intern_ui.page.is_some() || self.intern_ui.dialog.is_some(),
+                "An Intern form",
             ),
         ]
         .into_iter()

@@ -35,12 +35,12 @@ pub const MD_BLOCK_GAP: f32 = 12.0;
 pub const MD_TEXT_SIZE: f32 = crate::typography::TEXT_MD;
 pub const MD_LINE_HEIGHT: f32 = 22.0;
 pub(crate) const TRANSCRIPT_BLOCK_GAP: f32 = 13.0;
-pub(crate) const ZAPPER_TEXT_SIZE: f32 = 15.0;
-/// Space between a Zapper reply's paragraphs, and above a heading.
-pub(crate) const ZAPPER_BLOCK_GAP: f32 = 10.0;
-pub(crate) const ZAPPER_HEADING_GAP: f32 = 16.0;
-/// Where a Zapper reply's list text starts, whatever its marker.
-const ZAPPER_LIST_INDENT: f32 = 20.0;
+pub(crate) const INTERN_TEXT_SIZE: f32 = 15.0;
+/// Space between an Intern reply's paragraphs, and above a heading.
+pub(crate) const INTERN_BLOCK_GAP: f32 = 10.0;
+pub(crate) const INTERN_HEADING_GAP: f32 = 16.0;
+/// Where an Intern reply's list text starts, whatever its marker.
+const INTERN_LIST_INDENT: f32 = 20.0;
 pub(crate) const TRANSCRIPT_TEXT_SIZE: f32 = 14.0;
 pub(crate) const TRANSCRIPT_LINE_HEIGHT: f32 = 22.0;
 /// Default code block metrics; the rendered size comes from the theme.
@@ -80,7 +80,7 @@ pub fn table_hairline() -> Hsla {
 pub struct RenderOptions {
     /// Use the conversation's prose spacing and text hierarchy.
     pub(crate) transcript: bool,
-    pub(crate) zapper_reply: bool,
+    pub(crate) intern_reply: bool,
     pub tasks: Option<TaskUi>,
     pub media: Option<MediaUi>,
     /// Stable row key — prefixes element ids (scroll state, animations).
@@ -406,7 +406,7 @@ impl RenderOptions {
     pub fn settled(row_key: SharedString) -> Self {
         Self {
             transcript: false,
-            zapper_reply: false,
+            intern_reply: false,
             row_key,
             media: None,
             tasks: None,
@@ -422,8 +422,8 @@ impl RenderOptions {
     }
 
     fn prose_text_size(&self) -> f32 {
-        if self.zapper_reply {
-            ZAPPER_TEXT_SIZE
+        if self.intern_reply {
+            INTERN_TEXT_SIZE
         } else if self.transcript {
             TRANSCRIPT_TEXT_SIZE
         } else {
@@ -432,7 +432,7 @@ impl RenderOptions {
     }
 
     fn prose_line_height(&self) -> f32 {
-        if self.zapper_reply || self.transcript {
+        if self.intern_reply || self.transcript {
             TRANSCRIPT_LINE_HEIGHT
         } else {
             MD_LINE_HEIGHT
@@ -640,9 +640,9 @@ pub fn render_block(
         ),
         Block::Heading { level, runs } => {
             let (size, line) = heading_metrics(*level);
-            let (size, line) = if opts.zapper_reply {
+            let (size, line) = if opts.intern_reply {
                 // A heading never reads smaller than the text under it.
-                (size.clamp(ZAPPER_TEXT_SIZE, 17.0), TRANSCRIPT_LINE_HEIGHT)
+                (size.clamp(INTERN_TEXT_SIZE, 17.0), TRANSCRIPT_LINE_HEIGHT)
             } else if opts.transcript {
                 (size - 1.0, line - 1.0)
             } else {
@@ -666,7 +666,7 @@ pub fn render_block(
             .border_color(theme.accent.opacity(0.6))
             .bg(theme.accent.opacity(0.05))
             // Inside a chat bubble a quiet rail is enough.
-            .when(opts.zapper_reply, |d| {
+            .when(opts.intern_reply, |d| {
                 d.border_color(theme.text_faint)
                     .bg(gpui::transparent_black())
                     .py(px(0.0))
@@ -861,7 +861,7 @@ pub fn render_block(
             .flex_col()
             .gap(px(4.0))
             .children(items.iter().enumerate().map(|(item_ix, item)| {
-                let marker_color = if opts.zapper_reply && ordered_start.is_none() {
+                let marker_color = if opts.intern_reply && ordered_start.is_none() {
                     theme.text_faint
                 } else if opts.transcript {
                     theme.text_muted
@@ -942,8 +942,8 @@ pub fn render_block(
                     match ordered_start {
                         Some(start) => div()
                             .flex_none()
-                            .min_w(px(if opts.zapper_reply {
-                                ZAPPER_LIST_INDENT - 4.0
+                            .min_w(px(if opts.intern_reply {
+                                INTERN_LIST_INDENT - 4.0
                             } else {
                                 18.0
                             }))
@@ -954,8 +954,8 @@ pub fn render_block(
                             .into_any_element(),
                         None => div()
                             .flex_none()
-                            .min_w(px(if opts.zapper_reply {
-                                ZAPPER_LIST_INDENT - 4.0
+                            .min_w(px(if opts.intern_reply {
+                                INTERN_LIST_INDENT - 4.0
                             } else {
                                 18.0
                             }))
@@ -965,7 +965,7 @@ pub fn render_block(
                             .items_center()
                             .child(
                                 div()
-                                    .ml(px(if opts.zapper_reply { 7.0 } else { 1.0 }))
+                                    .ml(px(if opts.intern_reply { 7.0 } else { 1.0 }))
                                     .w(px(5.0))
                                     .h(px(5.0))
                                     .rounded_full()
@@ -977,7 +977,7 @@ pub fn render_block(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(if opts.zapper_reply { 4.0 } else { 8.0 }))
+                    .gap(px(if opts.intern_reply { 4.0 } else { 8.0 }))
                     .child(marker)
                     .child(
                         div()
@@ -1494,7 +1494,7 @@ fn flatten_cached(
             theme,
             base_weight,
             // A bubble already sets the text apart, so it stays at full strength.
-            opts.transcript && !opts.zapper_reply,
+            opts.transcript && !opts.intern_reply,
         ))
     };
     match &opts.cache {

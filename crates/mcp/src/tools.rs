@@ -67,41 +67,41 @@ pub struct Tools {
     pending_turns: tokio::sync::Mutex<HashMap<String, Arc<PendingTurn>>>,
 }
 
-/// Zapper tools are named `zapper_*`; the pre-rename names in
-/// `zappers::legacy::TOOLS` still route to the same operations for sessions
+/// Intern tools are named `intern_*`; the pre-rename names in
+/// `interns::legacy::TOOLS` still route to the same operations for sessions
 /// that listed tools before the rename (legacy, remove after one release).
-fn zapper_tool(name: &str) -> bool {
-    name.starts_with("zapper_") || zuse_protocol::zappers::legacy::current_tool(name).is_some()
+fn intern_tool(name: &str) -> bool {
+    name.starts_with("intern_") || zuse_protocol::interns::legacy::current_tool(name).is_some()
 }
 
 /// The current name of a tool listed under its pre-rename name.
 fn renamed(name: &str) -> &str {
-    zuse_protocol::zappers::legacy::current_tool(name).unwrap_or(name)
+    zuse_protocol::interns::legacy::current_tool(name).unwrap_or(name)
 }
 
-/// The zapper_command description. Its action list is generated from the
+/// The intern_command description. Its action list is generated from the
 /// command schema, so it names exactly the actions and fields the engine
 /// accepts; the prose only adds what the schema can't say.
-fn zapper_command_description() -> &'static str {
+fn intern_command_description() -> &'static str {
     static DESCRIPTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DESCRIPTION.get_or_init(|| {
         format!(
-            "Apply one Zapper command: commandId (new and unique; reuse only to retry a lost result), zapperId, expectedRevision (optional: the revision you read; it only conflicts when what the action depends on changed since, such as the issue you edit) and action {{type, ...fields}} (an object, or the same object as a JSON string). \
+            "Apply one Intern command: commandId (new and unique; reuse only to retry a lost result), internId, expectedRevision (optional: the revision you read; it only conflicts when what the action depends on changed since, such as the issue you edit) and action {{type, ...fields}} (an object, or the same object as a JSON string). \
 Actions (? = optional): {}. \
-Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: zapper | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
-Returns a compact result: the new revision, the changed issue, worker, decision or file, and a one-line summary. Pass fullState: true to get the whole Zapper state instead.",
-            zuse_protocol::zappers::action_catalog()
+Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: intern | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: intern-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
+Returns a compact result: the new revision, the changed issue, worker, decision or file, and a one-line summary. Pass fullState: true to get the whole Intern state instead.",
+            zuse_protocol::interns::action_catalog()
         )
     })
 }
 
 /// The command schema plus the tool-only `fullState` flag.
-fn zapper_command_schema() -> Value {
-    let mut schema = zuse_protocol::zappers::command_schema();
+fn intern_command_schema() -> Value {
+    let mut schema = zuse_protocol::interns::command_schema();
     if let Some(properties) = schema["properties"].as_object_mut() {
         properties.insert(
             "fullState".into(),
-            json!({"type": "boolean", "description": "Return the whole Zapper state instead of the compact result."}),
+            json!({"type": "boolean", "description": "Return the whole Intern state instead of the compact result."}),
         );
     }
     schema
@@ -109,16 +109,16 @@ fn zapper_command_schema() -> Value {
 
 /// Compact a command's full-state reply. Anything unexpected passes through.
 fn compact_command_result(args: &Value, result: Value) -> Value {
-    let Ok(command) = zuse_protocol::zappers::parse_command(args.clone()) else {
+    let Ok(command) = zuse_protocol::interns::parse_command(args.clone()) else {
         return result;
     };
-    match serde_json::from_value::<Option<zuse_protocol::zappers::Zapper>>(result.clone()) {
-        Ok(zapper) => zuse_protocol::zappers::command_summary(&command, zapper.as_ref()),
+    match serde_json::from_value::<Option<zuse_protocol::interns::Intern>>(result.clone()) {
+        Ok(intern) => zuse_protocol::interns::command_summary(&command, intern.as_ref()),
         Err(_) => result,
     }
 }
 
-/// zapper_events reads only what still needs acknowledging unless the
+/// intern_events reads only what still needs acknowledging unless the
 /// caller asks for `history`. Returns the engine request and that flag.
 fn events_request(mut args: Value) -> (Value, bool) {
     let history = args
@@ -130,7 +130,7 @@ fn events_request(mut args: Value) -> (Value, bool) {
     (args, history)
 }
 
-/// zapper_issue without an issue reads the compact list of open issues;
+/// intern_issue without an issue reads the compact list of open issues;
 /// `closed: true` adds closed ones and `full: true` asks for the whole board
 /// as before. Returns the engine request and, for a list, whether closed
 /// issues belong in it.
@@ -153,13 +153,13 @@ fn issue_request(mut args: Value) -> (Value, Option<bool>) {
 fn issue_reply(reply: Value, list: Option<bool>) -> Value {
     match list {
         Some(closed) if reply.get("config").is_some() => {
-            zuse_protocol::zappers::board_list(&reply, closed)
+            zuse_protocol::interns::board_list(&reply, closed)
         }
         _ => reply,
     }
 }
 
-/// `pause` is the only switch a Zapper has; the engine's call sets either way.
+/// `pause` is the only switch an Intern has; the engine's call sets either way.
 fn automation_request(mut args: Value) -> Value {
     if args["action"] == "pause" {
         args["action"] = json!("setEnabled");
@@ -169,7 +169,7 @@ fn automation_request(mut args: Value) -> Value {
 }
 
 fn coordinator_tool(name: &str) -> bool {
-    zapper_tool(name)
+    intern_tool(name)
         || matches!(
             name,
             "whoami"
@@ -1484,13 +1484,13 @@ impl Tools {
             });
         }
         all.push(ToolDef {
-            name: "zapper_website",
+            name: "intern_website",
             description: "Ask the user to fill a public HTTPS POST form privately in Zuse. Match real field names and HTML types or autocomplete purposes. The site supplies all purchase terms. Never supply values, prices, selectors or scripts. Submitted or uncertain does not mean completed. Never retry a purchase.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
-                "required":["zapperId","purpose","url","kind"],
+                "required":["internId","purpose","url","kind"],
                 "properties":{
-                    "zapperId":{"type":"string"},
+                    "internId":{"type":"string"},
                     "purpose":{"type":"string","minLength":1,"maxLength":160},
                     "url":{"type":"string","description":"Exact public HTTPS form URL without a query or fragment"},
                     "kind":{"type":"string","enum":["login","fields","checkout"]},
@@ -1506,13 +1506,13 @@ impl Tools {
             }),
         });
         all.push(ToolDef {
-            name: "zapper_automation",
+            name: "intern_automation",
             description: "Your own automations: prompts that wake you on a schedule or an event. list returns them with revisions and the last run. save creates one, on at once, or replaces one with id and expectedRevision, keeping it on or off as it was; tell the owner it is on and that they can turn it off on your page. If the result has cannotRun, it was saved off: tell the owner that reason. pause turns one off, delete removes it, run starts an enabled one now, runs lists recent runs.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
-                "required":["zapperId","action"],
+                "required":["internId","action"],
                 "properties":{
-                    "zapperId":{"type":"string"},
+                    "internId":{"type":"string"},
                     "action":{"type":"string","enum":["list","save","pause","delete","run","runs"]},
                     "id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":1,"description":"The revision you read. Required to save over or pause an existing one."},
@@ -1532,13 +1532,13 @@ impl Tools {
             }),
         });
         all.push(ToolDef {
-            name: "zapper_slack",
+            name: "intern_slack",
             description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
-                "required":["zapperId","action"],
+                "required":["internId","action"],
                 "properties":{
-                    "zapperId":{"type":"string"},
+                    "internId":{"type":"string"},
                     "action":{"type":"string","enum":["channels","read","thread","post"]},
                     "channel":{"type":"string","description":"Channel id (or name). Required for post when linked to multiple channels; optional for read/thread."},
                     "since":{"type":"integer"},
@@ -1548,13 +1548,13 @@ impl Tools {
             }),
         });
         all.push(ToolDef {
-            name: "zapper_discord",
+            name: "intern_discord",
             description: "Read and post in Discord across your connected server(s). channels lists available text channels. read lists recent messages (omit channel to check recent activity across connected channels, or pass a channel id; since in ms leaves out older messages). post sends a message in channel (or thread id when replying in a thread). Answers to a Discord request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
-                "required":["zapperId","action"],
+                "required":["internId","action"],
                 "properties":{
-                    "zapperId":{"type":"string"},
+                    "internId":{"type":"string"},
                     "action":{"type":"string","enum":["channels","read","post"]},
                     "channel":{"type":"string","description":"Discord channel id (or name). Required for post; optional for read."},
                     "since":{"type":"integer"},
@@ -1564,28 +1564,28 @@ impl Tools {
             }),
         });
         for (name, description) in [
-            ("zapper_command", zapper_command_description()),
+            ("intern_command", intern_command_description()),
             (
-                "zapper_files",
-                "Use query for ranked memory, decisions and skills. Read this Zapper's versioned files (rules, notes, digest, reports) with their current versions. Supply zapperId and optional history, or zapperId and path to read one file, including the read-only guides under guide/.",
+                "intern_files",
+                "Use query for ranked memory, decisions and skills. Read this Intern's versioned files (rules, notes, digest, reports) with their current versions. Supply internId and optional history, or internId and path to read one file, including the read-only guides under guide/.",
             ),
             (
-                "zapper_events",
-                "Read thread reports and blockers still waiting for zapper_acknowledge. Supply zapperId; add history: true to also list events already acknowledged.",
+                "intern_events",
+                "Read thread reports and blockers still waiting for intern_acknowledge. Supply internId; add history: true to also list events already acknowledged.",
             ),
             (
-                "zapper_issue",
-                "Read one issue in full, including its whole description and older activity: supply zapperId and issueId (or its code, such as ZAP-3). Supply only zapperId for a compact list of open issues (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add closed: true to list closed issues too, or full: true for the whole board with each open issue's recent activity.",
+                "intern_issue",
+                "Read one issue in full, including its whole description and older activity: supply internId and issueId (or its code, such as ZAP-3). Supply only internId for a compact list of open issues (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add closed: true to list closed issues too, or full: true for the whole board with each open issue's recent activity.",
             ),
             (
-                "zapper_acknowledge",
-                "Acknowledge handled thread reports. Supply zapperId and eventIds; unresolved human decisions remain separate.",
+                "intern_acknowledge",
+                "Acknowledge handled thread reports. Supply internId and eventIds; unresolved human decisions remain separate.",
             ),
         ] {
             all.push(ToolDef {
                 name,
                 description,
-                input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
+                input_schema: if name=="intern_command" {intern_command_schema()}else if name=="intern_issue" {json!({"type":"object","properties":{"internId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["internId"]})}else if name=="intern_events" {json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["internId"]})}else{json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["internId"]})},
             });
         }
         if self.cloud_computers && in_chat {
@@ -1623,9 +1623,9 @@ impl Tools {
                         && !tool.name.starts_with("plugins_")
                         && !tool.name.starts_with("device_")))
                     && (!self.zuse.is_coordinator() || coordinator_tool(tool.name))
-                    && (!zapper_tool(tool.name)
+                    && (!intern_tool(tool.name)
                         || self.zuse.is_coordinator()
-                        || (self.zuse.is_zapper_worker() && tool.name == "zapper_command"))
+                        || (self.zuse.is_intern_worker() && tool.name == "intern_command"))
             })
             .collect()
     }
@@ -1642,7 +1642,7 @@ impl Tools {
             return Err("Tool is unavailable to this external connection".into());
         }
         if self.zuse.is_coordinator() && !coordinator_tool(name) {
-            return Err("a Zapper delegates repository work to threads; use zapper_command".into());
+            return Err("an Intern delegates repository work to threads; use intern_command".into());
         }
         if matches!(name, crate::cloud_agent::SINGLE | crate::cloud_agent::BATCH) {
             if !self.cloud_computers || !self.has(name) {
@@ -1672,55 +1672,55 @@ impl Tools {
                     .ok_or("Private secrets require an originating chat")?;
                 self.zuse.call_once(zuse_rpc::methods::REQUEST_PRIVATE_OPERATION, json!({"chatId":chat,"targetDeviceId":self.zuse.origin().device_id,"operation":args})).await
             }
-            "zapper_website" => {
+            "intern_website" => {
                 if !self.zuse.is_coordinator() || !self.has(name) {
-                    return Err("Private forms require a Zapper coordinator".into());
+                    return Err("Private forms require an Intern coordinator".into());
                 }
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_WEBSITE, args)
+                    .control(zuse_protocol::control::INTERN_WEBSITE, args)
                     .await
             }
-            "zapper_command" => self.zapper_command(args).await,
-            "zapper_files" => {
+            "intern_command" => self.intern_command(args).await,
+            "intern_files" => {
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_FILES, args)
+                    .control(zuse_protocol::control::INTERN_FILES, args)
                     .await
             }
-            "zapper_events" => {
+            "intern_events" => {
                 let (args, history) = events_request(args);
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_EVENTS, args)
+                    .control(zuse_protocol::control::INTERN_EVENTS, args)
                     .await
-                    .map(|events| zuse_protocol::zappers::pending_events(events, history))
+                    .map(|events| zuse_protocol::interns::pending_events(events, history))
             }
-            "zapper_issue" => {
+            "intern_issue" => {
                 let (args, list) = issue_request(args);
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_ISSUE, args)
+                    .control(zuse_protocol::control::INTERN_ISSUE, args)
                     .await
                     .map(|reply| issue_reply(reply, list))
             }
-            "zapper_acknowledge" => {
+            "intern_acknowledge" => {
                 self.zuse
-                    .control(zuse_protocol::control::ACK_ZAPPER_EVENTS, args)
+                    .control(zuse_protocol::control::ACK_INTERN_EVENTS, args)
                     .await
             }
-            "zapper_automation" => {
+            "intern_automation" => {
                 self.zuse
                     .control(
-                        zuse_protocol::control::ZAPPER_AUTOMATIONS,
+                        zuse_protocol::control::INTERN_AUTOMATIONS,
                         automation_request(args),
                     )
                     .await
             }
-            "zapper_slack" => {
+            "intern_slack" => {
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_SLACK, args)
+                    .control(zuse_protocol::control::INTERN_SLACK, args)
                     .await
             }
-            "zapper_discord" => {
+            "intern_discord" => {
                 self.zuse
-                    .control(zuse_protocol::control::ZAPPER_DISCORD, args)
+                    .control(zuse_protocol::control::INTERN_DISCORD, args)
                     .await
             }
             PLUGINS_CONNECT => self.plugins_connect(parse(args)?).await,
@@ -1875,8 +1875,8 @@ impl Tools {
     }
 
     /// Agents get a compact result (new revision, the changed entity and a
-    /// one-line summary); `fullState: true` returns the whole Zapper as before.
-    async fn zapper_command(&self, mut args: Value) -> anyhow::Result<Value> {
+    /// one-line summary); `fullState: true` returns the whole Intern as before.
+    async fn intern_command(&self, mut args: Value) -> anyhow::Result<Value> {
         let full_state = args
             .as_object_mut()
             .and_then(|o| o.remove("fullState"))
@@ -1884,7 +1884,7 @@ impl Tools {
             .unwrap_or(false);
         let result = self
             .zuse
-            .control(zuse_protocol::control::ZAPPER_COMMAND, args.clone())
+            .control(zuse_protocol::control::INTERN_COMMAND, args.clone())
             .await?;
         Ok(if full_state {
             result
@@ -1957,7 +1957,7 @@ impl Tools {
                 });
             return Ok(
                 json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
-                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,zapper_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None,only_when_new:false}}),
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,intern_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None,only_when_new:false}}),
             );
         }
         let id = args["id"].as_str();
@@ -2497,7 +2497,7 @@ impl Tools {
         let read = self
             .zuse
             .control(
-                zuse_protocol::control::ZAPPER_THREAD,
+                zuse_protocol::control::INTERN_THREAD,
                 json!({ "chatId": key }),
             )
             .await;
@@ -3128,7 +3128,7 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_zapper_manages_its_own_automations_but_not_the_projects() {
+    fn a_intern_manages_its_own_automations_but_not_the_projects() {
         let zuse = crate::Zuse::new(
             "ws://127.0.0.1:1".into(),
             crate::Origin {
@@ -3139,35 +3139,35 @@ mod tests {
         .with_control_context(None, true);
         let tools = super::Tools::new(std::sync::Arc::new(zuse)).list();
         let has = |name: &str| tools.iter().any(|t| t.name == name);
-        assert!(has("zapper_automation") && has("zapper_slack"));
+        assert!(has("intern_automation") && has("intern_slack"));
         assert!(!has("automation_save"));
 
         // The shapes the tool describes are the ones the engine reads.
-        use zuse_protocol::{automation::ZapperAutomationAction, slack::ZapperSlackAction};
+        use zuse_protocol::{automation::InternAutomationAction, slack::InternSlackAction};
         let read = |args| {
-            serde_json::from_value::<ZapperAutomationAction>(super::automation_request(args))
+            serde_json::from_value::<InternAutomationAction>(super::automation_request(args))
                 .unwrap()
         };
         assert!(matches!(
             read(
-                serde_json::json!({"zapperId":"z","action":"pause","id":"a","expectedRevision":2})
+                serde_json::json!({"internId":"z","action":"pause","id":"a","expectedRevision":2})
             ),
-            ZapperAutomationAction::SetEnabled { enabled: false, .. }
+            InternAutomationAction::SetEnabled { enabled: false, .. }
         ));
-        read(serde_json::json!({"zapperId":"z","action":"run","id":"a","requestId":"r"}));
+        read(serde_json::json!({"internId":"z","action":"run","id":"a","requestId":"r"}));
         read(
-            serde_json::json!({"zapperId":"z","action":"save","automation":{"name":"n","prompt":"p","onlyWhenNew":true,"triggers":[
+            serde_json::json!({"internId":"z","action":"save","automation":{"name":"n","prompt":"p","onlyWhenNew":true,"triggers":[
             {"_tag":"schedule","cron":"0 9 * * MON-FRI","timezone":"Europe/London"},
             {"_tag":"slack","events":["message"],"channelIds":["C1"],"keywords":[],"includeBotMessages":false},
             {"_tag":"github","events":["pull_request"],"repositories":["owner/repo"],"actions":["opened"]},
             {"_tag":"webhook"}]}}),
         );
         for args in [
-            serde_json::json!({"zapperId":"z","action":"read","since":1}),
-            serde_json::json!({"zapperId":"z","action":"thread","thread":"1.2"}),
-            serde_json::json!({"zapperId":"z","action":"post","text":"hi"}),
+            serde_json::json!({"internId":"z","action":"read","since":1}),
+            serde_json::json!({"internId":"z","action":"thread","thread":"1.2"}),
+            serde_json::json!({"internId":"z","action":"post","text":"hi"}),
         ] {
-            serde_json::from_value::<ZapperSlackAction>(args).unwrap();
+            serde_json::from_value::<InternSlackAction>(args).unwrap();
         }
     }
 
@@ -3183,14 +3183,14 @@ mod tests {
         .with_control_context(None, false)
         .with_worker_context(true);
         let tools = super::Tools::new(std::sync::Arc::new(zuse)).list();
-        assert!(tools.iter().any(|t| t.name == "zapper_command"));
+        assert!(tools.iter().any(|t| t.name == "intern_command"));
         assert!(!tools.iter().any(|t| matches!(
             t.name,
-            "zapper_events" | "zapper_files" | "zapper_acknowledge"
+            "intern_events" | "intern_files" | "intern_acknowledge"
         )));
         assert!(tools.iter().any(|t| t.name == "list_projects"));
-        assert_eq!(super::renamed("zot_command"), "zapper_command"); // legacy name, remove after one release
-        assert_eq!(super::renamed("zapper_command"), "zapper_command");
+        assert_eq!(super::renamed("zot_command"), "intern_command"); // legacy name, remove after one release
+        assert_eq!(super::renamed("intern_command"), "intern_command");
         assert_eq!(super::renamed("list_projects"), "list_projects");
     }
 
@@ -3199,7 +3199,7 @@ mod tests {
     #[test]
     fn read_chat_on_a_cloud_thread_returns_its_transcript() {
         let thread = json!({
-            "chatId": "zapper-worker-1", "title": "Count crates",
+            "chatId": "intern-worker-1", "title": "Count crates",
             "cloudComputer": "workspace-child", "truncated": false,
             "pendingInput": null,
             "messages": [
@@ -3209,13 +3209,13 @@ mod tests {
         });
         let args = |value: Value| serde_json::from_value::<ReadChatArgs>(value).unwrap();
         let read =
-            read_cloud_thread(thread.clone(), &args(json!({"chat": "zapper-worker-1"}))).unwrap();
-        assert_eq!(read["chatId"], "zapper-worker-1");
+            read_cloud_thread(thread.clone(), &args(json!({"chat": "intern-worker-1"}))).unwrap();
+        assert_eq!(read["chatId"], "intern-worker-1");
         assert_eq!(read["total"], 2);
         assert_eq!(read["messages"][1]["text"], "There are 47 crates.");
         let ids = read_cloud_thread(
             thread.clone(),
-            &args(json!({"chat": "zapper-worker-1", "message_ids_only": true, "limit": 1})),
+            &args(json!({"chat": "intern-worker-1", "message_ids_only": true, "limit": 1})),
         )
         .unwrap();
         assert_eq!(ids["messageIds"], json!(["assistant-1"]));
@@ -3223,7 +3223,7 @@ mod tests {
         let page = read_cloud_thread(
             thread.clone(),
             &args(
-                json!({"chat": "zapper-worker-1", "message_id": "assistant-1", "content_limit": 9}),
+                json!({"chat": "intern-worker-1", "message_id": "assistant-1", "content_limit": 9}),
             ),
         )
         .unwrap();
@@ -3231,7 +3231,7 @@ mod tests {
         assert!(
             read_cloud_thread(
                 thread,
-                &args(json!({"chat": "zapper-worker-1", "message_id": "assistant-1", "tool_part_id": "t"})),
+                &args(json!({"chat": "intern-worker-1", "message_id": "assistant-1", "tool_part_id": "t"})),
             )
             .is_err()
         );

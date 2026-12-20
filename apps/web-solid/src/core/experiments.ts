@@ -10,12 +10,12 @@ export function experimentScope() {
 
 const preferenceKey = () => {
   const scope = experimentScope();
-  return scope && `zuse.web.experimental.zappers:${scope}`;
+  return scope && `zuse.web.experimental.interns:${scope}`;
 };
 
 const [revision, refresh] = createSignal(0);
 const preferences = new Map<string, boolean>();
-export function zappersEnabled() {
+export function internsEnabled() {
   const key = preferenceKey();
   if (!key) return false;
   revision();
@@ -29,7 +29,7 @@ export function zappersEnabled() {
   return preferences.get(key)!;
 }
 
-export function setZappersEnabled(enabled: boolean) {
+export function setInternsEnabled(enabled: boolean) {
   const key = preferenceKey();
   if (!key) return;
   try {

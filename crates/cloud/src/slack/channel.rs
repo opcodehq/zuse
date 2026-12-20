@@ -1,7 +1,7 @@
-//! A Zapper reading and posting in Slack. It can read any channel the Slack
+//! An Intern reading and posting in Slack. It can read any channel the Slack
 //! bot is in (subject to private-channel membership) and post in its linked
 //! channels, with posts no person asked for bounded here rather than by the
-//! Zapper's judgment.
+//! Intern's judgment.
 use super::*;
 use axum::{
     Json,
@@ -11,8 +11,8 @@ use axum::{
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{
-    Persona, UNPROMPTED_POSTS, ZapperSlackAction, ZapperSlackChannel, ZapperSlackMessage,
-    ZapperSlackMessages, ZapperSlackRequest, mirror_text, ts_millis,
+    Persona, UNPROMPTED_POSTS, InternSlackAction, InternSlackChannel, InternSlackMessage,
+    InternSlackMessages, InternSlackRequest, mirror_text, ts_millis,
 };
 
 /// Slack itself returns fewer to apps it rate-limits more strictly.
@@ -36,7 +36,7 @@ struct Place {
     /// A desktop chat posts in its linked thread, where replies reach it.
     home_thread: Option<String>,
     link: Option<String>,
-    zapper: Option<(String, zuse_protocol::zappers::Zapper)>,
+    intern: Option<(String, zuse_protocol::interns::Intern)>,
     persona: Option<Persona>,
 }
 
@@ -62,13 +62,13 @@ fn clip(text: &str) -> String {
     }
 }
 fn not_linked() -> Json<Value> {
-    Json(json!(ZapperSlackMessages::default()))
+    Json(json!(InternSlackMessages::default()))
 }
 
 pub(super) async fn for_desktop(
     State(s): State<Slack>,
     headers: HeaderMap,
-    Json(q): Json<ZapperSlackRequest>,
+    Json(q): Json<InternSlackRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let access = s.access(&headers).await?;
     if q.persona.as_ref().is_some_and(|p| !p.is_valid()) {
@@ -89,7 +89,7 @@ pub(super) async fn for_desktop(
         channel_name: row.get("channel_name"),
         home_thread: Some(row.get("thread_ts")),
         link: Some(link),
-        zapper: None,
+        intern: None,
         persona: q.persona.clone(),
     };
     s.channel_request(&access, vec![place], q).await.map(Json)
@@ -99,34 +99,34 @@ pub(super) async fn for_computer(
     State(s): State<Slack>,
     Path(workspace): Path<String>,
     headers: HeaderMap,
-    Json(q): Json<ZapperSlackRequest>,
+    Json(q): Json<InternSlackRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = s.app.runtime.as_ref().ok_or_else(unavailable)?;
     let access = runtime
         .runtime_access(&workspace, crate::routes::runtime_bearer(&headers)?, now())
         .await?;
-    let id = q.zapper_id.as_deref().ok_or_else(invalid)?;
+    let id = q.intern_id.as_deref().ok_or_else(invalid)?;
     let rows = sqlx::query("SELECT team_id,channel_id,channel_name FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 ORDER BY lower(channel_name), channel_id")
         .bind(&workspace).bind(id).bind(&access.owner_id)
         .fetch_all(&s.pool).await?;
     if rows.is_empty() {
         return Ok(not_linked());
     }
-    let zapper = s.cloud_zapper(&access, &workspace, id).await?;
-    let persona = zappers::persona(&workspace, &zapper);
+    let intern = s.cloud_intern(&access, &workspace, id).await?;
+    let persona = interns::persona(&workspace, &intern);
     let places: Vec<Place> = rows
         .into_iter()
         .map(|row| {
             let channel: String = row.get("channel_id");
             Place {
-                owner_key: format!("zapper:{workspace}:{id}:{channel}"),
+                owner_key: format!("intern:{workspace}:{id}:{channel}"),
                 team: row.get("team_id"),
                 channel,
                 channel_name: row.get("channel_name"),
                 home_thread: None,
                 link: None,
                 persona: Some(persona.clone()),
-                zapper: Some((workspace.clone(), zapper.clone())),
+                intern: Some((workspace.clone(), intern.clone())),
             }
         })
         .collect();
@@ -176,7 +176,7 @@ impl Slack {
                     channel_name: linked.channel_name.clone(),
                     home_thread: linked.home_thread.clone(),
                     link: linked.link.clone(),
-                    zapper: linked.zapper.clone(),
+                    intern: linked.intern.clone(),
                     persona: linked.persona.clone(),
                 },
                 install,
@@ -213,7 +213,7 @@ impl Slack {
                 channel_name: c["name"].as_str().unwrap_or(channel).to_owned(),
                 home_thread: None,
                 link: None,
-                zapper: candidate.zapper.clone(),
+                intern: candidate.intern.clone(),
                 persona: candidate.persona.clone(),
             };
             self.may_read(access, &place, &install.token).await?;
@@ -226,16 +226,16 @@ impl Slack {
         &self,
         access: &Access,
         places: Vec<Place>,
-        q: ZapperSlackRequest,
+        q: InternSlackRequest,
     ) -> Result<Value, ApiError> {
         match q.request {
-            ZapperSlackAction::Channels => {
+            InternSlackAction::Channels => {
                 let mut seen: HashSet<String> = HashSet::new();
-                let mut channels: Vec<ZapperSlackChannel> = places
+                let mut channels: Vec<InternSlackChannel> = places
                     .iter()
                     .map(|p| {
                         seen.insert(p.channel.clone());
-                        ZapperSlackChannel {
+                        InternSlackChannel {
                             id: p.channel.clone(),
                             name: p.channel_name.clone(),
                             private: false,
@@ -282,7 +282,7 @@ impl Slack {
                                     channel_name: name.clone(),
                                     home_thread: None,
                                     link: None,
-                                    zapper: None,
+                                    intern: None,
                                     persona: None,
                                 };
                                 if self.may_read(access, &probe, &install.token).await.is_err() {
@@ -290,7 +290,7 @@ impl Slack {
                                 }
                             }
                             seen.insert(id.to_owned());
-                            channels.push(ZapperSlackChannel {
+                            channels.push(InternSlackChannel {
                                 id: id.to_owned(),
                                 name,
                                 private,
@@ -311,7 +311,7 @@ impl Slack {
                     "channels": channels,
                 }))
             }
-            ZapperSlackAction::Read {
+            InternSlackAction::Read {
                 channel: Some(channel),
                 since,
             } => {
@@ -327,7 +327,7 @@ impl Slack {
                 rows.reverse();
                 self.messages(&place, &install.token, rows, since).await
             }
-            ZapperSlackAction::Read {
+            InternSlackAction::Read {
                 channel: None,
                 since,
             } => {
@@ -346,8 +346,8 @@ impl Slack {
                     rows.reverse();
                     return self.messages(place, &install.token, rows, since).await;
                 }
-                let mut all_messages: Vec<ZapperSlackMessage> = Vec::new();
-                let mut listed: Vec<ZapperSlackChannel> = Vec::new();
+                let mut all_messages: Vec<InternSlackMessage> = Vec::new();
+                let mut listed: Vec<InternSlackChannel> = Vec::new();
                 let mut any_ok = false;
                 let mut last_error: Option<ApiError> = None;
                 for place in &places {
@@ -382,13 +382,13 @@ impl Slack {
                     match self.messages(place, &install.token, rows, since).await {
                         Ok(val) => {
                             any_ok = true;
-                            listed.push(ZapperSlackChannel {
+                            listed.push(InternSlackChannel {
                                 id: place.channel.clone(),
                                 name: place.channel_name.clone(),
                                 private: false,
                                 linked: true,
                             });
-                            if let Ok(parsed) = serde_json::from_value::<ZapperSlackMessages>(val) {
+                            if let Ok(parsed) = serde_json::from_value::<InternSlackMessages>(val) {
                                 all_messages.extend(parsed.messages);
                             }
                         }
@@ -402,14 +402,14 @@ impl Slack {
                 }
                 all_messages.sort_by(|a, b| a.ts.cmp(&b.ts));
                 let primary = listed.first().map(|c| c.name.clone()).unwrap_or_default();
-                Ok(json!(ZapperSlackMessages {
+                Ok(json!(InternSlackMessages {
                     linked: true,
                     channel: primary,
                     channels: listed,
                     messages: all_messages,
                 }))
             }
-            ZapperSlackAction::Thread { channel, thread } => {
+            InternSlackAction::Thread { channel, thread } => {
                 if !ts_ok(&thread) {
                     return Err(invalid());
                 }
@@ -427,7 +427,7 @@ impl Slack {
                                 channel_name: linked.channel_name.clone(),
                                 home_thread: linked.home_thread.clone(),
                                 link: linked.link.clone(),
-                                zapper: linked.zapper.clone(),
+                                intern: linked.intern.clone(),
                                 persona: linked.persona.clone(),
                             },
                             install,
@@ -444,7 +444,7 @@ impl Slack {
                 let rows = page["messages"].as_array().cloned().unwrap_or_default();
                 self.messages(&place, &install.token, rows, None).await
             }
-            ZapperSlackAction::Post {
+            InternSlackAction::Post {
                 channel,
                 text,
                 thread,
@@ -580,7 +580,7 @@ impl Slack {
                 for (id, name) in &names {
                     body = body.replace(&format!("<@{id}>"), &format!("@{name}"));
                 }
-                ZapperSlackMessage {
+                InternSlackMessage {
                     ts: text(&m["ts"]),
                     author: m["username"]
                         .as_str()
@@ -596,7 +596,7 @@ impl Slack {
                 }
             })
             .collect();
-        Ok(json!(ZapperSlackMessages {
+        Ok(json!(InternSlackMessages {
             linked: true,
             channel: place.channel_name.clone(),
             channels: vec![],
@@ -622,19 +622,19 @@ impl Slack {
         sqlx::query("DELETE FROM zuse_rust_slack_zapper_posts WHERE owner_key=$1 AND (created_at<$2 OR (message_id=$3 AND ts IS NULL AND created_at<$4))")
             .bind(&place.owner_key).bind(now() - UNANSWERED_MS).bind(&message.id).bind(now() - CLAIM_MS)
             .execute(&self.pool).await?;
-        if let Some((workspace, zapper)) = &place.zapper {
+        if let Some((workspace, intern)) = &place.intern {
             sqlx::query("DELETE FROM zuse_rust_slack_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3 AND ts IS NULL AND created_at<$4")
-                .bind(workspace).bind(&zapper.id).bind(&message.id).bind(now() - CLAIM_MS)
+                .bind(workspace).bind(&intern.id).bind(&message.id).bind(now() - CLAIM_MS)
                 .execute(&self.pool).await?;
         }
         if message.unprompted {
             // Enforce at most one unprompted post per turn across ALL linked Slack channels.
-            if let Some((workspace, zapper)) = &place.zapper {
+            if let Some((workspace, intern)) = &place.intern {
                 let already_in_turn: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3)",
                 )
                 .bind(workspace)
-                .bind(&zapper.id)
+                .bind(&intern.id)
                 .bind(&message.id)
                 .fetch_one(&self.pool)
                 .await?;
@@ -654,14 +654,14 @@ impl Slack {
         }
         let thread = message.thread.clone().or(place.home_thread.clone());
         // Claim before posting, so a retry can't post twice.
-        let (workspace, zapper) = match &place.zapper {
-            Some((workspace, zapper)) => (Some(workspace), Some(&zapper.id)),
+        let (workspace, intern) = match &place.intern {
+            Some((workspace, intern)) => (Some(workspace), Some(&intern.id)),
             None => (None, None),
         };
         let claimed = sqlx::query("INSERT INTO zuse_rust_slack_zapper_posts(owner_key,message_id,team_id,channel_id,thread_ts,unprompted,created_at,link_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
             .bind(&place.owner_key).bind(&message.id).bind(&place.team).bind(&place.channel)
             .bind(&thread).bind(message.unprompted).bind(now()).bind(&place.link)
-            .bind(workspace).bind(zapper)
+            .bind(workspace).bind(intern)
             .execute(&self.pool).await?.rows_affected();
         if claimed == 0 {
             return refused(if message.unprompted {
@@ -695,23 +695,23 @@ impl Slack {
         .bind(&ts)
         .execute(&self.pool)
         .await?;
-        // A conversation the Zapper starts is its own: replies reach it without
+        // A conversation the Intern starts is its own: replies reach it without
         // a mention. One it joins stays theirs.
         if thread.is_none()
-            && let Some((workspace, zapper)) = &place.zapper
+            && let Some((workspace, intern)) = &place.intern
         {
             sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,workspace_id,session_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
                 .bind(&place.team).bind(&place.channel).bind(&ts).bind(&access.owner_id)
-                .bind(&access.actor.account_id).bind(workspace).bind(&zapper.coordinator_chat_id)
-                .bind(&zapper.id).execute(&self.pool).await?;
+                .bind(&access.actor.account_id).bind(workspace).bind(&intern.coordinator_chat_id)
+                .bind(&intern.id).execute(&self.pool).await?;
         }
         Ok(json!({"linked":true,"posted":true,"channel":place.channel_name,"ts":ts}))
     }
 
-    /// A top-level mention answers only the selected cloud Zapper, not every
-    /// Zapper in the channel. A thread reply is handled by note_answer below.
-    pub(super) async fn note_zapper_mention(&self, e: &Event) -> Result<(), ApiError> {
-        if let Some(id) = &e.zapper
+    /// A top-level mention answers only the selected cloud Intern, not every
+    /// Intern in the channel. A thread reply is handled by note_answer below.
+    pub(super) async fn note_intern_mention(&self, e: &Event) -> Result<(), ApiError> {
+        if let Some(id) = &e.intern
             && e.ts == e.thread
         {
             sqlx::query("UPDATE zuse_rust_slack_zapper_posts SET answered=true WHERE team_id=$1 AND channel_id=$2 AND NOT answered AND workspace_id=$3 AND zapper_id=$4")
@@ -722,7 +722,7 @@ impl Slack {
     }
 
     /// Desktop links still use the shared app mention. Thread replies answer
-    /// posts in that thread regardless of where their Zapper runs.
+    /// posts in that thread regardless of where their Intern runs.
     pub(super) async fn note_answer(&self, body: &Value, bot: &str) -> Result<(), ApiError> {
         let event = &body["event"];
         let person = event["bot_id"].as_str().is_none_or(str::is_empty)

@@ -1,14 +1,14 @@
 import { frameId } from "@/features/connection/multi/model";
 // Local view state: what is open, not what exists. Persisted preferences live here too.
 import { createEffect, createRoot, createSignal, createStore } from "solid-js";
-import { hiddenZapperChat, zapperForChat } from "./zappers";
-import { experimentScope, zappersEnabled } from "./experiments";
+import { hiddenInternChat, internForChat } from "./interns";
+import { experimentScope, internsEnabled } from "./experiments";
 
 export type Route =
   | { kind: "chat" }
   | { kind: "cloudTask"; workspaceId: string }
-  | { kind: "zappers"; zapperId: string }
-  | { kind: "newZapper"; zapperId?: string }
+  | { kind: "interns"; internId: string }
+  | { kind: "newIntern"; internId?: string }
   | { kind: "newProject" }
   | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
@@ -115,17 +115,17 @@ export function setSidebarVisible(open: boolean) {
 
 createRoot(() => {
   createEffect(() => {
-    if (!experimentScope() || zappersEnabled()) return false;
-    return hiddenZapperChat(view.selectedChatId) || view.route.kind === "zappers" || view.route.kind === "newZapper";
+    if (!experimentScope() || internsEnabled()) return false;
+    return hiddenInternChat(view.selectedChatId) || view.route.kind === "interns" || view.route.kind === "newIntern";
   }, blocked => {
     if (blocked) setView(draft => {
       draft.selectedChatId = null;
       draft.rightPanel = null;
-      if (draft.route.kind === "zappers" || draft.route.kind === "newZapper") draft.route = { kind: "chat" };
+      if (draft.route.kind === "interns" || draft.route.kind === "newIntern") draft.route = { kind: "chat" };
     });
   });
-  createEffect(() => view.route.kind === "chat" ? zapperForChat(view.selectedChatId)?.id : undefined, id => {
-    if (id) setView(draft => { draft.route = { kind: "zappers", zapperId: id }; });
+  createEffect(() => view.route.kind === "chat" ? internForChat(view.selectedChatId)?.id : undefined, id => {
+    if (id) setView(draft => { draft.route = { kind: "interns", internId: id }; });
   });
   // Picking a chat, a project or another screen from the drawer closes it.
   createEffect(() => [view.selectedChatId, view.draftProjectPath, view.route] as const, () => setView(draft => { draft["drawerOpen"] = false; }), { defer: true });
@@ -152,17 +152,17 @@ export const [revealChatId, setRevealChatId] = createSignal<string | null>(null)
 let previousRoute: Route | null = null;
 
 export function openChat(chatId: string | null) {
-  if (hiddenZapperChat(chatId)) return;
-  const owner = zapperForChat(chatId);
-  const next: Route = owner ? { kind: "zappers", zapperId: owner.id } : { kind: "chat" };
+  if (hiddenInternChat(chatId)) return;
+  const owner = internForChat(chatId);
+  const next: Route = owner ? { kind: "interns", internId: owner.id } : { kind: "chat" };
   if (view.route.kind !== next.kind) previousRoute = { ...view.route };
   setView(draft => { draft.selectedChatId = chatId; draft.route = next; });
 }
 export function navigate(route: Route) {
-  if ((route.kind === "zappers" || route.kind === "newZapper") && !zappersEnabled()) return;
+  if ((route.kind === "interns" || route.kind === "newIntern") && !internsEnabled()) return;
   if (route.kind === "chat") {
-    const owner = zapperForChat(view.selectedChatId);
-    if (owner) route = { kind: "zappers", zapperId: owner.id };
+    const owner = internForChat(view.selectedChatId);
+    if (owner) route = { kind: "interns", internId: owner.id };
   }
   if (view.route.kind !== route.kind) previousRoute = { ...view.route };
   setView(draft => { draft["route"] = route; });

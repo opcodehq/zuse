@@ -409,12 +409,12 @@ impl CloudCatalogs {
                     }
                 }
                 catalog.workspaces_loaded = true;
-                // A Zapper's computer belongs to its Zapper, never to the
+                // An Intern's computer belongs to its Intern, never to the
                 // chat list, whatever list or saved copy brought it.
                 let mut rows: Vec<Value> = rows
                     .iter()
                     .filter(|row| {
-                        !archived_row(row) && !zuse_protocol::zappers::is_computer_row(row)
+                        !archived_row(row) && !zuse_protocol::interns::is_computer_row(row)
                     })
                     .cloned()
                     .collect();
@@ -479,7 +479,7 @@ impl CloudCatalogs {
     }
     fn note_created(&mut self, scope: &CloudSidebarScope, row: Value) {
         let catalog = self.catalog_mut(scope);
-        if !zuse_protocol::zappers::is_computer_row(&row)
+        if !zuse_protocol::interns::is_computer_row(&row)
             && !catalog.revoked_through.contains_key(row.key())
             && catalog
                 .denied_through
@@ -760,15 +760,15 @@ impl AppState {
             catalog
                 .workspaces
                 .iter()
-                .any(|row| !archived_row(row) && !self.zapper_row(row) && !self.gone_row(row))
+                .any(|row| !archived_row(row) && !self.intern_row(row) && !self.gone_row(row))
         })
     }
-    /// A listed computer a Zapper owns: its own, or one running a thread of
-    /// it ([`AppState::zapper_thread_owner`]). It is never a project chat.
-    fn zapper_row(&self, row: &Value) -> bool {
-        zuse_protocol::zappers::zapper_owned_row(row)
+    /// A listed computer an Intern owns: its own, or one running a thread of
+    /// it ([`AppState::intern_thread_owner`]). It is never a project chat.
+    fn intern_row(&self, row: &Value) -> bool {
+        zuse_protocol::interns::intern_owned_row(row)
             || row["workspaceId"].as_str().is_some_and(|workspace| {
-                self.zapper_thread_owner(
+                self.intern_thread_owner(
                     crate::state::ThreadConversation::Cloud {
                         workspace,
                         session: None,
@@ -791,36 +791,36 @@ impl AppState {
             .find(|project| project["projectId"].as_str() == Some(project_id))
     }
     /// The cloud chats the sidebar, Activity and attention list: never a
-    /// Zapper's computer or one of its threads, which its Zapper shows.
+    /// Intern's computer or one of its threads, which its Intern shows.
     pub(crate) fn cloud_sidebar_workspaces(&self, cx: &App) -> Vec<Value> {
         let mut rows = self
             .cloud_catalog(cx)
             .map(Catalog::workspaces)
             .unwrap_or_default();
-        rows.retain(|row| !self.zapper_row(row) && !self.gone_row(row));
+        rows.retain(|row| !self.intern_row(row) && !self.gone_row(row));
         rows
     }
-    /// The listed computers running threads of Zapper `zapper`, with each
-    /// thread's id among the Zapper's `workers`.
-    pub(crate) fn cloud_zapper_thread_rows(
+    /// The listed computers running threads of Intern `intern`, with each
+    /// thread's id among the Intern's `workers`.
+    pub(crate) fn cloud_intern_thread_rows(
         &self,
-        zapper: &str,
+        intern: &str,
         cx: &App,
-    ) -> Vec<(crate::state::ZapperThreadOwner, Value)> {
+    ) -> Vec<(crate::state::InternThreadOwner, Value)> {
         self.cloud_catalog(cx)
             .map(Catalog::workspaces)
             .unwrap_or_default()
             .into_iter()
             .filter(|row| !self.gone_row(row))
             .filter_map(|row| {
-                let owner = self.zapper_thread_owner(
+                let owner = self.intern_thread_owner(
                     crate::state::ThreadConversation::Cloud {
                         workspace: row["workspaceId"].as_str()?,
                         session: None,
                     },
                     Some(&row),
                 )?;
-                (owner.zapper_id == zapper).then_some((owner, row))
+                (owner.intern_id == intern).then_some((owner, row))
             })
             .collect()
     }
@@ -2269,15 +2269,15 @@ mod tests {
         assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "p"), laptop));
     }
 
-    /// A cloud Zapper's computer (its coordinator's home) is never a chat:
+    /// A cloud Intern's computer (its coordinator's home) is never a chat:
     /// not in Threads or a project's chats, whether a fresh list, a saved
     /// one or its own create brought it.
     #[test]
-    fn a_zapper_computer_never_lists_as_a_chat() {
-        let zapper = json!({"workspaceId":"zapper-computer","state":"ready","initialSessionId":"s",
-            "projectId":"p","title":"Release captain","computerPurpose":"zapper","zapperId":"captain"});
+    fn a_intern_computer_never_lists_as_a_chat() {
+        let intern = json!({"workspaceId":"intern-computer","state":"ready","initialSessionId":"s",
+            "projectId":"p","title":"Release captain","computerPurpose":"intern","internId":"captain"});
         let mut rows = active(&["chat"]);
-        rows.as_array_mut().unwrap().push(zapper.clone());
+        rows.as_array_mut().unwrap().push(intern.clone());
         let mut catalogs = CloudCatalogs::default();
         let saved = catalogs.begin_read();
         catalogs.apply(
@@ -2290,7 +2290,7 @@ mod tests {
         let fresh = catalogs.begin_read();
         catalogs.apply(&owner(), Part::Workspaces, &listed(false, rows), fresh);
         assert_eq!(ids(&catalogs, &owner()), ["chat"]);
-        catalogs.note_created(&owner(), zapper);
+        catalogs.note_created(&owner(), intern);
         assert_eq!(ids(&catalogs, &owner()), ["chat"]);
     }
 

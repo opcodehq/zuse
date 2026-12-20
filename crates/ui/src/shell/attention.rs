@@ -436,7 +436,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
-                        this.close_zapper_menu(cx);
+                        this.close_intern_menu(cx);
                         let Some(on) = &this.row_computer(&computer, cx) else {
                             return;
                         };

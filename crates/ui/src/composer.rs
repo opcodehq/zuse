@@ -25,9 +25,9 @@ mod website;
 pub use website::{website_ready, website_target};
 mod question_tray;
 mod skill_completion;
-mod zapper_prompt;
-pub(crate) use background_tray::ZapperThreadRow;
-pub(crate) use zapper_prompt::ZapperDecisionAnswer;
+mod intern_prompt;
+pub(crate) use background_tray::InternThreadRow;
+pub(crate) use intern_prompt::InternDecisionAnswer;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -100,7 +100,7 @@ pub const COMPOSER_MAX_HEIGHT: f32 = TEXTAREA_MAX + ACTIONS_ROW_HEIGHT + PILL_BO
 /// A single-line pill, border-box: one-line textarea `py-3` (24) + one
 /// 22.75px line + the 2px hairline = 49.
 pub const COMPACT_TOTAL_HEIGHT: f32 = 49.0;
-const ZAPPER_PILL_HEIGHT: f32 = 44.0;
+const INTERN_PILL_HEIGHT: f32 = 44.0;
 /// `max-w-3xl`: outer width of the new-chat composer, also used when no shell
 /// width is supplied. Established threads follow the conversation column.
 pub const COMPOSER_MAX_WIDTH: f32 = 768.0;
@@ -1738,7 +1738,7 @@ fn message_input_context(wizard_active: bool) -> &'static str {
 }
 
 /// Which submit gesture sent the draft. Only matters while the agent runs:
-/// Enter queues (or steers in a Zapper's chat and with direct steer on), the
+/// Enter queues (or steers in an Intern's chat and with direct steer on), the
 /// force-submit chord steers, and the queue chord always queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubmitIntent {
@@ -6093,9 +6093,9 @@ pub enum ComposerEvent {
         doc_id: String,
         title: String,
     },
-    /// The Background work row asked to open a Zapper's working thread
-    /// (`thread`, its id among the Zapper's workers) beside the chat.
-    OpenZapperThread {
+    /// The Background work row asked to open an Intern's working thread
+    /// (`thread`, its id among the Intern's workers) beside the chat.
+    OpenInternThread {
         thread: String,
         title: String,
     },
@@ -6984,7 +6984,7 @@ pub struct Composer {
     /// that changes).
     attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
-    zapper_prompt: zapper_prompt::Prompt,
+    intern_prompt: intern_prompt::Prompt,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     website: Option<Entity<website::Panel>>,
     website_scope: Option<website::Scope>,
@@ -7645,7 +7645,7 @@ impl Composer {
             let state = self.state.read(cx);
             state
                 .selected_chat_row()
-                .filter(|_| !state.selected_chat_is_zapper_coordinator())
+                .filter(|_| !state.selected_chat_is_intern_coordinator())
                 .and_then(|chat| {
                     let summary = state.change_request_for_chat(chat)?;
                     (summary.state == zuse_protocol::ChangeRequestState::Open).then(|| {
@@ -7701,7 +7701,7 @@ impl Composer {
         "Describe what you want to build, @ files, / commands or sessions";
     /// A chat that already has messages.
     const CHAT_FOLLOWUP_HINT: &'static str = "Ask anything, @ files, / commands or sessions";
-    const ZAPPER_HINT: &'static str = "Message your Zapper…";
+    const INTERN_HINT: &'static str = "Message your Intern…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let mut websites = zuse_engine::website::watch_requests();
@@ -7935,7 +7935,7 @@ impl Composer {
             failure: None,
             queued_after_turn: None,
             wizard: None,
-            zapper_prompt: Default::default(),
+            intern_prompt: Default::default(),
             private_input: None,
             website: None,
             website_scope: None,
@@ -8218,7 +8218,7 @@ impl Composer {
             || self.staging_in_flight > 0
             || self.picker_task.is_some()
             || self.sending
-            || self.zapper_prompt.has_draft(cx)
+            || self.intern_prompt.has_draft(cx)
             || self.wizard.as_ref().is_some_and(|wizard| {
                 wizard.holds_answers() || !self.drafts.text(&self.current_key).is_empty()
             })
@@ -9244,7 +9244,7 @@ impl Composer {
     fn on_input_edited(&mut self, cx: &mut Context<Self>) {
         self.reconcile_attachment_mentions(cx);
         self.refresh_typed_lists(cx);
-        if self.wizard.is_some() || self.zapper_answering(cx) {
+        if self.wizard.is_some() || self.intern_answering(cx) {
             if self.mention.token.is_some() || self.mention_task.is_some() {
                 self.reset_mention(None, cx);
             }
@@ -10658,7 +10658,7 @@ impl Composer {
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
-            self.zapper_prompt = Default::default();
+            self.intern_prompt = Default::default();
             self.recall.reset();
             self.escape_presses.reset();
             // `failure` deliberately survives navigation: chat-scoped
@@ -10700,7 +10700,7 @@ impl Composer {
             self.input.update(cx, |input, cx| input.set_text(draft, cx));
         }
 
-        let pending = self.sync_zapper_prompt(pending, cx);
+        let pending = self.sync_intern_prompt(pending, cx);
         // A pending agent question must not take over an active queue edit.
         if self.editing_queued.is_some() {
             self.on_input_edited(cx);
@@ -11112,7 +11112,7 @@ impl Composer {
                 self.staged().len() + self.staged_appshots().len(),
                 self.staged_note_count(cx),
             );
-        if has_text && self.zapper_answering(cx) {
+        if has_text && self.intern_answering(cx) {
             return SendButtonMode::Send;
         }
         if !has_text && self.computers_running() {
@@ -11306,7 +11306,7 @@ impl Composer {
             self.wizard_advance(cx);
             return;
         }
-        if self.submit_zapper_reply(cx) {
+        if self.submit_intern_reply(cx) {
             return;
         }
         // Leading indentation distinguishes literal Markdown from native commands
@@ -11352,9 +11352,9 @@ impl Composer {
     }
 
     /// Whether Enter reaches a running agent instead of waiting behind its
-    /// turn. Always in a Zapper's chat, which reads like texting someone.
+    /// turn. Always in an Intern's chat, which reads like texting someone.
     fn enter_steers(&self, cx: &App) -> bool {
-        self.state.read(cx).selected_chat_is_zapper_coordinator()
+        self.state.read(cx).selected_chat_is_intern_coordinator()
             || crate::settings::direct_steer_enabled(cx)
     }
 
@@ -14265,8 +14265,8 @@ impl Composer {
             SendButtonMode::Send | SendButtonMode::Queue => {
                 // Share the submission guard with Enter, including pending
                 // edits and the new-session runnable-agent check.
-                let blocked = if self.zapper_answering(cx) {
-                    !self.zapper_request_ready(cx)
+                let blocked = if self.intern_answering(cx) {
+                    !self.intern_request_ready(cx)
                 } else {
                     self.send_blocked(cx)
                 };
@@ -14281,7 +14281,7 @@ impl Composer {
                     );
                 send_circle("composer-send", blocked || empty, theme)
                     .when(
-                        self.state.read(cx).selected_chat_is_zapper_coordinator(),
+                        self.state.read(cx).selected_chat_is_intern_coordinator(),
                         |d| d.rounded_full(),
                     )
                     .when(!blocked, |el| {
@@ -14289,7 +14289,7 @@ impl Composer {
                     })
                     .tip(
                         if mode == SendButtonMode::Queue
-                            && self.state.read(cx).selected_chat_is_zapper_coordinator()
+                            && self.state.read(cx).selected_chat_is_intern_coordinator()
                         {
                             "Send message".into()
                         } else if mode == SendButtonMode::Queue && self.enter_steers(cx) {
@@ -14512,7 +14512,7 @@ impl Render for Composer {
             self.reset_slash(None, cx);
         }
         let mode = self.button_mode(cx);
-        let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
+        let intern_coordinator = self.state.read(cx).selected_chat_is_intern_coordinator();
         // Leave special prompts (history search, moved chats, secrets) alone.
         let hint = self.input.read(cx).placeholder.as_ref();
         const ANSWER_HINT: &str = "Type your answer…";
@@ -14521,7 +14521,7 @@ impl Render for Composer {
             hint,
             Self::CHAT_HINT
                 | Self::CHAT_FOLLOWUP_HINT
-                | Self::ZAPPER_HINT
+                | Self::INTERN_HINT
                 | "Do anything…"
                 | ANSWER_HINT
                 | OTHER_HINT
@@ -14531,9 +14531,9 @@ impl Render for Composer {
             } else {
                 Self::CHAT_FOLLOWUP_HINT
             };
-            let next = if self.zapper_answering(cx) {
+            let next = if self.intern_answering(cx) {
                 if self
-                    .zapper_prompt
+                    .intern_prompt
                     .wizard
                     .as_ref()
                     .and_then(Wizard::current)
@@ -14543,13 +14543,13 @@ impl Render for Composer {
                 } else {
                     OTHER_HINT
                 }
-            } else if zapper_coordinator {
-                Self::ZAPPER_HINT
+            } else if intern_coordinator {
+                Self::INTERN_HINT
             } else if matches!(
                 hint,
                 Self::CHAT_HINT
                     | Self::CHAT_FOLLOWUP_HINT
-                    | Self::ZAPPER_HINT
+                    | Self::INTERN_HINT
                     | ANSWER_HINT
                     | OTHER_HINT
             ) {
@@ -14565,7 +14565,7 @@ impl Render for Composer {
         }
         // The shell focuses this editor automatically, including after sending.
         // Only a draft or an active control needs the extra row.
-        let compact_zapper = zapper_coordinator
+        let compact_intern = intern_coordinator
             && self.input.read(cx).text().is_empty()
             && !self.input.read(cx).dictation.phase.active()
             && self.staged().is_empty()
@@ -14594,9 +14594,9 @@ impl Render for Composer {
             let input = self.input.read(cx);
             (input.measured_content_height(), input.last_width)
         };
-        // The Zapper editor changes its own insets during expansion. Only an
+        // The Intern editor changes its own insets during expansion. Only an
         // external resize should interrupt the height animation.
-        let input_width = if zapper_coordinator {
+        let input_width = if intern_coordinator {
             self.last_available_width.unwrap_or(COMPOSER_MAX_WIDTH)
         } else {
             input_width
@@ -14667,7 +14667,7 @@ impl Render for Composer {
             let wizard = self.render_wizard(window, cx);
             return container.child(motion::fade_quick("composer-wizard", div().child(wizard)));
         }
-        let container = container.children(self.render_zapper_prompt(window, cx));
+        let container = container.children(self.render_intern_prompt(window, cx));
         // A cloud chat's computer command waits for approval in the
         // composer's place, as a local permission prompt does.
         if let Some(approval) = self.render_computer_approval(window, cx) {
@@ -14744,21 +14744,21 @@ impl Render for Composer {
             }))
         });
 
-        // Include the empty Zapper pill in the dock's actual height targets.
+        // Include the empty Intern pill in the dock's actual height targets.
         let dock_amount = self.dock_frame.map_or(0.0, |frame| frame.amount);
         let mut dock_layout = crate::composer_dock::DockLayout {
-            hero_height: if compact_zapper {
-                ZAPPER_PILL_HEIGHT
+            hero_height: if compact_intern {
+                INTERN_PILL_HEIGHT
             } else {
                 composer_total_height(content_height)
             },
-            thread_height: if compact_zapper {
-                ZAPPER_PILL_HEIGHT
+            thread_height: if compact_intern {
+                INTERN_PILL_HEIGHT
             } else {
                 thread_composer_height(content_height)
             },
             extra_height: 0.0,
-            compact: compact_zapper,
+            compact: compact_intern,
         };
 
         // Height morph: only the pill's height animates toward the target.
@@ -14848,22 +14848,22 @@ impl Render for Composer {
         // Use the visible height as the single clock, including when a
         // backspace reverses a half-finished expansion. Leave room for the
         // caret beside the buttons until the line clears the toolbar.
-        let expansion = if zapper_coordinator {
-            ((pill_height - ZAPPER_PILL_HEIGHT) / (COMPOSER_MIN_HEIGHT - ZAPPER_PILL_HEIGHT))
+        let expansion = if intern_coordinator {
+            ((pill_height - INTERN_PILL_HEIGHT) / (COMPOSER_MIN_HEIGHT - INTERN_PILL_HEIGHT))
                 .clamp(0., 1.)
         } else {
             1.
         };
         let reveal = ((expansion - 0.5) * 2.).clamp(0., 1.);
         let text_pt = motion::lerp(10., TEXT_TOP_PAD, expansion);
-        let surface_radius = motion::lerp(ZAPPER_PILL_HEIGHT / 2., COMPOSER_RADIUS, expansion);
-        let line_floor = if zapper_coordinator {
+        let surface_radius = motion::lerp(INTERN_PILL_HEIGHT / 2., COMPOSER_RADIUS, expansion);
+        let line_floor = if intern_coordinator {
             INPUT_LINE_HEIGHT + 2.
         } else {
             0.
         };
         let textarea_height = (pill_height - extra_height - PILL_BORDER_V - ACTIONS_ROW_HEIGHT)
-            .max(if zapper_coordinator {
+            .max(if intern_coordinator {
                 text_pt + line_floor + 4.
             } else {
                 0.
@@ -14932,7 +14932,7 @@ impl Render for Composer {
                 theme.muted_fill().opacity(0.0),
                 theme.muted_fill().opacity(0.6),
             ))
-            .when(zapper_coordinator, |d| {
+            .when(intern_coordinator, |d| {
                 d.rounded_full().bg(theme.muted_fill())
             })
             .on_hover(motion::hover_listener(attach_hover_key))
@@ -15095,7 +15095,7 @@ impl Render for Composer {
         // The pill's bottom edge is stationary on screen (the composer sits at
         // the bottom of the shell column; growth moves the TOP edge), so the
         // toolbar pins to the bottom and only the editor grows.
-        let action_inset = if zapper_coordinator { 7. } else { ACTION_INSET };
+        let action_inset = if intern_coordinator { 7. } else { ACTION_INSET };
         let surface_width = self.last_available_width.map_or_else(
             || {
                 self.surface_bounds
@@ -15283,8 +15283,8 @@ impl Render for Composer {
                     .flex_row()
                     .items_center()
                     .px(px(action_inset))
-                    .pt(px(if zapper_coordinator { 5. } else { 4. }))
-                    .pb(px(if zapper_coordinator {
+                    .pt(px(if intern_coordinator { 5. } else { 4. }))
+                    .pb(px(if intern_coordinator {
                         7.
                     } else {
                         ACTIONS_BOTTOM_PAD
@@ -15301,10 +15301,10 @@ impl Render for Composer {
                             .items_center()
                             .gap(px(ACTION_UTILITY_GAP))
                             .child(attach)
-                            // A Zapper's coordinator always runs at the access
+                            // An Intern's coordinator always runs at the access
                             // level the engine pins, so there's nothing to pick.
-                            .when(!zapper_coordinator, |el| el.child(permission))
-                            .when(!zapper_coordinator, |el| el.children(plan_chip))
+                            .when(!intern_coordinator, |el| el.child(permission))
+                            .when(!intern_coordinator, |el| el.children(plan_chip))
                             .when(
                                 reveal > 0.
                                     && !self.side_chat
@@ -15641,9 +15641,9 @@ mod tests {
         }
     }
 
-    fn setup_zapper(composer: &mut Composer, cx: &mut Context<Composer>) {
+    fn setup_intern(composer: &mut Composer, cx: &mut Context<Composer>) {
         composer.state.update(cx, |state, _| {
-                state.zappers = vec![serde_json::from_value(serde_json::json!({
+                state.interns = vec![serde_json::from_value(serde_json::json!({
                     "id":"release","revision":1,"status":"active",
                     "config":{"name":"Release","purpose":"","homeDeviceId":"local",
                         "repositories":[],"coordinatorModel":{"harness":"mock"},
@@ -15656,12 +15656,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn enter_reaches_a_busy_zapper_but_queues_elsewhere(cx: &mut gpui::TestAppContext) {
+    fn enter_reaches_a_busy_intern_but_queues_elsewhere(cx: &mut gpui::TestAppContext) {
         let (_dir, handle) = composer_focus_window(cx);
         handle
             .update(cx, |c, _, cx| {
                 assert!(!c.enter_steers(cx));
-                setup_zapper(c, cx);
+                setup_intern(c, cx);
                 assert!(c.enter_steers(cx));
                 assert!(submit_steers(SubmitIntent::Enter, c.enter_steers(cx)));
                 assert!(!submit_steers(SubmitIntent::Queue, c.enter_steers(cx)));
@@ -15674,14 +15674,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn zapper_only_borrows_an_empty_composer_for_content_questions(cx: &mut gpui::TestAppContext) {
+    fn intern_only_borrows_an_empty_composer_for_content_questions(cx: &mut gpui::TestAppContext) {
         let (_dir, handle) = composer_focus_window(cx);
         handle
             .update(cx, |c, _, cx| {
                 crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |settings| {
-                    settings.experimental_zappers.insert("device:local".into());
+                    settings.experimental_interns.insert("device:local".into());
                 });
-                setup_zapper(c, cx);
+                setup_intern(c, cx);
                 c.on_state_changed(cx);
                 let ask = |id: &str| {
                     Some((
@@ -15690,16 +15690,16 @@ mod tests {
                     ))
                 };
                 c.input.update(cx, |i, cx| i.set_text("My draft", cx));
-                c.sync_zapper_prompt(ask("first"), cx);
-                assert!(!c.zapper_answering(cx));
+                c.sync_intern_prompt(ask("first"), cx);
+                assert!(!c.intern_answering(cx));
                 assert_eq!(c.input.read(cx).text(), "My draft");
                 c.input.update(cx, |i, cx| i.set_text("", cx));
-                c.sync_zapper_prompt(ask("next"), cx);
-                assert!(c.zapper_answering(cx));
+                c.sync_intern_prompt(ask("next"), cx);
+                assert!(c.intern_answering(cx));
                 c.input.update(cx, |i, cx| i.set_text("Both", cx));
                 assert_eq!(c.button_mode(cx), SendButtonMode::Send);
                 c.submit_for_test(cx);
-                let wizard = c.zapper_prompt.wizard.as_ref().unwrap();
+                let wizard = c.intern_prompt.wizard.as_ref().unwrap();
                 assert_eq!(wizard.answers()[0].labels, ["Both"]);
                 // A disconnected engine must leave the answer available to retry.
                 assert_eq!(c.input.read(cx).text(), "Both");
@@ -15712,11 +15712,11 @@ mod tests {
                     }))
                     .unwrap(),
                 );
-                c.sync_zapper_prompt(Some(("permission".into(), vec![approval])), cx);
-                assert!(!c.zapper_answering(cx));
-                assert!(!c.submit_zapper_reply(cx));
+                c.sync_intern_prompt(Some(("permission".into(), vec![approval])), cx);
+                assert!(!c.intern_answering(cx));
+                assert!(!c.submit_intern_reply(cx));
                 assert!(
-                    c.sync_zapper_prompt(
+                    c.sync_intern_prompt(
                         Some((
                             "secret".into(),
                             vec![question("private-secret:test", &[], false)]
@@ -15725,17 +15725,17 @@ mod tests {
                     )
                     .is_some()
                 );
-                assert!(!c.zapper_answering(cx));
+                assert!(!c.intern_answering(cx));
             })
             .unwrap();
     }
 
     #[gpui::test]
-    fn zapper_empty_composer_stays_compact_idle_and_working(cx: &mut gpui::TestAppContext) {
+    fn intern_empty_composer_stays_compact_idle_and_working(cx: &mut gpui::TestAppContext) {
         let (_dir, handle) = composer_focus_window(cx);
         handle
             .update(cx, |composer, window, cx| {
-                setup_zapper(composer, cx);
+                setup_intern(composer, cx);
                 window.focus(&composer.input.focus_handle(cx), cx);
                 composer.last_rendered_height = 0.;
                 // Freeze elapsed() at zero across GPUI's automatic redraws.
@@ -15791,9 +15791,9 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(draw_after(cx, 0), ZAPPER_PILL_HEIGHT);
+        assert_eq!(draw_after(cx, 0), INTERN_PILL_HEIGHT);
         let opening = draw_after(cx, 55);
-        assert!(opening > ZAPPER_PILL_HEIGHT && opening < COMPOSER_MIN_HEIGHT);
+        assert!(opening > INTERN_PILL_HEIGHT && opening < COMPOSER_MIN_HEIGHT);
         handle
             .update(cx, |composer, _, cx| {
                 assert_eq!(composer.input.read(cx).text(), "Hello");
@@ -15806,8 +15806,8 @@ mod tests {
             .unwrap();
         assert_eq!(draw_after(cx, 0), opening);
         let closing = draw_after(cx, 55);
-        assert!(closing > ZAPPER_PILL_HEIGHT && closing < opening);
-        assert_eq!(draw_after(cx, 200), ZAPPER_PILL_HEIGHT);
+        assert!(closing > INTERN_PILL_HEIGHT && closing < opening);
+        assert_eq!(draw_after(cx, 200), INTERN_PILL_HEIGHT);
     }
 
     #[gpui::test]
@@ -17046,9 +17046,9 @@ mod input_answer_tests {
         })
         .unwrap();
         let request: Request =
-            serde_json::from_value(super::input_answer_cloud_request("zapper-x-0", command))
+            serde_json::from_value(super::input_answer_cloud_request("intern-x-0", command))
                 .unwrap();
-        assert_eq!(request.session_id, "zapper-x-0");
+        assert_eq!(request.session_id, "intern-x-0");
         assert!(matches!(
             request.action,
             Action::Submit { payload: SessionCommandPayload::RespondInput { ref request_id, .. }, .. }

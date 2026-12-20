@@ -20,7 +20,7 @@ Area exports, mounted by `src/shell/App.tsx`:
 | `workspace` | `TopBar`, `RightPanel` | Above the chat; right column when `view.rightPanel` is set |
 | `transcript` | `Transcript` | Chat body (fills, scrolls) |
 | `composer` | `Composer` | Below the transcript. Also renders the landing heading when no chat is selected. |
-| `zappers` | `ZapperPage`, `ConfigPage`, `ZapperSidebar` | Dedicated coordinator/worker route, inspector and sidebar group |
+| `interns` | `InternPage`, `ConfigPage`, `InternSidebar` | Dedicated coordinator/worker route, inspector and sidebar group |
 | `projects` | `NewProject`, `ProjectArchive` | Routes `newProject`, `archive` |
 | `settings` | `Settings`, `Usage` | Routes `settings`, `usage` |
 | `plugins-cloud` | `Plugins` | Route `plugins` |
@@ -78,13 +78,13 @@ zuse serve --assets dist/web-solid          # serve the production build
 
 Kobalte is pinned to `2.0.0-alpha.4`, its published Solid 2 line. Its peer ranges still pin an older Solid 2 RC, so the package overrides keep its primitives and the app on the same stable Solid 2 runtime. The dialog/menu regression checks exercise this boundary. Kobalte's alpha currently emits development relay diagnostics; those upstream warnings remain visible.
 
-## Zappers
+## Interns
 
-`WatchZappers` is a standing connection watch. `core/zappers.ts` determines ownership, including previous coordinators and thread descendants. Owned threads are excluded from ordinary sidebar and search results; `openChat` routes them into the Zapper conversation and inspector. The regular list waits for the first ownership snapshot to avoid briefly leaking Zapper threads. Released workers return to their projects; archived workers remain accessible from the archive.
+`WatchInterns` is a standing connection watch. `core/interns.ts` determines ownership, including previous coordinators and thread descendants. Owned threads are excluded from ordinary sidebar and search results; `openChat` routes them into the Intern conversation and inspector. The regular list waits for the first ownership snapshot to avoid briefly leaking Intern threads. Released workers return to their projects; archived workers remain accessible from the archive.
 
-The inspector mirrors desktop Overview, Issues, Threads and Drive, with History and detail surfaces in closable tabs. Commands carry an expected revision and stable command ID. A lost response preserves the exact command for an explicit idempotent retry. Delegated chat IDs derive from that command ID. Document edits/restores carry an expected file version. Display attribution parses the engine envelope without modifying the stored or submitted prompt. Pixel mascots are generated from the shared Rust presentation definitions using `scripts/gen-zapper-mascots.py`.
+The inspector mirrors desktop Overview, Issues, Threads and Drive, with History and detail surfaces in closable tabs. Commands carry an expected revision and stable command ID. A lost response preserves the exact command for an explicit idempotent retry. Delegated chat IDs derive from that command ID. Document edits/restores carry an expected file version. Display attribution parses the engine envelope without modifying the stored or submitted prompt. Pixel mascots are generated from the shared Rust presentation definitions using `scripts/gen-intern-mascots.py`.
 
-Zapper inspector tabs follow the desktop icon/label strip. Resource reads coalesce bursts of watch updates into one active request and a trailing refresh; late responses from another Zapper are ignored. Reconnect epochs refresh the inspector even when revisions do not change. Server snapshots reconcile into existing rows, and document drafts retain their DOM identity through updates. Composer and Zapper surfaces use spacing and background tones instead of decorative borders; the composer editor overrides the global focus ring while controls retain keyboard focus indicators.
+Intern inspector tabs follow the desktop icon/label strip. Resource reads coalesce bursts of watch updates into one active request and a trailing refresh; late responses from another Intern are ignored. Reconnect epochs refresh the inspector even when revisions do not change. Server snapshots reconcile into existing rows, and document drafts retain their DOM identity through updates. Composer and Intern surfaces use spacing and background tones instead of decorative borders; the composer editor overrides the global focus ring while controls retain keyboard focus indicators.
 
 ## Cloudflare
 
@@ -130,7 +130,7 @@ analytics starts.
 A cloud chat opens `#cloud=` public metadata in its own frame. `CloudTransport`
 holds a `CloudEnvironment` subscription and forwards engine requests through
 `CloudRpc`; account and cloud settings remain on the controller. The normal chat,
-Zapper, thread, workspace and transcript surfaces therefore run against the
+Intern, thread, workspace and transcript surfaces therefore run against the
 selected cloud engine. Account changes close access.
 
 Subagent chips open the Agents surface. It tries the frozen transcript blob first,
@@ -154,24 +154,24 @@ fast/favorite/default toggles, and a catalog-gated 200K/1M context switch.
 These scripts walk the real interface over stand-in services and save
 screenshots. Each takes `dark` or `light`; `ZUSE_PREVIEW_OUT` sets the folder:
 `e2e/capture-onboarding.mjs`, `capture-hosted-app.mjs`, `capture-cloud-settings.mjs`,
-`cloud-chat.mjs` and `capture-cloud-zappers.mjs`. `workspace-settings.mjs` checks
+`cloud-chat.mjs` and `capture-cloud-interns.mjs`. `workspace-settings.mjs` checks
 the Workspace page.
 
-Zapper forms use execution-device model catalogs through `zappers/Controls.tsx`;
+Intern forms use execution-device model catalogs through `interns/Controls.tsx`;
 worker/coordinator models are selected from the same provider menu as Cloud.
 Issues open in closable panel pages; editing stays in the page and retains drafts across tab switches.
 
 Default model
 selection is shared with Settings and independent of the current chat's model.
 
-The current Zapper inspector mirrors `presentation::ZapperPanelTabs`: Overview,
+The current Intern inspector mirrors `presentation::InternPanelTabs`: Overview,
 Issues, Threads and a conditional Drive section, followed by closable issue,
 document, History, subagent, PR and diff pages. History opens from the overflow
-menu. Each Zapper keeps its own navigation trail; open issue/document pages stay
+menu. Each Intern keeps its own navigation trail; open issue/document pages stay
 mounted across tab switches to retain drafts. Linked PRs reuse the workspace
 review surface with an explicit URL. Queued workers read `queuePosition` before
 session status, and show a placeholder until their conversation exists.
-Issue ownership (you, Zapper or a thread), parent issue, completion criteria,
+Issue ownership (you, Intern or a thread), parent issue, completion criteria,
 scope notes, questions and closing outcomes use the current protocol fields.
 Custom pictures accept PNG/JPEG only, are center-cropped to 128px, and respect
 the protocol's 96KiB data-URL cap, falling back to the saved mascot.

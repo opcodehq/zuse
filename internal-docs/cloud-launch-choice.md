@@ -8,7 +8,7 @@ place and carried unchanged. Terms: **Offer** and **Launch choice** (see
 
 | Module | Owns |
 |---|---|
-| `crates/protocol/src/cloud_launch.rs` | `Offers`, `Offer`, `LaunchChoice`, `Preference`, `Refusal`. `Offers::choose` turns a preference into a choice; `Offers::admit` re-checks one; `Refusal::message(purpose)` words a refusal for new chat / handoff / Zapper / Slack. |
+| `crates/protocol/src/cloud_launch.rs` | `Offers`, `Offer`, `LaunchChoice`, `Preference`, `Refusal`. `Offers::choose` turns a preference into a choice; `Offers::admit` re-checks one; `Refusal::message(purpose)` words a refusal for new chat / handoff / Intern / Slack. |
 | `crates/cloud/src/managed_bases/offers.rs` | Building offers: per provider for a new chat (`build`), and for an existing chat from what its computer has installed (`for_chat`). One offer per connection, one for credits, one "connect required" per unconnected agent. Credits never absorb subscription models. |
 | `crates/cloud/src/runtime/creation.rs` (`launch_choice`) | Keeps the admitted choice with the chat (`request_config.launchChoice`, plus `model` for older readers). |
 | `crates/cloud/src/runtime.rs` (bootstrap) | Sends `launchChoice` to runtimes advertising `rust-launch-choice-v1`. |

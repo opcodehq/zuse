@@ -51,7 +51,7 @@ base. The production record shows base `zuse-base-13cb1c3c` and runtime
    runtime that died between those events stayed dead, and the only safety
    net was the quiet-awake backstop (built to stop cost, not to recover),
    which took about 18 minutes and lost the turn.
-4. **Agents run as the task user with passwordless sudo, and Zappers run with
+4. **Agents run as the task user with passwordless sudo, and Interns run with
    full access by owner decision.** Scopes stop accidental cgroup and OOM
    kills. They do not stop an agent that runs `sudo systemctl stop
    zuse-runtime-supervisor` or `sudo pkill -f zuse`. The relaunch and the
@@ -135,7 +135,7 @@ whether `BindsTo` stops agent scopes during the service's own auto-restart.
 - [machine-cost.md](machine-cost.md): the quiet-awake backstop that slept
   these computers.
 - [updates.md](updates.md): update rollback, which the relaunch must not race.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): Zappers run with full
+- [cloud-intern-parity.md](cloud-intern-parity.md): Interns run with full
   access, so they can reach the runtime.
 - [verification-gaps.md](verification-gaps.md): fake launchers versus real
   systemd.

@@ -46,7 +46,7 @@ The [network byte reduction & hill-climbing playbook](internal-docs/network-byte
 Rust dependencies and versions are managed in the root Cargo workspace. JavaScript is used for provider SDK bridges, the public npm client, generated browser bindings, and the native browser’s element-selection helper.
 
 Persistent coordinators and the application control surface are documented in
-[Zappers and application control](internal-docs/zappers.md). The standalone
+[Interns and application control](internal-docs/interns.md). The standalone
 `zuse-control` client and [`@zuse/sdk`](packages/sdk/README.md) share the engine's
 versioned operations across local and paired cloud environments.
 

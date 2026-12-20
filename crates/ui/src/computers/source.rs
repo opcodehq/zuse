@@ -471,12 +471,12 @@ mod tests {
         let source = cx.new(|cx| RemoteComputerSource::new("peer".into(), client.clone(), cx));
         client.update(cx, |state, _| {
             let echo = state.user_echo("m1", "t0".into(), "yoo".into(), 1);
-            state.push_echo("zapper", echo);
-            state.begin_pending_send("zapper", "m1", chrono::Utc::now());
+            state.push_echo("intern", echo);
+            state.begin_pending_send("intern", "m1", chrono::Utc::now());
         });
         source.update(cx, |source, cx| {
             source.wait(
-                "zapper".into(),
+                "intern".into(),
                 [WaitingMessage {
                     text: "yoo".into(),
                     message_id: "m1".into(),
@@ -485,7 +485,7 @@ mod tests {
             )
         });
         assert_eq!(
-            source.read_with(cx, |s, _| s.waiting("zapper")),
+            source.read_with(cx, |s, _| s.waiting("intern")),
             1,
             "not up yet"
         );
@@ -505,11 +505,11 @@ mod tests {
         cx.run_until_parked();
         let sent = queue.0.lock().unwrap().clone();
         assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0]["chatId"], "zapper");
+        assert_eq!(sent[0]["chatId"], "intern");
         assert_eq!(sent[0]["text"], "yoo");
-        assert_eq!(source.read_with(cx, |s, _| s.waiting("zapper")), 0);
+        assert_eq!(source.read_with(cx, |s, _| s.waiting("intern")), 0);
         client.read_with(cx, |state, _| {
-            assert!(!state.send_pending("zapper", chrono::Utc::now()));
+            assert!(!state.send_pending("intern", chrono::Utc::now()));
         });
     }
 

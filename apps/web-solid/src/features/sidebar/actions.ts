@@ -39,8 +39,8 @@ export function selectChat(chatId: string) {
 
 // The open chat stays seen while new replies land in it, as desktop's does.
 createRoot(() => {
-  createEffect(() => { const id = (view.route.kind === "chat" || view.route.kind === "zappers") ? view.selectedChatId : null; const chat = id ? state.chats[id] : undefined; return chat && unseen(chat); }, () => {
-    const id = (view.route.kind === "chat" || view.route.kind === "zappers") ? view.selectedChatId : null;
+  createEffect(() => { const id = (view.route.kind === "chat" || view.route.kind === "interns") ? view.selectedChatId : null; const chat = id ? state.chats[id] : undefined; return chat && unseen(chat); }, () => {
+    const id = (view.route.kind === "chat" || view.route.kind === "interns") ? view.selectedChatId : null;
     const chat = id ? state.chats[id] : undefined;
     if (chat && unseen(chat)) markSeen(chat.id);
   });
@@ -165,7 +165,7 @@ export function openProjectArchive(projectKey: string) {
 }
 
 export function toggleRightPanel(panel: "git") {
-  const open = (view.route.kind === "chat" || view.route.kind === "zappers") && view.rightPanel === panel;
+  const open = (view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === panel;
   navigate({ kind: "chat" });
   setView(draft => { draft.rightPanel = open ? null : panel; });
 }

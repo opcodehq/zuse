@@ -20,7 +20,7 @@ pub use automation::AutomationModelPicked;
 mod cloud;
 #[cfg(all(test, feature = "release-gate"))]
 pub(crate) use cloud::GateCloud;
-pub(crate) use cloud::{CloudCanvasChoices, CloudZapperRequestError};
+pub(crate) use cloud::{CloudCanvasChoices, CloudInternRequestError};
 mod cloud_models;
 mod compact;
 mod computers;
@@ -896,7 +896,7 @@ struct SettingGroup {
 struct PickersObservedState {
     selected_chat: Option<String>,
     selected_chat_meta: Option<(String, String, Option<String>, Option<ChatConfig>)>,
-    selected_chat_is_zapper_coordinator: bool,
+    selected_chat_is_intern_coordinator: bool,
     side_chat_harness_editable: bool,
     conversation_provider_editable: bool,
     selected_space: Option<String>,
@@ -933,7 +933,7 @@ impl PickersObservedState {
                     c.config.clone(),
                 )
             }),
-            selected_chat_is_zapper_coordinator: state.selected_chat_is_zapper_coordinator(),
+            selected_chat_is_intern_coordinator: state.selected_chat_is_intern_coordinator(),
             side_chat_harness_editable: state.side_chat_harness_editable(),
             conversation_provider_editable: state.conversation_provider_editable(),
             selected_space: state.selected_space.clone(),
@@ -1490,7 +1490,7 @@ impl Pickers {
     /// Whether the current agent offers plan mode at all.
     pub fn plan_mode_available(&self, cx: &App) -> bool {
         !self.cloud_launch_frozen()
-            && !self.state.read(cx).selected_chat_is_zapper_coordinator()
+            && !self.state.read(cx).selected_chat_is_intern_coordinator()
             && !matches!(
                 self.resolved(cx).harness,
                 Some(HarnessId::Pi | HarnessId::Muse)
@@ -1731,27 +1731,27 @@ impl Pickers {
         if !self.is_settings_model()
             && !self.is_automation()
             && self.cloud.task_binding.is_none()
-            && self.state.read(cx).selected_chat_is_zapper_coordinator()
+            && self.state.read(cx).selected_chat_is_intern_coordinator()
         {
             config.plan = false;
             config.sandbox = SandboxLevel::Auto;
             // Until its computer lists the coordinator's chat (a cloud
-            // Zapper's still connecting), it runs on the Zapper's model,
+            // Intern's still connecting), it runs on the Intern's model,
             // never on this composer's last pick.
             let state = self.state.read(cx);
             let listed = state
                 .selected_chat_row()
                 .is_some_and(|chat| chat.config.is_some());
             if !listed
-                && let Some(zapper) = state
+                && let Some(intern) = state
                     .selected_chat
                     .as_deref()
                     .and_then(|chat| state.coordinator_for_chat(chat))
                 && let Ok(harness) =
-                    HarnessId::try_from(zapper.config.coordinator_model.harness.clone())
+                    HarnessId::try_from(intern.config.coordinator_model.harness.clone())
             {
                 config.harness = Some(harness);
-                config.model = zapper.config.coordinator_model.model.clone();
+                config.model = intern.config.coordinator_model.model.clone();
             }
         }
         config

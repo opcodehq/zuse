@@ -1,5 +1,5 @@
 //! The desktop side of the Launch choice: every cloud entry point (new chat,
-//! handoff, cloud Zapper) turns what the member picked into a
+//! handoff, cloud Intern) turns what the member picked into a
 //! [`LaunchChoice`] here, from the server's offers. Nothing else in the
 //! desktop decides agent, connection or billing for a cloud launch.
 use super::*;
@@ -14,7 +14,7 @@ impl Pickers {
     }
 
     /// The offers for a new launch that belongs to no chat (a new cloud
-    /// Zapper): the selected provider's, even when these pickers are bound
+    /// Intern): the selected provider's, even when these pickers are bound
     /// to an open cloud chat whose computer narrows its own offers.
     fn new_launch_offers(&self) -> Offers {
         self.offers_for(None)

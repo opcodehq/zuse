@@ -191,9 +191,9 @@ async fn settle_setup_for_archive(
         .bind(id).bind(super::allocation::JOB_KIND).bind(now).execute(&mut **tx).await?;
     backstop::settle_lost_turns_tx(tx, row, now).await
 }
-/// Archive is for chats; a Zapper's computer goes with its Zapper instead.
+/// Archive is for chats; an Intern's computer goes with its Intern instead.
 fn archive_refused(row: &Value) -> bool {
-    crate::store::Workspace::zapper_computer(row)
+    crate::store::Workspace::intern_computer(row)
 }
 pub(super) fn deleted(row: &Value) -> bool {
     row["desired_state"] == "deleted"
@@ -390,10 +390,10 @@ impl RuntimeControl {
         if !administrative && matches!(action, Action::Archive | Action::Unarchive) {
             access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
         }
-        // A Zapper's computer lives and goes with its Zapper: it sleeps and
-        // wakes, and deleting the Zapper deletes it, but it is no chat to archive.
+        // An Intern's computer lives and goes with its Intern: it sleeps and
+        // wakes, and deleting the Intern deletes it, but it is no chat to archive.
         if !administrative && action == Action::Archive && archive_refused(&row) {
-            return Err(ApiError::conflict("zapper_computer_not_archivable"));
+            return Err(ApiError::conflict("intern_computer_not_archivable"));
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
@@ -1130,10 +1130,10 @@ fn resume_overdue(action: &str, code: &str, created_at: i64, now: i64) -> bool {
 mod resume_failure_tests {
     use super::*;
     #[test]
-    fn a_zapper_computer_is_not_archived_like_a_chat() {
-        let launched = json!({"request_config": {"computerPurpose": "zapper",
-            "zapperLaunch": {"zapperId": "captain"}}, "idempotency_key": "zapper:captain"});
-        let older = json!({"request_config": {}, "idempotency_key": "zapper:captain"});
+    fn a_intern_computer_is_not_archived_like_a_chat() {
+        let launched = json!({"request_config": {"computerPurpose": "intern",
+            "internLaunch": {"internId": "captain"}}, "idempotency_key": "intern:captain"});
+        let older = json!({"request_config": {}, "idempotency_key": "intern:captain"});
         let chat = json!({"request_config": {}, "idempotency_key": "chat-1"});
         assert!(archive_refused(&launched) && archive_refused(&older));
         assert!(!archive_refused(&chat));

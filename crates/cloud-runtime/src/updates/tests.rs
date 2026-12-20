@@ -731,7 +731,7 @@ impl Activity for Turns {
     }
 }
 
-/// INVARIANT (2026-12-16: an unanswered Zapper question held every runtime
+/// INVARIANT (2026-12-16: an unanswered Intern question held every runtime
 /// update at 0 bytes for 15 hours): a turn waiting for the user's answer is
 /// not work, so a background download starts at once; only the in-place swap
 /// waits for it, as it waits for a working turn.

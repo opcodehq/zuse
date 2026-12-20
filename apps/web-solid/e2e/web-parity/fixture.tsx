@@ -4,8 +4,8 @@ import { openDetail } from "@/features/plugins-cloud/plugins/state";
 import { selectCloudTab, type CloudTab } from "@/features/plugins-cloud/cloud";
 import { pageReply, git } from "../all-pages/data";
 import type { Route, RightPanel } from "@/core/view";
-import type { Zapper } from "@/core/zapper-types";
-import { setTab, setInspectorOpen } from "@/features/zappers/state";
+import type { Intern } from "@/core/intern-types";
+import { setTab, setInspectorOpen } from "@/features/interns/state";
 import { App } from "@/shell/App";
 import { view, setView } from "@/core/view";
 import { catalog, defaults, resolve, setCatalog, type ChatAccount } from "@/features/composer/catalog";
@@ -32,12 +32,12 @@ let cancellations = 0;
 let snapshot = false;
 let allPages = false;
 let preview = false;
-const sampleZapper: Zapper = {
+const sampleIntern: Intern = {
  id:"captain",revision:1,activityRevision:1,status:"active",coordinatorChatId:"parent",previousCoordinatorChats:[],
  config:{name:"Web captain",purpose:"Keep the browser workspace consistent with desktop. Coordinate design, implementation, and review.",homeDeviceId:"remote",workerDeviceId:"remote",repositories:[{deviceId:"remote",spaceId:"project"}],coordinatorModel:{harness:"codex",model:"gpt-5.3-codex"},maxConcurrentWorkers:3,maxFollowups:2},
  workers:[{chatId:"worker",deviceId:"remote",spaceId:"project",objective:"Align the cloud model picker with desktop",followups:0}],decisions:[],
  issues:[
-  {id:"picker",number:12,createdAt:0,updatedAt:0,details:{title:"Match the desktop model picker",description:"Use the provider rail, search, and keyboard navigation from desktop.",status:"inProgress",priority:"high",assigned:true,owner:{type:"zapper"},dueDate:null,labels:["design","web"],relations:[],doneCriteria:"Models can be searched and selected with the keyboard.",outOfScope:"Provider authentication"},threads:["worker"],pullRequests:[{url:"https://github.com/opcodehq/zuse/pull/325",title:"Web parity"}],activity:[]},
+  {id:"picker",number:12,createdAt:0,updatedAt:0,details:{title:"Match the desktop model picker",description:"Use the provider rail, search, and keyboard navigation from desktop.",status:"inProgress",priority:"high",assigned:true,owner:{type:"intern"},dueDate:null,labels:["design","web"],relations:[],doneCriteria:"Models can be searched and selected with the keyboard.",outOfScope:"Provider authentication"},threads:["worker"],pullRequests:[{url:"https://github.com/opcodehq/zuse/pull/325",title:"Web parity"}],activity:[]},
   {id:"review",number:13,createdAt:0,updatedAt:0,details:{title:"Review the new workspace layout",description:"Check the inspector at narrow widths.",status:"needsYou",priority:"normal",assigned:false,dueDate:null,labels:["review"],relations:[]},threads:[],pullRequests:[],activity:[]},
   {id:"done",number:11,createdAt:0,updatedAt:0,details:{title:"Use shared desktop icons",description:"",status:"done",priority:"low",assigned:false,dueDate:null,labels:[],relations:[]},threads:[],pullRequests:[],activity:[]},
  ]
@@ -60,14 +60,14 @@ Object.assign(rpc, {
     if (method === M.GET_CHANGE_REQUEST_REPOSITORY) return "opcodehq/zuse";
     if (method === M.LIST_CHANGE_REQUEST_PAGE) return { items: [{ number: 42, title: "Match the desktop workspace", url: "https://github.com/opcodehq/zuse/pull/42", repository: "opcodehq/zuse", state: "open", isDraft: false, author: { login: "developer" }, additions: 24, deletions: 8, updatedAt: new Date().toISOString() }], totalCount: 1, nextCursor: null };
     if (method === "ZotEvents") return [];
-    if (method === "ZotFiles") return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Zapper panel."}];
+    if (method === "ZotFiles") return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Intern panel."}];
     if (method === "ZotCommand") {
-      const request = params as {action:{type:string;issueId:string;details:Zapper["issues"][number]["details"]}};
-      const next = structuredClone(sampleZapper);
-      if (request.action.type === "configure") next.config = (request.action as unknown as {config:Zapper["config"]}).config;
+      const request = params as {action:{type:string;issueId:string;details:Intern["issues"][number]["details"]}};
+      const next = structuredClone(sampleIntern);
+      if (request.action.type === "configure") next.config = (request.action as unknown as {config:Intern["config"]}).config;
       if (request.action.type === "editIssue") next.issues = next.issues.map(issue => issue.id === request.action.issueId ? {...issue,details:request.action.details} : issue);
       next.revision++;
-      Object.assign(sampleZapper,next);
+      Object.assign(sampleIntern,next);
       return next;
     }
     if (method === M.LIST_PICKER_LABELS) return {...pickerLabels};
@@ -118,7 +118,7 @@ function Fixture() {
       setState(draft => { draft.chats.available = { ...draft.chats.parent!, id: "available", title: "Project conversation", archived: false }; draft.chats.archived = { ...draft.chats.parent!, id: "archived", title: "A saved conversation", archived: true, createdAt: new Date().toISOString(), lastMessagePreview: "Review the shared desktop components" }; });
       setView(draft => { draft.route = route; draft.rightPanel = null; }); flush();
     },
-    panel: (panel: NonNullable<RightPanel>) => { allPages = true; setState(draft => { draft.zappers = []; }); setView(draft => { draft.route = {kind:"chat"}; draft.selectedChatId = "parent"; }); openPanel(panel); flush(); },
+    panel: (panel: NonNullable<RightPanel>) => { allPages = true; setState(draft => { draft.interns = []; }); setView(draft => { draft.route = {kind:"chat"}; draft.selectedChatId = "parent"; }); openPanel(panel); flush(); },
     overlay: (kind: Exclude<Overlay, null>) => { closeOverlay(false); openOverlay(kind); flush(); },
     gate: (kind: ConnectionStatus["kind"]) => { closeOverlay(false); setHostedBrowser(false); setMode("app"); setState(draft => { draft.workspaceSynced = false; draft.connection = kind === "reconnecting" ? {kind,attempt:1} : {kind}; }); flush(); },
     onboarding: () => { closeOverlay(false); setState(draft => { draft.connection = {kind:"connected"}; }); setHostedBrowser(true); setMode("onboarding"); flush(); },
@@ -133,7 +133,7 @@ function Fixture() {
       setHostedBrowser(false);
       setView(draft => { draft.route = {kind:"chat"}; draft.selectedChatId = "parent"; draft.rightPanel = "agents"; });
       setState(draft => {
-        draft.workspaceSynced = true; draft.localDeviceId = "remote"; draft.zappersReady = true;
+        draft.workspaceSynced = true; draft.localDeviceId = "remote"; draft.internsReady = true;
         draft.harnesses = [{id:"codex",name:"Codex",installed:true,enabled:true},{id:"claude-code",name:"Claude Code",installed:true,enabled:true}];
         draft.spaces.project = {id:"project",name:"zuse",path:"/workspace/zuse",deviceId:"remote",gitDetected:true};
         draft.chats.parent = {...draft.chats.parent!,title:"Bring web in sync with desktop",cwd:"/workspace/zuse",spaceId:"project",branch:"web-parity",config:{harness:"codex",model:"gpt-5.3-codex",sandbox:"auto"}};
@@ -142,20 +142,20 @@ function Fixture() {
       setCatalog(draft => { draft.models["local|codex"] = {status:"ready",value:[{id:"gpt-5.3-codex",label:"GPT-5.3 Codex",reasoningLevels:["low","medium","high","xhigh"]},{id:"gpt-5.2",label:"GPT-5.2"}]}; draft.models["local|claude-code"] = {status:"ready",value:[{id:"claude-opus-4-6",label:"Opus 4.6",reasoningLevels:["low","medium","high"],options:[{id:"contextWindow",label:"Context window",defaultChoice:"200k",choices:[{id:"200k",label:"200K"},{id:"1m",label:"1M"}]},{id:"speed",label:"Fast mode",defaultChoice:"normal",choices:[{id:"normal",label:"Normal"},{id:"fast",label:"Fast"}]}]},{id:"claude-sonnet-4-6",label:"Sonnet 4.6"}]}; });
       openSubagent("parent", "parent--sub--worker"); flush();
     },
-    zapper: () => {
+    intern: () => {
       preview = true;
       setHostedBrowser(false); setMode("app");
-      setState(draft => { draft.zappers = [structuredClone(sampleZapper)]; draft.zappersReady = true; draft.zappersSupported = true; draft.chats.worker = {...draft.chats.parent!,id:"worker",title:"Align cloud model picker"}; });
-      setView(draft => { draft.route = {kind:"zappers",zapperId:"captain"}; draft.selectedChatId="parent"; draft.rightPanel=null; });
+      setState(draft => { draft.interns = [structuredClone(sampleIntern)]; draft.internsReady = true; draft.internsSupported = true; draft.chats.worker = {...draft.chats.parent!,id:"worker",title:"Align cloud model picker"}; });
+      setView(draft => { draft.route = {kind:"interns",internId:"captain"}; draft.selectedChatId="parent"; draft.rightPanel=null; });
       setInspectorOpen(true); flush(); setTab("issues"); flush();
     },
-    // A roster of Zappers whose chats the motion check drives through every mood.
+    // A roster of Interns whose chats the motion check drives through every mood.
     roster: () => {
       setState(draft => {
-        const zapper = (id: string, name: string, mascot: string, color: string, home = "remote") => ({ ...structuredClone(sampleZapper), id, coordinatorChatId: `${id}-chat`, workers: [], issues: [], decisions: [], config: { ...structuredClone(sampleZapper.config), name, homeDeviceId: home, avatar: { mascot, color } } });
-        const extra = [zapper("release", "Release", "hex", "teal"), zapper("docs", "Docs", "squire", "violet"), zapper("triage", "Triage", "brawler", "yellow"), zapper("night", "Night shift", "viking", "blue", "laptop")];
+        const intern = (id: string, name: string, mascot: string, color: string, home = "remote") => ({ ...structuredClone(sampleIntern), id, coordinatorChatId: `${id}-chat`, workers: [], issues: [], decisions: [], config: { ...structuredClone(sampleIntern.config), name, homeDeviceId: home, avatar: { mascot, color } } });
+        const extra = [intern("release", "Release", "hex", "teal"), intern("docs", "Docs", "squire", "violet"), intern("triage", "Triage", "brawler", "yellow"), intern("night", "Night shift", "viking", "blue", "laptop")];
         extra[2]!.workers = [{ chatId: "triage-worker", deviceId: "remote", spaceId: "project", objective: "Sort the new bug reports", followups: 0 }];
-        draft.zappers = [...draft.zappers.filter(z => z.id === "captain"), ...extra] as typeof draft.zappers;
+        draft.interns = [...draft.interns.filter(z => z.id === "captain"), ...extra] as typeof draft.interns;
         for (const id of ["release-chat", "docs-chat", "triage-chat", "night-chat", "triage-worker"]) draft.chats[id] = { id, deviceId: "remote", archived: false, createdAt: "", config: { harness: "codex", sandbox: "auto" } };
         draft.devices.laptop = { id: "laptop", name: "Laptop", lastSeenAt: "2026-01-01T00:00:00Z" } as (typeof draft.devices)[string];
       });
@@ -163,13 +163,13 @@ function Fixture() {
     },
     session: (chatId: string, status: string | null) => { setState(draft => { if (status) draft.sessions[chatId] = { chatId, deviceId: "remote", status, updatedAt: new Date().toISOString() } as (typeof draft.sessions)[string]; else delete draft.sessions[chatId]; }); flush(); },
     reply: (chatId: string, seen: boolean) => { setState(draft => { const at = Date.now(); draft.chats[chatId]!.lastMessageAt = new Date(at).toISOString(); draft.chats[chatId]!.lastSeenAt = seen ? new Date(at + 1000).toISOString() : null; }); flush(); },
-    zapperStatus: (id: string, status: string) => { setState(draft => { draft.zappers.find(z => z.id === id)!.status = status as Zapper["status"]; }); flush(); },
-    queued: () => { setState(draft=>{draft.zappers[0]!.workers[0]!.queuePosition=2;draft.zappers[0]!.issues[0]!.details.owner={type:"thread",chatId:"worker"};delete draft.chats.worker;}); flush(); },
-    startQueued: () => {setState(draft=>{delete draft.zappers[0]!.workers[0]!.queuePosition;draft.chats.worker={...draft.chats.parent!,id:"worker",title:"Ready worker"};});flush();},
-    openQueued: () => {setView(draft=>{draft.selectedChatId="worker";draft.route={kind:"zappers",zapperId:"captain"};});flush();},
+    internStatus: (id: string, status: string) => { setState(draft => { draft.interns.find(z => z.id === id)!.status = status as Intern["status"]; }); flush(); },
+    queued: () => { setState(draft=>{draft.interns[0]!.workers[0]!.queuePosition=2;draft.interns[0]!.issues[0]!.details.owner={type:"thread",chatId:"worker"};delete draft.chats.worker;}); flush(); },
+    startQueued: () => {setState(draft=>{delete draft.interns[0]!.workers[0]!.queuePosition;draft.chats.worker={...draft.chats.parent!,id:"worker",title:"Ready worker"};});flush();},
+    openQueued: () => {setView(draft=>{draft.selectedChatId="worker";draft.route={kind:"interns",internId:"captain"};});flush();},
     openAgentPage: () => {openSubagent("parent","parent--sub--worker");flush();},
     reviewChanges: () => {setView(draft=>{draft.rightPanel="changes";});flush();},
-    configureZapper: () => {setView(draft=>{draft.route={kind:"newZapper",zapperId:"captain"};});flush();},
+    configureIntern: () => {setView(draft=>{draft.route={kind:"newIntern",internId:"captain"};});flush();},
     actionTerminal: () => { openPanel("terminal"); flush(); },
     panels: () => { setView(draft => { draft.rightPanel="files"; }); flush(); },
     newChatPicker: () => { setView(draft => { draft.selectedChatId=null; draft.route={kind:"chat"}; draft.draftProjectPath="/workspace/zuse"; draft.rightPanel=null; }); flush(); },

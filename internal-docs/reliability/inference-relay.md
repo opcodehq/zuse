@@ -12,11 +12,11 @@ harness. Every hop used to treat a slow next hop as a gone one.
 - A cloud turn on a credit model failed after a few seconds with "Model
   request failed (managed_inference_stream_interrupted)". The server had read
   the whole reply from upstream and charged the full usage. (2026-12-17,
-  staging: a new cloud Zapper's introduction, `workspace_99c1ccb0`, 8.8 s into
+  staging: a new cloud Intern's introduction, `workspace_99c1ccb0`, 8.8 s into
   the stream, while the new computer was staging a harness bundle and
   uploading transcripts on the same socket.)
-- Nothing on screen explained it, and the next message of a Zapper never came
-  (silent turn failures, recorded on `swarajbachu/zapper-threads-start-on-cloud`).
+- Nothing on screen explained it, and the next message of an Intern never came
+  (silent turn failures, recorded on `swarajbachu/intern-threads-start-on-cloud`).
 
 ## Occurrences
 
@@ -81,7 +81,7 @@ Didn't:
 
 ## Related
 
-- silent-turn-failures.md (on `swarajbachu/zapper-threads-start-on-cloud`): the interrupted turn was
+- silent-turn-failures.md (on `swarajbachu/intern-threads-start-on-cloud`): the interrupted turn was
   also invisible to the user.
 - `internal-docs/managed-inference.md`: billing rules for verified and missing
   usage.

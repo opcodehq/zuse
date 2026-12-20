@@ -6,7 +6,7 @@
 //! - a held queue stays held across an engine restart;
 //! - a Stop admitted while the computer is still preparing cancels the first
 //!   message before it can start;
-//! - an outside message (Slack, pull request, Zapper) is one message and one
+//! - an outside message (Slack, pull request, Intern) is one message and one
 //!   turn however often it is delivered, context-only activity starts no
 //!   turn and reaches the next one once, and archived or unattended chats
 //!   are not woken.

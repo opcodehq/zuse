@@ -836,8 +836,8 @@ mod tests {
         core.plugins.set_runtime(fixture.clone());
         let service = core.rpc_service();
         let request = serde_json::json!({"workspaceId":"target","action":{"type":"context"}});
-        let token = core.zappers.grant("origin");
-        let owner = std::fs::read_to_string(store.join("zappers/control-token")).unwrap();
+        let token = core.interns.grant("origin");
+        let owner = std::fs::read_to_string(store.join("interns/control-token")).unwrap();
         for (chat, credential) in [
             ("origin", "forged"),
             ("other", token.as_str()),

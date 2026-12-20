@@ -177,7 +177,7 @@ pub struct WorkspaceHostConfig {
 struct WorkspaceHostInner {
     analytics: std::sync::OnceLock<zuse_analytics::Analytics>,
     /// The captain catalog this engine hosts, for resolving attention targets.
-    zappers: std::sync::OnceLock<crate::zappers::Zappers>,
+    interns: std::sync::OnceLock<crate::interns::Interns>,
     store: Arc<DocsStore>,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
@@ -349,7 +349,7 @@ impl WorkspaceHost {
         let preferences = doc.sidebar_preferences();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
             attention: doc.attention_preferences(),
-            zapper_bindings: doc.zapper_bindings(),
+            intern_bindings: doc.intern_bindings(),
             revision: 0,
             synced: config.local_only || sidebar_ready_without_edge,
             initialized: preferences.is_some(),
@@ -366,7 +366,7 @@ impl WorkspaceHost {
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
                 analytics: std::sync::OnceLock::new(),
-                zappers: std::sync::OnceLock::new(),
+                interns: std::sync::OnceLock::new(),
                 store,
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -716,18 +716,18 @@ impl WorkspaceHost {
         let _ = self.inner.analytics.set(analytics);
     }
 
-    pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
-        let _ = self.inner.zappers.set(zappers);
+    pub fn set_interns(&self, interns: crate::interns::Interns) {
+        let _ = self.inner.interns.set(interns);
     }
 
-    pub(crate) fn zapper_store(&self) -> Option<&crate::zappers::Zappers> {
-        self.inner.zappers.get()
+    pub(crate) fn intern_store(&self) -> Option<&crate::interns::Interns> {
+        self.inner.interns.get()
     }
 
     /// Captains hosted here, read before taking the registry lock.
-    fn captains(&self) -> Vec<zuse_protocol::zappers::Zapper> {
+    fn captains(&self) -> Vec<zuse_protocol::interns::Intern> {
         self.inner
-            .zappers
+            .interns
             .get()
             .and_then(|store| store.list().ok())
             .unwrap_or_default()
@@ -885,11 +885,11 @@ impl WorkspaceHost {
     }
 
     /// Project trusted conversation→captain links into the synced registry.
-    pub fn sync_zapper_bindings(&self, bindings: &[zuse_protocol::ZapperBinding]) {
-        if self.read(|doc| doc.missing_zapper_bindings(bindings).is_empty()) {
+    pub fn sync_intern_bindings(&self, bindings: &[zuse_protocol::InternBinding]) {
+        if self.read(|doc| doc.missing_intern_bindings(bindings).is_empty()) {
             return;
         }
-        if self.mutate(|doc| doc.sync_zapper_bindings(bindings)) {
+        if self.mutate(|doc| doc.sync_intern_bindings(bindings)) {
             self.publish_sidebar_preferences_now();
         }
     }
@@ -1966,7 +1966,7 @@ impl WorkspaceHostInner {
     /// Called under the registry lock so publications cannot overtake one another.
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {
         let attention = doc.attention_preferences();
-        let zapper_bindings = doc.zapper_bindings();
+        let intern_bindings = doc.intern_bindings();
         let preferences = doc.sidebar_preferences();
         let initialized = preferences.is_some();
         let sections = preferences
@@ -1989,13 +1989,13 @@ impl WorkspaceHostInner {
                 && current.pinned_session_ids == pins
                 && current.sections == sections
                 && current.attention == attention
-                && current.zapper_bindings == zapper_bindings
+                && current.intern_bindings == intern_bindings
             {
                 return false;
             }
             *current = SidebarPreferencesState {
                 attention,
-                zapper_bindings,
+                intern_bindings,
                 revision: current.revision + 1,
                 synced,
                 initialized,

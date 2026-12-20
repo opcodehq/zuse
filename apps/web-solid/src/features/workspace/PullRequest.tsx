@@ -5,7 +5,7 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { openChat, setView } from "@/core/view";
-import { zapperForChat } from "@/core/zappers";
+import { internForChat } from "@/core/interns";
 import { setCatalog } from "@/features/composer/catalog";
 import { draftFor, focusComposer, setDraft } from "@/features/composer/drafts";
 import { chatReferences, decorateReferences, referenceClick } from "@/features/transcript/ReferenceMarkdown";
@@ -495,7 +495,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const chat = () => state.chats[props.target.chatId];
   const issue = () => {
     const url = detail()?.url.replace(/\/$/, "");
-    return zapperForChat(props.target.chatId)?.issues.find((i) => i.pullRequests.some((pr) => pr.url.replace(/\/$/, "") === url));
+    return internForChat(props.target.chatId)?.issues.find((i) => i.pullRequests.some((pr) => pr.url.replace(/\/$/, "") === url));
   };
 
   /** Puts a fix prompt into the linked chat's composer, or the current chat's, without sending it. */

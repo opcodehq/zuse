@@ -78,7 +78,7 @@ refreshed when a `pull-request` hint arrives. It is never polled.
 | The chat pushes to a branch that has an open pull request | cloud chats: the runtime's git credential helper already sees the push. Local chats: the engine reports `{repository, branch, sha}` after a push it observes. The webhook's `pull_request.synchronize` confirms the sha, and an unconfirmed claim never takes ownership. |
 | A person picks "Chat about this pull request" | client |
 | `@zuse` in a comment on a pull request with no owner | webhook: starts a chat in the project that has the repository, and that chat owns the pull request |
-| A Zapper worker links a pull request to an issue | not built yet |
+| An Intern worker links a pull request to an issue | not built yet |
 
 A local chat can only claim pull requests in repositories the account's
 GitHub App installation covers. Outside an installation the chat can still
@@ -159,7 +159,7 @@ From there it reaches the chat with no polling:
 - **Engine delivery:** `ChatRuntime::deliver(chat, Delivery)`
   (`crates/engine/src/chat_runtime/delivery.rs`) is the one path for
   messages from outside a chat: Slack replies, pull request activity and
-  Zapper turns. A source only builds a `Delivery`: an idempotency key
+  Intern turns. A source only builds a `Delivery`: an idempotency key
   (the message and command id), the text, an instruction added when it
   wakes, its `MessageSource` and a wake rule (`Always`, `WhileFollowed`
   or `Never`). The module pushes the attributed user entry once, applies
@@ -244,7 +244,7 @@ to claim it automatically when the chat pushed that branch.
    and from pushes the engine observes, confirmed by `synchronize`.
 4. **Retire PR watch polling.** Move auto-fix into the policy.
 5. **`@zuse` mentions** and "Chat about this pull request" on unowned pull
-   requests, plus Zapper issue claims.
+   requests, plus Intern issue claims.
 
 ## Built
 

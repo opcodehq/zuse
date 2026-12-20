@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use zuse_protocol::usage::{ScopedSummary, SummaryRequest, ZapperSummaryRequest};
+use zuse_protocol::usage::{ScopedSummary, SummaryRequest, InternSummaryRequest};
 
 #[derive(Clone, Default)]
 pub(super) struct PairedUsageCache(Arc<Mutex<BTreeMap<String, ScopedSummary>>>);
@@ -49,9 +49,9 @@ impl PairedUsageCache {
 }
 
 impl EngineRpc {
-    pub(super) async fn zapper_usage(
+    pub(super) async fn intern_usage(
         &self,
-        request: ZapperSummaryRequest,
+        request: InternSummaryRequest,
     ) -> Result<ScopedSummary, RpcError> {
         if request
             .since
@@ -62,21 +62,21 @@ impl EngineRpc {
                 "Usage start must precede its end.".into(),
             ));
         }
-        let zapper = self
-            .zappers
+        let intern = self
+            .interns
             .as_ref()
-            .ok_or_else(|| RpcError::Failed("Zapper usage is unavailable on this host.".into()))?
-            .get(&request.zapper_id)
+            .ok_or_else(|| RpcError::Failed("Intern usage is unavailable on this host.".into()))?
+            .get(&request.intern_id)
             .map_err(usage_error)?;
         let owner = self.auth.as_ref().map(Auth::state);
         let home = self.doc_host.device_id();
         let mut members = std::collections::BTreeSet::new();
         for id in
-            std::iter::once(&zapper.coordinator_chat_id).chain(&zapper.previous_coordinator_chats)
+            std::iter::once(&intern.coordinator_chat_id).chain(&intern.previous_coordinator_chats)
         {
             members.insert((home.to_owned(), id.clone()));
         }
-        for worker in zapper.workers {
+        for worker in intern.workers {
             members.insert((worker.device_id, worker.chat_id));
         }
         let local = if request.cloud_only {

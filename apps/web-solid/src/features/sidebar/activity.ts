@@ -3,7 +3,7 @@ import { deviceOnline } from "@/core/util";
 // what each is doing, and the per-scope tracker that keeps Working and return order. The pure
 // rules live in core/activity-model.ts.
 import { coordinatorShaped } from "@/core/attention-model";
-import { hiddenZapperChat } from "@/core/zappers";
+import { hiddenInternChat } from "@/core/interns";
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { ActivityTracker, activitySignals, type Observation, type Signal, type SignalChat, type SignalSession } from "@/core/activity-model";
@@ -23,10 +23,10 @@ onScopeSwitch(() => {
   setEpoch((n) => n + 1);
 });
 
-/** Regular thread roots, including quiet threads; Zappers retain their own section. */
+/** Regular thread roots, including quiet threads; Interns retain their own section. */
 export function activityCandidates(): Chat[] {
   return selectActivityCandidates(Object.values(state.chats), attentionView(), id => !!state.spaces[id], isArchived)
-    .filter(chat => !hiddenZapperChat(chat.id) && (state.zappersReady || !coordinatorShaped(chat.id)));
+    .filter(chat => !hiddenInternChat(chat.id) && (state.internsReady || !coordinatorShaped(chat.id)));
 }
 
 /** Shared reactive snapshot for list, row status and footer. */

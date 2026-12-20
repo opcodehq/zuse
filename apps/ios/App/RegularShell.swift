@@ -1,16 +1,16 @@
 import SwiftUI
 import ZuseCore
 
-/// A place in the regular-width sidebar: one Zapper, or one of the app's lists.
+/// A place in the regular-width sidebar: one Intern, or one of the app's lists.
 enum ShellSection: Hashable {
-  case zapper(String)
+  case intern(String)
   case chats, pullRequests, issues, computers, settings, search
 }
 
 /// What the regular-width shell asks the rest of the app to do.
 struct ShellActions {
-  let openZapper: (String) -> Void
-  let closeZapper: () -> Void
+  let openIntern: (String) -> Void
+  let closeIntern: () -> Void
   let openChat: (SessionRow) -> Void
   let openCloud: (CloudChat) -> Void
   let selectSession: (SessionRow) -> Void
@@ -21,20 +21,20 @@ struct ShellActions {
   let addProject: () -> Void
 }
 
-/// The Mac layout (and the widest iPhones in landscape): a sidebar of Zappers and lists, each
+/// The Mac layout (and the widest iPhones in landscape): a sidebar of Interns and lists, each
 /// list beside its selection.
-/// A Zapper opens on its conversation with its overview in a trailing inspector. Compact
+/// An Intern opens on its conversation with its overview in a trailing inspector. Compact
 /// widths use the tab layout in `WorkspaceView`, and iPad uses `TabletShell`.
 struct RegularShell<Chat: View, ChatsDetail: View>: View {
   @Bindable var workspace: WorkspaceModel
   @Binding var section: ShellSection?
   @Binding var chatSelection: SessionRow?
-  let zapperID: String?
-  @Binding var zapperPath: [ZapperRoute]
+  let internID: String?
+  @Binding var internPath: [InternRoute]
   @Binding var inspector: Bool
   @Binding var pullRequestPath: [PullRequestRoute]
   /// The open issue first, then pages pushed from it.
-  @Binding var issuePath: [ZapperRoute]
+  @Binding var issuePath: [InternRoute]
   @Binding var settingsPage: MoreRoute?
   @Binding var searchText: String
   let actions: ShellActions
@@ -43,9 +43,9 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
   @ViewBuilder let chatsDetail: () -> ChatsDetail
   @State private var visibility: NavigationSplitViewVisibility = .automatic
   @State private var width: CGFloat = 0
-  @State private var creatingZapper = false
+  @State private var creatingIntern = false
   @State private var beforeSearch: ShellSection?
-  private var store: ZapperStore { workspace.zappers }
+  private var store: InternStore { workspace.interns }
   /// Wide enough for every column at once: landscape iPads and most Mac windows.
   private var wide: Bool { width >= 1100 }
   /// The sidebar's search field stays in view rather than hiding until the list is pulled.
@@ -56,14 +56,14 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       .sidebar
     #endif
   }
-  private var showsZapper: Bool {
-    if case .zapper = section { return zapperID != nil }
+  private var showsIntern: Bool {
+    if case .intern = section { return internID != nil }
     return false
   }
 
   var body: some View {
     Group {
-      if showsZapper { zapperSplit } else { listSplit }
+      if showsIntern { internSplit } else { listSplit }
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
@@ -72,13 +72,13 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       width = value
       if wasWide != wide || visibility == .automatic { fitColumns() }
       // The overview opens beside the conversation only when there's room for both.
-      if showsZapper && wasWide != wide { inspector = wide }
+      if showsIntern && wasWide != wide { inspector = wide }
     }
-    .onChange(of: showsZapper) { fitColumns() }
+    .onChange(of: showsIntern) { fitColumns() }
     .onChange(of: section) { old, new in
       // A narrow sidebar is an overlay: picking a place puts it away.
       if !wide { fitColumns() }
-      if case .zapper(let id) = new, old != new { inspector = wide && store.zapper(id) != nil }
+      if case .intern(let id) = new, old != new { inspector = wide && store.intern(id) != nil }
     }
     .onChange(of: searchText) { _, text in
       let searching = !text.trimmingCharacters(in: .whitespaces).isEmpty
@@ -89,16 +89,16 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
         section = beforeSearch ?? .chats
       }
     }
-    .sheet(isPresented: $creatingZapper) {
-      NewZapperSheet(workspace: workspace) { id in
-        creatingZapper = false
-        actions.openZapper(id)
+    .sheet(isPresented: $creatingIntern) {
+      NewInternSheet(workspace: workspace) { id in
+        creatingIntern = false
+        actions.openIntern(id)
       }
     }
     #if DEBUG
       .onAppear {
-        if ProcessInfo.processInfo.arguments.contains("--new-zapper-preview") {
-          creatingZapper = true
+        if ProcessInfo.processInfo.arguments.contains("--new-intern-preview") {
+          creatingIntern = true
         }
       }
       // `--show-sidebar` opens the sidebar over a narrow layout, for screenshots of it.
@@ -117,7 +117,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
   }
 
   private func fitColumns() {
-    if showsZapper {
+    if showsIntern {
       visibility = wide ? .all : .detailOnly
     } else {
       visibility = wide ? .all : .doubleColumn
@@ -126,27 +126,27 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
 
   // MARK: Splits
 
-  /// A Zapper: sidebar, then its conversation with the overview as an inspector.
-  private var zapperSplit: some View {
+  /// An Intern: sidebar, then its conversation with the overview as an inspector.
+  private var internSplit: some View {
     NavigationSplitView(columnVisibility: $visibility) {
       sidebar
     } detail: {
-      if let zapperID {
-        ZapperNavigator(
-          workspace: workspace, zapperID: zapperID, path: $zapperPath,
-          select: actions.selectSession, close: actions.closeZapper,
+      if let internID {
+        InternNavigator(
+          workspace: workspace, internID: internID, path: $internPath,
+          select: actions.selectSession, close: actions.closeIntern,
           // Pushed pages carry the overview too, so it stays beside pages opened from it.
-          page: { page in AnyView(overviewInspector(page, zapperID: zapperID)) }
+          page: { page in AnyView(overviewInspector(page, internID: internID)) }
         ) { session in
           chat(session).toolbar {
             ToolbarItem(placement: .primaryAction) { inspectorToggle }
           }
         }
-        .inspector(isPresented: inspectorShown) { overview(zapperID) }
-        .id(zapperID)
+        .inspector(isPresented: inspectorShown) { overview(internID) }
+        .id(internID)
       }
     }
-    .modifier(ZapperSplitStyle(wide: wide))
+    .modifier(InternSplitStyle(wide: wide))
     .task {
       // A freshly built split view shows its sidebar; a narrow one gives the room back to the
       // conversation once it is on screen.
@@ -157,18 +157,18 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     }
   }
 
-  private func overviewInspector(_ page: AnyView, zapperID: String) -> some View {
+  private func overviewInspector(_ page: AnyView, internID: String) -> some View {
     page
       .toolbar {
         ToolbarItem(placement: .primaryAction) { inspectorToggle }
       }
-      .inspector(isPresented: inspectorShown) { overview(zapperID) }
+      .inspector(isPresented: inspectorShown) { overview(internID) }
   }
 
-  private func overview(_ zapperID: String) -> some View {
-    ZapperDetailView(
-      workspace: workspace, zapperID: zapperID, push: pushFromOverview,
-      close: actions.closeZapper, sidePanel: true
+  private func overview(_ internID: String) -> some View {
+    InternDetailView(
+      workspace: workspace, internID: internID, push: pushFromOverview,
+      close: actions.closeIntern, sidePanel: true
     )
     .inspectorColumnWidth(min: 320, ideal: 380, max: 480)
   }
@@ -193,24 +193,24 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       Label(inspector ? "Hide overview" : "Show overview", systemImage: "sidebar.trailing")
     }
     .tint(.primary)
-    .accessibilityIdentifier("zapper-inspector")
+    .accessibilityIdentifier("intern-inspector")
   }
 
   /// Pages opened from the overview push in the conversation's column.
-  private func pushFromOverview(_ route: ZapperRoute) {
+  private func pushFromOverview(_ route: InternRoute) {
     switch route {
     case .overview: return
-    case .chat(let session) where session.id == store.zapper(zapperID ?? "")?.coordinatorChatId:
-      zapperPath = []
-    default: zapperPath.append(route)
+    case .chat(let session) where session.id == store.intern(internID ?? "")?.coordinatorChatId:
+      internPath = []
+    default: internPath.append(route)
     }
   }
 
   // MARK: Sidebar
 
-  private var activeZappers: [Zapper] { store.zappers.filter { $0.status != .archived } }
+  private var activeInterns: [Intern] { store.interns.filter { $0.status != .archived } }
   private var issuesNeedingYou: Int {
-    activeZappers.reduce(0) { $0 + $1.issues.filter { $0.details.status == .needsYou }.count }
+    activeInterns.reduce(0) { $0 + $1.issues.filter { $0.details.status == .needsYou }.count }
   }
 
   private var sidebar: some View {
@@ -219,27 +219,27 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
         computerStatus
       }
       Section {
-        ForEach(activeZappers) { zapper in
-          ShellZapperRow(zapper: zapper, working: store.workingCount(zapper))
-            .tag(ShellSection.zapper(zapper.id))
-            .accessibilityIdentifier("sidebar-zapper-\(zapper.id)")
+        ForEach(activeInterns) { intern in
+          ShellInternRow(intern: intern, working: store.workingCount(intern))
+            .tag(ShellSection.intern(intern.id))
+            .accessibilityIdentifier("sidebar-intern-\(intern.id)")
         }
-        if store.zappers.isEmpty && canCreateZapper && (store.loaded || store.preview) {
-          ZapperSidebarInvite { creatingZapper = true }
+        if store.interns.isEmpty && canCreateIntern && (store.loaded || store.preview) {
+          InternSidebarInvite { creatingIntern = true }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
         } else {
           Button {
-            creatingZapper = true
+            creatingIntern = true
           } label: {
-            ShellRow(title: "New Zapper", symbol: "plus").foregroundStyle(.secondary)
+            ShellRow(title: "New Intern", symbol: "plus").foregroundStyle(.secondary)
           }
           .buttonStyle(.plain)
-          .disabled(!canCreateZapper)
-          .accessibilityIdentifier("sidebar-new-zapper")
+          .disabled(!canCreateIntern)
+          .accessibilityIdentifier("sidebar-new-intern")
         }
       } header: {
-        ShellSectionHeader(title: "Zappers")
+        ShellSectionHeader(title: "Interns")
       }
       Section {
         ShellRow(title: "Chats", symbol: "bubble.left.and.bubble.right").tag(ShellSection.chats)
@@ -254,7 +254,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
           await workspace.pullRequests.refreshOpenCount(cached: true)
         }
         ShellRow(title: "Issues", symbol: "circle.dashed") {
-          if issuesNeedingYou > 0 { ZapperNeedsYouBadge(count: issuesNeedingYou) }
+          if issuesNeedingYou > 0 { InternNeedsYouBadge(count: issuesNeedingYou) }
         }
         .tag(ShellSection.issues)
       } header: {
@@ -281,7 +281,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     .refreshable { await workspace.refreshSessionCatalog() }
   }
 
-  private var canCreateZapper: Bool {
+  private var canCreateIntern: Bool {
     store.preview || (store.available && workspace.connectionState == "Connected")
   }
 
@@ -331,7 +331,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
 
   @ViewBuilder private var content: some View {
     switch section ?? .chats {
-    case .zapper, .chats:
+    case .intern, .chats:
       ChatsListView(
         workspace: workspace, selection: $chatSelection, connect: actions.connect,
         newChat: actions.newChat, newCloudChat: actions.newCloudChat,
@@ -370,11 +370,11 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       MoreView(workspace: workspace, selection: $settingsPage)
     case .search:
       SearchView(
-        workspace: workspace, query: $searchText, openZapper: actions.openZapper,
+        workspace: workspace, query: $searchText, openIntern: actions.openIntern,
         openChat: actions.openChat, openCloud: actions.openCloud,
         openIssue: { entry in
           section = .issues
-          issuePath = [.issue(zapper: entry.zapperID, issue: entry.issue.id)]
+          issuePath = [.issue(intern: entry.internID, issue: entry.issue.id)]
         },
         searchable: false)
     }
@@ -393,7 +393,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
 
   @ViewBuilder private var detail: some View {
     switch section ?? .chats {
-    case .zapper, .chats:
+    case .intern, .chats:
       chatsDetail()
     case .pullRequests:
       if let link = openPullRequest {
@@ -415,12 +415,12 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     case .issues:
       if let first = issuePath.first {
         NavigationStack(path: issueStack) {
-          ZapperDestination(
+          InternDestination(
             workspace: workspace, route: first, push: pushFromIssue, close: { issuePath = [] },
             chat: chat
           )
-          .navigationDestination(for: ZapperRoute.self) { route in
-            ZapperDestination(
+          .navigationDestination(for: InternRoute.self) { route in
+            InternDestination(
               workspace: workspace, route: route, push: pushFromIssue,
               close: { if issuePath.count > 1 { issuePath.removeLast() } }, chat: chat)
           }
@@ -429,7 +429,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       } else {
         emptyColumn(
           symbol: "circle.dashed", title: "No issue selected",
-          detail: "Issues your Zappers plan show up in the list. Pick one to read and answer it.")
+          detail: "Issues your Interns plan show up in the list. Pick one to read and answer it.")
       }
     case .computers:
       emptyColumn(
@@ -440,20 +440,20 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     case .search:
       emptyColumn(
         symbol: "magnifyingglass", title: "Search Zuse",
-        detail: "Results for Zappers, chats and issues are listed beside this.")
+        detail: "Results for Interns, chats and issues are listed beside this.")
     }
   }
 
   /// Pages pushed above the open issue.
-  private var issueStack: Binding<[ZapperRoute]> {
+  private var issueStack: Binding<[InternRoute]> {
     Binding(
       get: { Array(issuePath.dropFirst()) },
       set: { pushed in issuePath = Array(issuePath.prefix(1)) + pushed })
   }
 
-  private func pushFromIssue(_ route: ZapperRoute) {
+  private func pushFromIssue(_ route: InternRoute) {
     if case .overview(let id) = route {
-      actions.openZapper(id)
+      actions.openIntern(id)
       inspector = true
     } else {
       issuePath.append(route)
@@ -477,15 +477,15 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
   }
 
   private func emptyColumn(symbol: String, title: String, detail: String) -> some View {
-    ZappersEmptyState(symbol: symbol, title: title, detail: detail)
+    InternsEmptyState(symbol: symbol, title: title, detail: detail)
       .padding(.bottom, 40)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(AppTheme.surface)
   }
 }
 
-/// A Zapper's conversation keeps its full width when narrow; the sidebar slides over it.
-private struct ZapperSplitStyle: ViewModifier {
+/// An Intern's conversation keeps its full width when narrow; the sidebar slides over it.
+private struct InternSplitStyle: ViewModifier {
   let wide: Bool
   func body(content: Content) -> some View {
     if wide {
@@ -522,28 +522,28 @@ extension ShellRow where Trailing == EmptyView {
   }
 }
 
-/// A Zapper in the sidebar: its face, its name and what is waiting on you.
-private struct ShellZapperRow: View {
-  let zapper: Zapper
+/// An Intern in the sidebar: its face, its name and what is waiting on you.
+private struct ShellInternRow: View {
+  let intern: Intern
   let working: Int
   var body: some View {
     HStack(spacing: 10) {
-      ZapperTile(zapper: zapper, size: 28)
+      InternTile(intern: intern, size: 28)
       VStack(alignment: .leading, spacing: 0) {
-        Text(zapper.config.name).font(.body).lineLimit(1)
+        Text(intern.config.name).font(.body).lineLimit(1)
         if let status {
           Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
       }
       Spacer(minLength: 6)
-      if zapper.needsYouCount > 0 { ZapperNeedsYouBadge(count: zapper.needsYouCount) }
+      if intern.needsYouCount > 0 { InternNeedsYouBadge(count: intern.needsYouCount) }
     }
     .frame(minHeight: 36)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
   }
   private var status: String? {
-    if zapper.status != .active { return zapper.status.label }
+    if intern.status != .active { return intern.status.label }
     switch working {
     case 0: return nil
     case 1: return "1 thread working"

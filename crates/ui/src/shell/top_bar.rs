@@ -136,7 +136,7 @@ impl Shell {
     pub(super) fn conversation_tab_row_visible(&self, cx: &App) -> bool {
         matches!(self.route, Route::Chat)
             && self.has_conversation(cx)
-            && self.selected_zapper(cx).is_none()
+            && self.selected_intern(cx).is_none()
             && self.titlebar_trailing_layout(false, cx).takeover
     }
 

@@ -84,21 +84,21 @@ struct WorkspaceView: View {
   @State private var chatsColumn: NavigationSplitViewColumn = .sidebar
   @State private var chatsVisibility: NavigationSplitViewVisibility = .all
   @State private var visibilityBeforeNewChat: NavigationSplitViewVisibility = .all
-  /// The Zappers tab: the Zapper open in its detail column and the pages pushed in it.
-  @State private var zapperRoute: String?
-  @State private var zapperPath: [ZapperRoute] = []
-  @State private var zappersColumn: NavigationSplitViewColumn = .sidebar
+  /// The Interns tab: the Intern open in its detail column and the pages pushed in it.
+  @State private var internRoute: String?
+  @State private var internPath: [InternRoute] = []
+  @State private var internsColumn: NavigationSplitViewColumn = .sidebar
   @State private var morePath = NavigationPath()
-  @State private var searchPath: [ZapperRoute] = []
+  @State private var searchPath: [InternRoute] = []
   @State private var searchText = ""
   /// Where iPad's search close button returns to.
   @State private var tabBeforeSearch: AppTab = .chats
   @State private var chatActions: ChatActionsTarget?
-  /// The wide layout: the sidebar's place, the Zapper overview inspector, the open issue
+  /// The wide layout: the sidebar's place, the Intern overview inspector, the open issue
   /// stack and the open settings page.
   @State private var section: ShellSection?
-  @State private var zapperInspector = false
-  @State private var issuePath: [ZapperRoute] = []
+  @State private var internInspector = false
+  @State private var issuePath: [InternRoute] = []
   @State private var settingsPage: MoreRoute?
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -153,17 +153,17 @@ struct WorkspaceView: View {
     newChat = nil
     if !isCompact { chatsVisibility = visibilityBeforeNewChat }
   }
-  private func openZapper(_ id: String) {
-    tab = .zappers
-    if zapperRoute != id { zapperPath = [] }
-    zapperRoute = id
-    section = .zapper(id)
-    zappersColumn = .detail
+  private func openIntern(_ id: String) {
+    tab = .interns
+    if internRoute != id { internPath = [] }
+    internRoute = id
+    section = .intern(id)
+    internsColumn = .detail
   }
-  private func closeZapper() {
-    zapperRoute = nil
-    zapperPath = []
-    if isCompact { zappersColumn = .sidebar }
+  private func closeIntern() {
+    internRoute = nil
+    internPath = []
+    if isCompact { internsColumn = .sidebar }
   }
   /// Shows an ordinary chat in the Chats tab.
   private func openChat(_ session: SessionRow) {
@@ -184,26 +184,26 @@ struct WorkspaceView: View {
     selection = nil
     if isCompact { chatsColumn = .sidebar }
   }
-  /// Pushes a Zapper page onto the stack of the tab on screen.
-  private func push(_ route: ZapperRoute) {
+  /// Pushes an Intern page onto the stack of the tab on screen.
+  private func push(_ route: InternRoute) {
     if usesRegularShell {
-      // The wide layout shows a Zapper's overview beside its conversation.
+      // The wide layout shows an Intern's overview beside its conversation.
       if case .overview(let id) = route {
-        if zapperRoute != id { openZapper(id) }
-        withAnimation(.snappy) { zapperInspector = true }
+        if internRoute != id { openIntern(id) }
+        withAnimation(.snappy) { internInspector = true }
       } else {
-        zapperPath.append(route)
+        internPath.append(route)
       }
       return
     }
     switch tab {
     case .more: morePath.append(route)
     case .search: searchPath.append(route)
-    default: zapperPath.append(route)
+    default: internPath.append(route)
     }
   }
   private var needsYouCount: Int {
-    workspace.zappers.zappers.filter { $0.status != .archived }.reduce(0) {
+    workspace.interns.interns.filter { $0.status != .archived }.reduce(0) {
       $0 + $1.needsYouCount
     }
   }
@@ -256,7 +256,7 @@ struct WorkspaceView: View {
         ChatActionsSheet(
           workspace: workspace, target: target,
           openProfile: {
-            if case .zapper(let id) = target { push(.overview(id)) }
+            if case .intern(let id) = target { push(.overview(id)) }
           },
           showChanges: { showDiff = true },
           showPanes: {
@@ -268,9 +268,9 @@ struct WorkspaceView: View {
           left: {
             switch target {
             case .chat: closeChat()
-            case .zapper:
-              if tab == .zappers {
-                closeZapper()
+            case .intern:
+              if tab == .interns {
+                closeIntern()
               } else if tab == .more, !morePath.isEmpty {
                 morePath.removeLast()
               } else if tab == .search, !searchPath.isEmpty {
@@ -288,7 +288,7 @@ struct WorkspaceView: View {
       }
       .onChange(of: workspace.operationScope) {
         // Pull request screens act for one computer and account; close them on a switch.
-        if zapperRoute != nil { closeZapper() }
+        if internRoute != nil { closeIntern() }
         pullRequestPath = []
         linkedPullRequest = nil
         linkedPullRequestPath = []
@@ -326,13 +326,13 @@ struct WorkspaceView: View {
       }
     }
     /// Debug launches: `SIMCTL_CHILD_ZUSE_PAIR_LINK=<invitation> xcrun simctl launch …` pairs
-    /// without the camera or a confirmation, then `--zapper-detail-preview` opens the first Zapper's overview
-    /// (`--zapper-chat-preview` stops at its conversation).
-    private func openZapperPreview(_ arguments: [String]) async {
+    /// without the camera or a confirmation, then `--intern-detail-preview` opens the first Intern's overview
+    /// (`--intern-chat-preview` stops at its conversation).
+    private func openInternPreview(_ arguments: [String]) async {
       if let link = ProcessInfo.processInfo.environment["ZUSE_PAIR_LINK"], !link.isEmpty {
         do { try await workspace.pair(link) } catch { workspace.error = error.localizedDescription }
         for _ in 0..<80
-        where workspace.zappers.zappers.isEmpty && arguments.contains("--zapper-detail-preview") {
+        where workspace.interns.interns.isEmpty && arguments.contains("--intern-detail-preview") {
           try? await Task.sleep(for: .milliseconds(250))
         }
       }
@@ -349,38 +349,38 @@ struct WorkspaceView: View {
         }
         return
       }
-      // `--zapper-thread-preview` opens the first Zapper's working thread, as the wide
-      // Zappers list does.
-      if arguments.contains("--zapper-thread-preview"), let first = workspace.zappers.zappers.first,
-        let worker = workspace.zappers.orderedThreads(first).first
+      // `--intern-thread-preview` opens the first Intern's working thread, as the wide
+      // Interns list does.
+      if arguments.contains("--intern-thread-preview"), let first = workspace.interns.interns.first,
+        let worker = workspace.interns.orderedThreads(first).first
       {
         openThread(first.id, worker)
         return
       }
-      guard arguments.contains("--zapper-detail-preview"),
-        let first = workspace.zappers.zappers.first
+      guard arguments.contains("--intern-detail-preview"),
+        let first = workspace.interns.interns.first
       else { return }
-      openZapper(first.id)
+      openIntern(first.id)
       if arguments.contains("--chat-actions-preview") {
         try? await Task.sleep(for: .milliseconds(500))
-        chatActions = .zapper(first.id)
+        chatActions = .intern(first.id)
       }
-      if arguments.contains("--zapper-chat-preview") { return }
-      // Let the Zapper's stack appear on its conversation before pushing the overview.
+      if arguments.contains("--intern-chat-preview") { return }
+      // Let the Intern's stack appear on its conversation before pushing the overview.
       try? await Task.sleep(for: .milliseconds(400))
       if usesRegularShell {
-        zapperInspector = true
+        internInspector = true
         // Pages open from the overview once it is on screen, as they would by hand.
         try? await Task.sleep(for: .milliseconds(600))
       } else {
-        zapperPath = [.overview(first.id)]
+        internPath = [.overview(first.id)]
       }
-      if arguments.contains("--zapper-issue-preview"),
+      if arguments.contains("--intern-issue-preview"),
         let issue = first.issues.first(where: { $0.details.status == .needsYou })
       {
-        zapperPath.append(.issue(zapper: first.id, issue: issue.id))
-      } else if arguments.contains("--zapper-document-preview") {
-        zapperPath.append(.document(zapper: first.id, path: "NOTES.md"))
+        internPath.append(.issue(intern: first.id, issue: issue.id))
+      } else if arguments.contains("--intern-document-preview") {
+        internPath.append(.document(intern: first.id, path: "NOTES.md"))
       }
     }
     /// `--more=<issues|archived|computers|appearance|account|privacy|help>` opens a More page,
@@ -413,15 +413,15 @@ struct WorkspaceView: View {
         if settingsPage != nil { section = .settings }
       }
       if arguments.contains("--issue-detail-preview"),
-        let zapper = workspace.zappers.zappers.first(where: { !$0.issues.isEmpty }),
-        let issue = zapper.issues.first(where: { $0.details.status == .needsYou })
-          ?? zapper.issues.first
+        let intern = workspace.interns.interns.first(where: { !$0.issues.isEmpty }),
+        let issue = intern.issues.first(where: { $0.details.status == .needsYou })
+          ?? intern.issues.first
       {
         tab = .more
         if morePath.isEmpty { morePath.append(MoreRoute.issues) }
-        morePath.append(ZapperRoute.issue(zapper: zapper.id, issue: issue.id))
+        morePath.append(InternRoute.issue(intern: intern.id, issue: issue.id))
         section = .issues
-        issuePath = [.issue(zapper: zapper.id, issue: issue.id)]
+        issuePath = [.issue(intern: intern.id, issue: issue.id)]
       }
       if let value = arguments.first(where: { $0.hasPrefix("--search=") })?.dropFirst(9) {
         tab = .search
@@ -514,8 +514,8 @@ struct WorkspaceView: View {
         dictation.end()
         dictation.reviewing = false
         guard let session = workspace.selectedSession else { return }
-        // Zapper conversations stay in the stack that opened them.
-        if workspace.zappers.keepsChat(session.id) { return }
+        // Intern conversations stay in the stack that opened them.
+        if workspace.interns.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
         guard workspace.takeOpenRequest(for: session.id) || newChat != nil else { return }
         let chat = workspace.chat(of: session)
@@ -534,10 +534,10 @@ struct WorkspaceView: View {
           workspace.returnToComputer()
         }
       }
-      .onChange(of: zappersColumn) { _, column in
+      .onChange(of: internsColumn) { _, column in
         if column == .sidebar && isCompact {
-          zapperRoute = nil
-          zapperPath = []
+          internRoute = nil
+          internPath = []
         }
       }
       .onChange(of: selection) {
@@ -549,8 +549,8 @@ struct WorkspaceView: View {
         if new == .search && old != .search { tabBeforeSearch = old }
       }
       .onChange(of: section) { _, section in followSection(section) }
-      .onChange(of: zapperRoute) { _, route in
-        if route == nil, case .zapper = section { section = .chats }
+      .onChange(of: internRoute) { _, route in
+        if route == nil, case .intern = section { section = .chats }
       }
       .onChange(of: scenePhase) { _, phase in workspace.sceneChanged(active: phase == .active) }
   }
@@ -588,7 +588,7 @@ struct WorkspaceView: View {
     workspace.restoreWorkspace()
     await cloud
     let launchTab = AppTab.launchArgument
-    if let session = workspace.selectedSession, !workspace.zappers.keepsChat(session.id) {
+    if let session = workspace.selectedSession, !workspace.interns.keepsChat(session.id) {
       openChat(session)
       if launchTab == nil { tab = .chats }
     }
@@ -618,17 +618,17 @@ struct WorkspaceView: View {
       }
       if arguments.contains("--ai-consent-preview") { _ = await AIConsent.shared.request() }
       openMorePreview(arguments)
-      await openZapperPreview(arguments)
+      await openInternPreview(arguments)
       openPullRequestPreview(arguments)
     #endif
     if section == nil { section = initialSection }
   }
-  /// The wide layout starts where the tabs would: the tab's place, or the first Zapper.
+  /// The wide layout starts where the tabs would: the tab's place, or the first Intern.
   private var initialSection: ShellSection {
     switch tab {
-    case .zappers:
-      let id = zapperRoute ?? workspace.zappers.zappers.first { $0.status != .archived }?.id
-      return id.map { .zapper($0) } ?? .chats
+    case .interns:
+      let id = internRoute ?? workspace.interns.interns.first { $0.status != .archived }?.id
+      return id.map { .intern($0) } ?? .chats
     case .chats, .search: return .chats
     case .prs: return .pullRequests
     case .more: return .settings
@@ -638,11 +638,11 @@ struct WorkspaceView: View {
   private func followSection(_ section: ShellSection?) {
     guard usesRegularShell, let section else { return }
     switch section {
-    case .zapper(let id):
-      tab = .zappers
-      if zapperRoute != id {
-        zapperPath = []
-        zapperRoute = id
+    case .intern(let id):
+      tab = .interns
+      if internRoute != id {
+        internPath = []
+        internRoute = id
       }
     case .chats: tab = .chats
     case .pullRequests: tab = .prs
@@ -707,7 +707,7 @@ struct WorkspaceView: View {
       ) {
         // The split views collapse into one stack, so their pages push over the list.
         switch tab {
-        case .zappers: zappersTab.environment(\.horizontalSizeClass, .compact)
+        case .interns: internsTab.environment(\.horizontalSizeClass, .compact)
         case .chats: chatsTab.environment(\.horizontalSizeClass, .compact)
         case .prs: PullRequestsTab(workspace: workspace, path: $pullRequestPath)
         case .more: moreTab
@@ -720,7 +720,7 @@ struct WorkspaceView: View {
   /// A page is pushed over the open tab's list.
   private var tabletShowsPage: Bool {
     switch tab {
-    case .zappers: return zapperRoute != nil && zappersColumn == .detail
+    case .interns: return internRoute != nil && internsColumn == .detail
     case .chats: return (selection != nil || newChat != nil) && chatsColumn == .detail
     case .prs: return !pullRequestPath.isEmpty
     case .more: return !morePath.isEmpty
@@ -728,33 +728,33 @@ struct WorkspaceView: View {
     }
   }
 
-  /// iPad's Zappers list folds out each Zapper's threads; iPhone's opens the Zapper.
-  private var tabletThreadOpener: ((String, ZapperWorker?) -> Void)? {
+  /// iPad's Interns list folds out each Intern's threads; iPhone's opens the Intern.
+  private var tabletThreadOpener: ((String, InternWorker?) -> Void)? {
     guard usesTabletShell else { return nil }
-    return { zapperID, worker in openThread(zapperID, worker) }
+    return { internID, worker in openThread(internID, worker) }
   }
 
-  /// Opens a Zapper's thread from the wide Zappers list, or its overview for a thread that
+  /// Opens an Intern's thread from the wide Interns list, or its overview for a thread that
   /// hasn't started.
-  private func openThread(_ zapperID: String, _ worker: ZapperWorker?) {
-    openZapper(zapperID)
+  private func openThread(_ internID: String, _ worker: InternWorker?) {
+    openIntern(internID)
     guard let worker, !worker.queued else {
-      zapperPath = [.overview(zapperID)]
+      internPath = [.overview(internID)]
       return
     }
-    let session = workspace.zappers.session(
+    let session = workspace.interns.session(
       for: worker.chatId, fallbackTitle: worker.objective,
       known: workspace.sessions + workspace.archivedSessions)
-    zapperPath = [.chat(session)]
+    internPath = [.chat(session)]
   }
 
   private var regularShell: some View {
     RegularShell(
-      workspace: workspace, section: $section, chatSelection: $selection, zapperID: zapperRoute,
-      zapperPath: $zapperPath, inspector: $zapperInspector, pullRequestPath: $pullRequestPath,
+      workspace: workspace, section: $section, chatSelection: $selection, internID: internRoute,
+      internPath: $internPath, inspector: $internInspector, pullRequestPath: $pullRequestPath,
       issuePath: $issuePath, settingsPage: $settingsPage, searchText: $searchText,
       actions: ShellActions(
-        openZapper: openZapper, closeZapper: closeZapper, openChat: openChat,
+        openIntern: openIntern, closeIntern: closeIntern, openChat: openChat,
         openCloud: { chat in
           tab = .chats
           section = .chats
@@ -810,13 +810,13 @@ struct WorkspaceView: View {
         }
         .environment(\.symbolVariants, .none)
       }
-      Tab(value: AppTab.zappers) {
-        zappersTab
+      Tab(value: AppTab.interns) {
+        internsTab
       } label: {
         Label {
-          Text("Zappers")
+          Text("Interns")
         } icon: {
-          TabIcon.asset(AppIcon.zapper)
+          TabIcon.asset(AppIcon.intern)
         }
       }
       .badge(needsYouCount)
@@ -866,24 +866,24 @@ struct WorkspaceView: View {
     }
   }
 
-  private var zappersTab: some View {
-    NavigationSplitView(preferredCompactColumn: $zappersColumn) {
-      ZappersListView(
-        workspace: workspace, open: openZapper, connect: { connectionMethod = .add },
+  private var internsTab: some View {
+    NavigationSplitView(preferredCompactColumn: $internsColumn) {
+      InternsListView(
+        workspace: workspace, open: openIntern, connect: { connectionMethod = .add },
         openThread: tabletThreadOpener
       )
       .disabled(workspace.clearingAccount).clearsTabletBar()
     } detail: {
-      if let zapperID = zapperRoute {
-        ZapperNavigator(
-          workspace: workspace, zapperID: zapperID, path: $zapperPath,
-          select: { session in workspace.selectSession(session) }, close: closeZapper
+      if let internID = internRoute {
+        InternNavigator(
+          workspace: workspace, internID: internID, path: $internPath,
+          select: { session in workspace.selectSession(session) }, close: closeIntern
         ) { session in
           chatScreen(session)
         }
-        .id(zapperID)
+        .id(internID)
       } else {
-        emptyDetail("Pick a Zapper", symbol: AppIcon.zapper, detail: "Its conversation opens here.")
+        emptyDetail("Pick an Intern", symbol: AppIcon.intern, detail: "Its conversation opens here.")
       }
     }
     .navigationSplitViewStyle(.balanced)
@@ -949,8 +949,8 @@ struct WorkspaceView: View {
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
       }
-      .navigationDestination(for: ZapperRoute.self) { route in
-        ZapperDestination(
+      .navigationDestination(for: InternRoute.self) { route in
+        InternDestination(
           workspace: workspace, route: route, push: { morePath.append($0) },
           close: { if !morePath.isEmpty { morePath.removeLast() } }
         ) { session in
@@ -964,8 +964,8 @@ struct WorkspaceView: View {
     NavigationStack(path: $searchPath) {
       searchPage
         .clearsTabletBar()
-        .navigationDestination(for: ZapperRoute.self) { route in
-          ZapperDestination(
+        .navigationDestination(for: InternRoute.self) { route in
+          InternDestination(
             workspace: workspace, route: route, push: { searchPath.append($0) },
             close: { if !searchPath.isEmpty { searchPath.removeLast() } }
           ) { session in
@@ -982,7 +982,7 @@ struct WorkspaceView: View {
       workspace.openCloud(chat)
     }
     let openIssue: (IssueEntry) -> Void = { entry in
-      searchPath.append(.issue(zapper: entry.zapperID, issue: entry.issue.id))
+      searchPath.append(.issue(intern: entry.internID, issue: entry.issue.id))
     }
     #if os(iOS)
       if usesTabletShell {
@@ -992,7 +992,7 @@ struct WorkspaceView: View {
             searchText = ""
             tab = tabBeforeSearch
           },
-          openZapper: openZapper, openChat: openChat, openCloud: openCloud, openIssue: openIssue,
+          openIntern: openIntern, openChat: openChat, openCloud: openCloud, openIssue: openIssue,
           openPullRequest: { link in
             tab = .prs
             pullRequestPath = [.detail(link)]
@@ -1000,12 +1000,12 @@ struct WorkspaceView: View {
         )
       } else {
         SearchView(
-          workspace: workspace, query: $searchText, openZapper: openZapper, openChat: openChat,
+          workspace: workspace, query: $searchText, openIntern: openIntern, openChat: openChat,
           openCloud: openCloud, openIssue: openIssue)
       }
     #else
       SearchView(
-        workspace: workspace, query: $searchText, openZapper: openZapper, openChat: openChat,
+        workspace: workspace, query: $searchText, openIntern: openIntern, openChat: openChat,
         openCloud: openCloud, openIssue: openIssue)
     #endif
   }
@@ -1027,7 +1027,7 @@ struct WorkspaceView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity).background(AppTheme.surface)
   }
-  /// One chat's transcript and composer, shown from the home list or inside a Zapper.
+  /// One chat's transcript and composer, shown from the home list or inside an Intern.
   /// A chat page owns the bottom edge for its composer, so the tab bar steps aside.
   private func chatScreen(_ session: SessionRow) -> some View {
     Isolated { chatPage(session) }.hidesTabBar()
@@ -1124,7 +1124,7 @@ struct WorkspaceView: View {
   }
   /// What a chat's panes can reach on this page.
   private func paneContext(_ session: SessionRow) -> ChatPaneContext {
-    let zapper = coordinatedBy(session)
+    let intern = coordinatedBy(session)
     var pullRequest = chatPullRequest
     var preview = false
     #if DEBUG
@@ -1133,11 +1133,11 @@ struct WorkspaceView: View {
       if preview && pullRequest == nil { pullRequest = PanePreview.pullRequest }
     #endif
     return ChatPaneContext(
-      workspace: workspace, store: panes, session: session, zapper: zapper,
+      workspace: workspace, store: panes, session: session, intern: intern,
       pullRequest: workspace.selectedChat?.id == session.id ? pullRequest : nil,
       showsChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
-        && !workspace.zappers.keepsChat(session.id),
-      preview: preview, push: push, closeZapper: closeZapper)
+        && !workspace.interns.keepsChat(session.id),
+      preview: preview, push: push, closeIntern: closeIntern)
   }
   /// Zooms a chat's pages out to the overview, or back to the page in front.
   private func togglePaneOverview(_ session: SessionRow) {
@@ -1148,20 +1148,20 @@ struct WorkspaceView: View {
   @ToolbarContentBuilder private func chatToolbar(
     _ session: SessionRow, front: SessionRow, deck: ChatPaneDeck
   ) -> some ToolbarContent {
-    if let zapper = coordinatedBy(session) {
-      // A Zapper's conversation: its face and name lead to the overview.
+    if let intern = coordinatedBy(session) {
+      // An Intern's conversation: its face and name lead to the overview.
       ToolbarItem(placement: .principal) {
         VStack(spacing: 3) {
           Button {
-            push(.overview(zapper.id))
+            push(.overview(intern.id))
           } label: {
             HStack(spacing: 8) {
-              ZapperTile(zapper: zapper, size: 26)
-              Text(zapper.config.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+              InternTile(intern: intern, size: 26)
+              Text(intern.config.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
             }
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(zapper.config.name) overview")
+          .accessibilityLabel("\(intern.config.name) overview")
           ChatPageDots(
             count: deck.pageIDs.count, index: deck.focusIndex,
             position: { panes.swipePosition(session.id) }
@@ -1172,19 +1172,19 @@ struct WorkspaceView: View {
       }
       ToolbarItem(placement: .primaryAction) {
         Button {
-          chatActions = .zapper(zapper.id)
+          chatActions = .intern(intern.id)
         } label: {
           Image(systemName: "ellipsis")
             .overlay(alignment: .topTrailing) {
-              if zapper.needsYouCount > 0 {
+              if intern.needsYouCount > 0 {
                 Circle().fill(Color.orange).frame(width: 8, height: 8).offset(x: 6, y: -6)
               }
             }
         }
         .tint(.primary)
         .accessibilityLabel(
-          zapper.needsYouCount > 0
-            ? "More, \(zapper.needsYouCount) waiting for you" : "More"
+          intern.needsYouCount > 0
+            ? "More, \(intern.needsYouCount) waiting for you" : "More"
         )
         .accessibilityIdentifier("chat-actions")
       }
@@ -1203,13 +1203,13 @@ struct WorkspaceView: View {
           pagePosition: { panes.swipePosition(session.id) },
           openPanes: { togglePaneOverview(session) })
       }
-      if !isCompact && !workspace.zappers.keepsChat(session.id) {
+      if !isCompact && !workspace.interns.keepsChat(session.id) {
         ToolbarItem(placement: .primaryAction) {
           Button("Changes", systemImage: "plusminus") { showDiff.toggle() }
             .tint(.primary).disabled(workspace.connectionState != "Connected")
         }
       }
-      if !workspace.zappers.keepsChat(session.id) {
+      if !workspace.interns.keepsChat(session.id) {
         ToolbarItem(placement: .primaryAction) {
           Button("More", systemImage: "ellipsis") { chatActions = .chat(front) }
             .tint(.primary)
@@ -1263,7 +1263,7 @@ struct WorkspaceView: View {
         loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
-          && !workspace.zappers.keepsChat(chat.id) ? { showDiff = true } : nil,
+          && !workspace.interns.keepsChat(chat.id) ? { showDiff = true } : nil,
         openFile: { target, name in
           composerFocused = false
           paneContext(chat).open(.filePreview, target: target.identity, title: name)
@@ -1278,7 +1278,7 @@ struct WorkspaceView: View {
           && workspace.transcript.activeTurnID == nil
         {
           ChatEmptyState(
-            zapper: coordinatedBy(session),
+            intern: coordinatedBy(session),
             loading: opening
               && workspace.connectionState != "Preview · offline"
           )
@@ -1349,9 +1349,9 @@ struct WorkspaceView: View {
     .padding(.horizontal, 12).padding(.vertical, 6)
     .accessibilityHidden(true)
   }
-  /// The Zapper whose coordinator conversation this is, if any.
-  private func coordinatedBy(_ session: SessionRow) -> Zapper? {
-    workspace.zappers.zappers.first { $0.coordinatorChatId == session.id }
+  /// The Intern whose coordinator conversation this is, if any.
+  private func coordinatedBy(_ session: SessionRow) -> Intern? {
+    workspace.interns.interns.first { $0.coordinatorChatId == session.id }
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
@@ -1538,9 +1538,9 @@ struct WorkspaceView: View {
     if let session {
       ModelPickerButton(
         catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
-        // A Zapper's agent is chosen on its own page.
+        // An Intern's agent is chosen on its own page.
         lockedProvider: isSampleCatalog
-          || (switchesAgents && !workspace.zappers.keepsChat(session.id))
+          || (switchesAgents && !workspace.interns.keepsChat(session.id))
           ? nil : session.providerId,
         sample: isSampleCatalog,
         modelOptions: Binding(

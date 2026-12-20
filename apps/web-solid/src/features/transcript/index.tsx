@@ -17,7 +17,7 @@ import { TurnStatus, WorkingTrailer } from "./parts";
 import { Rail, RAIL_MIN_WIDTH, railTicks } from "./Rail";
 import { ActivityGroup } from "./Activity";
 import { activityEvents, slotEvents } from "./events";
-import { chatReferences, ownerZapper, WaitingBar } from "./ReferenceMarkdown";
+import { chatReferences, ownerIntern, WaitingBar } from "./ReferenceMarkdown";
 import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
@@ -49,7 +49,7 @@ for (let n = 1; n <= 9; n++)
     label: n === 9 ? "Go to last tab" : `Go to tab ${n}`,
     inInputs: true,
     run: () => {
-      const open = (view.route.kind === "chat" || view.route.kind === "zappers") ? conversationTabs()?.open : undefined;
+      const open = (view.route.kind === "chat" || view.route.kind === "interns") ? conversationTabs()?.open : undefined;
       const chat = open && (n === 9 ? open[open.length - 1] : open[n - 1]);
       if (chat) openChat(chat.id);
     },
@@ -150,8 +150,8 @@ function ChatTranscript(props: { chatId: string }) {
       return (range: Parameters<typeof defaultRangeExtractor>[0]) => selectionWindow(defaultRangeExtractor(range), staticHeld, range.count);
     },
     overscan: 4,
-    paddingStart: view.route.kind === "zappers" ? 60 : PAD_TOP,
-    paddingEnd: view.route.kind === "zappers" ? 12 : PAD_BOTTOM,
+    paddingStart: view.route.kind === "interns" ? 60 : PAD_TOP,
+    paddingEnd: view.route.kind === "interns" ? 12 : PAD_BOTTOM,
   });
 
   const distance = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -318,7 +318,7 @@ function ChatTranscript(props: { chatId: string }) {
 
   const chat = () => state.chats[props.chatId];
   const references = chatReferences(props);
-  const activity = createMemo(() => slotEvents(activityEvents(ownerZapper(props.chatId), props.chatId), messages()));
+  const activity = createMemo(() => slotEvents(activityEvents(ownerIntern(props.chatId), props.chatId), messages()));
   const ctxFor = (index: () => number): EntryContext => ({
     chatId: props.chatId,
     device: () => chat()?.deviceId ?? null,
@@ -336,8 +336,8 @@ function ChatTranscript(props: { chatId: string }) {
     return railTicks(snapshotStore(list));
   });
   const empty = () => state.transcript?.ready && messages().length === 0;
-  const zapper = () => view.route.kind === "zappers";
-  const awaiting = createMemo(() => zapper() && pendingInput());
+  const intern = () => view.route.kind === "interns";
+  const awaiting = createMemo(() => intern() && pendingInput());
   const width_ = () => {
     const pref = Number(view.preferences.transcriptWidth);
     return Number.isFinite(pref) && pref >= 560 && pref <= 1200 ? pref : 736;
@@ -386,7 +386,7 @@ function ChatTranscript(props: { chatId: string }) {
                         <Show when={entry() && activity().get(entry()!.id)}>{(events) => <ActivityGroup events={events()} chatId={props.chatId} references={references()} />}</Show>
                         <Show when={index() === messages().length - 1}>
                           <WorkingTrailer chatId={props.chatId} />
-                          <Show when={!zapper() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
+                          <Show when={!intern() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
                             <WaitingBar chatId={props.chatId} references={references()} />
                           </Show>
                         </Show>
@@ -396,7 +396,7 @@ function ChatTranscript(props: { chatId: string }) {
                 }}
               </For>
             </div>
-            <Show when={zapper()}>
+            <Show when={intern()}>
               <div class="t-row zp-requests">
                 <div class="t-column">
                   <InputDock chatId={props.chatId} />
@@ -436,7 +436,7 @@ function ChatTranscript(props: { chatId: string }) {
         </Show>
       </div>
       <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
-      <Show when={!zapper()}><InputDock chatId={props.chatId} /></Show>
+      <Show when={!intern()}><InputDock chatId={props.chatId} /></Show>
     </div>
   );
 }

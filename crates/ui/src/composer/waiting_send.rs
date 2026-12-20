@@ -1,6 +1,6 @@
 //! A message sent to a cloud computer that is coming up (asleep, waking,
 //! starting): it reads as sent, the way a local chat's message does. It
-//! shows in the chat at once with the Zapper's working line, the computer
+//! shows in the chat at once with the Intern's working line, the computer
 //! wakes in the background, and the message goes, under the id its shown
 //! copy already has, as soon as the computer is up. Nothing on screen says
 //! the computer was away. A wake that fails is the message's failure ("Not

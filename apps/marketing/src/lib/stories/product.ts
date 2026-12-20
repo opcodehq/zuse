@@ -187,12 +187,12 @@ export const PRODUCT_STORIES: Record<string, PageStory> = {
 		],
 	},
 
-	zappers: {
-		lead: "Big goals don't fit in one chat. You end up splitting the work by hand, babysitting five agents and losing track of who's stuck. A Zapper does the splitting and the babysitting, and only pulls you in when a thread needs a decision.",
+	interns: {
+		lead: "Big goals don't fit in one chat. You end up splitting the work by hand, babysitting five agents and losing track of who's stuck. An Intern does the splitting and the babysitting, and only pulls you in when a thread needs a decision.",
 		stories: [
 			{
 				title: "One goal, split into threads",
-				body: "Give a Zapper the goal. It plans the threads and hands each one to an agent.",
+				body: "Give an Intern the goal. It plans the threads and hands each one to an agent.",
 				scene: {
 					kind: "list",
 					title: "Ship the Q4 roadmap",
@@ -220,10 +220,10 @@ export const PRODUCT_STORIES: Record<string, PageStory> = {
 			},
 			{
 				title: "Rules and notes it remembers",
-				body: "Give each Zapper its own rules, so every thread follows how your team works.",
+				body: "Give each Intern its own rules, so every thread follows how your team works.",
 				scene: {
 					kind: "list",
-					title: "Zapper rules",
+					title: "Intern rules",
 					rows: [
 						{ icon: "book", label: "One pull request per thread" },
 						{ icon: "book", label: "Run pnpm test before opening a PR" },

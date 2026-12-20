@@ -413,7 +413,7 @@ pub fn scoped_summary(
     }
 }
 
-/// Combine disjoint chat reports, as resolved by the Zapper's home.
+/// Combine disjoint chat reports, as resolved by the Intern's home.
 pub fn merge_scoped(
     reports: Vec<ScopedSummary>,
     partial: bool,

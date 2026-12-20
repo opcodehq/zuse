@@ -63,7 +63,7 @@ impl RuntimeControl {
         Ok(())
     }
 
-    /// A turn the computer started itself (a Zapper, an automation) is
+    /// A turn the computer started itself (an Intern, an automation) is
     /// running. The guest beats while it runs, so idle sleep waits for it as
     /// it waits for a server-admitted command.
     pub async fn runtime_activity(

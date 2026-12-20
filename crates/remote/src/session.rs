@@ -46,7 +46,7 @@ const PROTOCOL_DICT: &[u8] = concat!(
     r#""role":"assistant","role":"user","status":"working","status":"idle","status":"awaitingInput","status":"completed","status":"errored","archived":false,"plan":false,"#,
     r#""config":{"harness":"claude-code","harness":"codex","model":"claude-sonnet-4-6","model":"claude-opus-4-6","reasoning":"medium","reasoning":"high","sandbox":"workspace-write","sandbox":"danger-full-access","modelOptions":{}},"#,
     r#""title":"","cwd":"","branch":"","name":"","path":"","oldPath":"","gitDetected":true,"runningSubagents":0,"backgroundTasks":[],"stoppable":false,"outcome":"completed","#,
-    r#""pinnedSessionIds":[],"sections":[],"attention":[],"zapperBindings":[],"capabilities":[],"lastMessagePreview":"","awaitingInput":"question","notice":""#,
+    r#""pinnedSessionIds":[],"sections":[],"attention":[],"internBindings":[],"capabilities":[],"lastMessagePreview":"","awaitingInput":"question","notice":""#,
     r#""diffSummary":[],"files":[],"additions":,"deletions":,"binary":false,"index":"modified","worktree":"modified","complete":true,"truncated":false"#,
 )
 .as_bytes();

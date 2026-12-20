@@ -202,7 +202,7 @@ private protocol SpeechListener: Sendable {
 
 /// Words worth expecting from someone talking to a coding agent.
 private let vocabulary = [
-  "Zuse", "Zapper", "Claude", "Codex", "GitHub", "pull request", "TypeScript", "JavaScript",
+  "Zuse", "Intern", "Claude", "Codex", "GitHub", "pull request", "TypeScript", "JavaScript",
   "SwiftUI", "API", "RPC", "CLI", "JSON", "SQL", "Postgres", "npm", "repo", "refactor", "localhost",
 ]
 

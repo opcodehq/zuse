@@ -1,10 +1,10 @@
-//! Putting a cloud Zapper in Discord, from the Zapper menu.
+//! Putting a cloud Intern in Discord, from the Intern menu.
 //!
 //! Connecting adds the shared Zuse bot to a server in the browser; a switch per
-//! server then lets people tag the Zapper there by name. A Zapper can instead
+//! server then lets people tag the Intern there by name. An Intern can instead
 //! have its own bot. Discord only lets a person create one, so that part sends
 //! them there and takes the token back.
-use super::submenu::{SubmenuHost, Trigger, ZAPPER_MENU_ROW_DISCORD};
+use super::submenu::{SubmenuHost, Trigger, INTERN_MENU_ROW_DISCORD};
 use super::*;
 use std::collections::HashMap;
 use zuse_viewport::input::{Submitted, TextInput};
@@ -54,7 +54,7 @@ struct Pairing {
 struct Server {
     id: String,
     name: String,
-    /// The name people tag this Zapper by there, once it was added.
+    /// The name people tag this Intern by there, once it was added.
     tag: Option<String>,
 }
 /// A finished browser sign-in to confirm.
@@ -119,7 +119,7 @@ fn connect_url(url: &str) -> Option<&str> {
 #[derive(Default)]
 pub(super) struct DiscordLinks {
     views: HashMap<String, Loadable<View>>,
-    /// The Zapper being kept fresh while its menu is open.
+    /// The Intern being kept fresh while its menu is open.
     watching: Option<(String, Task<()>)>,
     token: Option<(Entity<TextInput>, Subscription)>,
     change: Option<Task<()>>,
@@ -149,8 +149,8 @@ impl DiscordLinks {
     }
     /// A refresh carries no code, so it keeps the one on screen until it has
     /// been used.
-    fn receive(&mut self, zapper: &str, result: Result<View, String>) {
-        let current = self.views.entry(zapper.to_owned()).or_default();
+    fn receive(&mut self, intern: &str, result: Result<View, String>) {
+        let current = self.views.entry(intern.to_owned()).or_default();
         *current = match result {
             Ok(mut view) => {
                 if view.pairing.is_none() && view.member.is_none() {
@@ -168,31 +168,31 @@ fn parse(result: Result<serde_json::Value, String>) -> Result<View, String> {
 }
 
 impl Shell {
-    /// Load `zapper`'s settings, and again every few seconds while its menu
+    /// Load `intern`'s settings, and again every few seconds while its menu
     /// is open.
-    fn watch_discord(&mut self, zapper: &str, cx: &mut Context<Self>) {
+    fn watch_discord(&mut self, intern: &str, cx: &mut Context<Self>) {
         if self
             .discord_links
             .watching
             .as_ref()
-            .is_some_and(|(id, _)| id == zapper)
+            .is_some_and(|(id, _)| id == intern)
         {
             return;
         }
         let entry = self
             .discord_links
             .views
-            .entry(zapper.to_owned())
+            .entry(intern.to_owned())
             .or_default();
         if entry.ready().is_none() {
             *entry = Loadable::Loading;
         }
-        self.load_discord(zapper.to_owned(), cx);
+        self.load_discord(intern.to_owned(), cx);
     }
-    fn load_discord(&mut self, zapper: String, cx: &mut Context<Self>) {
-        let id = zapper.clone();
-        let load = self.spawn_zapper_link_rpc(
-            methods::DISCORD_ZAPPER,
+    fn load_discord(&mut self, intern: String, cx: &mut Context<Self>) {
+        let id = intern.clone();
+        let load = self.spawn_intern_link_rpc(
+            methods::DISCORD_INTERN,
             serde_json::json!({}),
             "Discord settings are unavailable. Try again.".into(),
             cx,
@@ -203,13 +203,13 @@ impl Shell {
                 }
             },
         );
-        let id = zapper.clone();
+        let id = intern.clone();
         let task = cx.spawn(async move |this, cx| {
             load.await;
             cx.background_executor().timer(REFRESH).await;
             let _ = this.update(cx, |this, cx| {
                 let open = this
-                    .zapper_ui
+                    .intern_ui
                     .menu
                     .as_open()
                     .is_some_and(|(_, open, _)| *open == id);
@@ -218,20 +218,20 @@ impl Shell {
                 }
             });
         });
-        self.discord_links.watching = Some((zapper, task));
+        self.discord_links.watching = Some((intern, task));
     }
     fn change_discord(&mut self, params: serde_json::Value, cx: &mut Context<Self>) {
-        let zapper = self
-            .zapper_ui
+        let intern = self
+            .intern_ui
             .menu
             .as_open()
-            .map(|(_, zapper, _)| zapper.clone());
-        let Some(zapper) = zapper.filter(|_| self.discord_links.change.is_none()) else {
+            .map(|(_, intern, _)| intern.clone());
+        let Some(intern) = intern.filter(|_| self.discord_links.change.is_none()) else {
             return;
         };
         let connecting = params["action"] == "connect";
-        let task = self.spawn_zapper_link_rpc(
-            methods::DISCORD_ZAPPER_CHANGE,
+        let task = self.spawn_intern_link_rpc(
+            methods::DISCORD_INTERN_CHANGE,
             params,
             "Discord settings are unavailable. Try again.".into(),
             cx,
@@ -254,7 +254,7 @@ impl Shell {
                         }
                         this.discord_links
                             .views
-                            .insert(zapper, Loadable::Ready(view));
+                            .insert(intern, Loadable::Ready(view));
                     }
                     Err(error) => this.show_notice(crate::toast::ToastKind::Error, error, cx),
                 }
@@ -290,28 +290,28 @@ impl Shell {
         }
     }
 
-    /// The Zapper menu's Discord row and, when open, its submenu.
+    /// The Intern menu's Discord row and, when open, its submenu.
     pub(super) fn render_discord_trigger(
         &mut self,
-        zapper: &str,
+        intern: &str,
         open: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.watch_discord(zapper, cx);
+        self.watch_discord(intern, cx);
         let status = self
             .discord_links
             .views
-            .get(zapper)
+            .get(intern)
             .and_then(|view| view.ready())
             .map(View::status_label);
-        let submenu = open.then(|| self.render_discord_submenu(zapper, theme, cx));
+        let submenu = open.then(|| self.render_discord_submenu(intern, theme, cx));
         self.render_submenu_trigger(
             Trigger {
-                host: SubmenuHost::Zapper,
-                key: ZAPPER_MENU_ROW_DISCORD,
-                id: "zapper-menu-discord",
-                chat_id: zapper.to_owned(),
+                host: SubmenuHost::Intern,
+                key: INTERN_MENU_ROW_DISCORD,
+                id: "intern-menu-discord",
+                chat_id: intern.to_owned(),
                 glyph: icons::CHAT_ROUND_LINE,
                 label: "Discord".into(),
                 status: status.map(Into::into),
@@ -326,7 +326,7 @@ impl Shell {
     }
     fn render_discord_submenu(
         &mut self,
-        zapper: &str,
+        intern: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -340,7 +340,7 @@ impl Shell {
         };
         let busy = self.discord_links.change.is_some();
         let row = |key: &'static str, glyph: &'static str, label: &str| {
-            popover::menu_row(theme, false, format!("discord-{key}-{zapper}"))
+            popover::menu_row(theme, false, format!("discord-{key}-{intern}"))
                 .id(key)
                 .opacity(if busy { 0.5 } else { 1.0 })
                 .child(icon(glyph).size(px(16.0)).text_color(theme.text_muted))
@@ -349,7 +349,7 @@ impl Shell {
         let view = self
             .discord_links
             .views
-            .get(zapper)
+            .get(intern)
             .cloned()
             .unwrap_or_default();
         let mut card = popover::popover_card(theme)
@@ -361,19 +361,19 @@ impl Shell {
             // Working inside the submenu (the token field) keeps it open.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.submenu(SubmenuHost::Zapper).pinned = true),
+                cx.listener(|this, _, _, _| this.submenu(SubmenuHost::Intern).pinned = true),
             );
         let view = match view {
             Loadable::Idle | Loadable::Loading => {
                 return self.measure_submenu_bounds(
-                    SubmenuHost::Zapper,
+                    SubmenuHost::Intern,
                     card.child(note("Loading…".into())),
                     cx,
                 );
             }
             Loadable::Error(error) => {
                 return self.measure_submenu_bounds(
-                    SubmenuHost::Zapper,
+                    SubmenuHost::Intern,
                     card.child(note(error)),
                     cx,
                 );
@@ -403,9 +403,9 @@ impl Shell {
                     (Some(tag), _) => {
                         format!("Tag @{tag} in a channel and it answers in a thread.")
                     }
-                    (None, false) => "Choose where people can tag this Zapper.".into(),
+                    (None, false) => "Choose where people can tag this Intern.".into(),
                     (None, true) => {
-                        "Tag this Zapper by name in your Discord server and it answers there."
+                        "Tag this Intern by name in your Discord server and it answers there."
                             .into()
                     }
                 }));
@@ -481,7 +481,7 @@ impl Shell {
                         cx.notify();
                     },
                 ));
-                return self.measure_submenu_bounds(SubmenuHost::Zapper, card.child(own), cx);
+                return self.measure_submenu_bounds(SubmenuHost::Intern, card.child(own), cx);
             }
         }
         let problem = view.bot.as_ref().and_then(Bot::problem);
@@ -500,7 +500,7 @@ impl Shell {
                             "Paste this bot's token to reconnect without losing pending work."
                                 .into()
                         } else {
-                            "Give this Zapper its own Discord bot: create one, then copy its token from the Bot page."
+                            "Give this Intern its own Discord bot: create one, then copy its token from the Bot page."
                                 .into()
                         }
                     },
@@ -609,7 +609,7 @@ impl Shell {
                 )),
             );
         }
-        self.measure_submenu_bounds(SubmenuHost::Zapper, card, cx)
+        self.measure_submenu_bounds(SubmenuHost::Intern, card, cx)
     }
 }
 
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(links.views["z"], Loadable::Ready(view(Some("ada"), None)));
     }
     #[test]
-    fn the_shared_bot_shows_where_the_zapper_can_be_tagged() {
+    fn the_shared_bot_shows_where_the_intern_can_be_tagged() {
         let view = |shared: serde_json::Value| {
             parse(Ok(
                 serde_json::json!({"bot":null,"member":null,"shared":shared}),

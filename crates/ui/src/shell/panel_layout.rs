@@ -458,7 +458,7 @@ impl Shell {
             PaneResizeKind::Right
             | PaneResizeKind::Terminal
             | PaneResizeKind::PullRequests
-            | PaneResizeKind::Zapper => {}
+            | PaneResizeKind::Intern => {}
         }
         self.settings.right_pane_width = crate::settings::RIGHT_PANE_DEFAULT;
         self.chat_surface

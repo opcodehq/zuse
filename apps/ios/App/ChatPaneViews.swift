@@ -6,15 +6,15 @@ import ZuseCore
   let workspace: WorkspaceModel
   let store: ChatPaneStore
   let session: SessionRow
-  /// The Zapper whose coordinator conversation this is.
-  let zapper: Zapper?
+  /// The Intern whose coordinator conversation this is.
+  let intern: Intern?
   /// The chat checkout's pull request.
   let pullRequest: PullRequestCheckoutSummary?
   let showsChanges: Bool
   /// Offline sample data (`--panes-preview` without a computer).
   let preview: Bool
-  let push: (ZapperRoute) -> Void
-  let closeZapper: () -> Void
+  let push: (InternRoute) -> Void
+  let closeIntern: () -> Void
 
   var chatID: String { session.id }
   var rpc: RPCClient? { workspace.rpc }
@@ -37,9 +37,9 @@ import ZuseCore
     withAnimation(.snappy(duration: 0.3)) { store.close(chatID, pane) }
   }
 
-  /// Whether this chat can have more sessions. A Zapper's conversation is its only one.
+  /// Whether this chat can have more sessions. An Intern's conversation is its only one.
   var addsSessions: Bool {
-    preview ? zapper == nil : connected && !workspace.zappers.keepsChat(chatID)
+    preview ? intern == nil : connected && !workspace.interns.keepsChat(chatID)
   }
 
   /// Adds a session to this chat and brings its pane to the front.
@@ -66,7 +66,7 @@ import ZuseCore
 /// What the pane picker knows beyond the chat itself, loaded from the computer.
 struct ChatPaneSources: Equatable {
   var terminals: [TerminalSessionInfo] = []
-  var documents: [ZapperFile] = []
+  var documents: [InternFile] = []
   /// Terminals and files need the current engine protocol.
   var workspaceFiles = false
 
@@ -75,19 +75,19 @@ struct ChatPaneSources: Equatable {
     if context.preview {
       sources.workspaceFiles = true
       sources.terminals = [TerminalSessionInfo(id: "preview-terminal", cwd: "~", shell: "zsh")]
-      if let zapper = context.zapper {
+      if let intern = context.intern {
         sources.documents =
-          (try? await context.workspace.zappers.files(zapper.id))?.filter(
-            ZapperDrive.isDocument) ?? []
+          (try? await context.workspace.interns.files(intern.id))?.filter(
+            InternDrive.isDocument) ?? []
       }
       return sources
     }
     guard context.connected, let rpc = context.rpc, await rpc.canonical else { return sources }
     sources.workspaceFiles = true
     async let terminals = try? TerminalClient(rpc: rpc).list(chatID: context.chatID)
-    if let zapper = context.zapper {
+    if let intern = context.intern {
       sources.documents =
-        (try? await context.workspace.zappers.files(zapper.id))?.filter(ZapperDrive.isDocument)
+        (try? await context.workspace.interns.files(intern.id))?.filter(InternDrive.isDocument)
         ?? []
     }
     sources.terminals = await terminals ?? []
@@ -123,7 +123,7 @@ extension ChatPaneKind {
     case .terminal: return "terminal"
     case .files: return "doc.on.doc"
     case .docs, .document: return "doc.richtext"
-    case .overview: return AppIcon.zapper
+    case .overview: return AppIcon.intern
     case .changes: return "plusminus"
     case .file, .filePreview: return "doc.text"
     }
@@ -148,13 +148,13 @@ struct PaneSelectionView: View {
   var tiles: [Tile] {
     var tiles: [Tile] = []
     let files = sources.workspaceFiles
-    if let zapper = context.zapper {
-      tiles.append(Tile(kind: .threads, title: "Threads", count: zapper.workers.count))
-      let pulls = ZapperPullRequests.items(zapper)
+    if let intern = context.intern {
+      tiles.append(Tile(kind: .threads, title: "Threads", count: intern.workers.count))
+      let pulls = InternPullRequests.items(intern)
       if !pulls.isEmpty {
         tiles.append(Tile(kind: .pullRequests, title: "Pull requests", count: pulls.count))
       }
-      let open = zapper.issues.filter { !$0.details.status.terminal }.count
+      let open = intern.issues.filter { !$0.details.status.terminal }.count
       tiles.append(Tile(kind: .issues, title: "Issues", count: open == 0 ? nil : open))
     } else {
       if context.showsChanges { tiles.append(Tile(kind: .changes, title: "Changes")) }
@@ -168,7 +168,7 @@ struct PaneSelectionView: View {
       tiles.append(Tile(kind: .terminal, title: "Terminals", count: live == 0 ? nil : live))
       tiles.append(Tile(kind: .files, title: "Files"))
     }
-    if context.zapper != nil {
+    if context.intern != nil {
       if !sources.documents.isEmpty {
         tiles.append(Tile(kind: .docs, title: "Docs", count: sources.documents.count))
       }
@@ -373,11 +373,11 @@ struct ChatPaneContent: View {
       // The chat page draws its conversations itself.
       EmptyView()
     case .threads:
-      if let zapper = context.zapper { ZapperThreadsPane(context: context, zapper: zapper) }
+      if let intern = context.intern { InternThreadsPane(context: context, intern: intern) }
     case .pullRequests:
-      if let zapper = context.zapper { ZapperPullRequestsPane(context: context, zapper: zapper) }
+      if let intern = context.intern { InternPullRequestsPane(context: context, intern: intern) }
     case .issues:
-      if let zapper = context.zapper { ZapperIssuesPane(context: context, zapper: zapper) }
+      if let intern = context.intern { InternIssuesPane(context: context, intern: intern) }
     case .terminal:
       TerminalPaneView(
         model: context.store.terminal(pane, chat: context.chatID), rpc: context.rpc,
@@ -390,14 +390,14 @@ struct ChatPaneContent: View {
         context.open(.file, target: entry.path, title: entry.name)
       }
     case .docs:
-      if let zapper = context.zapper {
-        ZapperDocsPane(context: context, zapper: zapper, documents: sources.documents)
+      if let intern = context.intern {
+        InternDocsPane(context: context, intern: intern, documents: sources.documents)
       }
     case .overview:
-      if let zapper = context.zapper {
-        ZapperDetailView(
-          workspace: workspace, zapperID: zapper.id, push: context.push,
-          close: context.closeZapper, sidePanel: true)
+      if let intern = context.intern {
+        InternDetailView(
+          workspace: workspace, internID: intern.id, push: context.push,
+          close: context.closeIntern, sidePanel: true)
       }
     case .changes:
       if let rpc = context.rpc {
@@ -422,9 +422,9 @@ struct ChatPaneContent: View {
           target: target, name: pane.title, chatID: context.chatID, rpc: context.rpc)
       }
     case .document:
-      if let zapper = context.zapper, let path = pane.target {
-        ZapperDocumentView(
-          store: workspace.zappers, zapperID: zapper.id, path: path, embedded: true)
+      if let intern = context.intern, let path = pane.target {
+        InternDocumentView(
+          store: workspace.interns, internID: intern.id, path: path, embedded: true)
       }
     }
   }
@@ -456,8 +456,8 @@ struct PaneUnavailable: View {
 
 // MARK: - List panes
 
-/// The pull requests a Zapper's issues link to, newest issue first, each once.
-enum ZapperPullRequests {
+/// The pull requests an Intern's issues link to, newest issue first, each once.
+enum InternPullRequests {
   struct Item: Identifiable, Hashable {
     let url: String
     let title: String
@@ -465,10 +465,10 @@ enum ZapperPullRequests {
     var id: String { url }
   }
 
-  static func items(_ zapper: Zapper) -> [Item] {
+  static func items(_ intern: Intern) -> [Item] {
     var seen = Set<String>()
     var items: [Item] = []
-    for issue in zapper.issues.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+    for issue in intern.issues.sorted(by: { $0.updatedAt > $1.updatedAt }) {
       for pull in issue.pullRequests where seen.insert(pull.url).inserted {
         items.append(Item(url: pull.url, title: pull.title, issue: issue.code))
       }
@@ -552,14 +552,14 @@ private func matches(_ query: String, _ text: String...) -> Bool {
   return query.isEmpty || text.contains { $0.localizedCaseInsensitiveContains(query) }
 }
 
-/// A Zapper's threads; each opens its conversation.
-struct ZapperThreadsPane: View {
+/// An Intern's threads; each opens its conversation.
+struct InternThreadsPane: View {
   let context: ChatPaneContext
-  let zapper: Zapper
+  let intern: Intern
   @State private var query = ""
   var body: some View {
-    let store = context.workspace.zappers
-    let threads = store.orderedThreads(zapper).filter {
+    let store = context.workspace.interns
+    let threads = store.orderedThreads(intern).filter {
       matches(query, store.title(of: $0.chatId, fallback: $0.objective), $0.objective)
     }
     PaneList(query: $query, count: threads.count) {
@@ -578,7 +578,7 @@ struct ZapperThreadsPane: View {
             title: title,
             detail: title == worker.objective ? rank.label : rank.label + " · " + worker.objective
           ) {
-            ZapperThreadMark(rank: rank)
+            InternThreadMark(rank: rank)
           }
         }
         .buttonStyle(.plain)
@@ -592,15 +592,15 @@ struct ZapperThreadsPane: View {
   }
 }
 
-/// Pull requests linked from a Zapper's issues; each opens as its own pane.
-struct ZapperPullRequestsPane: View {
+/// Pull requests linked from an Intern's issues; each opens as its own pane.
+struct InternPullRequestsPane: View {
   let context: ChatPaneContext
-  let zapper: Zapper
+  let intern: Intern
   @State private var query = ""
   @Environment(\.openURL) private var openURL
   var body: some View {
     let store = context.workspace.pullRequests
-    let items = ZapperPullRequests.items(zapper).filter { matches(query, $0.title, $0.url) }
+    let items = InternPullRequests.items(intern).filter { matches(query, $0.title, $0.url) }
     PaneList(query: $query, count: items.count) {
       ForEach(items) { item in
         let link = PullRequestLink(item.url)
@@ -629,14 +629,14 @@ struct ZapperPullRequestsPane: View {
   }
 }
 
-/// A Zapper's issues by status; finished groups fold away.
-struct ZapperIssuesPane: View {
+/// An Intern's issues by status; finished groups fold away.
+struct InternIssuesPane: View {
   let context: ChatPaneContext
-  let zapper: Zapper
+  let intern: Intern
   @State private var query = ""
-  @State private var opened: Set<ZapperIssueStatus> = []
+  @State private var opened: Set<InternIssueStatus> = []
   var body: some View {
-    let board = zapper.issueBoard().map { group in
+    let board = intern.issueBoard().map { group in
       (
         status: group.status,
         issues: group.issues.filter { matches(query, $0.details.title, $0.code) }
@@ -649,9 +649,9 @@ struct ZapperIssuesPane: View {
           if shows {
             ForEach(group.issues) { issue in
               Button {
-                context.push(.issue(zapper: zapper.id, issue: issue.id))
+                context.push(.issue(intern: intern.id, issue: issue.id))
               } label: {
-                IssueListRow(issue: issue, zapper: zapper, account: context.workspace.account)
+                IssueListRow(issue: issue, intern: intern, account: context.workspace.account)
                   .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -682,25 +682,25 @@ struct ZapperIssuesPane: View {
     } empty: {
       PaneUnavailable(
         symbol: "circle.dashed",
-        text: query.isEmpty ? "No issues for \(zapper.config.name) yet." : "No issues match.")
+        text: query.isEmpty ? "No issues for \(intern.config.name) yet." : "No issues match.")
     }
   }
 }
 
-/// A Zapper's Drive documents; each opens as its own pane.
-struct ZapperDocsPane: View {
+/// An Intern's Drive documents; each opens as its own pane.
+struct InternDocsPane: View {
   let context: ChatPaneContext
-  let zapper: Zapper
-  let documents: [ZapperFile]
+  let intern: Intern
+  let documents: [InternFile]
   @State private var query = ""
   var body: some View {
-    let shown = documents.filter { matches(query, ZapperDrive.title($0.path), $0.content) }
+    let shown = documents.filter { matches(query, InternDrive.title($0.path), $0.content) }
     PaneList(query: $query, count: shown.count) {
       ForEach(shown) { file in
         Button {
-          context.open(.document, target: file.path, title: ZapperDrive.title(file.path))
+          context.open(.document, target: file.path, title: InternDrive.title(file.path))
         } label: {
-          PaneRow(title: ZapperDrive.title(file.path), detail: ZapperDrive.preview(file.content)) {
+          PaneRow(title: InternDrive.title(file.path), detail: InternDrive.preview(file.content)) {
             Image(systemName: "doc.richtext").font(.system(size: 15)).foregroundStyle(.secondary)
           }
         }
@@ -750,14 +750,14 @@ struct ChatPaneHost<Conversation: View>: View {
       context.connected ? "connected" : "offline",
       context.store.isOverview(context.chatID) ? "overview" : "pages",
       deck.focus == ChatPaneDeck.selectionID ? "picker" : "",
-      "\(context.zapper?.revision ?? 0)",
+      "\(context.intern?.revision ?? 0)",
     ].joined(separator: "|")
   }
 
   private func label(_ page: ChatPanePage) -> (title: String, symbol: String)? {
     switch page {
     case .main:
-      return (context.zapper?.config.name ?? context.session.title, "bubble.left")
+      return (context.intern?.config.name ?? context.session.title, "bubble.left")
     case .pane(let pane):
       return (pane.title.isEmpty ? pane.kind.defaultTitle : pane.title, pane.kind.symbol)
     case .selection: return nil
@@ -770,7 +770,7 @@ struct ChatPaneHost<Conversation: View>: View {
       if context.preview, !context.workspace.pullRequests.preview {
         context.workspace.pullRequests.loadSamplePreview()
       }
-      if context.zapper != nil {
+      if context.intern != nil {
         kinds = [
           (.threads, nil, "Threads"), (.pullRequests, nil, "Pull requests"),
           (.issues, nil, "Issues"), (.terminal, nil, "Terminal"), (.files, nil, "Files"),

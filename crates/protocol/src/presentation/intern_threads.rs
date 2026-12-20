@@ -1,0 +1,152 @@
+//! One vocabulary for an Intern thread on every surface (the sidebar, the
+//! Overview's Threads list, the Threads tab, an issue's Owner and Thread
+//! rows, desktop and web): its state mark, which colour that mark wears,
+//! and the name it goes by.
+use crate::ChatIndicator;
+use crate::view::single_line;
+use crate::interns::{Intern, InternIssue, InternIssueOwner, InternIssueStatus};
+
+/// Where a thread stands, as one mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThreadMark {
+    Working,
+    NeedsYou,
+    Failed,
+    /// Waiting for a free slot; it has no chat yet.
+    Queued,
+    Done,
+    /// Delegated, but no turn has run yet.
+    NotStarted,
+}
+
+/// The shape a mark is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadGlyph {
+    /// A filled dot.
+    Dot,
+    /// The clock glyph.
+    Clock,
+    /// The check glyph.
+    Check,
+    /// A hollow ring.
+    Ring,
+}
+
+impl ThreadMark {
+    pub const ALL: [Self; 6] = [
+        Self::Working,
+        Self::NeedsYou,
+        Self::Failed,
+        Self::Queued,
+        Self::Done,
+        Self::NotStarted,
+    ];
+
+    /// Stable key, shared with the web client.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::NeedsYou => "needsYou",
+            Self::Failed => "failed",
+            Self::Queued => "queued",
+            Self::Done => "done",
+            Self::NotStarted => "notStarted",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Working => "Working",
+            Self::NeedsYou => "Needs you",
+            Self::Failed => "Failed",
+            Self::Queued => "Queued",
+            Self::Done => "Done",
+            Self::NotStarted => "Not started",
+        }
+    }
+
+    pub fn glyph(self) -> ThreadGlyph {
+        match self {
+            Self::Working | Self::NeedsYou | Self::Failed => ThreadGlyph::Dot,
+            Self::Queued => ThreadGlyph::Clock,
+            Self::Done => ThreadGlyph::Check,
+            Self::NotStarted => ThreadGlyph::Ring,
+        }
+    }
+
+    /// The issue status whose colour the mark wears, so a working thread
+    /// reads like In progress and one waiting on you like Needs you. `None`
+    /// is the theme's quiet grey (queued, not started).
+    pub fn tone(self) -> Option<InternIssueStatus> {
+        match self {
+            Self::Working => Some(InternIssueStatus::InProgress),
+            Self::NeedsYou => Some(InternIssueStatus::NeedsYou),
+            Self::Failed => Some(InternIssueStatus::Blocked),
+            Self::Done => Some(InternIssueStatus::Done),
+            Self::Queued | Self::NotStarted => None,
+        }
+    }
+}
+
+/// A thread's mark. The start queue decides first (a queued thread has no
+/// chat); then its chat's state, where `None` means no chat yet. A settled
+/// chat is done once a turn has run (`started`).
+pub fn thread_mark(queued: bool, indicator: Option<ChatIndicator>, started: bool) -> ThreadMark {
+    match indicator {
+        _ if queued => ThreadMark::Queued,
+        None => ThreadMark::NotStarted,
+        Some(ChatIndicator::Working) => ThreadMark::Working,
+        Some(ChatIndicator::AwaitingInput) => ThreadMark::NeedsYou,
+        Some(ChatIndicator::Errored) => ThreadMark::Failed,
+        Some(ChatIndicator::Completed | ChatIndicator::Idle) if started => ThreadMark::Done,
+        Some(ChatIndicator::Completed | ChatIndicator::Idle) => ThreadMark::NotStarted,
+    }
+}
+
+/// The issue a thread works on: the one it owns, else one that lists it.
+pub fn thread_issue<'a>(intern: &'a Intern, chat_id: &str) -> Option<&'a InternIssue> {
+    let owns = |issue: &&InternIssue| {
+        matches!(
+            &issue.details.owner,
+            Some(InternIssueOwner::Thread { chat_id: owner }) if owner == chat_id
+        )
+    };
+    intern.issues.iter().find(owns).or_else(|| {
+        intern
+            .issues
+            .iter()
+            .find(|issue| issue.threads.iter().any(|thread| thread == chat_id))
+    })
+}
+
+/// Longest objective shown as a name.
+const OBJECTIVE_CHARS: usize = 80;
+
+/// A thread's name: `CODE · issue title` for the issue it works on, else its
+/// conversation's title, else its objective, else "Earlier thread" (a
+/// released thread with no title).
+pub fn thread_label(intern: &Intern, chat_id: &str, chat_title: Option<&str>) -> String {
+    if let Some(issue) = thread_issue(intern, chat_id) {
+        let title = single_line(&issue.details.title);
+        return match title.trim() {
+            "" => issue.code(),
+            title => format!("{} \u{b7} {title}", issue.code()),
+        };
+    }
+    if let Some(title) = chat_title.map(single_line).filter(|title| {
+        // A worker's first prompt is the handoff envelope; a chat named
+        // from it says nothing, so fall through to the objective.
+        let title = title.trim();
+        !title.is_empty() && !title.starts_with(super::intern_message::PREFIX)
+    }) {
+        return title;
+    }
+    intern
+        .workers
+        .iter()
+        .find(|worker| worker.chat_id == chat_id)
+        .map(|worker| single_line(&worker.objective))
+        .filter(|objective| !objective.trim().is_empty())
+        .map(|objective| objective.chars().take(OBJECTIVE_CHARS).collect())
+        .unwrap_or_else(|| "Earlier thread".into())
+}

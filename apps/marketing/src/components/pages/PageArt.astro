@@ -18,10 +18,10 @@ const { art } = Astro.props;
 // The landing page's own demos where one fits. Pages for features without a
 // demo yet get a still picture made of filled rows, like the bento tiles.
 const TOUR: ArtName[] = ["parallel", "cloud", "review", "handoff"];
-const SOLO: Partial<Record<ArtName, "automations" | "plugins" | "zappers" | "mobile">> = {
+const SOLO: Partial<Record<ArtName, "automations" | "plugins" | "interns" | "mobile">> = {
 	automations: "automations",
 	plugins: "plugins",
-	zappers: "zappers",
+	interns: "interns",
 	phones: "mobile",
 };
 const solo = SOLO[art];

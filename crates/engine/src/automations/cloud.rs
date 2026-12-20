@@ -1,9 +1,9 @@
 use super::*;
 /// Shown wherever an automation is saved or switched on while the cloud
 /// server has automations turned off.
-/// A Zapper's new automation, saved off because this cloud computer's
+/// An Intern's new automation, saved off because this cloud computer's
 /// automation service hasn't connected yet.
-pub const CLOUD_AUTOMATIONS_CONNECTING: &str = "This computer's cloud automation service is still connecting, so this one is saved off. The owner can turn it on on the Zapper's page in a minute.";
+pub const CLOUD_AUTOMATIONS_CONNECTING: &str = "This computer's cloud automation service is still connecting, so this one is saved off. The owner can turn it on on the Intern's page in a minute.";
 pub const CLOUD_AUTOMATIONS_DISABLED: &str = "Automations are turned off on this cloud server, so this one can't run yet. It is saved and stays off; ask the Zuse team to turn cloud automations on.";
 impl Automations {
     pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {

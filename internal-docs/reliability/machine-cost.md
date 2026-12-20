@@ -12,7 +12,7 @@ A cloud computer stays awake, and bills us or the user, with nobody using it and
   standby RAM.
 - Sometimes it shows the other way round. A chat stuck in "launching" for 7
   days, a computer that could not be archived ("This computer is pausing,
-  archiving or waking") or a Zapper question left unanswered while the
+  archiving or waking") or an Intern question left unanswered while the
   computer stayed up for 15 hours.
 
 ## Occurrences
@@ -33,9 +33,9 @@ A cloud computer stays awake, and bills us or the user, with nobody using it and
 | 2026-12-09 | #738 (`3fecd0433`) | Sleeping archived computers were about a quarter of the Boxd bill (57 in prod). | Retention cut from 7 days to 1 day (migration 0070). |
 | 2026-12-10 | #781 (`00c731dfc`) | Opposite failure: the computer slept under 6 running background agents. | Background work reports with a 30 min stall bound and an 8 h maximum, so "awake for work" is still bounded. |
 | 2026-12-12 | #823 (`90aee0332`) | The app did not show a sleeping computer as sleeping and kept polling it. | Show Sleeping with Wake; stop polling a sleeping computer. |
-| 2026-12-16 | #979 (closed, not merged) | A relayed Zapper call had no execution row, so idle sleep could pause the computer under it. | Closed: it would have held the computer awake for any unanswered call until the backstop. #981 moved Zapper calls off the main runtime instead. |
-| 2026-12-16/17 | #1042 | A Zapper question nobody answered ("Where should we start?", prod `workspace_2ed93b9e…`, 11:58Z) kept its computer awake for 15 h. Root cause: the engine's `is_active` (`sessions.rs`) counted `AwaitingInput` as active, and every busy check reused it or copied it. The runtime posted `runtime/activity` while any run was alive (a waiting run ticks every 15 s), heartbeat `waiting-input` commands every minute, and `waiting-input` was busy in `idle.rs BUSY`, `idle_candidates.sql`, `idle_deadline.sql`, `awake.sql` (`live-turn`, so even the backstop said Never), `keep_running.rs BUSY_COMPUTERS`, `reconciliation_pause.rs` and reconciliation `facts.sql` (`activeTurn`). | One definition: `is_working` (Working only). The activity beat uses `latest_working_run_alive_at`; `heartbeat_due` skips `waiting-input`; every busy predicate drops it; a repeated waiting report records no activity and keeps `updated_at` (covers old runtimes). Memory sleep keeps the waiting turn (`settle_retained_turns` skips it) and an answer is a waking send that resumes the same turn. Tests: `idle/tests.rs` `waiting_for_an_answer_never_keeps_a_computer_awake`, the waiting-input case in `idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause`, backstop matrix rows now `Normal`, `task_commands/progress.rs` `only_a_repeated_waiting_report_is_not_activity`, `engine/tests/e2e.rs` `a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sleep`. Needs a runtime release for Zapper/automation turns. |
-| 2026-12-18 | `swarajbachu/wake-on-typing-and-sleeping-models` | Owner report: a cloud Zapper's computer asleep showed a Sleeping row with Wake above the composer, and its model list said "Checking available agents…" forever (models come from the computer, which never loads while asleep). | Typing in the composer (real keyboard or IME input, never a restored draft) and opening the model list wake the computer. Send already held the message and woke it. The composer's Sleeping row is gone; only a failed wake shows, with Try again. A wake with no send is bounded by idle sleep (no turn, so nothing keeps it awake). The no-composer cloud window keeps its Wake button. |
+| 2026-12-16 | #979 (closed, not merged) | A relayed Intern call had no execution row, so idle sleep could pause the computer under it. | Closed: it would have held the computer awake for any unanswered call until the backstop. #981 moved Intern calls off the main runtime instead. |
+| 2026-12-16/17 | #1042 | An Intern question nobody answered ("Where should we start?", prod `workspace_2ed93b9e…`, 11:58Z) kept its computer awake for 15 h. Root cause: the engine's `is_active` (`sessions.rs`) counted `AwaitingInput` as active, and every busy check reused it or copied it. The runtime posted `runtime/activity` while any run was alive (a waiting run ticks every 15 s), heartbeat `waiting-input` commands every minute, and `waiting-input` was busy in `idle.rs BUSY`, `idle_candidates.sql`, `idle_deadline.sql`, `awake.sql` (`live-turn`, so even the backstop said Never), `keep_running.rs BUSY_COMPUTERS`, `reconciliation_pause.rs` and reconciliation `facts.sql` (`activeTurn`). | One definition: `is_working` (Working only). The activity beat uses `latest_working_run_alive_at`; `heartbeat_due` skips `waiting-input`; every busy predicate drops it; a repeated waiting report records no activity and keeps `updated_at` (covers old runtimes). Memory sleep keeps the waiting turn (`settle_retained_turns` skips it) and an answer is a waking send that resumes the same turn. Tests: `idle/tests.rs` `waiting_for_an_answer_never_keeps_a_computer_awake`, the waiting-input case in `idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause`, backstop matrix rows now `Normal`, `task_commands/progress.rs` `only_a_repeated_waiting_report_is_not_activity`, `engine/tests/e2e.rs` `a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sleep`. Needs a runtime release for Intern/automation turns. |
+| 2026-12-18 | `swarajbachu/wake-on-typing-and-sleeping-models` | Owner report: a cloud Intern's computer asleep showed a Sleeping row with Wake above the composer, and its model list said "Checking available agents…" forever (models come from the computer, which never loads while asleep). | Typing in the composer (real keyboard or IME input, never a restored draft) and opening the model list wake the computer. Send already held the message and woke it. The composer's Sleeping row is gone; only a failed wake shows, with Try again. A wake with no send is bounded by idle sleep (no turn, so nothing keeps it awake). The no-composer cloud window keeps its Wake button. |
 
 ## Root causes
 
@@ -127,7 +127,7 @@ pointing at a localhost database. CI's `cloud.yml` sets it and runs
 
 ## Before you touch idle sleep, reconciliation, turn states or provider sleep, read this
 
-- [ ] Adding a turn, lifecycle, setup, backup or Zapper state? Decide: is it
+- [ ] Adding a turn, lifecycle, setup, backup or Intern state? Decide: is it
       *working* (needs the CPU now) or *waiting* (for a user, a job or a
       wake)? Only working holds a computer awake. Waiting sleeps and the event
       wakes it.
@@ -161,7 +161,7 @@ pointing at a localhost database. CI's `cloud.yml` sets it and runs
 ## Related
 
 - [command-sender-identity.md](command-sender-identity.md): a computer Slack started for a refused request stayed up (SENDER-4).
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): Zapper calls and questions decide what counts as work.
+- [cloud-intern-parity.md](cloud-intern-parity.md): Intern calls and questions decide what counts as work.
 - [base-runtime-rollouts.md](base-runtime-rollouts.md) and [updates.md](updates.md): update attempts and release changes hold or block sleep.
 - [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md): a killed runtime leaves turns live with no run.
 - [reconnect.md](reconnect.md): wake and reconnect after sleep.

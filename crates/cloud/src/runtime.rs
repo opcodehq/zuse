@@ -72,10 +72,10 @@ mod update_attempts;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
-pub mod zapper_calls;
-pub mod zapper_files;
-pub mod zapper_snapshots;
-pub mod zapper_threads;
+pub mod intern_calls;
+pub mod intern_files;
+pub mod intern_snapshots;
+pub mod intern_threads;
 
 pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -478,7 +478,7 @@ impl RuntimeControl {
     /// Whose computers a chat's runtime reaches: in a personal chat the
     /// owner's; in a workspace chat those of the member who sent the message
     /// the agent is answering, while they can still edit the chat. Never the
-    /// chat's creator by default, except on a team Zapper, which acts as its
+    /// chat's creator by default, except on a team Intern, which acts as its
     /// owner.
     pub(crate) async fn computer_task_owner(
         &self,
@@ -1003,8 +1003,8 @@ impl RuntimeControl {
                 response["agent"] = agent.clone();
             }
             response["automationsEnabled"] = json!(self.automations.is_some());
-            // A Zapper on this computer keeps its files on the scope Drive.
-            response["zapperFilesOnDrive"] = json!(self.transcript_objects.is_some());
+            // An Intern on this computer keeps its files on the scope Drive.
+            response["internFilesOnDrive"] = json!(self.transcript_objects.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
@@ -1017,8 +1017,8 @@ impl RuntimeControl {
                 if response["commandPolicyRevision"].is_null() {
                     response["commandPolicyRevision"] = json!(1);
                 }
-                // A Zapper here starts each worker thread on its own computer.
-                response["zapperThreads"] = json!(true);
+                // An Intern here starts each worker thread on its own computer.
+                response["internThreads"] = json!(true);
             }
             response["nativeTranscriptProjectionEnabled"] = json!(
                 self.transcript_objects.is_some() && config["rustNativeTranscriptEnabled"] == true
@@ -2312,7 +2312,7 @@ pub(crate) struct BridgeSender {
 
 /// Who sent the latest user message (a run or a steer, never a stop, an
 /// answer or another control) of chat `session` on `workspace`: the one the
-/// agent is answering, or a team Zapper's owner, as whom it always acts. A
+/// agent is answering, or a team Intern's owner, as whom it always acts. A
 /// queued message counts once it is sent, as its author's. `None` before any
 /// message.
 pub(crate) async fn bridge_sender(
@@ -2336,7 +2336,7 @@ async fn chat_sender(
 }
 
 /// The person each active turn acts as: the sender of the session's most
-/// recent active message, except on a team Zapper, whose turns all act as its
+/// recent active message, except on a team Intern, whose turns all act as its
 /// owner (`WorkspaceChat::acting_person`). Callers without a session identity
 /// may act only if the active sessions agree on one person.
 async fn active_chat_senders(
@@ -2388,10 +2388,10 @@ async fn active_message_senders(
     .await?)
 }
 
-/// The sealed launch a computer starts from: its Launch choice; on a Zapper
-/// computer, the Zapper it creates; on a computer running a Zapper's thread,
-/// that Zapper link, so the thread runs on its Zapper's access policy (the
-/// engine's `zappers::autonomy`). Sent to every runtime, not only to
+/// The sealed launch a computer starts from: its Launch choice; on an Intern
+/// computer, the Intern it creates; on a computer running an Intern's thread,
+/// that Intern link, so the thread runs on its Intern's access policy (the
+/// engine's `interns::autonomy`). Sent to every runtime, not only to
 /// one that advertises reading them: a new computer boots the runtime baked
 /// into its base, updates in place, and the updated runtime keeps the
 /// bootstrap its first runtime fetched (the boot token is spent once that
@@ -2400,15 +2400,15 @@ async fn active_message_senders(
 fn sealed_launch_fields(config: &Value) -> Vec<(&'static str, Value)> {
     [
         zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
-        zuse_protocol::zappers::LAUNCH_KEY,
+        zuse_protocol::interns::LAUNCH_KEY,
     ]
     .into_iter()
     .filter(|key| config[*key].is_object())
     .map(|key| (key, config[key].clone()))
     .chain(
-        crate::store::Workspace::zapper_thread_config(config)
+        crate::store::Workspace::intern_thread_config(config)
             .and_then(|link| serde_json::to_value(link).ok())
-            .map(|link| (zuse_protocol::zappers::THREAD_FIELD, link)),
+            .map(|link| (zuse_protocol::interns::THREAD_FIELD, link)),
     )
     .collect()
 }
@@ -2421,7 +2421,7 @@ mod sealed_launch_tests {
     fn the_sealed_launch_reaches_every_runtime_so_an_update_keeps_it() {
         let config = json!({
             "launchChoice": {"harness": "codex", "model": "gpt-6.1-sol"},
-            "zapperLaunch": {"zapperId": "captain", "action": {"type": "create"}},
+            "internLaunch": {"internId": "captain", "action": {"type": "create"}},
             "title": "not part of the launch",
         });
         let fields = sealed_launch_fields(&config);
@@ -2430,25 +2430,25 @@ mod sealed_launch_tests {
             keys,
             [
                 zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
-                zuse_protocol::zappers::LAUNCH_KEY
+                zuse_protocol::interns::LAUNCH_KEY
             ]
         );
-        assert_eq!(fields[1].1["zapperId"], "captain");
+        assert_eq!(fields[1].1["internId"], "captain");
         // A plain chat carries neither.
         assert!(sealed_launch_fields(&json!({"title": "chat"})).is_empty());
-        // A Zapper's thread computer carries its Zapper link, so its runtime
-        // runs the thread on the Zapper's access policy.
-        let link = json!({"zapperId": "seo", "coordinatorChatId": "zapper-seo-0",
-            "workerChatId": "zapper-worker-1", "name": "Audit titles"});
+        // An Intern's thread computer carries its Intern link, so its runtime
+        // runs the thread on the Intern's access policy.
+        let link = json!({"internId": "seo", "coordinatorChatId": "intern-seo-0",
+            "workerChatId": "intern-worker-1", "name": "Audit titles"});
         let thread = sealed_launch_fields(&json!({
-            "computerPurpose": zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE,
-            "zapperThread": link,
+            "computerPurpose": zuse_protocol::interns::THREAD_COMPUTER_PURPOSE,
+            "internThread": link,
         }));
         assert_eq!(
             thread,
-            [(zuse_protocol::zappers::THREAD_FIELD, link.clone())]
+            [(zuse_protocol::interns::THREAD_FIELD, link.clone())]
         );
         // A link without its purpose is not trusted.
-        assert!(sealed_launch_fields(&json!({"zapperThread": link})).is_empty());
+        assert!(sealed_launch_fields(&json!({"internThread": link})).is_empty());
     }
 }

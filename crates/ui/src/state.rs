@@ -80,12 +80,12 @@ struct BootAttempt {
 }
 
 /// A cloud computer coming up, as this window saw it: from the moment it
-/// is opened (a new Zapper's computer allocating, booting and joining) or
+/// is opened (a new Intern's computer allocating, booting and joining) or
 /// woken, until a connection to it has lasted [`UP_AFTER`]. Until then a
 /// connection that fails or drops is the computer starting, never
 /// "offline": the gateway ends the first connection when the runtime
 /// becomes available, and the runtime joins a while after the computer is
-/// allocated. Prod 0.28.2/0.28.3 (2026-12-18): a new cloud Zapper read
+/// allocated. Prod 0.28.2/0.28.3 (2026-12-18): a new cloud Intern read
 /// "GTM is offline" with Retry for ~30 s before its hello arrived.
 #[derive(Default)]
 struct Startup {
@@ -163,7 +163,7 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
 /// A failed boot that retries on its own rather than waiting for the user.
 /// For a cloud computer that is every failure but a refusal
 /// ([`cloud_connection::CloudRefusal`]): 0.28.6 showed a new cloud
-/// Zapper's computer as refused ("Couldn't connect: Computer identity
+/// Intern's computer as refused ("Couldn't connect: Computer identity
 /// unavailable") and held a message sent to it as "Sends when this
 /// computer is back" while the computer was up, because a failure that was
 /// neither a closed connection nor a transport error counted as a refusal.
@@ -182,7 +182,7 @@ const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_s
 /// Which computer an engine boot opens. One answer for every boot, so a
 /// cloud computer is "another computer" exactly like a paired one: its
 /// failed start shows offline with Retry and retries on its own. 0.28.0
-/// left cloud out of that, so a new cloud Zapper whose first connection
+/// left cloud out of that, so a new cloud Intern whose first connection
 /// failed showed an empty chat and a model picker loading forever.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootTarget {
@@ -1262,23 +1262,23 @@ impl overlay::Record for Chat {
 pub struct AppState {
     pub workspace_switch_requested: bool,
     pub workspace_content_revoked: bool,
-    pub zappers: Vec<zuse_protocol::zappers::Zapper>,
-    zapper_watches: HashMap<String, Task<()>>,
-    pub(crate) cloud_zapper_workspaces: HashMap<String, String>,
-    pub(crate) cloud_zapper_snapshots: HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
-    /// Each cloud Zapper's own computer (its workspace row), by Zapper. These
+    pub interns: Vec<zuse_protocol::interns::Intern>,
+    intern_watches: HashMap<String, Task<()>>,
+    pub(crate) cloud_intern_workspaces: HashMap<String, String>,
+    pub(crate) cloud_intern_snapshots: HashMap<String, zuse_protocol::interns::InternSnapshot>,
+    /// Each cloud Intern's own computer (its workspace row), by Intern. These
     /// are never chats: the cloud sidebar never lists them.
-    pub(crate) cloud_zapper_computers: HashMap<String, serde_json::Value>,
-    cloud_zapper_watch: Option<Task<()>>,
-    cloud_zapper_scope: Option<(String, Option<String>)>,
-    /// The cloud conversations and Zappers this app learned are gone (see
+    pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
+    cloud_intern_watch: Option<Task<()>>,
+    cloud_intern_scope: Option<(String, Option<String>)>,
+    /// The cloud conversations and Interns this app learned are gone (see
     /// [`Self::conversation_gone`]).
     ended: conversation_end::EndedConversations,
-    /// Devices whose Zapper list has arrived since the runtime started.
-    zappers_loaded: HashSet<String>,
-    /// When the Zapper watches started, bounding how long unloaded lists
-    /// may hide `zapper-` conversations.
-    zappers_watching_since: Option<std::time::Instant>,
+    /// Devices whose Intern list has arrived since the runtime started.
+    interns_loaded: HashSet<String>,
+    /// When the Intern watches started, bounding how long unloaded lists
+    /// may hide `intern-` conversations.
+    interns_watching_since: Option<std::time::Instant>,
     pub connection: ConnectionStatus,
     /// An attached remote workspace remains readable during transport recovery.
     pub(crate) remote_reconnecting: bool,
@@ -1626,16 +1626,16 @@ impl AppState {
             account_seen: account.last_change().revision,
             account,
             account_observation: None,
-            zappers: Vec::new(),
-            zapper_watches: HashMap::new(),
-            cloud_zapper_workspaces: HashMap::new(),
-            cloud_zapper_snapshots: HashMap::new(),
-            cloud_zapper_computers: HashMap::new(),
-            cloud_zapper_watch: None,
-            cloud_zapper_scope: None,
+            interns: Vec::new(),
+            intern_watches: HashMap::new(),
+            cloud_intern_workspaces: HashMap::new(),
+            cloud_intern_snapshots: HashMap::new(),
+            cloud_intern_computers: HashMap::new(),
+            cloud_intern_watch: None,
+            cloud_intern_scope: None,
             ended: Default::default(),
-            zappers_loaded: HashSet::new(),
-            zappers_watching_since: None,
+            interns_loaded: HashSet::new(),
+            interns_watching_since: None,
             connection: ConnectionStatus::Connecting,
             remote_reconnecting: false,
             boot_attempt: BootAttempt::default(),
@@ -2207,9 +2207,9 @@ impl AppState {
     pub fn attention_view(&self) -> zuse_protocol::AttentionView<'_> {
         zuse_protocol::AttentionView {
             chats: &self.chats,
-            zappers: &self.zappers,
+            interns: &self.interns,
             entries: &self.attention_entries,
-            bindings: &self.sidebar_preferences.zapper_bindings,
+            bindings: &self.sidebar_preferences.intern_bindings,
             sessions: &self.sessions,
         }
     }
@@ -2515,41 +2515,41 @@ impl AppState {
             .map(|id| format!("device:{id}"))
     }
 
-    pub fn zappers_enabled(&self, cx: &gpui::App) -> bool {
+    pub fn interns_enabled(&self, cx: &gpui::App) -> bool {
         // A cloud conversation's state has no account of its own (and may
         // know its computer's device): the experiment is the signed-in
         // user's here, so it is this computer's.
         if self.hosted_on_cloud_computer {
             return crate::computers::this_computer_state(cx).is_some_and(|local| {
                 let local = local.read(cx);
-                !local.hosted_on_cloud_computer && local.zappers_enabled(cx)
+                !local.hosted_on_cloud_computer && local.interns_enabled(cx)
             });
         }
         self.experiment_scope()
-            .is_some_and(|scope| crate::settings::zappers_enabled(&scope, cx))
+            .is_some_and(|scope| crate::settings::interns_enabled(&scope, cx))
     }
 
-    pub(crate) fn is_zapper_chat(&self, id: &str) -> bool {
-        self.zapper_chat_matches(id, self.chats.iter().find(|chat| chat.id == id))
+    pub(crate) fn is_intern_chat(&self, id: &str) -> bool {
+        self.intern_chat_matches(id, self.chats.iter().find(|chat| chat.id == id))
     }
 
-    pub(crate) fn is_zapper_row(&self, chat: &Chat) -> bool {
-        self.zapper_chat_matches(&chat.id, Some(chat))
+    pub(crate) fn is_intern_row(&self, chat: &Chat) -> bool {
+        self.intern_chat_matches(&chat.id, Some(chat))
     }
 
-    fn zapper_chat_matches(&self, id: &str, chat: Option<&Chat>) -> bool {
-        use zuse_protocol::presentation::zapper_panel::{zapper_chat_id, zapper_keeps_chat};
+    fn intern_chat_matches(&self, id: &str, chat: Option<&Chat>) -> bool {
+        use zuse_protocol::presentation::intern_panel::{intern_chat_id, intern_keeps_chat};
         let parent = chat.and_then(|chat| chat.parent_chat_id.as_deref());
         let thread = chat.and_then(|chat| chat.thread_id.as_deref());
-        zapper_chat_id(id)
-            || parent.is_some_and(zapper_chat_id)
-            || thread.is_some_and(zapper_chat_id)
-            || zapper_keeps_chat(&self.zappers, id, parent, thread)
+        intern_chat_id(id)
+            || parent.is_some_and(intern_chat_id)
+            || thread.is_some_and(intern_chat_id)
+            || intern_keeps_chat(&self.interns, id, parent, thread)
     }
 
-    /// Whether the selected chat is a Zapper's coordinator, current or earlier.
-    /// These run in the Zapper's own folder, with no repository or checkout.
-    pub fn selected_chat_is_zapper_coordinator(&self) -> bool {
+    /// Whether the selected chat is an Intern's coordinator, current or earlier.
+    /// These run in the Intern's own folder, with no repository or checkout.
+    pub fn selected_chat_is_intern_coordinator(&self) -> bool {
         self.selected_chat
             .as_deref()
             .and_then(|chat| self.coordinator_for_chat(chat))
@@ -2559,8 +2559,8 @@ impl AppState {
     pub(crate) fn coordinator_for_chat(
         &self,
         chat: &str,
-    ) -> Option<&zuse_protocol::zappers::Zapper> {
-        self.zappers.iter().find(|z| {
+    ) -> Option<&zuse_protocol::interns::Intern> {
+        self.interns.iter().find(|z| {
             z.coordinator_chat_id == chat
                 || z.previous_coordinator_chats.iter().any(|id| id == chat)
         })
@@ -2570,11 +2570,11 @@ impl AppState {
         self.chats.iter().any(|c| c.id == chat_id && c.archived)
     }
 
-    /// Whether the selected chat is a Zapper thread still waiting for the
+    /// Whether the selected chat is an Intern thread still waiting for the
     /// worktree its first run creates. Until then its folder is the main repo.
-    pub fn selected_chat_awaits_zapper_worktree(&self) -> bool {
+    pub fn selected_chat_awaits_intern_worktree(&self) -> bool {
         self.selected_chat.as_ref().is_some_and(|id| {
-            self.zappers
+            self.interns
                 .iter()
                 .any(|z| z.workers.iter().any(|w| &w.chat_id == id))
                 && self
@@ -2585,54 +2585,54 @@ impl AppState {
         })
     }
 
-    /// Whether a chat belongs under the Zappers section rather than its
-    /// project: a Zapper's coordinator or thread, a side chat of one, a
-    /// thread a Zapper started in any state (running, finished, released,
-    /// stopped or archived), or a coordinator id the Zapper list hasn't
+    /// Whether a chat belongs under the Interns section rather than its
+    /// project: an Intern's coordinator or thread, a side chat of one, a
+    /// thread an Intern started in any state (running, finished, released,
+    /// stopped or archived), or a coordinator id the Intern list hasn't
     /// reported yet (the list still loading after a reconnect).
-    pub fn zapper_hides_chat(&self, chat: &Chat) -> bool {
-        use zuse_protocol::presentation::zapper_panel::{zapper_chat_id, zapper_keeps_chat};
-        if zapper_keeps_chat(
-            &self.zappers,
+    pub fn intern_hides_chat(&self, chat: &Chat) -> bool {
+        use zuse_protocol::presentation::intern_panel::{intern_chat_id, intern_keeps_chat};
+        if intern_keeps_chat(
+            &self.interns,
             &chat.id,
             chat.parent_chat_id.as_deref(),
             chat.thread_id.as_deref(),
         ) {
             return true;
         }
-        // A Zapper's own conversation is never a plain chat: not while its
-        // Zapper's list loads, and not once the Zapper is deleted
+        // An Intern's own conversation is never a plain chat: not while its
+        // Intern's list loads, and not once the Intern is deleted
         // ([`Self::conversation_gone`]).
-        zapper_chat_id(&chat.id)
+        intern_chat_id(&chat.id)
     }
 
-    pub fn apply_zappers(&mut self, zappers: Vec<zuse_protocol::zappers::Zapper>) -> bool {
-        if self.zappers == zappers {
+    pub fn apply_interns(&mut self, interns: Vec<zuse_protocol::interns::Intern>) -> bool {
+        if self.interns == interns {
             return false;
         }
-        zuse_viewport::zapper_avatar::remember_zappers(&zappers);
-        self.zappers = zappers;
+        zuse_viewport::intern_avatar::remember_interns(&interns);
+        self.interns = interns;
         true
     }
 
-    /// The account's Zapper computers, read with what each one published
+    /// The account's Intern computers, read with what each one published
     /// (`snapshots`, by workspace; a computer that could not be read keeps
-    /// what was shown). A Zapper whose computer is gone is gone; one whose
+    /// what was shown). An Intern whose computer is gone is gone; one whose
     /// computer has not published it yet shows from its launch.
-    pub(crate) fn apply_cloud_zapper_computers(
+    pub(crate) fn apply_cloud_intern_computers(
         &mut self,
         listed: &serde_json::Value,
-        mut snapshots: HashMap<String, Vec<zuse_protocol::zappers::ZapperSnapshot>>,
+        mut snapshots: HashMap<String, Vec<zuse_protocol::interns::InternSnapshot>>,
     ) {
-        use zuse_protocol::zappers::{ComputerStatus, launch_placeholder};
+        use zuse_protocol::interns::{ComputerStatus, launch_placeholder};
         let computers: Vec<(String, &serde_json::Value, &serde_json::Value, bool)> =
-            listed["zapperComputers"]
+            listed["internComputers"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|computer| ComputerStatus::of(&computer["workspace"]).is_some())
                 .filter_map(|computer| {
-                    let id = computer["zapperId"].as_str().filter(|id| !id.is_empty())?;
+                    let id = computer["internId"].as_str().filter(|id| !id.is_empty())?;
                     computer["workspace"]["workspaceId"]
                         .as_str()
                         .filter(|workspace| !workspace.trim().is_empty())?;
@@ -2645,131 +2645,131 @@ impl AppState {
                 })
                 .collect();
         let gone: Vec<String> = self
-            .cloud_zapper_computers
+            .cloud_intern_computers
             .keys()
             .filter(|id| !computers.iter().any(|(listed, ..)| listed == *id))
             .cloned()
             .collect();
         for id in gone {
-            // Every Zapper that lived on that computer goes with it.
-            let workspace = self.cloud_zapper_workspaces.get(&id).cloned();
+            // Every Intern that lived on that computer goes with it.
+            let workspace = self.cloud_intern_workspaces.get(&id).cloned();
             let hosted: Vec<String> = self
-                .cloud_zapper_workspaces
+                .cloud_intern_workspaces
                 .iter()
                 .filter(|(_, on)| Some(*on) == workspace.as_ref())
-                .map(|(zapper, _)| zapper.clone())
+                .map(|(intern, _)| intern.clone())
                 .collect();
-            for zapper in hosted.iter().chain([&id]) {
-                self.forget_cloud_zapper(zapper);
+            for intern in hosted.iter().chain([&id]) {
+                self.forget_cloud_intern(intern);
             }
         }
         for (id, row, launch, owned) in computers {
             let workspace = row["workspaceId"].as_str().unwrap_or_default().to_owned();
             let mut row = row.clone();
-            // Only the owner deletes a team Zapper; servers from before
-            // shared team Zappers list only the caller's own.
+            // Only the owner deletes a team Intern; servers from before
+            // shared team Interns list only the caller's own.
             row["owned"] = serde_json::json!(owned);
             if !owned {
                 // Its conversation's Hand off is the owner's too.
                 row["sharing"]["canManage"] = serde_json::json!(false);
             }
-            self.cloud_zapper_computers.insert(id.clone(), row);
-            self.cloud_zapper_workspaces
+            self.cloud_intern_computers.insert(id.clone(), row);
+            self.cloud_intern_workspaces
                 .insert(id.clone(), workspace.clone());
             for snapshot in snapshots.remove(&workspace).unwrap_or_default() {
-                let zapper = snapshot.zapper.id.clone();
+                let intern = snapshot.intern.id.clone();
                 if self
-                    .zappers
+                    .interns
                     .iter()
-                    .find(|z| z.id == zapper)
+                    .find(|z| z.id == intern)
                     .is_none_or(|z| {
                         (z.revision, z.activity_revision)
-                            <= (snapshot.zapper.revision, snapshot.zapper.activity_revision)
+                            <= (snapshot.intern.revision, snapshot.intern.activity_revision)
                     })
                 {
-                    self.zappers.retain(|z| z.id != zapper);
-                    self.zappers.push(snapshot.zapper.clone());
+                    self.interns.retain(|z| z.id != intern);
+                    self.interns.push(snapshot.intern.clone());
                 }
-                self.cloud_zapper_workspaces
-                    .insert(zapper.clone(), workspace.clone());
-                self.cloud_zapper_snapshots.insert(zapper, snapshot);
+                self.cloud_intern_workspaces
+                    .insert(intern.clone(), workspace.clone());
+                self.cloud_intern_snapshots.insert(intern, snapshot);
             }
-            if !self.zappers.iter().any(|z| z.id == id)
+            if !self.interns.iter().any(|z| z.id == id)
                 && let Some(placeholder) = launch_placeholder(launch).filter(|z| z.id == id)
             {
-                self.zappers.push(placeholder);
+                self.interns.push(placeholder);
             }
         }
     }
 
-    /// The one answer to "is this conversation a Zapper's thread, and whose":
-    /// the sidebar leaves it out, the Zapper's strip lists it and the chat
+    /// The one answer to "is this conversation an Intern's thread, and whose":
+    /// the sidebar leaves it out, the Intern's strip lists it and the chat
     /// chrome dresses it as a thread from this. A chat this app's computers
-    /// hold is a thread when a Zapper lists it among its workers. A cloud
-    /// conversation is one when its computer's row carries a Zapper link
-    /// (`zuse_protocol::zappers::THREAD_FIELD`, stamped by the server when it
-    /// created the computer), else when a cloud Zapper's published snapshot
+    /// hold is a thread when an Intern lists it among its workers. A cloud
+    /// conversation is one when its computer's row carries an Intern link
+    /// (`zuse_protocol::interns::THREAD_FIELD`, stamped by the server when it
+    /// created the computer), else when a cloud Intern's published snapshot
     /// maps one of its threads to that computer (rows from older servers).
     /// `row` is the computer's listed row, when the app has it.
-    pub(crate) fn zapper_thread_owner(
+    pub(crate) fn intern_thread_owner(
         &self,
         conversation: ThreadConversation<'_>,
         row: Option<&serde_json::Value>,
-    ) -> Option<ZapperThreadOwner> {
-        zapper_thread_owner_in(
-            &self.zappers,
-            &self.cloud_zapper_snapshots,
+    ) -> Option<InternThreadOwner> {
+        intern_thread_owner_in(
+            &self.interns,
+            &self.cloud_intern_snapshots,
             conversation,
             row,
         )
     }
 
-    /// The cloud Zapper that conversation `session` on cloud computer
+    /// The cloud Intern that conversation `session` on cloud computer
     /// `workspace` belongs to, with chat ids as that computer names them:
-    /// the Zapper whose coordinator it is, or the Zapper one of whose
-    /// threads it executes ([`Self::zapper_thread_owner`]; that thread's
+    /// the Intern whose coordinator it is, or the Intern one of whose
+    /// threads it executes ([`Self::intern_thread_owner`]; that thread's
     /// logical chat id read as `session`). `row` is the computer's listed
     /// row, when the app has it. That computer's state starts out knowing
-    /// it (`Shell::cloud_zapper_computer`), so the Zapper surface reads the
-    /// conversation in front the same way wherever the Zapper runs.
-    pub(crate) fn cloud_zapper_for_session(
+    /// it (`Shell::cloud_intern_computer`), so the Intern surface reads the
+    /// conversation in front the same way wherever the Intern runs.
+    pub(crate) fn cloud_intern_for_session(
         &self,
         workspace: &str,
         session: &str,
         row: Option<&serde_json::Value>,
-    ) -> Option<zuse_protocol::zappers::Zapper> {
+    ) -> Option<zuse_protocol::interns::Intern> {
         if workspace.is_empty() || session.is_empty() {
             return None;
         }
-        let coordinator = self.zappers.iter().find(|z| {
-            self.cloud_zapper_workspaces.get(&z.id).map(String::as_str) == Some(workspace)
+        let coordinator = self.interns.iter().find(|z| {
+            self.cloud_intern_workspaces.get(&z.id).map(String::as_str) == Some(workspace)
                 && (z.coordinator_chat_id == session
                     || z.previous_coordinator_chats.iter().any(|id| id == session))
         });
-        if let Some(zapper) = coordinator {
-            return Some(zapper.clone());
+        if let Some(intern) = coordinator {
+            return Some(intern.clone());
         }
-        let owner = self.zapper_thread_owner(
+        let owner = self.intern_thread_owner(
             ThreadConversation::Cloud {
                 workspace,
                 session: Some(session),
             },
             row,
         )?;
-        let mut zapper = self
-            .zappers
+        let mut intern = self
+            .interns
             .iter()
-            .find(|z| z.id == owner.zapper_id)?
+            .find(|z| z.id == owner.intern_id)?
             .clone();
-        match zapper
+        match intern
             .workers
             .iter_mut()
             .find(|w| w.chat_id == owner.thread_id)
         {
             Some(worker) => worker.chat_id = session.to_owned(),
-            // A thread the Zapper's last snapshot does not list yet (or no
+            // A thread the Intern's last snapshot does not list yet (or no
             // longer does) is still its thread.
-            None => zapper.workers.push(zuse_protocol::zappers::ZapperWorker {
+            None => intern.workers.push(zuse_protocol::interns::InternWorker {
                 chat_id: session.to_owned(),
                 device_id: String::new(),
                 space_id: String::new(),
@@ -2778,19 +2778,19 @@ impl AppState {
                 queue_position: None,
             }),
         }
-        Some(zapper)
+        Some(intern)
     }
 
-    /// A cloud Zapper and its computer are gone, and with them every
+    /// A cloud Intern and its computer are gone, and with them every
     /// conversation on its computer and on its threads' computers.
-    pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
+    pub(crate) fn forget_cloud_intern(&mut self, id: &str) {
         let mut ended: Vec<String> = self
-            .cloud_zapper_workspaces
+            .cloud_intern_workspaces
             .get(id)
             .cloned()
             .into_iter()
             .collect();
-        if let Some(snapshot) = self.cloud_zapper_snapshots.get(id) {
+        if let Some(snapshot) = self.cloud_intern_snapshots.get(id) {
             ended.extend(
                 snapshot
                     .threads
@@ -2799,20 +2799,20 @@ impl AppState {
             );
         }
         for workspace in ended {
-            self.ended.end_workspace(&workspace, Ended::ZapperDeleted);
+            self.ended.end_workspace(&workspace, Ended::InternDeleted);
         }
-        self.ended.end_zapper(id);
-        self.zappers.retain(|z| z.id != id);
-        self.cloud_zapper_workspaces.remove(id);
-        self.cloud_zapper_snapshots.remove(id);
-        self.cloud_zapper_computers.remove(id);
+        self.ended.end_intern(id);
+        self.interns.retain(|z| z.id != id);
+        self.cloud_intern_workspaces.remove(id);
+        self.cloud_intern_snapshots.remove(id);
+        self.cloud_intern_computers.remove(id);
     }
 
-    /// Zapper `id` was deleted (on any computer): its panel and pages close.
+    /// Intern `id` was deleted (on any computer): its panel and pages close.
     /// Its own conversations follow from its computer (cloud) or its list
-    /// (a computer's own Zappers).
-    pub(crate) fn end_zapper(&mut self, id: &str) -> bool {
-        self.ended.end_zapper(id)
+    /// (a computer's own Interns).
+    pub(crate) fn end_intern(&mut self, id: &str) -> bool {
+        self.ended.end_intern(id)
     }
 
     /// A cloud conversation read that its computer ended (its row, or its
@@ -2827,35 +2827,35 @@ impl AppState {
         self.ended.reopen(workspace)
     }
 
-    /// Whether Zapper `id` was deleted while this app watched.
-    pub(crate) fn zapper_deleted(&self, id: &str) -> bool {
-        self.ended.zapper_deleted(id)
+    /// Whether Intern `id` was deleted while this app watched.
+    pub(crate) fn intern_deleted(&self, id: &str) -> bool {
+        self.ended.intern_deleted(id)
     }
 
-    /// Moves whenever a conversation or Zapper ends: surfaces reconcile then.
+    /// Moves whenever a conversation or Intern ends: surfaces reconcile then.
     pub(crate) fn ended_revision(&self) -> u64 {
         self.ended.revision()
     }
 
-    /// THE answer to "is this conversation's owner gone?": its Zapper was
+    /// THE answer to "is this conversation's owner gone?": its Intern was
     /// deleted, its cloud computer was deleted, or its chat was archived.
-    /// Tabs, the conversation in front, the sidebar, Zappers, recents and
+    /// Tabs, the conversation in front, the sidebar, Interns, recents and
     /// the connection strip all read this; none keeps a check of its own.
     pub(crate) fn conversation_gone(&self, conversation: Conversation<'_>) -> Option<Ended> {
         match conversation {
             Conversation::Cloud(workspace) => self.ended.workspace(workspace),
             Conversation::Chat(chat) => self
-                .zapper_conversation_gone(chat)
-                .then_some(Ended::ZapperDeleted),
+                .intern_conversation_gone(chat)
+                .then_some(Ended::InternDeleted),
         }
     }
 
-    /// A Zapper's own conversation (its coordinator, current or earlier)
-    /// whose Zapper no list names anymore, once every list is in. A new
+    /// An Intern's own conversation (its coordinator, current or earlier)
+    /// whose Intern no list names anymore, once every list is in. A new
     /// coordinator its list has not reported yet is not gone.
-    fn zapper_conversation_gone(&self, chat_id: &str) -> bool {
-        use zuse_protocol::presentation::zapper_panel::zapper_chat_id;
-        if !zapper_chat_id(chat_id) || self.coordinator_for_chat(chat_id).is_some() {
+    fn intern_conversation_gone(&self, chat_id: &str) -> bool {
+        use zuse_protocol::presentation::intern_panel::intern_chat_id;
+        if !intern_chat_id(chat_id) || self.coordinator_for_chat(chat_id).is_some() {
             return false;
         }
         let fresh = self
@@ -2863,54 +2863,54 @@ impl AppState {
             .iter()
             .find(|chat| chat.id == chat_id)
             .is_some_and(|chat| (Utc::now() - chat.created_at).num_minutes() < 5);
-        !fresh && !self.zapper_lists_loading()
+        !fresh && !self.intern_lists_loading()
     }
 
-    /// Some watched computer's Zapper list has not arrived yet (within a
+    /// Some watched computer's Intern list has not arrived yet (within a
     /// short grace: lists that never arrive stop counting).
-    fn zapper_lists_loading(&self) -> bool {
+    fn intern_lists_loading(&self) -> bool {
         !self
-            .zapper_watches
+            .intern_watches
             .keys()
-            .all(|device| self.zappers_loaded.contains(device))
+            .all(|device| self.interns_loaded.contains(device))
             && self
-                .zappers_watching_since
+                .interns_watching_since
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
-    /// Whether the user may delete Zapper `id`: every Zapper except a team
-    /// cloud Zapper someone else owns, which teammates may only talk to.
-    pub(crate) fn owns_zapper(&self, id: &str) -> bool {
-        self.cloud_zapper_computers
+    /// Whether the user may delete Intern `id`: every Intern except a team
+    /// cloud Intern someone else owns, which teammates may only talk to.
+    pub(crate) fn owns_intern(&self, id: &str) -> bool {
+        self.cloud_intern_computers
             .get(id)
             .is_none_or(|row| row["owned"] != false)
     }
 
-    /// What a cloud Zapper's computer is doing; `None` for other Zappers.
-    pub(crate) fn cloud_zapper_computer_status(
+    /// What a cloud Intern's computer is doing; `None` for other Interns.
+    pub(crate) fn cloud_intern_computer_status(
         &self,
         id: &str,
-    ) -> Option<zuse_protocol::zappers::ComputerStatus> {
-        zuse_protocol::zappers::ComputerStatus::of(self.cloud_zapper_computers.get(id)?)
+    ) -> Option<zuse_protocol::interns::ComputerStatus> {
+        zuse_protocol::interns::ComputerStatus::of(self.cloud_intern_computers.get(id)?)
     }
 
-    pub(crate) fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reconcile_intern_watches(&mut self, cx: &mut Context<Self>) {
         let scope = self
             .experiment_scope()
             .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
-        if self.cloud_zapper_scope != scope {
+        if self.cloud_intern_scope != scope {
             self.ended.clear();
-            self.zappers
-                .retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
-            self.cloud_zapper_workspaces.clear();
-            self.cloud_zapper_snapshots.clear();
-            self.cloud_zapper_computers.clear();
-            self.cloud_zapper_computers.clear();
-            self.cloud_zapper_scope = scope;
+            self.interns
+                .retain(|z| !self.cloud_intern_workspaces.contains_key(&z.id));
+            self.cloud_intern_workspaces.clear();
+            self.cloud_intern_snapshots.clear();
+            self.cloud_intern_computers.clear();
+            self.cloud_intern_computers.clear();
+            self.cloud_intern_scope = scope;
         }
         if self.sidebar_only || self.single_chat_only {
-            self.zapper_watches.clear();
-            self.zappers_watching_since = None;
+            self.intern_watches.clear();
+            self.interns_watching_since = None;
             return;
         }
         let Some(handle) = self.engine.clone() else {
@@ -2918,16 +2918,16 @@ impl AppState {
         };
         if !handle
             .engine_info()
-            .supports(zuse_protocol::zappers::CAPABILITY)
+            .supports(zuse_protocol::interns::CAPABILITY)
         {
             return;
         }
-        if self.cloud_zapper_watch.is_none()
-            && self.zappers_enabled(cx)
+        if self.cloud_intern_watch.is_none()
+            && self.interns_enabled(cx)
             && crate::computers::is_this_computer(cx.entity_id(), cx)
         {
             let engine = handle.clone();
-            self.cloud_zapper_watch = Some(cx.spawn(async move |this, cx| {
+            self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
                 let mut previous_scope = None;
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
@@ -2937,25 +2937,25 @@ impl AppState {
                         );
                         if previous_scope.as_ref().is_some_and(|old| old != &scope) {
                             state
-                                .zappers
-                                .retain(|z| !state.cloud_zapper_workspaces.contains_key(&z.id));
-                            state.cloud_zapper_workspaces.clear();
-                            state.cloud_zapper_snapshots.clear();
-                            state.cloud_zapper_computers.clear();
+                                .interns
+                                .retain(|z| !state.cloud_intern_workspaces.contains_key(&z.id));
+                            state.cloud_intern_workspaces.clear();
+                            state.cloud_intern_snapshots.clear();
+                            state.cloud_intern_computers.clear();
                             cx.notify();
                         }
                         previous_scope = Some(scope.clone());
-                        (scope, state.zappers_enabled(cx))
+                        (scope, state.interns_enabled(cx))
                     }) else {
                         return;
                     };
-                    // Cloud Zappers come from their own computers, never
+                    // Cloud Interns come from their own computers, never
                     // from the chat list.
                     let computers = if enabled {
                         engine
                             .client()
                             .call(
-                                zuse_protocol::methods::CLOUD_ZAPPER_COMPUTERS,
+                                zuse_protocol::methods::CLOUD_INTERN_COMPUTERS,
                                 serde_json::json!({}),
                             )
                             .await
@@ -2965,7 +2965,7 @@ impl AppState {
                     };
                     if let Some(listed) = computers {
                         let mut snapshots = HashMap::new();
-                        for computer in listed["zapperComputers"].as_array().into_iter().flatten() {
+                        for computer in listed["internComputers"].as_array().into_iter().flatten() {
                             let Some(workspace) = computer["workspace"]["workspaceId"].as_str()
                             else {
                                 continue;
@@ -2973,18 +2973,18 @@ impl AppState {
                             let read = engine
                                 .client()
                                 .call(
-                                    zuse_protocol::methods::CLOUD_ZAPPERS,
+                                    zuse_protocol::methods::CLOUD_INTERNS,
                                     serde_json::json!({"workspaceId": workspace}),
                                 )
                                 .await
                                 .ok()
-                                // One Zapper this app can't read (a newer
+                                // One Intern this app can't read (a newer
                                 // computer's) never hides the others.
                                 .and_then(|value| {
-                                    value["zappers"].is_array().then(|| {
+                                    value["interns"].is_array().then(|| {
                                         zuse_protocol::skew::known_items_of::<
-                                            zuse_protocol::zappers::ZapperSnapshot,
-                                        >(&value["zappers"])
+                                            zuse_protocol::interns::InternSnapshot,
+                                        >(&value["interns"])
                                     })
                                 });
                             if let Some(read) = read {
@@ -2997,11 +2997,11 @@ impl AppState {
                                 state.cloud_organization_id().map(str::to_owned),
                             ) != scope
                                 || listed["accountId"].as_str() != state.cloud_user_id()
-                                || !state.zappers_enabled(cx)
+                                || !state.interns_enabled(cx)
                             {
                                 return;
                             }
-                            state.apply_cloud_zapper_computers(&listed, snapshots);
+                            state.apply_cloud_intern_computers(&listed, snapshots);
                             cx.notify();
                         });
                     }
@@ -3016,9 +3016,9 @@ impl AppState {
         if !devices.contains(&local) {
             devices.push(local);
         }
-        self.zapper_watches.retain(|id, _| devices.contains(id));
+        self.intern_watches.retain(|id, _| devices.contains(id));
         for device in devices {
-            if self.zapper_watches.contains_key(&device) {
+            if self.intern_watches.contains_key(&device) {
                 continue;
             }
             let engine = handle.clone();
@@ -3028,7 +3028,7 @@ impl AppState {
                     let mut stream = match engine
                         .client()
                         .subscribe_scoped(
-                            zuse_protocol::control::WATCH_ZAPPERS,
+                            zuse_protocol::control::WATCH_INTERNS,
                             serde_json::json!({"targetDeviceId":target}),
                         )
                         .await
@@ -3042,22 +3042,22 @@ impl AppState {
                         }
                     };
                     while let Some(value) = stream.recv().await {
-                        let Ok(zappers) =
-                            serde_json::from_value::<Vec<zuse_protocol::zappers::Zapper>>(value)
+                        let Ok(interns) =
+                            serde_json::from_value::<Vec<zuse_protocol::interns::Intern>>(value)
                         else {
                             continue;
                         };
                         if this
                             .update(cx, |state, cx| {
-                                let mut next = state.zappers.clone();
+                                let mut next = state.interns.clone();
                                 next.retain(|z| z.config.home_device_id != target);
-                                next.extend(zappers);
+                                next.extend(interns);
                                 next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
-                                let loaded_changed = state.zappers_loaded.insert(target.clone());
-                                let list_changed = state.zappers != next;
+                                let loaded_changed = state.interns_loaded.insert(target.clone());
+                                let list_changed = state.interns != next;
                                 if list_changed {
-                                    zuse_viewport::zapper_avatar::remember_zappers(&next);
-                                    state.zappers = next;
+                                    zuse_viewport::intern_avatar::remember_interns(&next);
+                                    state.interns = next;
                                 }
                                 if list_changed || loaded_changed {
                                     cx.notify();
@@ -3076,9 +3076,9 @@ impl AppState {
                         .await;
                 }
             });
-            self.zappers_watching_since
+            self.interns_watching_since
                 .get_or_insert_with(std::time::Instant::now);
-            self.zapper_watches.insert(device, task);
+            self.intern_watches.insert(device, task);
         }
     }
 
@@ -4411,7 +4411,7 @@ impl AppState {
         let mut chats: Vec<&Chat> = self
             .visible_chats()
             .filter(|c| c.space_id.as_deref() == Some(space_id))
-            .filter(|c| !self.zapper_hides_chat(c))
+            .filter(|c| !self.intern_hides_chat(c))
             .collect();
         sort_tabs(&mut chats);
         chats
@@ -4529,8 +4529,8 @@ impl AppState {
         }
         rows.into_iter()
             .filter(|(_, chat)| chat.thread_id.is_none() && in_filter(chat))
-            // Zappers list their own threads; projects don't repeat them.
-            .filter(|(_, chat)| !self.zapper_hides_chat(chat))
+            // Interns list their own threads; projects don't repeat them.
+            .filter(|(_, chat)| !self.intern_hides_chat(chat))
             .map(|(status, chat)| {
                 (
                     thread_status
@@ -4544,7 +4544,7 @@ impl AppState {
     }
 
     /// Regular thread roots, including quiet entries, with rolled-up row status.
-    /// Zapper captains and workers retain their own sidebar section.
+    /// Intern captains and workers retain their own sidebar section.
     pub fn activity_entries(
         &self,
         now: DateTime<Utc>,
@@ -4572,12 +4572,12 @@ impl AppState {
                     .space_id
                     .as_deref()
                     .is_none_or(|id| self.space_row(id).is_some());
-                // A coordinator stays with its Zapper until Standard releases it
-                // (`zapper_hides_chat`); a true orphan is then a regular root.
+                // A coordinator stays with its Intern until Standard releases it
+                // (`intern_hides_chat`); a true orphan is then a regular root.
                 live_space
                     && in_filter(chat)
                     && !(zuse_protocol::attention::coordinator_shaped(&chat.id)
-                        && self.zapper_hides_chat(chat))
+                        && self.intern_hides_chat(chat))
                     && attention.captain_target(&chat.id).is_none()
                     && !attention.is_worker(&chat.id)
             })
@@ -5244,14 +5244,14 @@ impl AppState {
                 self.session_presence_presentation.clear();
                 self.project_creation_watches.clear();
                 self.project_creations.clear();
-                self.zappers.clear();
-                self.zapper_watches.clear();
-                self.cloud_zapper_watch = None;
-                self.cloud_zapper_workspaces.clear();
-                self.cloud_zapper_snapshots.clear();
-                self.cloud_zapper_computers.clear();
-                self.cloud_zapper_computers.clear();
-                self.cloud_zapper_computers.clear();
+                self.interns.clear();
+                self.intern_watches.clear();
+                self.cloud_intern_watch = None;
+                self.cloud_intern_workspaces.clear();
+                self.cloud_intern_snapshots.clear();
+                self.cloud_intern_computers.clear();
+                self.cloud_intern_computers.clear();
+                self.cloud_intern_computers.clear();
                 self.auto_selected = false;
                 true
             }
@@ -5273,14 +5273,14 @@ impl AppState {
         self.cloud_watches = None;
         self.workspace_switch_requested = false;
         self.workspace_content_revoked = false;
-        self.zappers.clear();
-        self.zapper_watches.clear();
-        self.cloud_zapper_watch = None;
-        self.cloud_zapper_workspaces.clear();
-        self.cloud_zapper_snapshots.clear();
-        self.cloud_zapper_computers.clear();
-        self.zappers_loaded.clear();
-        self.zappers_watching_since = None;
+        self.interns.clear();
+        self.intern_watches.clear();
+        self.cloud_intern_watch = None;
+        self.cloud_intern_workspaces.clear();
+        self.cloud_intern_snapshots.clear();
+        self.cloud_intern_computers.clear();
+        self.interns_loaded.clear();
+        self.interns_watching_since = None;
         self.engine = None;
         *self.desktop_epoch.lock().unwrap() = None;
         self.desktop_events = None;
@@ -5631,7 +5631,7 @@ impl AppState {
     }
 
     /// A paired, account or routed computer's first connection is opening.
-    /// A cloud computer's start reads in its chat (the Zapper's "Starting"
+    /// A cloud computer's start reads in its chat (the Intern's "Starting"
     /// line, the connection strip), not as a tray pill.
     pub(crate) fn remote_computer_connecting(&self) -> bool {
         self.boot_attempt.remote.is_some()
@@ -5741,10 +5741,10 @@ impl AppState {
     }
 
     /// A cloud computer still coming up ([`Startup`]): opened (a new
-    /// Zapper's computer allocating, booting, its runtime joining) or woken,
+    /// Intern's computer allocating, booting, its runtime joining) or woken,
     /// and not up yet. It is not connected, asleep or refused, and it reads
-    /// as starting, as a local Zapper does while it starts: the Zapper's
-    /// "Starting your Zapper…" line, never an offline row. Sends wait for
+    /// as starting, as a local Intern does while it starts: the Intern's
+    /// "Starting your Intern…" line, never an offline row. Sends wait for
     /// it. It reads offline only once it has been up (a connection lasted
     /// [`UP_AFTER`]), or after [`STARTING_LIMIT`]. Presentation only: it is
     /// still [`Self::computer_offline`] for what is shown from cache, what
@@ -5781,7 +5781,7 @@ impl AppState {
         .detach();
     }
 
-    /// A cloud computer (a cloud Zapper's) that is not connected for a
+    /// A cloud computer (a cloud Intern's) that is not connected for a
     /// reason it gets over by itself or on the user's message: asleep,
     /// waking, starting, or reconnecting. It shows no row of its own: the
     /// chat reads from what it has, and a message sent meanwhile shows in
@@ -5918,8 +5918,8 @@ impl AppState {
         self.detail_tasks.clear();
         self.deferred_git = None;
         self.cloud_watches = None;
-        self.zapper_watches.clear();
-        self.zappers_watching_since = None;
+        self.intern_watches.clear();
+        self.interns_watching_since = None;
         self.transcript_task = None;
         self.queue_task = None;
         self.change_request_tasks.clear();
@@ -6080,7 +6080,7 @@ impl AppState {
         }
         self.cloud_watches = None;
         self.start_cloud_watches(cx);
-        self.reconcile_zapper_watches(cx);
+        self.reconcile_intern_watches(cx);
         // EngineInfo is part of the attachment boundary: views must know which
         // data profile they reached before they are allowed to render Ready.
         self.connection = ConnectionStatus::Ready;
@@ -6158,7 +6158,7 @@ impl AppState {
             self.cloud_watches = None;
             self.clear_cloud_sidebar();
             self.start_cloud_watches(cx);
-            self.reconcile_zapper_watches(cx);
+            self.reconcile_intern_watches(cx);
             self.rebuild_detail_watches(handle, cx);
             self.reconcile_configuration_watch(cx);
         }
@@ -6384,9 +6384,9 @@ impl AppState {
         }
         if self.chats.iter().any(|chat| chat.id == link.chat_id) {
             self.pending_deep_link = None;
-            if !self.zappers_enabled(cx) && self.is_zapper_chat(&link.chat_id) {
+            if !self.interns_enabled(cx) && self.is_intern_chat(&link.chat_id) {
                 self.deep_link_notice = Some(
-                    "Enable Zappers in Settings → Experimental to open this conversation.".into(),
+                    "Enable Interns in Settings → Experimental to open this conversation.".into(),
                 );
                 return true;
             }
@@ -7166,7 +7166,7 @@ fn spawn_watch<T: DeserializeOwned + Send + 'static>(
                     let linked = state.apply_pending_deep_link(cx);
                     if changed && matches!(method, methods::WATCH_SPACES | methods::WATCH_DEVICES) {
                         state.reconcile_change_request_watches(cx);
-                        state.reconcile_zapper_watches(cx);
+                        state.reconcile_intern_watches(cx);
                     }
                     if changed || linked {
                         cx.notify();
@@ -7838,8 +7838,8 @@ pub(crate) enum Conversation<'a> {
     Cloud(&'a str),
 }
 
-/// A conversation that may run a Zapper's thread (see
-/// [`AppState::zapper_thread_owner`]).
+/// A conversation that may run an Intern's thread (see
+/// [`AppState::intern_thread_owner`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ThreadConversation<'a> {
     /// A chat on a computer this app talks to.
@@ -7851,28 +7851,28 @@ pub(crate) enum ThreadConversation<'a> {
     },
 }
 
-/// The Zapper a thread works for, and the thread's id among its `workers`.
+/// The Intern a thread works for, and the thread's id among its `workers`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ZapperThreadOwner {
-    pub zapper_id: String,
+pub(crate) struct InternThreadOwner {
+    pub intern_id: String,
     pub thread_id: String,
     /// What the thread is for, when the link names it.
     pub name: String,
 }
 
-/// [`AppState::zapper_thread_owner`] over its sources.
-pub(crate) fn zapper_thread_owner_in(
-    zappers: &[zuse_protocol::zappers::Zapper],
-    snapshots: &HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
+/// [`AppState::intern_thread_owner`] over its sources.
+pub(crate) fn intern_thread_owner_in(
+    interns: &[zuse_protocol::interns::Intern],
+    snapshots: &HashMap<String, zuse_protocol::interns::InternSnapshot>,
     conversation: ThreadConversation<'_>,
     row: Option<&serde_json::Value>,
-) -> Option<ZapperThreadOwner> {
+) -> Option<InternThreadOwner> {
     match conversation {
-        ThreadConversation::Chat(chat) => zappers
+        ThreadConversation::Chat(chat) => interns
             .iter()
             .find(|z| z.workers.iter().any(|w| w.chat_id == chat))
-            .map(|z| ZapperThreadOwner {
-                zapper_id: z.id.clone(),
+            .map(|z| InternThreadOwner {
+                intern_id: z.id.clone(),
                 thread_id: chat.to_owned(),
                 name: String::new(),
             }),
@@ -7882,10 +7882,10 @@ pub(crate) fn zapper_thread_owner_in(
             }
             if let Some(link) = row
                 .filter(|row| row["workspaceId"].as_str() == Some(workspace))
-                .and_then(zuse_protocol::zappers::thread_link)
+                .and_then(zuse_protocol::interns::thread_link)
             {
-                return Some(ZapperThreadOwner {
-                    zapper_id: link.zapper_id,
+                return Some(InternThreadOwner {
+                    intern_id: link.intern_id,
                     thread_id: link.worker_chat_id,
                     name: link.name,
                 });
@@ -7899,7 +7899,7 @@ pub(crate) fn zapper_thread_owner_in(
                         .filter_map(move |(logical, thread)| {
                             (thread.workspace_id == workspace
                                 && session.is_none_or(|s| s == thread.session_id))
-                            .then(|| (snapshot.zapper.id.clone(), logical.clone()))
+                            .then(|| (snapshot.intern.id.clone(), logical.clone()))
                         })
                 })
                 .collect();
@@ -7908,8 +7908,8 @@ pub(crate) fn zapper_thread_owner_in(
             found
                 .into_iter()
                 .next()
-                .map(|(zapper_id, thread_id)| ZapperThreadOwner {
-                    zapper_id,
+                .map(|(intern_id, thread_id)| InternThreadOwner {
+                    intern_id,
                     thread_id,
                     name: String::new(),
                 })
@@ -7921,129 +7921,129 @@ pub(crate) fn zapper_thread_owner_in(
 mod tests {
     use super::*;
 
-    /// Cloud Zappers come from their own computers: one still starting shows
-    /// from its launch, the published Zapper replaces it, the computer's
-    /// state is the Zapper's computer status, and when the computer is gone
-    /// the Zapper is too.
+    /// Cloud Interns come from their own computers: one still starting shows
+    /// from its launch, the published Intern replaces it, the computer's
+    /// state is the Intern's computer status, and when the computer is gone
+    /// the Intern is too.
     #[test]
-    fn cloud_zappers_follow_their_own_computers() {
-        use zuse_protocol::zappers::{ComputerStatus, ZapperSnapshot};
-        let launch = serde_json::json!({"commandId": "zapper-launch-captain", "zapperId": "captain",
+    fn cloud_interns_follow_their_own_computers() {
+        use zuse_protocol::interns::{ComputerStatus, InternSnapshot};
+        let launch = serde_json::json!({"commandId": "intern-launch-captain", "internId": "captain",
             "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
                 "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
                 "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
                 "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
         let listed = |state: &str| {
-            serde_json::json!({"zapperComputers": [{"zapperId": "captain", "launch": launch,
+            serde_json::json!({"internComputers": [{"internId": "captain", "launch": launch,
                 "workspace": {"workspaceId": "w1", "state": state, "desiredState": "ready",
-                    "computerPurpose": "zapper", "zapperId": "captain"}}]})
+                    "computerPurpose": "intern", "internId": "captain"}}]})
         };
         let mut state = AppState::new();
-        state.apply_cloud_zapper_computers(&listed("provisioning"), HashMap::new());
-        assert_eq!(state.zappers.len(), 1);
-        assert_eq!(state.zappers[0].config.name, "Captain");
+        state.apply_cloud_intern_computers(&listed("provisioning"), HashMap::new());
+        assert_eq!(state.interns.len(), 1);
+        assert_eq!(state.interns[0].config.name, "Captain");
         assert_eq!(
-            state.cloud_zapper_computer_status("captain"),
+            state.cloud_intern_computer_status("captain"),
             Some(ComputerStatus::Starting)
         );
-        let mut published = state.zappers[0].clone();
+        let mut published = state.interns[0].clone();
         published.revision = 3;
-        published.coordinator_chat_id = "zapper-coordinator".into();
-        let snapshot: ZapperSnapshot = serde_json::from_value(
-            serde_json::json!({"zapper": published, "files": [], "events": []}),
+        published.coordinator_chat_id = "intern-coordinator".into();
+        let snapshot: InternSnapshot = serde_json::from_value(
+            serde_json::json!({"intern": published, "files": [], "events": []}),
         )
         .unwrap();
-        state.apply_cloud_zapper_computers(
+        state.apply_cloud_intern_computers(
             &listed("paused"),
             HashMap::from([("w1".to_owned(), vec![snapshot])]),
         );
-        assert_eq!(state.zappers.len(), 1);
-        assert_eq!(state.zappers[0].coordinator_chat_id, "zapper-coordinator");
+        assert_eq!(state.interns.len(), 1);
+        assert_eq!(state.interns[0].coordinator_chat_id, "intern-coordinator");
         assert_eq!(
-            state.cloud_zapper_computer_status("captain"),
+            state.cloud_intern_computer_status("captain"),
             Some(ComputerStatus::Asleep)
         );
-        assert_eq!(state.cloud_zapper_workspaces["captain"], "w1");
-        // A server from before shared team Zappers sends no `owned`.
-        assert!(state.owns_zapper("captain") && state.owns_zapper("local-zapper"));
+        assert_eq!(state.cloud_intern_workspaces["captain"], "w1");
+        // A server from before shared team Interns sends no `owned`.
+        assert!(state.owns_intern("captain") && state.owns_intern("local-intern"));
         let mut teammate = listed("paused");
-        teammate["zapperComputers"][0]["owned"] = serde_json::json!(false);
-        state.apply_cloud_zapper_computers(&teammate, HashMap::new());
-        assert!(!state.owns_zapper("captain"));
+        teammate["internComputers"][0]["owned"] = serde_json::json!(false);
+        state.apply_cloud_intern_computers(&teammate, HashMap::new());
+        assert!(!state.owns_intern("captain"));
         assert_eq!(
-            state.cloud_zapper_computers["captain"]["sharing"]["canManage"],
+            state.cloud_intern_computers["captain"]["sharing"]["canManage"],
             false
         );
-        state.apply_cloud_zapper_computers(
-            &serde_json::json!({"zapperComputers": []}),
+        state.apply_cloud_intern_computers(
+            &serde_json::json!({"internComputers": []}),
             HashMap::new(),
         );
-        assert!(state.zappers.is_empty() && state.cloud_zapper_workspaces.is_empty());
+        assert!(state.interns.is_empty() && state.cloud_intern_workspaces.is_empty());
     }
 
-    /// A cloud conversation carries the Zapper it belongs to, so the Zapper
-    /// surface reads it like a local Zapper chat: the coordinator on the
-    /// Zapper's computer, a thread on the computer executing it (by that
+    /// A cloud conversation carries the Intern it belongs to, so the Intern
+    /// surface reads it like a local Intern chat: the coordinator on the
+    /// Intern's computer, a thread on the computer executing it (by that
     /// computer's session), and nothing for any other conversation.
     #[test]
-    fn cloud_conversations_carry_their_zapper() {
-        use zuse_protocol::zappers::ZapperSnapshot;
-        let launch = serde_json::json!({"commandId": "zapper-launch-captain", "zapperId": "captain",
+    fn cloud_conversations_carry_their_intern() {
+        use zuse_protocol::interns::InternSnapshot;
+        let launch = serde_json::json!({"commandId": "intern-launch-captain", "internId": "captain",
             "action": {"type": "create", "config": {"name": "Captain", "purpose": "",
                 "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
                 "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
                 "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
-        let listed = serde_json::json!({"zapperComputers": [{"zapperId": "captain", "launch": launch,
+        let listed = serde_json::json!({"internComputers": [{"internId": "captain", "launch": launch,
             "workspace": {"workspaceId": "w1", "state": "ready", "desiredState": "ready",
-                "computerPurpose": "zapper", "zapperId": "captain"}}]});
+                "computerPurpose": "intern", "internId": "captain"}}]});
         let mut state = AppState::new();
-        state.apply_cloud_zapper_computers(&listed, HashMap::new());
-        let coordinator = state.zappers[0].coordinator_chat_id.clone();
+        state.apply_cloud_intern_computers(&listed, HashMap::new());
+        let coordinator = state.interns[0].coordinator_chat_id.clone();
         assert_eq!(
             state
-                .cloud_zapper_for_session("w1", &coordinator, None)
+                .cloud_intern_for_session("w1", &coordinator, None)
                 .map(|z| z.id),
             Some("captain".into())
         );
         // The same session id on another computer is someone else's chat.
         assert!(
             state
-                .cloud_zapper_for_session("w2", &coordinator, None)
+                .cloud_intern_for_session("w2", &coordinator, None)
                 .is_none()
         );
         assert!(
             state
-                .cloud_zapper_for_session("w1", "plain-chat", None)
+                .cloud_intern_for_session("w1", "plain-chat", None)
                 .is_none()
         );
 
-        let mut published = state.zappers[0].clone();
+        let mut published = state.interns[0].clone();
         published.revision = 2;
         published.workers = vec![
-            serde_json::from_value(serde_json::json!({"chatId": "zapper-worker-1",
+            serde_json::from_value(serde_json::json!({"chatId": "intern-worker-1",
                 "deviceId": "", "spaceId": "", "objective": "Fix it", "followups": 0}))
             .unwrap(),
         ];
-        let snapshot: ZapperSnapshot = serde_json::from_value(serde_json::json!({
-            "zapper": published, "files": [], "events": [],
-            "threads": {"zapper-worker-1": {"workspaceId": "w9", "sessionId": "s-actual"}}}))
+        let snapshot: InternSnapshot = serde_json::from_value(serde_json::json!({
+            "intern": published, "files": [], "events": [],
+            "threads": {"intern-worker-1": {"workspaceId": "w9", "sessionId": "s-actual"}}}))
         .unwrap();
-        state.apply_cloud_zapper_computers(
+        state.apply_cloud_intern_computers(
             &listed,
             HashMap::from([("w1".to_owned(), vec![snapshot])]),
         );
         let thread = state
-            .cloud_zapper_for_session("w9", "s-actual", None)
+            .cloud_intern_for_session("w9", "s-actual", None)
             .unwrap();
         assert_eq!(thread.id, "captain");
         assert_eq!(thread.workers[0].chat_id, "s-actual");
         // The server's stamp names a thread before any snapshot maps it,
         // and only for the computer whose row carries it.
-        let row = serde_json::json!({"workspaceId": "w7", "computerPurpose": "zapper-thread",
-            "zapperThread": {"zapperId": "captain", "coordinatorChatId": coordinator,
-                "workerChatId": "zapper-worker-2", "name": "Audit"}});
+        let row = serde_json::json!({"workspaceId": "w7", "computerPurpose": "intern-thread",
+            "internThread": {"internId": "captain", "coordinatorChatId": coordinator,
+                "workerChatId": "intern-worker-2", "name": "Audit"}});
         let stamped = state
-            .cloud_zapper_for_session("w7", "s-7", Some(&row))
+            .cloud_intern_for_session("w7", "s-7", Some(&row))
             .unwrap();
         assert!(
             stamped
@@ -8053,7 +8053,7 @@ mod tests {
         );
         assert!(
             state
-                .cloud_zapper_for_session("w8", "s-7", Some(&row))
+                .cloud_intern_for_session("w8", "s-7", Some(&row))
                 .is_none()
         );
         let computer = |workspace| ThreadConversation::Cloud {
@@ -8062,13 +8062,13 @@ mod tests {
         };
         assert_eq!(
             state
-                .zapper_thread_owner(computer("w9"), None)
-                .map(|o| (o.zapper_id, o.thread_id)),
-            Some(("captain".into(), "zapper-worker-1".into()))
+                .intern_thread_owner(computer("w9"), None)
+                .map(|o| (o.intern_id, o.thread_id)),
+            Some(("captain".into(), "intern-worker-1".into()))
         );
         assert!(
             state
-                .zapper_thread_owner(
+                .intern_thread_owner(
                     computer("w3"),
                     Some(&serde_json::json!({"workspaceId": "w3"}))
                 )
@@ -8076,27 +8076,27 @@ mod tests {
         );
         assert_eq!(
             state
-                .zapper_thread_owner(ThreadConversation::Chat("zapper-worker-1"), None)
-                .map(|o| o.zapper_id),
+                .intern_thread_owner(ThreadConversation::Chat("intern-worker-1"), None)
+                .map(|o| o.intern_id),
             Some("captain".into())
         );
 
         let mut carried = AppState::new();
         carried.selected_chat = Some(coordinator.clone());
-        let carry = |found: Option<zuse_protocol::zappers::Zapper>| found.into_iter().collect();
-        assert!(carried.apply_zappers(carry(state.cloud_zapper_for_session(
+        let carry = |found: Option<zuse_protocol::interns::Intern>| found.into_iter().collect();
+        assert!(carried.apply_interns(carry(state.cloud_intern_for_session(
             "w1",
             &coordinator,
             None
         ))));
-        assert!(carried.selected_chat_is_zapper_coordinator());
-        assert!(!carried.apply_zappers(carry(state.cloud_zapper_for_session(
+        assert!(carried.selected_chat_is_intern_coordinator());
+        assert!(!carried.apply_interns(carry(state.cloud_intern_for_session(
             "w1",
             &coordinator,
             None
         ))));
-        assert!(carried.apply_zappers(Vec::new()));
-        assert!(!carried.selected_chat_is_zapper_coordinator());
+        assert!(carried.apply_interns(Vec::new()));
+        assert!(!carried.selected_chat_is_intern_coordinator());
     }
 
     #[test]
@@ -8116,8 +8116,8 @@ mod tests {
             });
             assert_eq!(state.experiment_scope(), Some(format!("user:{id}")));
         }
-        assert!(state.is_zapper_chat("zapper-worker-test"));
-        assert!(!state.is_zapper_chat("ordinary-chat"));
+        assert!(state.is_intern_chat("intern-worker-test"));
+        assert!(!state.is_intern_chat("ordinary-chat"));
     }
 
     /// A computer that never answers ends as unreachable (offline, with
@@ -8160,11 +8160,11 @@ mod tests {
             subject: "owner".into(),
             organization: None,
             workspace: "workspace".into(),
-            initial_session: "zapper-seo-0".into(),
+            initial_session: "intern-seo-0".into(),
         })))
     }
 
-    /// 0.28.0: a new cloud Zapper's computer failed its first connection
+    /// 0.28.0: a new cloud Intern's computer failed its first connection
     /// ("engine bootstrap failed connection closed remote=false") and its
     /// chat showed nothing at all, with the model picker loading forever:
     /// a cloud computer was not "another computer", so its failure was
@@ -8208,7 +8208,7 @@ mod tests {
         ));
     }
 
-    /// The invariant behind the empty Zapper: a computer that failed to
+    /// The invariant behind the empty Intern: a computer that failed to
     /// open on the network ends offline, with Retry, and retries on its
     /// own. A refusal or a sleeping computer waits for the user instead.
     #[tokio::test]
@@ -8258,7 +8258,7 @@ mod tests {
     /// Prod 0.28.2/0.28.3 (2026-12-18): right after "GTM" was created on
     /// Cloud, its chat read "GTM is offline" with Retry for ~30 s, then its
     /// hello arrived. A cloud computer coming up (new, or woken) is
-    /// starting, never offline, as a local Zapper starts: through its first
+    /// starting, never offline, as a local Intern starts: through its first
     /// connection opening, a first connection that failed on the network
     /// (still retried on its own), and one the gateway ended as its runtime
     /// joined. It reads offline once a connection to it lasted, past the
@@ -9485,7 +9485,7 @@ mod tests {
             assert!(s.single_chat_only);
             assert!(s.cloud_watches.is_none());
             assert!(s.desktop_delivery.is_none());
-            assert!(s.zapper_watches.is_empty());
+            assert!(s.intern_watches.is_empty());
             assert_eq!(s.detail_tasks.len(), 2);
             assert_eq!(s.watch_tasks.len(), 6);
             s.reconcile_change_request_watches(cx);

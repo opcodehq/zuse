@@ -21,22 +21,22 @@ pub struct Project {
     pub label: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZapperUsage {
+pub struct InternUsage {
     pub id: String,
     pub label: String,
     pub home: String,
     pub conversations: std::collections::BTreeSet<String>,
 }
 
-impl From<&zuse_protocol::zappers::Zapper> for ZapperUsage {
-    fn from(zapper: &zuse_protocol::zappers::Zapper) -> Self {
+impl From<&zuse_protocol::interns::Intern> for InternUsage {
+    fn from(intern: &zuse_protocol::interns::Intern) -> Self {
         Self {
-            id: zapper.id.clone(),
-            label: zapper.config.name.clone(),
-            home: zapper.config.home_device_id.clone(),
-            conversations: std::iter::once(zapper.coordinator_chat_id.clone())
-                .chain(zapper.previous_coordinator_chats.iter().cloned())
-                .chain(zapper.workers.iter().map(|worker| worker.chat_id.clone()))
+            id: intern.id.clone(),
+            label: intern.config.name.clone(),
+            home: intern.config.home_device_id.clone(),
+            conversations: std::iter::once(intern.coordinator_chat_id.clone())
+                .chain(intern.previous_coordinator_chats.iter().cloned())
+                .chain(intern.workers.iter().map(|worker| worker.chat_id.clone()))
                 .collect(),
         }
     }
@@ -48,7 +48,7 @@ pub struct Properties {
     pub owner: String,
     pub target: Option<String>,
     pub project: Option<Project>,
-    pub zappers: Vec<ZapperUsage>,
+    pub interns: Vec<InternUsage>,
 }
 pub enum Event {
     Call {
@@ -74,7 +74,7 @@ enum Action {
     CloudBreakdown(usize),
     CloudMachine(Option<String>),
     CloudChat(String, String),
-    CloudZapper(String),
+    CloudIntern(String),
     Period(i64),
     Measure(bool),
     Contributors(usize),
@@ -97,7 +97,7 @@ pub struct UsageDashboard {
     cloud_report: Option<ScopedSummary>,
     cloud_machine: Option<String>,
     cloud_chat: Option<String>,
-    cloud_zapper: Option<String>,
+    cloud_intern: Option<String>,
     cloud_breakdown: usize,
     /// Machine and chat labels seen in cloud reports, for the drill-down breadcrumb.
     cloud_names: BTreeMap<String, String>,
@@ -162,7 +162,7 @@ impl UsageDashboard {
                 owner: String::new(),
                 target: None,
                 project: None,
-                zappers: Vec::new(),
+                interns: Vec::new(),
             },
             embedded: false,
             visible: false,
@@ -171,7 +171,7 @@ impl UsageDashboard {
             cloud_report: None,
             cloud_machine: None,
             cloud_chat: None,
-            cloud_zapper: None,
+            cloud_intern: None,
             cloud_breakdown: 0,
             cloud_names: BTreeMap::new(),
             period: 7,
@@ -246,7 +246,7 @@ impl UsageDashboard {
                 self.cloud_report = None;
                 self.cloud_machine = None;
                 self.cloud_chat = None;
-                self.cloud_zapper = None;
+                self.cloud_intern = None;
             }
             self.page = None;
             self.report_error = None;
@@ -277,7 +277,7 @@ impl UsageDashboard {
             self.cloud_report = None;
             self.cloud_machine = None;
             self.cloud_chat = None;
-            self.cloud_zapper = None;
+            self.cloud_intern = None;
         }
         self.cost = true;
         self.contributor = 0;
@@ -378,7 +378,7 @@ impl UsageDashboard {
         }
         if !matches!(
             method,
-            methods::CLOUD_AGENT_USAGE | zuse_protocol::usage::ZAPPER_SUMMARY
+            methods::CLOUD_AGENT_USAGE | zuse_protocol::usage::INTERN_SUMMARY
         ) && let Some(target) = &self.properties.target
         {
             params["targetDeviceId"] = json!(target);
@@ -421,17 +421,17 @@ impl UsageDashboard {
         if self.cloud {
             let request = self.query_request(cx);
             self.cancel(Kind::Report, cx);
-            let (method, params) = if let Some(zapper) = self.cloud_zapper.as_ref().and_then(|id| {
+            let (method, params) = if let Some(intern) = self.cloud_intern.as_ref().and_then(|id| {
                 self.properties
-                    .zappers
+                    .interns
                     .iter()
-                    .find(|zapper| &zapper.id == id)
+                    .find(|intern| &intern.id == id)
             }) {
                 (
-                    zuse_protocol::usage::ZAPPER_SUMMARY,
+                    zuse_protocol::usage::INTERN_SUMMARY,
                     json!({
-                        "since":request.since,"until":request.until,"zapperId":zapper.id,
-                        "targetDeviceId":zapper.home,"cloudOnly":true,
+                        "since":request.since,"until":request.until,"internId":intern.id,
+                        "targetDeviceId":intern.home,"cloudOnly":true,
                     }),
                 )
             } else {
@@ -554,14 +554,14 @@ impl UsageDashboard {
                 }
             }
             Action::CloudBreakdown(value) => self.cloud_breakdown = value,
-            Action::CloudZapper(id) => {
-                self.cloud_zapper = Some(id);
+            Action::CloudIntern(id) => {
+                self.cloud_intern = Some(id);
                 self.cloud_breakdown = 0;
                 self.cloud_report = None;
                 self.refresh(false, cx);
             }
             Action::CloudMachine(id) => {
-                self.cloud_zapper = None;
+                self.cloud_intern = None;
                 self.cloud_machine = id;
                 self.cloud_chat = None;
                 self.cloud_breakdown = 0;

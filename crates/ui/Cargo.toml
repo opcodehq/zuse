@@ -41,23 +41,23 @@ name = "browser-fixture"
 required-features = ["browser-fixture"]
 
 [[example]]
-name = "zapper-panel-fixture"
+name = "intern-panel-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
-name = "zapper-queue-fixture"
+name = "intern-queue-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
-name = "zapper-threads-fixture"
+name = "intern-threads-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
-name = "zapper-fixture"
+name = "intern-fixture"
 required-features = ["browser-fixture"]
 
 [[example]]
-name = "zapper-avatar-fixture"
+name = "intern-avatar-fixture"
 required-features = ["browser-fixture"]
 
 [[example]]
@@ -105,7 +105,7 @@ name = "subagent-pane-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
-name = "zapper-turn-fixture"
+name = "intern-turn-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]

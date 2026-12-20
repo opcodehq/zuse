@@ -133,7 +133,7 @@ impl EngineBackend for RemoteEngine {
 /// (`availability_changed`) and the controller opens the next one on its
 /// own. That lost connection (`RpcError::Closed`) asks the owner to retry,
 /// as `reconnect` does, and waits for its next one. Before, the first
-/// connection tried once, so a new cloud Zapper's computer failed to attach
+/// connection tried once, so a new cloud Intern's computer failed to attach
 /// the moment it became available and its chat stayed empty (0.28.0).
 ///
 /// Any other failure (a typed stop, a computer that does not answer) ends
@@ -170,7 +170,7 @@ async fn first_connection(
 /// The connection ended under this link while its owner keeps retrying,
 /// so the owner's next connection is the one to use. A computer whose
 /// runtime enrolls during the identity check either closes that connection
-/// or answers the check with an error (0.28.6, a new cloud Zapper showed
+/// or answers the check with an error (0.28.6, a new cloud Intern showed
 /// "Couldn't connect: Computer identity unavailable" about 8 s after
 /// start); both are the same replaced connection.
 fn replaced_under_us(source: &dyn Source, error: &RpcError) -> bool {

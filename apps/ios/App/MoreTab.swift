@@ -6,7 +6,7 @@ enum MoreRoute: Hashable {
   case account, workspace, issues, computers, appearance, archived, privacy, help
 }
 
-/// The More tab: your account, everything across Zappers, your computers and the app's settings.
+/// The More tab: your account, everything across Interns, your computers and the app's settings.
 struct MoreView: View {
   @Bindable var workspace: WorkspaceModel
   /// The wide layout's settings list: its pages open beside it, and Issues and Computers
@@ -24,12 +24,12 @@ struct MoreView: View {
     return build.isEmpty ? short : "\(short) (\(build))"
   }
   private var needsYou: Int {
-    workspace.zappers.zappers.filter { $0.status != .archived }.reduce(0) {
+    workspace.interns.interns.filter { $0.status != .archived }.reduce(0) {
       $0 + $1.issues.filter { $0.details.status == .needsYou }.count
     }
   }
   private var archivedCount: Int {
-    workspace.listedArchivedSessions.filter { !workspace.zapperKeepsChat($0.id) }.count
+    workspace.listedArchivedSessions.filter { !workspace.internKeepsChat($0.id) }.count
       + workspace.cloudChats.filter(\.isArchived).count
   }
 
@@ -69,7 +69,7 @@ struct MoreView: View {
       Section {
         NavigationLink(value: MoreRoute.issues) {
           MoreRow(title: "Issues", icon: "circle.dashed") {
-            if needsYou > 0 { ZapperNeedsYouBadge(count: needsYou) }
+            if needsYou > 0 { InternNeedsYouBadge(count: needsYou) }
           }
         }
         .accessibilityIdentifier("more-issues")
@@ -283,7 +283,7 @@ struct ArchivedChatsView: View {
   /// Shows a restored chat in the Chats tab.
   let open: (SessionRow) -> Void
   var body: some View {
-    let sessions = workspace.listedArchivedSessions.filter { !workspace.zapperKeepsChat($0.id) }
+    let sessions = workspace.listedArchivedSessions.filter { !workspace.internKeepsChat($0.id) }
     let clouds = workspace.cloudChats.filter(\.isArchived)
     let names = Dictionary(
       workspace.listedProjects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -316,7 +316,7 @@ struct ArchivedChatsView: View {
         .chatsRow()
       }
       if sessions.isEmpty && clouds.isEmpty {
-        ZappersEmptyState(
+        InternsEmptyState(
           symbol: "archivebox", title: "No archived chats",
           detail: "Swipe a chat to archive it. It waits here, ready to restore."
         )

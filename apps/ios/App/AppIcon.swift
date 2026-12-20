@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// A system symbol, or one of Zuse's own icons: asset names starting with "zuse." are vector
-/// templates drawn to sit beside SF Symbols (the Zapper mascot and a pull request).
+/// templates drawn to sit beside SF Symbols (the Intern mascot and a pull request).
 struct AppIcon: View {
-  static let zapper = "zuse.zapper"
+  static let intern = "zuse.intern"
   static let pullRequest = "zuse.pull-request"
 
   let name: String

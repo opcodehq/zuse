@@ -3,14 +3,14 @@
 //! window shows: the conversation in front, its working line, its question
 //! card and its connection strip. Each reads the conversation in front
 //! through the shell's own resolver (`conversation_state`), so the same
-//! checks hold whether a cloud Zapper opens as a cloud conversation (main)
-//! or as another computer's conversation (`swarajbachu/zapper-kickoff-on-start`).
+//! checks hold whether a cloud Intern opens as a cloud conversation (main)
+//! or as another computer's conversation (`swarajbachu/intern-kickoff-on-start`).
 //!
-//! 6. A new cloud Zapper reads as starting at once, then says hello and asks
+//! 6. A new cloud Intern reads as starting at once, then says hello and asks
 //!    its first question without the user sending anything; answering the
 //!    card is accepted and gets a reply.
-//! 7. A Zapper worker thread starts, its transcript is visible while it
-//!    runs, and its result reaches the Zapper.
+//! 7. An Intern worker thread starts, its transcript is visible while it
+//!    runs, and its result reaches the Intern.
 //! 8. A team computer's chat stays connected for two minutes with no socket
 //!    churn and no strip.
 //! 9. A staging API restart under an open chat shows no reconnect strip at
@@ -19,7 +19,7 @@
 //!     chat the app lists and opens, the agent replies, and a reply in the
 //!     Slack thread reaches the same chat.
 use super::cloud_chat;
-use super::zapper;
+use super::intern;
 use super::*;
 use crate::turn_activity::Line;
 
@@ -29,7 +29,7 @@ pub(super) struct Screen {
     /// Which view hosts it: "cloud", "other computer" or "this computer".
     pub(super) host: &'static str,
     pub(super) chat: Option<String>,
-    pub(super) zapper: bool,
+    pub(super) intern: bool,
     pub(super) entries: usize,
     pub(super) assistant: Vec<String>,
     /// The working line under the last message, as painted.
@@ -43,10 +43,10 @@ pub(super) struct Screen {
 impl Screen {
     pub(super) fn brief(&self) -> String {
         format!(
-            "{} conversation {:?} (Zapper {}), {} entries, {} agent messages (last ends {:?}), line {}, question {:?}, strip {:?}, live {:?}",
+            "{} conversation {:?} (Intern {}), {} entries, {} agent messages (last ends {:?}), line {}, question {:?}, strip {:?}, live {:?}",
             self.host,
             self.chat,
-            self.zapper,
+            self.intern,
             self.entries,
             self.assistant.len(),
             self.assistant.last().map(|text| {
@@ -94,8 +94,8 @@ impl Gate<'_> {
             };
             let state = shell.conversation_state(cx);
             let state = state.read(cx);
-            // The one test for the Zapper surface (`front_is_zapper_coordinator`).
-            let zapper = state.selected_chat_is_zapper_coordinator();
+            // The one test for the Intern surface (`front_is_intern_coordinator`).
+            let intern = state.selected_chat_is_intern_coordinator();
             let chat = state.selected_chat.clone();
             let line = match &cloud {
                 Some(view) => view.read(cx).turn_activity(cx).line,
@@ -128,7 +128,7 @@ impl Gate<'_> {
             Screen {
                 host,
                 chat,
-                zapper,
+                intern,
                 entries: state.transcript.len(),
                 assistant,
                 line: describe(&line),
@@ -180,21 +180,21 @@ your first question with your question tool, as you always do. After the answer,
 short sentence and stop. Do not start any work.";
 
 /// Flow 6: the kickoff, the first question and its answer.
-pub(super) fn zapper_kickoff(gate: &mut Gate) -> Result<(), String> {
-    let id = zapper::create(gate, KICKOFF_PURPOSE)?;
+pub(super) fn intern_kickoff(gate: &mut Gate) -> Result<(), String> {
+    let id = intern::create(gate, KICKOFF_PURPOSE)?;
     let checked = kickoff(gate, &id);
-    let deleted = zapper::delete(gate, &id);
+    let deleted = intern::delete(gate, &id);
     checked.and(deleted)
 }
 
 fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
-    // At once: the Zapper's conversation in front, reading as starting.
+    // At once: the Intern's conversation in front, reading as starting.
     let starting = gate.wait(
-        "the new Zapper's conversation is in front and reads as starting at once",
+        "the new Intern's conversation is in front and reads as starting at once",
         Duration::from_secs(10),
         |gate| {
             let screen = gate.screen();
-            if screen.zapper && (screen.working() || !screen.assistant.is_empty()) {
+            if screen.intern && (screen.working() || !screen.assistant.is_empty()) {
                 Ok(screen)
             } else {
                 Err(screen.brief())
@@ -206,7 +206,7 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     // line never becomes the generic "Agent working…" (ZAP-9).
     let mut lines: Vec<String> = vec![starting.line.clone()];
     let asked = gate.wait(
-        "the Zapper says hello and asks its first question without the user sending anything",
+        "the Intern says hello and asks its first question without the user sending anything",
         Duration::from_secs(480),
         |gate| {
             let screen = gate.screen();
@@ -215,12 +215,12 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
             }
             if screen.line.contains("Agent working") {
                 return Err(format!(
-                    "the generic \"Agent working…\" line instead of the Zapper's: {}",
+                    "the generic \"Agent working…\" line instead of the Intern's: {}",
                     screen.brief()
                 ));
             }
             match &screen.question {
-                Some(_) if !screen.assistant.is_empty() && screen.zapper => Ok(screen),
+                Some(_) if !screen.assistant.is_empty() && screen.intern => Ok(screen),
                 _ => Err(screen.brief()),
             }
         },
@@ -273,7 +273,7 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     )?;
     let mut last_note = Instant::now();
     let reply = gate.wait(
-        "the Zapper replies to the answer",
+        "the Intern replies to the answer",
         Duration::from_secs(420),
         |gate| {
             let screen = gate.screen();
@@ -304,24 +304,24 @@ const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly 
 and nothing more. Never ask questions; when the owner gives you a task, start it at once.";
 
 /// Flow 7: a worker thread starts, shows its transcript while it runs, and
-/// its result reaches the Zapper.
-pub(super) fn zapper_worker_thread(gate: &mut Gate) -> Result<(), String> {
-    let id = zapper::create(gate, WORKER_PURPOSE)?;
+/// its result reaches the Intern.
+pub(super) fn intern_worker_thread(gate: &mut Gate) -> Result<(), String> {
+    let id = intern::create(gate, WORKER_PURPOSE)?;
     let checked = worker_thread(gate, &id);
-    let deleted = zapper::delete(gate, &id);
+    let deleted = intern::delete(gate, &id);
     checked.and(deleted)
 }
 
 fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     let state = gate.state.clone();
     let shell = gate.shell.clone();
-    zapper::computer_comes_up(gate, id)?;
+    intern::computer_comes_up(gate, id)?;
     gate.wait(
-        "the Zapper's conversation is in front",
+        "the Intern's conversation is in front",
         Duration::from_secs(60),
         |gate| {
             let screen = gate.screen();
-            if screen.zapper {
+            if screen.intern {
                 Ok(())
             } else {
                 Err(screen.brief())
@@ -333,12 +333,12 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         .update(|_, cx| {
             state
                 .read(cx)
-                .zappers
+                .interns
                 .iter()
                 .find(|z| z.id == id)
                 .map(|z| z.coordinator_chat_id.clone())
         })
-        .ok_or_else(|| gate.failure("the Zapper is listed", "missing"))?;
+        .ok_or_else(|| gate.failure("the Intern is listed", "missing"))?;
     let token = format!(
         "gate-worker-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
@@ -349,10 +349,10 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     ))?;
     gate.note(format!("asked for a worker thread: {how}"));
     // A thread appears where the user sees it: the strip above the
-    // Zapper's composer, read from the same entries it paints.
+    // Intern's composer, read from the same entries it paints.
     let mut last_note = Instant::now();
     let worker = gate.wait(
-        "a worker thread starts under the Zapper",
+        "a worker thread starts under the Intern",
         Duration::from_secs(480),
         |gate| {
             let strip = shell.read_with(gate.cx, |shell, cx| {
@@ -361,7 +361,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             let listed = gate.cx.update(|_, cx| {
                 state
                     .read(cx)
-                    .zappers
+                    .interns
                     .iter()
                     .find(|z| z.id == id)
                     .map_or(0, |z| z.workers.len())
@@ -370,17 +370,17 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 last_note = Instant::now();
                 let screen = gate.screen();
                 gate.note(format!(
-                    "waiting for a thread: strip {strip:?}; this computer's Zapper row lists {listed}; {}",
+                    "waiting for a thread: strip {strip:?}; this computer's Intern row lists {listed}; {}",
                     screen.brief()
                 ));
             }
             strip
                 .iter()
-                .find(|(_, mark)| *mark != zuse_protocol::presentation::zapper_threads::ThreadMark::Queued)
+                .find(|(_, mark)| *mark != zuse_protocol::presentation::intern_threads::ThreadMark::Queued)
                 .map(|(chat, _)| chat.clone())
                 .ok_or_else(|| {
                     format!(
-                        "{} threads in the strip, none started (this computer's Zapper row lists {listed})",
+                        "{} threads in the strip, none started (this computer's Intern row lists {listed})",
                         strip.len()
                     )
                 })
@@ -399,11 +399,11 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 let worker = worker.clone();
                 shell.update(gate.cx, |shell, cx| {
                     let key = shell.chat_surface.read(cx).front_computer_key();
-                    shell.open_zapper_chat_on(&key, worker, cx)
+                    shell.open_intern_chat_on(&key, worker, cx)
                 });
             }
             let screen = gate.screen();
-            let on_thread = !screen.zapper && screen.entries > 0;
+            let on_thread = !screen.intern && screen.entries > 0;
             let running = screen.working() || screen.line.starts_with("stage");
             if on_thread && running {
                 seen_running = true;
@@ -424,10 +424,10 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         seen_running,
         opened.brief(),
     )?;
-    // The result reaches the Zapper: its conversation reports the token.
+    // The result reaches the Intern: its conversation reports the token.
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let reported = gate.wait(
-        "the thread's result reaches the Zapper's conversation",
+        "the thread's result reaches the Intern's conversation",
         Duration::from_secs(480),
         |gate| {
             if last_open.elapsed() > Duration::from_secs(30) {
@@ -435,18 +435,18 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 let coordinator = coordinator.clone();
                 shell.update(gate.cx, |shell, cx| {
                     let key = shell.chat_surface.read(cx).front_computer_key();
-                    shell.open_zapper_chat_on(&key, coordinator, cx)
+                    shell.open_intern_chat_on(&key, coordinator, cx)
                 });
             }
             let screen = gate.screen();
             match screen.assistant.iter().find(|text| text.contains(&token)) {
-                Some(text) if screen.zapper => Ok(text.clone()),
+                Some(text) if screen.intern => Ok(text.clone()),
                 _ => Err(screen.brief()),
             }
         },
     )?;
     gate.note(format!(
-        "Zapper reported: {:?}",
+        "Intern reported: {:?}",
         reported.chars().take(160).collect::<String>()
     ));
     Ok(())

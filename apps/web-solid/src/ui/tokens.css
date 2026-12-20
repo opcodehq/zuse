@@ -22,7 +22,7 @@
   --action-text: #10110c;
   --slider-knob: #fff;
   /* Issue status glyphs: one colour per status, the same values as
-     STATUS_COLORS in crates/viewport/src/zapper_issues.rs. */
+     STATUS_COLORS in crates/viewport/src/intern_issues.rs. */
   --issue-backlog: #6b716a;
   --issue-todo: #a4a8a3;
   --issue-in-progress: #e2c541;

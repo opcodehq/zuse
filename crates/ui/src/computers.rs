@@ -116,7 +116,7 @@ pub(crate) enum Recipe {
     /// Its routes, in the order they are tried (see [`ComputerRoutes`]).
     Routes(ComputerRoutes),
     /// A connection with nothing to reconnect from, never saved: a
-    /// Zapper's cloud computer (the account lists it again) or a fixture.
+    /// Intern's cloud computer (the account lists it again) or a fixture.
     Unsaved,
 }
 
@@ -272,7 +272,7 @@ pub(crate) enum Health {
     Connecting,
     /// A cloud computer coming up (new, or woken) that is not up yet
     /// ([`AppState::computer_starting`]): it reads as starting, as a local
-    /// Zapper does, never as offline.
+    /// Intern does, never as offline.
     Starting,
     /// Not answering; its connection owner keeps trying.
     Offline,
@@ -419,10 +419,10 @@ pub(crate) struct ComputerSource {
 pub(crate) struct Computers {
     local: ComputerConnection,
     remote: Vec<RemoteComputer>,
-    /// Cloud computers a Zapper lives on (its own, its threads'). Each is
+    /// Cloud computers an Intern lives on (its own, its threads'). Each is
     /// another computer read through its relayed engine, exactly like
-    /// `remote`, so its Zapper chats use the same views as this computer's.
-    /// They are reached only through their Zapper (never a sidebar heading
+    /// `remote`, so its Intern chats use the same views as this computer's.
+    /// They are reached only through their Intern (never a sidebar heading
     /// of their own) and never saved: the account lists them again.
     cloud: Vec<RemoteComputer>,
     /// Saved connections and caches; see [`saved`].
@@ -481,7 +481,7 @@ impl Computers {
         self.cloud.iter().find(|cloud| cloud.key == key)
     }
 
-    /// Add a cloud computer a Zapper lives on (see [`Self::cloud`]).
+    /// Add a cloud computer an Intern lives on (see [`Self::cloud`]).
     pub(crate) fn add_cloud(&mut self, cloud: RemoteComputer) {
         self.cloud.retain(|known| known.key != cloud.key);
         self.cloud.push(cloud);
@@ -631,7 +631,7 @@ impl Computers {
     }
 }
 
-/// The key of the cloud computer `workspace` in [`Computers`]: a Zapper's
+/// The key of the cloud computer `workspace` in [`Computers`]: an Intern's
 /// own computer, or one of its threads'.
 pub(crate) fn cloud_key(workspace: &str) -> String {
     format!("{CLOUD_PREFIX}{workspace}")

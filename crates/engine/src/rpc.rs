@@ -75,7 +75,7 @@ mod visuals;
 mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
-mod zappers;
+mod interns;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -787,7 +787,7 @@ pub struct EngineRpc {
     relay_access: Option<crate::relay_access::RelayAccess>,
     direct_access: Option<crate::direct_access::DirectAccess>,
     tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
-    zappers: Option<crate::zappers::Zappers>,
+    interns: Option<crate::interns::Interns>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
@@ -876,7 +876,7 @@ impl EngineRpc {
             relay_access: None,
             direct_access: None,
             tailscale_access: None,
-            zappers: None,
+            interns: None,
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
@@ -958,8 +958,8 @@ impl EngineRpc {
         self
     }
 
-    pub fn with_zappers(mut self, zappers: crate::zappers::Zappers) -> Self {
-        self.zappers = Some(zappers);
+    pub fn with_interns(mut self, interns: crate::interns::Interns) -> Self {
+        self.interns = Some(interns);
         self
     }
 
@@ -1453,11 +1453,11 @@ impl EngineRpc {
         let client = links.client(target).await?;
         let spec = methods::request(method, &params);
         // Legacy, remove after one release: the peer may predate the rename,
-        // and every engine still reads the old Zapper names.
+        // and every engine still reads the old Intern names.
         let (wire, params) = match spec.legacy {
             Some(old) => (
                 old,
-                zuse_protocol::zappers::legacy::to_legacy_params(params),
+                zuse_protocol::interns::legacy::to_legacy_params(params),
             ),
             None => (method, params),
         };
@@ -1487,8 +1487,8 @@ impl EngineRpc {
         };
         match tokio::time::timeout(deadline, client.call(wire, params)).await {
             // Legacy, remove after one release: answered in the old shape.
-            Ok(Ok(events)) if method == zuse_protocol::control::ZAPPER_EVENTS => Ok(
-                RpcReply::Value(zuse_protocol::zappers::legacy::events_from_legacy(events)),
+            Ok(Ok(events)) if method == zuse_protocol::control::INTERN_EVENTS => Ok(
+                RpcReply::Value(zuse_protocol::interns::legacy::events_from_legacy(events)),
             ),
             Ok(Ok(value)) => Ok(RpcReply::Value(value)),
             Ok(Err(err)) => {
@@ -1608,17 +1608,17 @@ impl EngineRpc {
             // Resolved against the catalog, bindings and stored captains by
             // the workspace host under its lock.
             AttentionTarget::Thread { .. } => {}
-            AttentionTarget::Zapper {
+            AttentionTarget::Intern {
                 home_device_id,
-                zapper_id,
+                intern_id,
             } => {
                 // This engine is the authority for captains it hosts; captains
                 // hosted elsewhere are identified by their home device.
                 if home_device_id == self.doc_host.device_id() {
-                    let known = self.zappers.as_ref().is_some_and(|store| {
+                    let known = self.interns.as_ref().is_some_and(|store| {
                         store
                             .list()
-                            .is_ok_and(|zs| zs.iter().any(|z| &z.id == zapper_id))
+                            .is_ok_and(|zs| zs.iter().any(|z| &z.id == intern_id))
                     });
                     if !known {
                         return Err(RpcError::BadParams("Unknown captain".into()));
@@ -1781,9 +1781,9 @@ impl EngineRpc {
                     None,
                 );
                 if self
-                    .zappers
+                    .interns
                     .as_ref()
-                    .is_some_and(|zappers| zappers.coordinator(&chat_id).ok().flatten().is_some())
+                    .is_some_and(|interns| interns.coordinator(&chat_id).ok().flatten().is_some())
                 {
                     config.sandbox = zuse_protocol::SandboxLevel::WorkspaceWrite;
                     config.plan = true;
@@ -1812,8 +1812,8 @@ impl EngineRpc {
                         .map_err(failed)
                         .map(drop)?;
                 }
-                if let Some(zappers) = &self.zappers {
-                    if let Some(mut zapper) = zappers
+                if let Some(interns) = &self.interns {
+                    if let Some(mut intern) = interns
                         .coordinator(&chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))?
                     {
@@ -1822,20 +1822,20 @@ impl EngineRpc {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned();
-                        let model = zuse_protocol::zappers::ZapperModel {
+                        let model = zuse_protocol::interns::InternModel {
                             harness,
                             model: config.model.clone(),
                             model_options: Some(config.model_options.clone()),
                         };
-                        if zapper.config.coordinator_model != model {
-                            zapper.config.coordinator_model = model;
-                            zappers
-                                .command(zuse_protocol::zappers::ZapperCommand {
+                        if intern.config.coordinator_model != model {
+                            intern.config.coordinator_model = model;
+                            interns
+                                .command(zuse_protocol::interns::InternCommand {
                                     command_id: uuid::Uuid::new_v4().to_string(),
-                                    zapper_id: zapper.id,
-                                    expected_revision: Some(zapper.revision),
-                                    action: zuse_protocol::zappers::ZapperAction::Configure {
-                                        config: zapper.config,
+                                    intern_id: intern.id,
+                                    expected_revision: Some(intern.revision),
+                                    action: zuse_protocol::interns::InternAction::Configure {
+                                        config: intern.config,
                                     },
                                 })
                                 .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -2506,13 +2506,13 @@ impl RpcService for EngineRpc {
             return self.mcp_manage(params).await;
         }
         // Legacy, remove after one release: clients and peer engines from
-        // before the rename call Zapper methods by their old names and fields.
+        // before the rename call Intern methods by their old names and fields.
         // Serve them as current calls, answering in the shape they read.
         if let Some(current) = methods::current_name(method) {
-            let params = zuse_protocol::zappers::legacy::from_legacy_params(params);
+            let params = zuse_protocol::interns::legacy::from_legacy_params(params);
             return match self.handle(current, params).await? {
-                RpcReply::Value(events) if current == zuse_protocol::control::ZAPPER_EVENTS => Ok(
-                    RpcReply::Value(zuse_protocol::zappers::legacy::events_to_legacy(events)),
+                RpcReply::Value(events) if current == zuse_protocol::control::INTERN_EVENTS => Ok(
+                    RpcReply::Value(zuse_protocol::interns::legacy::events_to_legacy(events)),
                 ),
                 reply => Ok(reply),
             };
@@ -3192,8 +3192,8 @@ impl EngineRpc {
         // Device-addressed routing: forward calls that target another device over its
         // relay. The target compares the id to its own, so forwards cannot loop.
         if method == zuse_protocol::control::CALL {
-            let zappers = self
-                .zappers
+            let interns = self
+                .interns
                 .as_ref()
                 .ok_or_else(|| RpcError::Capability("control.v1".into()))?;
             let token = params
@@ -3207,49 +3207,49 @@ impl EngineRpc {
             // Legacy, remove after one release: coordinators started before
             // the rename still send `zotId`.
             let operation = methods::current_name(operation).unwrap_or(operation);
-            let mut operation_params = zuse_protocol::zappers::legacy::from_legacy_params(
+            let mut operation_params = zuse_protocol::interns::legacy::from_legacy_params(
                 params
                     .get("params")
                     .cloned()
                     .unwrap_or(serde_json::json!({})),
             );
-            if !zappers.authorize(token) {
+            if !interns.authorize(token) {
                 let denied = || RpcError::Capability("control.unauthorized".into());
-                let chat = zappers.grant_owner(token).ok_or_else(denied)?;
+                let chat = interns.grant_owner(token).ok_or_else(denied)?;
                 if !self.sessions.turn_in_flight(&chat) {
                     return Err(denied());
                 }
-                let coordinator = zappers
+                let coordinator = interns
                     .coordinator(&chat)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                if let Some(zapper) = coordinator {
-                    // A coordinator reads only its own Zapper's threads.
-                    if operation == zuse_protocol::control::ZAPPER_THREAD {
-                        operation_params["zapperId"] = serde_json::json!(zapper.id);
+                if let Some(intern) = coordinator {
+                    // A coordinator reads only its own Intern's threads.
+                    if operation == zuse_protocol::control::INTERN_THREAD {
+                        operation_params["internId"] = serde_json::json!(intern.id);
                     }
                     let args = operation_params.clone();
                     if operation != zuse_protocol::control::API_INFO
-                        && args.get("zapperId").and_then(|v| v.as_str()) != Some(zapper.id.as_str())
+                        && args.get("internId").and_then(|v| v.as_str()) != Some(intern.id.as_str())
                     {
                         return Err(denied());
                     }
-                    if operation == zuse_protocol::control::ZAPPER_WEBSITE {
-                        return self.zapper_website(zapper, args).await;
+                    if operation == zuse_protocol::control::INTERN_WEBSITE {
+                        return self.intern_website(intern, args).await;
                     }
-                    if operation == zuse_protocol::control::ZAPPER_COMMAND {
-                        let mut command = zuse_protocol::zappers::parse_command(args)
+                    if operation == zuse_protocol::control::INTERN_COMMAND {
+                        let mut command = zuse_protocol::interns::parse_command(args)
                             .map_err(RpcError::BadParams)?;
                         if matches!(
                             command.action,
-                            zuse_protocol::zappers::ZapperAction::Create { .. }
-                                | zuse_protocol::zappers::ZapperAction::Configure { .. }
-                                | zuse_protocol::zappers::ZapperAction::Delete
-                                | zuse_protocol::zappers::ZapperAction::SetStatus { .. }
-                                | zuse_protocol::zappers::ZapperAction::AdoptWorker { .. }
+                            zuse_protocol::interns::InternAction::Create { .. }
+                                | zuse_protocol::interns::InternAction::Configure { .. }
+                                | zuse_protocol::interns::InternAction::Delete
+                                | zuse_protocol::interns::InternAction::SetStatus { .. }
+                                | zuse_protocol::interns::InternAction::AdoptWorker { .. }
                         ) {
                             return Err(denied());
                         }
-                        if let zuse_protocol::zappers::ZapperAction::MessageWorker {
+                        if let zuse_protocol::interns::InternAction::MessageWorker {
                             automatic,
                             ..
                         } = &mut command.action
@@ -3258,45 +3258,45 @@ impl EngineRpc {
                         }
                         operation_params = serde_json::to_value(command)
                             .map_err(|e| RpcError::BadParams(e.to_string()))?;
-                        operation_params["_zapperActor"] =
-                            serde_json::json!(zapper.coordinator_chat_id);
+                        operation_params["_internActor"] =
+                            serde_json::json!(intern.coordinator_chat_id);
                     } else if !matches!(
                         operation,
                         zuse_protocol::control::API_INFO
-                            | zuse_protocol::control::ZAPPER_FILES
-                            | zuse_protocol::control::ZAPPER_EVENTS
-                            | zuse_protocol::control::ZAPPER_ISSUE
-                            | zuse_protocol::control::ACK_ZAPPER_EVENTS
-                            | zuse_protocol::control::ZAPPER_THREAD
-                            | zuse_protocol::control::ZAPPER_AUTOMATIONS
-                            | zuse_protocol::control::ZAPPER_SLACK
-                            | zuse_protocol::control::ZAPPER_DISCORD
+                            | zuse_protocol::control::INTERN_FILES
+                            | zuse_protocol::control::INTERN_EVENTS
+                            | zuse_protocol::control::INTERN_ISSUE
+                            | zuse_protocol::control::ACK_INTERN_EVENTS
+                            | zuse_protocol::control::INTERN_THREAD
+                            | zuse_protocol::control::INTERN_AUTOMATIONS
+                            | zuse_protocol::control::INTERN_SLACK
+                            | zuse_protocol::control::INTERN_DISCORD
                     ) {
                         return Err(denied());
                     } else if matches!(
                         operation,
-                        zuse_protocol::control::ZAPPER_AUTOMATIONS
-                            | zuse_protocol::control::ZAPPER_SLACK
-                            | zuse_protocol::control::ZAPPER_DISCORD
+                        zuse_protocol::control::INTERN_AUTOMATIONS
+                            | zuse_protocol::control::INTERN_SLACK
+                            | zuse_protocol::control::INTERN_DISCORD
                     ) {
-                        operation_params["_zapperActor"] =
-                            serde_json::json!(zapper.coordinator_chat_id);
+                        operation_params["_internActor"] =
+                            serde_json::json!(intern.coordinator_chat_id);
                     }
                 } else {
-                    let (zapper, home) = zappers
+                    let (intern, home) = interns
                         .worker_home(&chat)
                         .map_err(|e| RpcError::Failed(e.to_string()))?
                         .ok_or_else(denied)?;
-                    if operation != zuse_protocol::control::ZAPPER_COMMAND {
+                    if operation != zuse_protocol::control::INTERN_COMMAND {
                         return Err(denied());
                     }
-                    let command = zuse_protocol::zappers::parse_command(operation_params.clone())
+                    let command = zuse_protocol::interns::parse_command(operation_params.clone())
                         .map_err(RpcError::BadParams)?;
-                    if command.zapper_id != zapper
+                    if command.intern_id != intern
                         || !matches!(
                             command.action,
-                            zuse_protocol::zappers::ZapperAction::CommentIssue { .. }
-                                | zuse_protocol::zappers::ZapperAction::LinkIssuePullRequest { .. }
+                            zuse_protocol::interns::InternAction::CommentIssue { .. }
+                                | zuse_protocol::interns::InternAction::LinkIssuePullRequest { .. }
                         )
                     {
                         return Err(denied());
@@ -3304,8 +3304,8 @@ impl EngineRpc {
                     operation_params = serde_json::to_value(command)
                         .map_err(|e| RpcError::BadParams(e.to_string()))?;
                     operation_params["targetDeviceId"] = serde_json::json!(home);
-                    operation_params["_zapperWorkerChatId"] = serde_json::json!(chat);
-                    operation_params["_zapperActor"] = serde_json::json!(chat);
+                    operation_params["_internWorkerChatId"] = serde_json::json!(chat);
+                    operation_params["_internActor"] = serde_json::json!(chat);
                 }
             }
             if !zuse_protocol::control::METHODS.contains(&operation) {
@@ -3315,14 +3315,14 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            zuse_protocol::control::ZAPPER_COMMAND
-                | zuse_protocol::control::ZAPPER_FILES
-                | zuse_protocol::control::ZAPPER_EVENTS
-                | zuse_protocol::control::ZAPPER_ISSUE
-                | zuse_protocol::control::ZAPPER_AUTOMATIONS
-        ) && zuse_protocol::zappers::CloudZapperTarget::addressed(&params)
+            zuse_protocol::control::INTERN_COMMAND
+                | zuse_protocol::control::INTERN_FILES
+                | zuse_protocol::control::INTERN_EVENTS
+                | zuse_protocol::control::INTERN_ISSUE
+                | zuse_protocol::control::INTERN_AUTOMATIONS
+        ) && zuse_protocol::interns::CloudInternTarget::addressed(&params)
         {
-            return self.cloud_zapper(method, params).await;
+            return self.cloud_intern(method, params).await;
         }
         if spec.route.forwardable()
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -3403,11 +3403,11 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::DISCORD_ZAPPER | methods::DISCORD_ZAPPER_CHANGE
+            methods::DISCORD_INTERN | methods::DISCORD_INTERN_CHANGE
         ) {
             let identity = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
                 .with_account(self.account.clone());
-            let value = crate::cloud::discord_zapper(&identity, method, &params)
+            let value = crate::cloud::discord_intern(&identity, method, &params)
                 .await
                 .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&value);
@@ -3627,9 +3627,9 @@ impl EngineRpc {
             zuse_protocol::creation_source::LIST | zuse_protocol::creation_source::RESOLVE => {
                 self.creation_sources(method, params).await
             }
-            zuse_protocol::usage::ZAPPER_SUMMARY => {
+            zuse_protocol::usage::INTERN_SUMMARY => {
                 let request = parse_params(params)?;
-                RpcReply::value(&self.zapper_usage(request).await?)
+                RpcReply::value(&self.intern_usage(request).await?)
             }
             zuse_protocol::usage::SUMMARY => {
                 let scope: zuse_protocol::usage::SummaryRequest = parse_params(params)?;
@@ -3716,17 +3716,17 @@ impl EngineRpc {
                     api_version: zuse_protocol::control::API_VERSION,
                     app_version: env!("CARGO_PKG_VERSION").into(),
                     schemas: serde_json::json!({
-                        "ZapperCommand": zuse_protocol::zappers::command_schema(),
+                        "InternCommand": zuse_protocol::interns::command_schema(),
                         // Mutate `changeAttention` payload (personal Snooze/Settle).
                         "AttentionChange": zuse_protocol::attention::change_schema(),
                     }),
                     capabilities: {
                         let mut capabilities = vec![zuse_protocol::attention::CAPABILITY.into()];
-                        if self.zappers.is_some() {
+                        if self.interns.is_some() {
                             capabilities.extend([
-                                zuse_protocol::zappers::CAPABILITY.into(),
+                                zuse_protocol::interns::CAPABILITY.into(),
                                 // Legacy, remove after one release.
-                                zuse_protocol::zappers::legacy::CAPABILITY.into(),
+                                zuse_protocol::interns::legacy::CAPABILITY.into(),
                             ]);
                         }
                         capabilities
@@ -3745,65 +3745,65 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?,
             ),
-            zuse_protocol::control::BIND_ZAPPER_WORKER => {
-                let binding: crate::zappers::WorkerBinding = parse_params(params)?;
-                let zappers = self
-                    .zappers
+            zuse_protocol::control::BIND_INTERN_WORKER => {
+                let binding: crate::interns::WorkerBinding = parse_params(params)?;
+                let interns = self
+                    .interns
                     .clone()
-                    .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
-                blocking_zappers(move || {
-                    zappers
+                    .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
+                blocking_interns(move || {
+                    interns
                         .bind_worker(&binding)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await?;
                 RpcReply::value(&serde_json::json!({"ok":true}))
             }
-            zuse_protocol::control::WATCH_ZAPPERS => {
-                let zappers = self
-                    .zappers
+            zuse_protocol::control::WATCH_INTERNS => {
+                let interns = self
+                    .interns
                     .clone()
-                    .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
-                let rx = zappers.watch();
+                    .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
+                let rx = interns.watch();
                 let stream = futures::stream::unfold(
-                    (zappers, rx, true),
-                    |(zappers, mut rx, first)| async move {
+                    (interns, rx, true),
+                    |(interns, mut rx, first)| async move {
                         if !first {
                             rx.changed().await.ok()?;
                         }
                         rx.borrow_and_update();
-                        let value = serde_json::to_value(zappers.list().ok()?).ok()?;
-                        Some((value, (zappers, rx, false)))
+                        let value = serde_json::to_value(interns.list().ok()?).ok()?;
+                        Some((value, (interns, rx, false)))
                     },
                 );
                 Ok(RpcReply::Stream(stream.boxed()))
             }
-            methods::SET_ZAPPER_REACTION => {
+            methods::SET_INTERN_REACTION => {
                 let reaction = serde_json::from_value(params)
                     .map_err(|e| RpcError::BadParams(e.to_string()))?;
-                let zappers = self
-                    .zappers
+                let interns = self
+                    .interns
                     .clone()
-                    .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
-                blocking_zappers(move || {
-                    zappers
+                    .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
+                blocking_interns(move || {
+                    interns
                         .set_reaction(reaction)
                         .map_err(|e| RpcError::Failed(e.to_string()))
                 })
                 .await?;
                 RpcReply::value(&true)
             }
-            zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
-            zuse_protocol::control::ZAPPER_AUTOMATIONS => self.zapper_automations(params).await,
-            zuse_protocol::control::ZAPPER_SLACK => self.zapper_slack(params).await,
-            zuse_protocol::control::ZAPPER_DISCORD => self.zapper_discord(params).await,
-            zuse_protocol::control::ZAPPER_FILES
-            | zuse_protocol::control::ZAPPER_EVENTS
-            | zuse_protocol::control::ZAPPER_ISSUE
-            | zuse_protocol::control::ZAPPER_THREAD
-            | zuse_protocol::control::ACK_ZAPPER_EVENTS => {
+            zuse_protocol::control::INTERN_COMMAND => self.intern_command(params).await,
+            zuse_protocol::control::INTERN_AUTOMATIONS => self.intern_automations(params).await,
+            zuse_protocol::control::INTERN_SLACK => self.intern_slack(params).await,
+            zuse_protocol::control::INTERN_DISCORD => self.intern_discord(params).await,
+            zuse_protocol::control::INTERN_FILES
+            | zuse_protocol::control::INTERN_EVENTS
+            | zuse_protocol::control::INTERN_ISSUE
+            | zuse_protocol::control::INTERN_THREAD
+            | zuse_protocol::control::ACK_INTERN_EVENTS => {
                 let (rpc, method) = (self.clone(), method.to_owned());
-                blocking_zappers(move || rpc.zapper_query(&method, params)).await
+                blocking_interns(move || rpc.intern_query(&method, params)).await
             }
             methods::INSPECT_RECOVERY | methods::RESOLVE_RECOVERY => {
                 let profile = self.repos.data_dir().to_path_buf();
@@ -4292,7 +4292,7 @@ impl EngineRpc {
                 }
                 let p: P = parse_params(params)?;
                 let denied = || RpcError::Capability("cloud_orchestration.unauthorized".into());
-                let grants = self.zappers.as_ref().ok_or_else(denied)?;
+                let grants = self.interns.as_ref().ok_or_else(denied)?;
                 if grants.grant_owner(&p.token).as_deref() != Some(p.chat_id.as_str()) {
                     return Err(denied());
                 }
@@ -8216,41 +8216,41 @@ mod connected_computers_tests {
 }
 
 impl EngineRpc {
-    /// Zapper reads and acknowledgements. They take the Zappers locks and
+    /// Intern reads and acknowledgements. They take the Interns locks and
     /// may read the Drive, so they run on a blocking thread.
-    fn zapper_query(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        let zappers = self
-            .zappers
+    fn intern_query(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let interns = self
+            .interns
             .as_ref()
-            .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+            .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
         let id = params
-            .get("zapperId")
+            .get("internId")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?;
+            .ok_or_else(|| RpcError::BadParams("internId is required".into()))?;
         let failure = |e: anyhow::Error| RpcError::Failed(e.to_string());
         let flag = |name: &str| params.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
         match method {
-            zuse_protocol::control::ZAPPER_FILES
+            zuse_protocol::control::INTERN_FILES
                 if let Some(peer) = params.get("peer").and_then(|v| v.as_str()) =>
             {
                 RpcReply::value(
-                    &zappers
+                    &interns
                         .shared_files(id, peer, params.get("path").and_then(|p| p.as_str()))
                         .map_err(failure)?,
                 )
             }
-            zuse_protocol::control::ZAPPER_FILES
+            zuse_protocol::control::INTERN_FILES
                 if let Some(query) = params.get("query").and_then(|v| v.as_str()) =>
             {
-                RpcReply::value(&zappers.search_memory(id, query).map_err(failure)?)
+                RpcReply::value(&interns.search_memory(id, query).map_err(failure)?)
             }
-            zuse_protocol::control::ZAPPER_FILES
+            zuse_protocol::control::INTERN_FILES
                 if let Some(path) = params.get("path").and_then(|v| v.as_str()) =>
             {
-                RpcReply::value(&zappers.file(id, path).map_err(failure)?)
+                RpcReply::value(&interns.file(id, path).map_err(failure)?)
             }
-            zuse_protocol::control::ZAPPER_FILES => RpcReply::value(
-                &zappers
+            zuse_protocol::control::INTERN_FILES => RpcReply::value(
+                &interns
                     .files(
                         id,
                         params
@@ -8262,37 +8262,37 @@ impl EngineRpc {
             ),
             // Every event unless `pending` asks for only the ones
             // still to acknowledge; callers from before it get all.
-            zuse_protocol::control::ZAPPER_EVENTS => {
-                let events = serde_json::to_value(zappers.events(id).map_err(failure)?)
+            zuse_protocol::control::INTERN_EVENTS => {
+                let events = serde_json::to_value(interns.events(id).map_err(failure)?)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let pending = flag("pending");
-                RpcReply::value(&zuse_protocol::zappers::pending_events(events, !pending))
+                RpcReply::value(&zuse_protocol::interns::pending_events(events, !pending))
             }
-            zuse_protocol::control::ZAPPER_THREAD => {
+            zuse_protocol::control::INTERN_THREAD => {
                 let chat = params
                     .get("chatId")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| RpcError::BadParams("chatId is required".into()))?;
-                RpcReply::value(&zappers.read_cloud_thread(id, chat).map_err(failure)?)
+                RpcReply::value(&interns.read_cloud_thread(id, chat).map_err(failure)?)
             }
-            zuse_protocol::control::ZAPPER_ISSUE => {
+            zuse_protocol::control::INTERN_ISSUE => {
                 // Without an issue: the compact list when `list` asks
                 // for it (open issues, closed ones too with `closed`),
                 // else the whole board as callers from before it read.
                 let Some(issue) = params.get("issueId").and_then(|v| v.as_str()) else {
                     if flag("list") {
-                        let zapper = serde_json::to_value(zappers.get(id).map_err(failure)?)
+                        let intern = serde_json::to_value(interns.get(id).map_err(failure)?)
                             .map_err(|e| RpcError::Failed(e.to_string()))?;
-                        return RpcReply::value(&zuse_protocol::zappers::board_list(
-                            &zapper,
+                        return RpcReply::value(&zuse_protocol::interns::board_list(
+                            &intern,
                             flag("closed"),
                         ));
                     }
-                    return RpcReply::value(&zappers.coordinator_state(id).map_err(failure)?);
+                    return RpcReply::value(&interns.coordinator_state(id).map_err(failure)?);
                 };
-                let zapper = zappers.get(id).map_err(failure)?;
+                let intern = interns.get(id).map_err(failure)?;
                 RpcReply::value(
-                    zapper
+                    intern
                         .issues
                         .iter()
                         .find(|i| i.id == issue || i.code() == issue)
@@ -8307,20 +8307,20 @@ impl EngineRpc {
                         .unwrap_or(serde_json::json!([])),
                 )
                 .map_err(|e| RpcError::BadParams(e.to_string()))?;
-                zappers.acknowledge(id, &ids).map_err(failure)?;
+                interns.acknowledge(id, &ids).map_err(failure)?;
                 RpcReply::value(&serde_json::json!({"ok":true}))
             }
         }
     }
 }
 
-/// Runs synchronous Zappers engine work off the runtime's workers: it takes
+/// Runs synchronous Interns engine work off the runtime's workers: it takes
 /// std locks and may wait on the network, and a parked worker can stall the
 /// very runtime that answers it.
-pub(crate) async fn blocking_zappers<T: Send + 'static>(
+pub(crate) async fn blocking_interns<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
 ) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|_| RpcError::Failed("Zapper request could not finish".into()))?
+        .map_err(|_| RpcError::Failed("Intern request could not finish".into()))?
 }

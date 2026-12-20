@@ -1,8 +1,8 @@
-// The Zapper mascot on result pages. The server draws its still pose; this
+// The Intern mascot on result pages. The server draws its still pose; this
 // adds the motion: blinks, a greeting, an optional change of mood and a head
 // that follows the pointer. The math is a trimmed port of
-// apps/web-solid/src/features/zappers/mascot-motion.ts, itself a port of
-// crates/protocol/src/presentation/zapper_mascots.rs; keep all three in step.
+// apps/web-solid/src/features/interns/mascot-motion.ts, itself a port of
+// crates/protocol/src/presentation/intern_mascots.rs; keep all three in step.
 (()=>{
 const svg=document.querySelector("svg.mascot");
 if(!svg)return;

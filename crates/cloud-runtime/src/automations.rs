@@ -57,7 +57,7 @@ pub fn attach_project(
     checkout: &Path,
 ) -> Result<()> {
     core.set_hosted_thread(&bootstrap.chat_id);
-    let id = crate::zappers::register_checkout(core, bootstrap, checkout)?;
+    let id = crate::interns::register_checkout(core, bootstrap, checkout)?;
     for mut chat in core.workspace.read_chats()? {
         if chat.device_id == core.device_id
             && (chat.id == bootstrap.chat_id

@@ -4,7 +4,7 @@ import ZuseCore
 /// What a search finds across the open computer and Zuse Cloud.
 @MainActor struct SearchResults {
   let needle: String
-  let zappers: [Zapper]
+  let interns: [Intern]
   let sessions: [SessionRow]
   let clouds: [CloudChat]
   let issues: [IssueEntry]
@@ -17,23 +17,23 @@ import ZuseCore
     func matches(_ text: String) -> Bool {
       !needle.isEmpty && text.localizedCaseInsensitiveContains(needle)
     }
-    let store = workspace.zappers
+    let store = workspace.interns
     let names = Dictionary(
       workspace.listedProjects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     self.needle = needle
     projectNames = names
-    zappers = store.zappers.filter { matches($0.config.name) || matches($0.config.purpose) }
+    interns = store.interns.filter { matches($0.config.name) || matches($0.config.purpose) }
     sessions =
       workspace.isCloudActive
       ? []
       : workspace.listedSessions.filter {
-        !workspace.zapperKeepsChat($0.id)
+        !workspace.internKeepsChat($0.id)
           && (matches($0.title) || matches(names[$0.projectId] ?? ""))
       }
     clouds = workspace.cloudChats.filter {
       !$0.isArchived && (matches($0.title) || matches($0.repositoryName))
     }
-    issues = IssueBoard.entries(store.zappers).filter {
+    issues = IssueBoard.entries(store.interns).filter {
       matches($0.issue.details.title) || matches($0.issue.code)
     }
     pullRequests = workspace.pullRequests.known.values
@@ -42,20 +42,20 @@ import ZuseCore
   }
 
   var isEmpty: Bool {
-    zappers.isEmpty && sessions.isEmpty && clouds.isEmpty && issues.isEmpty
+    interns.isEmpty && sessions.isEmpty && clouds.isEmpty && issues.isEmpty
       && pullRequests.isEmpty
   }
 }
 
 #if os(iOS)
   /// Search on iPad: a full-width field with a close button, chips that narrow it to one kind,
-  /// and results grouped by kind. Before you type it lists your Zappers and recent chats.
+  /// and results grouped by kind. Before you type it lists your Interns and recent chats.
   struct TabletSearchView: View {
     let workspace: WorkspaceModel
     @Binding var query: String
     /// Leaves search for the tab you came from.
     let close: () -> Void
-    let openZapper: (String) -> Void
+    let openIntern: (String) -> Void
     let openChat: (SessionRow) -> Void
     let openCloud: (CloudChat) -> Void
     let openIssue: (IssueEntry) -> Void
@@ -64,7 +64,7 @@ import ZuseCore
     @FocusState private var focused: Bool
 
     enum Scope: String, CaseIterable, Identifiable {
-      case zappers = "Zappers"
+      case interns = "Interns"
       case chats = "Chats"
       case issues = "Issues"
       case pullRequests = "Pull requests"
@@ -139,7 +139,7 @@ import ZuseCore
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
           .foregroundStyle(.secondary)
-        TextField("Search Zappers, chats, issues and pull requests", text: $query)
+        TextField("Search Interns, chats, issues and pull requests", text: $query)
           .font(.system(size: 17)).focused($focused).submitLabel(.search)
           .autocorrectionDisabled().verbatimInput()
           .accessibilityIdentifier("search-field")
@@ -164,17 +164,17 @@ import ZuseCore
     // MARK: Before typing
 
     @ViewBuilder private var recent: some View {
-      let store = workspace.zappers
-      if shows(.zappers) {
-        let zappers = store.zappers.filter { $0.status != .archived }
-        if !zappers.isEmpty {
-          group("Zappers")
-          ForEach(zappers.prefix(Self.recentLimit)) { zapper in zapperRow(zapper) }
+      let store = workspace.interns
+      if shows(.interns) {
+        let interns = store.interns.filter { $0.status != .archived }
+        if !interns.isEmpty {
+          group("Interns")
+          ForEach(interns.prefix(Self.recentLimit)) { intern in internRow(intern) }
         }
       }
       if shows(.chats) {
         let sessions =
-          workspace.listedSessions.filter { !workspace.zapperKeepsChat($0.id) }
+          workspace.listedSessions.filter { !workspace.internKeepsChat($0.id) }
         let clouds = workspace.cloudChats.filter { !$0.isArchived }
         if !sessions.isEmpty || !clouds.isEmpty {
           group("Recent chats")
@@ -190,7 +190,7 @@ import ZuseCore
         }
       }
       if scope == .issues {
-        let issues = IssueBoard.entries(store.zappers)
+        let issues = IssueBoard.entries(store.interns)
         if !issues.isEmpty {
           group("Issues")
           ForEach(issues.prefix(Self.recentLimit * 2)) { entry in issueRow(entry) }
@@ -209,9 +209,9 @@ import ZuseCore
     // MARK: Results
 
     @ViewBuilder private func found(_ results: SearchResults) -> some View {
-      if shows(.zappers) && !results.zappers.isEmpty {
-        group("Zappers")
-        ForEach(results.zappers) { zapper in zapperRow(zapper) }
+      if shows(.interns) && !results.interns.isEmpty {
+        group("Interns")
+        ForEach(results.interns) { intern in internRow(intern) }
       }
       if shows(.chats) && (!results.sessions.isEmpty || !results.clouds.isEmpty) {
         group("Chats")
@@ -242,25 +242,25 @@ import ZuseCore
         .accessibilityAddTraits(.isHeader)
     }
 
-    private func zapperRow(_ zapper: Zapper) -> some View {
+    private func internRow(_ intern: Intern) -> some View {
       Button {
-        openZapper(zapper.id)
+        openIntern(intern.id)
       } label: {
         HStack(spacing: 12) {
-          ZapperTile(zapper: zapper, size: 26)
-          Text(zapper.config.name).font(.system(size: 17)).foregroundStyle(.primary)
+          InternTile(intern: intern, size: 26)
+          Text(intern.config.name).font(.system(size: 17)).foregroundStyle(.primary)
             .lineLimit(1)
-          if zapper.needsYouCount > 0 { ZapperNeedsYouBadge(count: zapper.needsYouCount) }
+          if intern.needsYouCount > 0 { InternNeedsYouBadge(count: intern.needsYouCount) }
           Spacer(minLength: 0)
         }
         .padding(.vertical, 10).contentShape(Rectangle())
       }
       .buttonStyle(.plain).searchRow()
-      .accessibilityLabel(zapper.config.name)
+      .accessibilityLabel(intern.config.name)
     }
 
     private func sessionRow(_ session: SessionRow, project: String?) -> some View {
-      let age = workspace.zappers.chats[session.id]?.lastMessageAt.map { CompactTime.label($0) }
+      let age = workspace.interns.chats[session.id]?.lastMessageAt.map { CompactTime.label($0) }
       return Button {
         openChat(session)
       } label: {
@@ -288,7 +288,7 @@ import ZuseCore
         openIssue(entry)
       } label: {
         IssueListRow(
-          issue: entry.issue, zapper: workspace.zappers.zapper(entry.zapperID),
+          issue: entry.issue, intern: workspace.interns.intern(entry.internID),
           account: workspace.account)
       }
       .buttonStyle(.plain).searchRow()

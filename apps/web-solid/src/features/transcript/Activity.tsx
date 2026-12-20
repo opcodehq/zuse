@@ -1,11 +1,11 @@
 // Recorded issue activity as compact one-line rows between messages, grouped under a summarizing divider.
 import { state } from "@/core/store";
-import { Avatar, defaultAvatar } from "@/features/zappers/Avatar";
+import { Avatar, defaultAvatar } from "@/features/interns/Avatar";
 import { timeAgo } from "@/features/workspace/util";
 import { Icon } from "@/ui/Icon";
 import { For, Match, Show, Switch } from "solid-js";
 import { type ActivityEvent, COLLAPSE_AFTER, summarize } from "./events";
-import { decorateReferences, ownerZapper, referenceClick } from "./ReferenceMarkdown";
+import { decorateReferences, ownerIntern, referenceClick } from "./ReferenceMarkdown";
 import type { ReferenceCatalog } from "./references";
 import { isOpen, toggleOpen } from "./resources";
 
@@ -20,9 +20,9 @@ export function ActivityGroup(props: { events: ActivityEvent[]; chatId: string; 
   const key = () => `activity:${props.events[0]!.id}`;
   const collapsedByDefault = () => props.events.length > COLLAPSE_AFTER;
   const open = () => isOpen(key(), !collapsedByDefault());
-  const zapper = () => ownerZapper(props.chatId);
+  const intern = () => ownerIntern(props.chatId);
   const issueCode = (issueId: string) => {
-    const number = zapper()?.issues.find(issue => issue.id === issueId)?.number;
+    const number = intern()?.issues.find(issue => issue.id === issueId)?.number;
     return number === undefined ? undefined : `ZAP-${number}`;
   };
   return (
@@ -39,7 +39,7 @@ export function ActivityGroup(props: { events: ActivityEvent[]; chatId: string; 
             {(event) => (
               <div class="t-activity-row">
                 <Switch>
-                  <Match when={event.actor.kind === "zapper" && zapper()}>
+                  <Match when={event.actor.kind === "intern" && intern()}>
                     {(owner) => <span class="t-activity-actor"><Avatar avatar={owner().config.avatar ?? defaultAvatar(owner().id)} image={owner().config.avatarImage} size={16} /><strong>{owner().config.name}</strong></span>}
                   </Match>
                   <Match when={event.actor.kind === "thread" && event.actor}>

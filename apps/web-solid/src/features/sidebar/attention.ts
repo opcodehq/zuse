@@ -84,9 +84,9 @@ export const policyFor = (target: AttentionTarget): AttentionPolicy | undefined 
 const sessionsInView = () => state.sessions as NonNullable<AttentionView["sessions"]>;
 export const attentionView = (): AttentionView => ({
   chats: state.chats,
-  zappers: state.zappers,
+  interns: state.interns,
   entries: attentionEntries(),
-  bindings: attentionPreferences()?.zapperBindings ?? [],
+  bindings: attentionPreferences()?.internBindings ?? [],
   sessions: sessionsInView(),
 });
 export const chatTarget = (id: string) => targetFor(attentionView(), id);

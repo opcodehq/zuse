@@ -224,7 +224,7 @@ impl CommandEnvelope {
         self.protocol_version == PROTOCOL_VERSION
             && (self.kind == "messages.send"
                 || is_session_command_kind(&self.kind)
-                || self.kind == crate::zapper_relay::KIND)
+                || self.kind == crate::intern_relay::KIND)
             && self.schema_version == 1
             && self.key_version == 1
             && self.dependencies.is_empty()

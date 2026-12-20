@@ -752,7 +752,7 @@ async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn drive_parts_and_zapper_records_go_without_removing_other_workspaces() {
+async fn drive_parts_and_intern_records_go_without_removing_other_workspaces() {
     let f = Fixture::new().await;
     f.seed("alice").await;
     f.seed("bob").await;

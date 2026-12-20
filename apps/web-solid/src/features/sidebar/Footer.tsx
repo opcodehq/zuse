@@ -111,7 +111,7 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
   const settingsOpen = () => props.settingsOpen ?? view.route.kind === "settings";
   const gitEnabled = () => props.gitEnabled ?? !!view.selectedChatId;
   const workingAvailable = () => props.working !== undefined || available();
-  const gitOpen = () => props.gitOpen ?? ((view.route.kind === "chat" || view.route.kind === "zappers") && view.rightPanel === "git");
+  const gitOpen = () => props.gitOpen ?? ((view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === "git");
   return (
     <div class="sb-foot">
       <Show

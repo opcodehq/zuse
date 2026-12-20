@@ -4,19 +4,19 @@ import Foundation
 public enum ChatPaneKind: String, Codable, Sendable, CaseIterable {
   /// A further session of the chat, by its ID.
   case session
-  /// A Zapper's worker threads.
+  /// An Intern's worker threads.
   case threads
-  /// Pull requests linked from a Zapper's issues.
+  /// Pull requests linked from an Intern's issues.
   case pullRequests
-  /// A Zapper's issues.
+  /// An Intern's issues.
   case issues
   /// One live shell on the chat's computer, in the chat's folder.
   case terminal
   /// The chat checkout's file tree.
   case files
-  /// A Zapper's Drive documents.
+  /// An Intern's Drive documents.
   case docs
-  /// A Zapper's overview page.
+  /// An Intern's overview page.
   case overview
   /// The chat checkout's uncommitted changes.
   case changes
