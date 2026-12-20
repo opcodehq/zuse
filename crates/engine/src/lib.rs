@@ -101,6 +101,8 @@ pub mod managed_access;
 pub mod relay_access;
 pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
+pub mod github_graphql;
+pub mod github_http;
 pub mod github_skills;
 mod harness_api;
 pub(crate) mod harness_endpoints;

@@ -655,6 +655,10 @@ pub const METHODS: &[Method] = &[
     m(LIST_CHANGE_REQUEST_PAGE).device(),
     m(GET_CHANGE_REQUEST_REPOSITORY).device(),
     m(GET_CHANGE_REQUEST).device(),
+    m(GET_GITHUB_APP_STATUS).device().read(),
+    m(START_GITHUB_APP_SIGN_IN).device(),
+    m(CANCEL_GITHUB_APP_SIGN_IN).device(),
+    m(SIGN_OUT_GITHUB_APP).device(),
     // Zuse Review runs on the device with the checkout and its agent accounts.
     m(GET_CODE_REVIEW_SETUP).device(),
     m(START_CODE_REVIEW).device(),

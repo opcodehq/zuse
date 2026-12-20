@@ -249,6 +249,10 @@ pub const LIST_CHANGE_REQUEST_PAGE: &str = "ListChangeRequestPage";
 /// Resolve a selected checkout through local Git metadata only.
 pub const GET_CHANGE_REQUEST_REPOSITORY: &str = "GetChangeRequestRepository";
 pub const GET_CHANGE_REQUEST: &str = "GetChangeRequest";
+pub const GET_GITHUB_APP_STATUS: &str = "GetGithubAppStatus";
+pub const START_GITHUB_APP_SIGN_IN: &str = "StartGithubAppSignIn";
+pub const CANCEL_GITHUB_APP_SIGN_IN: &str = "CancelGithubAppSignIn";
+pub const SIGN_OUT_GITHUB_APP: &str = "SignOutGithubApp";
 pub const POST_CHANGE_REQUEST_COMMENT: &str = "PostChangeRequestComment";
 /// Merge, toggle auto-merge, or change a pull request's status, on the
 /// device whose `gh` acts for the user. `{url, update}` →

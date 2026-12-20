@@ -5807,6 +5807,50 @@ impl EngineRpc {
                     .map_err(change_request_rpc_error)?;
                 RpcReply::value(&page)
             }
+            methods::GET_GITHUB_APP_STATUS => {
+                let status = match self.github.direct_http() {
+                    Some(client) => client.credentials().app_sign_in().status().await,
+                    None => crate::github_http::GitHubAppStatus {
+                        enabled: false,
+                        signed_in: false,
+                        pending: None,
+                        error: None,
+                    },
+                };
+                RpcReply::value(&status)
+            }
+            methods::START_GITHUB_APP_SIGN_IN => {
+                let Some(client) = self.github.direct_http() else {
+                    return Err(RpcError::Failed(
+                        "Local GitHub App sign-in is unavailable on this host.".into(),
+                    ));
+                };
+                let prompt = client
+                    .credentials()
+                    .app_sign_in()
+                    .start_sign_in()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&prompt)
+            }
+            methods::CANCEL_GITHUB_APP_SIGN_IN => {
+                if let Some(client) = self.github.direct_http() {
+                    client.credentials().app_sign_in().cancel_sign_in().await;
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::SIGN_OUT_GITHUB_APP => {
+                if let Some(client) = self.github.direct_http() {
+                    client
+                        .credentials()
+                        .app_sign_in()
+                        .sign_out()
+                        .await
+                        .map_err(RpcError::Failed)?;
+                }
+                self.github.invalidate_watches();
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
             methods::POST_CHANGE_REQUEST_COMMENT => {
                 #[derive(Deserialize)]
                 struct P {

@@ -24,6 +24,7 @@ mod computer_wait;
 mod jsonrpc;
 mod machine_setup;
 mod publications;
+mod pull_requests;
 mod tools;
 mod transcript;
 mod zuse;
