@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CLOUD_OFFER, CLOUD_TRIAL_OFFER, cloudSubscribed } from "./money";
-import { holdNotice, tierOf, allowanceLine, cloudErrorText, extraLine, meterLine, offerAllowance, offerMachines, planRoute, readCatalog, trialCopy, trialLine, vcpuHoursLabel } from "./plans";
+import { holdNotice, tierOf, allowanceLine, cloudErrorText, extraLine, meterLine, offerAllowance, offerMachines, planRoute, readCatalog, trialCopy, trialLine, unlimitedCard, unlimitedState, vcpuHoursLabel } from "./plans";
 
 test("all plans support Large and show vCPU-hour allowances", () => {
   const catalog = readCatalog(null);
@@ -56,4 +56,28 @@ test("both size error codes show a generic unavailable message", () => {
   for (const code of ["cloud_size_not_available", "cloud_size_requires_cloud_max"]) {
     assert.equal(cloudErrorText(`Error: ${code}`), "This computer size is unavailable. Check your Cloud subscription in Billing.");
   }
+});
+
+test("the unlimited add-on card shows only what the server offers", () => {
+  const base = { plans: [], trialAvailable: false, trialDays: 7, trialPriceMicros: 1_000_000, trialMachineMinutes: 480, enterpriseContactUrl: "mailto:a@example.invalid" };
+  const offered = readCatalog({ catalog: { ...base, unlimited: { offerId: "boundless-max-v1", priceMicros: 209_000_000, available: true } } });
+  assert.deepEqual(unlimitedCard(offered, true), { kind: "offer", offerId: "boundless-max-v1", priceMicros: 209_000_000 });
+  assert.equal(unlimitedCard(offered, false), null, "no cloud plan, no add-on");
+  assert.equal(unlimitedCard(offered, null), null);
+  const unsold = readCatalog({ catalog: { ...base, unlimited: { offerId: "boundless-max-v1", priceMicros: 209_000_000, available: false } } });
+  assert.equal(unlimitedCard(unsold, true), null);
+  // The current production server sends no `unlimited`.
+  assert.equal(unlimitedCard(readCatalog({ catalog: base }), true), null);
+  assert.equal(unlimitedCard(readCatalog(null), true), null);
+});
+
+test("a subscribed add-on shows its state and Manage", () => {
+  const base = { plans: [], trialAvailable: false, trialDays: 7, trialPriceMicros: 1_000_000, trialMachineMinutes: 480, enterpriseContactUrl: "mailto:a@example.invalid" };
+  const read = (status: string) =>
+    readCatalog({ catalog: { ...base, unlimited: { offerId: "boundless-max-v1", priceMicros: 209_000_000, available: false, subscription: { status, until: Date.UTC(2027, 0, 20, 12) } } } });
+  assert.deepEqual(unlimitedCard(read("canceling"), false), { kind: "subscribed", status: "canceling", until: Date.UTC(2027, 0, 20, 12) });
+  assert.deepEqual(unlimitedState("canceling", Date.UTC(2027, 0, 20, 12), "en-US"), { label: "Canceling", tone: "warn", line: "Ends Jan 20" });
+  assert.deepEqual(unlimitedState("active", Date.UTC(2027, 0, 20, 12), "en-US"), { label: "Active", tone: "ok", line: "Renews Jan 20" });
+  assert.equal(unlimitedState("suspended", 0).label, "Suspended");
+  assert.equal(unlimitedCard(read("paused-for-lunch"), true), null, "an unknown state hides the card");
 });

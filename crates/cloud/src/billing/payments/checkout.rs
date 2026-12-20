@@ -401,7 +401,12 @@ impl BillingControl {
                     }
                 }
                 let entitlement: String = row.try_get("entitlement_id")?;
-                sqlx::query("UPDATE api_entitlements SET status=$2,period_start=$3,paid_through=$4,ended_at=CASE WHEN $2='ended' AND $4<=$5 THEN COALESCE(ended_at,$5) ELSE NULL END,updated_at=$5 WHERE entitlement_id=$1").bind(entitlement).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(now).execute(&mut **tx).await?;
+                let kind = if boundless {
+                    plans::BOUNDLESS_ADDON_KIND
+                } else {
+                    "cloud-workspace"
+                };
+                sqlx::query("UPDATE api_entitlements SET status=$2,period_start=$3,paid_through=$4,ended_at=CASE WHEN $2='ended' AND $4<=$5 THEN COALESCE(ended_at,$5) ELSE $6 END,updated_at=$5 WHERE entitlement_id=$1").bind(entitlement).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(now).bind(sub.ended_at(kind, now).filter(|end| *end > now)).execute(&mut **tx).await?;
                 let current = (
                     sub.offer.clone(),
                     sub.trialing,
@@ -545,7 +550,7 @@ impl Store {
             .ok()
             .filter(|v| secure_url(v).is_ok() || v.starts_with("mailto:"))
             .unwrap_or_else(|| plans::ENTERPRISE_CONTACT_FALLBACK.into());
-        Ok(plans::catalog(
+        let mut catalog = plans::catalog(
             !trial_used,
             &|offer| {
                 provider
@@ -553,6 +558,61 @@ impl Store {
                     .is_some_and(|p| p.supports_checkout(offer))
             },
             &contact,
+        );
+        // Sold only while its keys are configured, so checkout lists it then.
+        let sold = provider
+            .as_ref()
+            .is_some_and(|p| p.supports_checkout(plans::BOUNDLESS_MAX_OFFER));
+        let subscription = self.unlimited_subscription(owner).await?;
+        if sold || subscription.is_some() {
+            let mut offer = plans::unlimited_offer(sold);
+            offer.subscription = subscription;
+            catalog.unlimited = Some(offer);
+        }
+        Ok(catalog)
+    }
+    /// The account's unlimited open models add-on as Billing shows it.
+    async fn unlimited_subscription(
+        &self,
+        owner: &str,
+    ) -> Result<Option<plans::AddonSubscription>, ApiError> {
+        let Some(billing) = self.billing.as_ref() else {
+            return Ok(None);
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let row: Option<(String, Option<i64>, Option<i64>)> = sqlx::query_as("SELECT status,paid_through,ended_at FROM api_entitlements WHERE account_id=$1 AND kind=$2 AND offer_id=ANY($3) AND (status<>'ended' OR paid_through>$4) ORDER BY updated_at DESC, entitlement_id LIMIT 1")
+            .bind(owner)
+            .bind(plans::BOUNDLESS_ADDON_KIND)
+            .bind(&plans::BOUNDLESS_OFFERS[..])
+            .bind(now)
+            .fetch_optional(&billing.pool)
+            .await?;
+        let Some((status, paid_through, ended_at)) = row else {
+            return Ok(None);
+        };
+        // The add-on's own state: payment trouble upstream suspends it.
+        let account: Option<String> = match self.boundless.as_ref() {
+            Some(boundless) => {
+                let mut conn = boundless.pool.acquire().await?;
+                if crate::boundless::schema_present(&mut conn, "zuse_boundless_accounts").await? {
+                    sqlx::query_scalar(
+                        "SELECT status FROM zuse_boundless_accounts WHERE account_id=$1",
+                    )
+                    .bind(owner)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        Ok(unlimited_status(
+            &status,
+            paid_through,
+            ended_at,
+            account.as_deref(),
+            now,
         ))
     }
     pub async fn checkout_receipt(
@@ -611,3 +671,106 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+/// The add-on's state from its entitlement and, once provisioned, its
+/// Boundless account: canceling when it ends at a set time, suspended while
+/// a payment is due or past its paid period, else active.
+pub(crate) fn unlimited_status(
+    status: &str,
+    paid_through: Option<i64>,
+    ended_at: Option<i64>,
+    account: Option<&str>,
+    now: i64,
+) -> Option<plans::AddonSubscription> {
+    use plans::AddonStatus::*;
+    let through = paid_through.unwrap_or(0);
+    let status = match (status, account) {
+        ("ended", _) if through <= now => return None,
+        ("grace" | "pending", _) | (_, Some("suspended")) => Suspended,
+        _ if through <= now => Suspended,
+        ("ended", _) | (_, Some("canceling")) => Canceling,
+        _ if ended_at.is_some_and(|end| end > now) => Canceling,
+        _ => Active,
+    };
+    Some(plans::AddonSubscription {
+        status,
+        until: through,
+    })
+}
+#[cfg(test)]
+mod unlimited_tests {
+    use super::unlimited_status;
+    use zuse_protocol::cloud_billing::plans::{self, AddonStatus};
+    const NOW: i64 = 1_000;
+    fn status(status: &str, ended_at: Option<i64>, account: Option<&str>) -> Option<AddonStatus> {
+        unlimited_status(status, Some(2_000), ended_at, account, NOW).map(|s| s.status)
+    }
+    #[test]
+    fn the_add_on_shows_active_canceling_or_suspended() {
+        assert_eq!(status("active", None, None), Some(AddonStatus::Active));
+        assert_eq!(
+            status("active", None, Some("active")),
+            Some(AddonStatus::Active)
+        );
+        // Cancelled at period end: Stripe still says active until then.
+        assert_eq!(
+            status("active", Some(2_000), None),
+            Some(AddonStatus::Canceling)
+        );
+        assert_eq!(
+            status("ended", Some(2_000), None),
+            Some(AddonStatus::Canceling)
+        );
+        assert_eq!(
+            status("active", None, Some("canceling")),
+            Some(AddonStatus::Canceling)
+        );
+        assert_eq!(status("grace", None, None), Some(AddonStatus::Suspended));
+        assert_eq!(status("pending", None, None), Some(AddonStatus::Suspended));
+        assert_eq!(
+            status("active", None, Some("suspended")),
+            Some(AddonStatus::Suspended)
+        );
+        assert_eq!(
+            unlimited_status("active", Some(NOW), None, None, NOW).map(|s| s.status),
+            Some(AddonStatus::Suspended),
+            "past its paid period without a renewal"
+        );
+        assert_eq!(unlimited_status("ended", Some(NOW), None, None, NOW), None);
+        // A re-subscribed account is provisioned again on first use.
+        assert_eq!(
+            status("active", None, Some("deleted")),
+            Some(AddonStatus::Active)
+        );
+        assert_eq!(
+            unlimited_status("active", Some(2_000), None, None, NOW)
+                .unwrap()
+                .until,
+            2_000
+        );
+    }
+    #[test]
+    fn an_add_on_cancelled_at_period_end_ends_then() {
+        let sub = |status: &str, canceling: bool| super::Subscription {
+            owner: "user".into(),
+            id: "sub".into(),
+            offer: plans::BOUNDLESS_MAX_OFFER.into(),
+            status: status.into(),
+            period_start: 0,
+            paid_through: 2_000,
+            customer: None,
+            trialing: false,
+            card_fingerprint: None,
+            canceling,
+        };
+        let addon = plans::BOUNDLESS_ADDON_KIND;
+        assert_eq!(sub("active", true).ended_at(addon, NOW), Some(2_000));
+        assert_eq!(sub("active", false).ended_at(addon, NOW), None);
+        assert_eq!(
+            sub("active", true).ended_at("cloud-workspace", NOW),
+            None,
+            "cloud plans keep their cancellation in the portal"
+        );
+        assert_eq!(sub("ended", false).ended_at(addon, 3_000), Some(3_000));
+    }
+}

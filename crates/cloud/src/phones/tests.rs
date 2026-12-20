@@ -148,6 +148,7 @@ async fn fixture() -> Fixture {
             customer: None,
             trialing,
             card_fingerprint: Some(format!("fp-{owner}")),
+            canceling: false,
         };
         let mut tx = pool.begin().await.unwrap();
         control

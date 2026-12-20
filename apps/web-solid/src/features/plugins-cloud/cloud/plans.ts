@@ -1,6 +1,6 @@
 // Cloud plans and vCPU-hour copy (crates/protocol/src/cloud_billing.rs `plans`). Pure, so the copy is testable without a DOM.
 import { CLOUD_MAX_2X_OFFER, CLOUD_MAX_4X_OFFER, CLOUD_MAX_OFFER, CLOUD_OFFER, dollars, hours } from "./money";
-import type { BillingUsageItem, CloudCapabilities, PlanCatalog, PlanId, PlanOffer, PlanUsage } from "./types";
+import type { AddonOffer, AddonStatus, BillingUsageItem, CloudCapabilities, PlanCatalog, PlanId, PlanOffer, PlanUsage } from "./types";
 
 /** Machine minutes the default 4 vCPU / 16 GB machine uses per awake minute. */
 export const DEFAULT_RATE = 4;
@@ -38,7 +38,38 @@ export function readCatalog(value: unknown): PlanCatalog {
     trialPriceMicros: num(catalog.trialPriceMicros, FALLBACK_CATALOG.trialPriceMicros),
     trialMachineMinutes: num(catalog.trialMachineMinutes, FALLBACK_CATALOG.trialMachineMinutes),
     enterpriseContactUrl: typeof catalog.enterpriseContactUrl === "string" && catalog.enterpriseContactUrl ? catalog.enterpriseContactUrl : ENTERPRISE_CONTACT_FALLBACK,
+    unlimited: readAddon(catalog.unlimited),
   };
+}
+
+/** Add-on offers this app can check out (crates/protocol `BOUNDLESS_OFFERS`). */
+export const UNLIMITED_OFFERS = ["boundless-max-v1"];
+const ADDON_STATUSES: AddonStatus[] = ["active", "canceling", "suspended"];
+/** The add-on as sent, or none when absent or unreadable (an unknown state hides the card, like the desktop). */
+function readAddon(value: unknown): AddonOffer | null {
+  const addon = value as Partial<AddonOffer> | null | undefined;
+  if (!addon || typeof addon.offerId !== "string" || typeof addon.priceMicros !== "number") return null;
+  const sub = addon.subscription;
+  if (sub != null && (!ADDON_STATUSES.includes(sub.status) || typeof sub.until !== "number")) return null;
+  return { offerId: addon.offerId, priceMicros: addon.priceMicros, available: addon.available === true, subscription: sub ?? null };
+}
+
+export type UnlimitedCard =
+  | { kind: "offer"; offerId: string; priceMicros: number }
+  | { kind: "subscribed"; status: AddonStatus; until: number };
+/** Its state while subscribed; the offer while the server sells it to an account with a cloud plan; else none. */
+export function unlimitedCard(catalog: PlanCatalog | null | undefined, cloudPlan: boolean | null): UnlimitedCard | null {
+  const addon = catalog?.unlimited;
+  if (!addon) return null;
+  if (addon.subscription) return { kind: "subscribed", ...addon.subscription };
+  if (!addon.available || cloudPlan !== true || !UNLIMITED_OFFERS.includes(addon.offerId)) return null;
+  return { kind: "offer", offerId: addon.offerId, priceMicros: addon.priceMicros };
+}
+/** The state badge and the line beside it. */
+export function unlimitedState(status: AddonStatus, until: number, locale?: string): { label: string; tone: "ok" | "warn" | "error"; line: string } {
+  if (status === "canceling") return { label: "Canceling", tone: "warn", line: `Ends ${shortDate(until, locale)}` };
+  if (status === "suspended") return { label: "Suspended", tone: "error", line: "Payment needed" };
+  return { label: "Active", tone: "ok", line: `Renews ${shortDate(until, locale)}` };
 }
 
 export const machine = (vcpus: number, memoryMib: number) => `${vcpus} vCPU / ${Math.round(memoryMib / 1024)} GB`;

@@ -15,8 +15,12 @@ mod pages;
 pub mod plans;
 use zuse_protocol::cloud_billing::plans::PlanCatalog;
 mod team;
+mod unlimited;
 pub use member_limits::{LimitRow, default_dirty, limit_rows, parse_minutes};
 pub use pages::Machine;
+pub use unlimited::{
+    UNLIMITED_LINE, UNLIMITED_TITLE, UnlimitedCard, unlimited_card, unlimited_state,
+};
 
 pub use team::{Scope, Slice, Split};
 use zuse_protocol::cloud_billing::{

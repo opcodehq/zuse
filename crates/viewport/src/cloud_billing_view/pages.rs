@@ -994,10 +994,13 @@ pub fn billing<T: 'static>(
             ),
         );
     }
+    let unlimited = super::unlimited_card(data.catalog, data.subscribed)
+        .map(|card| super::unlimited::card(card, busy, cx, act));
     if data.subscribed == Some(false) {
         return root
             .child(plans::plans_intro())
             .child(plans::plans_group(data, cx, act))
+            .children(unlimited)
             .child(billing_footnote(cx, act));
     }
     let header = s::header_bar(
@@ -1094,6 +1097,7 @@ pub fn billing<T: 'static>(
     if data.subscribed.is_some() {
         root = root.child(plans::plans_group(data, cx, act));
     }
+    root = root.children(unlimited);
     if data
         .credits
         .is_some_and(|b| b.available || b.credit_cents > 0 || b.debit_cents > 0)

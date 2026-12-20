@@ -26,6 +26,8 @@ import {
   tierOf,
   trialCopy,
   trialLine,
+  unlimitedCard,
+  unlimitedState,
   usageHint,
   usedFraction,
   type HoldAction,
@@ -155,7 +157,54 @@ export function Hosting() {
       <Show when={subscribed() === false}>
         <Plans />
       </Show>
+      <Unlimited />
     </div>
+  );
+}
+
+const UNLIMITED_TIP =
+  "Covered open models show Unlimited in the model picker and don't use your credits. Billed monthly, separately from your Cloud plan.";
+/** The unlimited open models add-on: sold to accounts with a cloud plan while the server offers it, then its state. */
+function Unlimited() {
+  const card = () => unlimitedCard(cloud.billing.catalog, cloud.billing.subscribed);
+  const state = () => {
+    const c = card();
+    return c?.kind === "subscribed" ? unlimitedState(c.status, c.until) : null;
+  };
+  const offer = () => {
+    const c = card();
+    return c?.kind === "offer" ? c : null;
+  };
+  return (
+    <Show when={card()}>
+      <Group title="Unlimited open models" help={UNLIMITED_TIP} action={<Show when={state()}>{(s) => <Badge tone={s().tone}>{s().label}</Badge>}</Show>}>
+        <Row
+          title={state()?.line ?? `${dollars(offer()?.priceMicros ?? 0)}/mo`}
+          description="Open models like Qwen and GLM without using credits"
+          action={
+            <Show
+              when={offer()}
+              fallback={
+                <Action busy={cloud.billing.portalBusy} onClick={() => void openBilling()}>
+                  Manage
+                </Action>
+              }
+            >
+              {(o) => (
+                <Action
+                  primary
+                  busy={cloud.billing.checkoutBusy === o().offerId}
+                  disabled={!!cloud.billing.checkoutBusy || cloud.billing.portalBusy}
+                  onClick={() => void checkout(o().offerId)}
+                >
+                  Add unlimited
+                </Action>
+              )}
+            </Show>
+          }
+        />
+      </Group>
+    </Show>
   );
 }
 

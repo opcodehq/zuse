@@ -65,6 +65,17 @@ export interface PlanCatalog {
   trialPriceMicros: number;
   trialMachineMinutes: number;
   enterpriseContactUrl: string;
+  /** The unlimited open models add-on; absent from servers that don't sell it. */
+  unlimited?: AddonOffer | null;
+}
+export type AddonStatus = "active" | "canceling" | "suspended";
+export interface AddonOffer {
+  offerId: string;
+  priceMicros: number;
+  /** Checkout can sell it right now. */
+  available: boolean;
+  /** The account's add-on while it has one; `until` is when it renews, ends or was paid through. */
+  subscription?: { status: AddonStatus; until: number } | null;
 }
 export interface SizeOption {
   id: string;
