@@ -323,6 +323,10 @@ impl GitHubAppSignIn {
         self.client_id.is_some()
     }
 
+    pub fn has_session_path(&self) -> bool {
+        self.session_path.is_some()
+    }
+
     pub async fn status(&self) -> GitHubAppStatus {
         let signed_in = self
             .session_path
@@ -495,12 +499,17 @@ impl GitHubAppSignIn {
         flow.error = None;
     }
 
-    pub async fn sign_out(&self) {
+    pub async fn sign_out(&self) -> Result<(), String> {
         self.cancel_sign_in().await;
         if let Some(path) = self.session_path.as_deref() {
             let _permit = self.refresh_lock.acquire().await;
-            let _ = std::fs::remove_file(path);
+            if let Err(err) = std::fs::remove_file(path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("Could not remove saved GitHub App session: {err}"));
+            }
         }
+        Ok(())
     }
 
     /// Read the active GitHub App `ghu_` token, refreshing ahead of expiry if needed.
@@ -638,6 +647,7 @@ pub struct HeldCredential {
 
 #[derive(Default)]
 struct CachedGhToken {
+    scope: Option<String>,
     fetched_at: Option<Instant>,
     token: Option<Zeroizing<String>>,
 }
@@ -647,6 +657,8 @@ pub struct GitHubCredentials {
     app: GitHubAppSignIn,
     gh_cache: Arc<Mutex<CachedGhToken>>,
     gh_fetch_lock: Arc<Semaphore>,
+    #[cfg(test)]
+    test_token: Option<Zeroizing<String>>,
 }
 
 impl GitHubCredentials {
@@ -655,6 +667,8 @@ impl GitHubCredentials {
             app,
             gh_cache: Arc::new(Mutex::new(CachedGhToken::default())),
             gh_fetch_lock: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            test_token: None,
         }
     }
 
@@ -665,6 +679,15 @@ impl GitHubCredentials {
     /// Choose the best credential for `github.com`.
     /// Order: explicit env token -> Zuse GitHub App (`ghu_`) -> cached `gh auth token`.
     pub async fn get(&self, prefer_personal: bool) -> Result<HeldCredential, ChangeRequestError> {
+        #[cfg(test)]
+        if let Some(token) = &self.test_token {
+            let fingerprint = fingerprint_token("github.com", token);
+            return Ok(HeldCredential {
+                token: token.clone(),
+                source: CredentialSource::GhCli,
+                fingerprint,
+            });
+        }
         if let Some(token) = env_github_token() {
             let fingerprint = fingerprint_token("github.com", &token);
             return Ok(HeldCredential {
@@ -691,9 +714,12 @@ impl GitHubCredentials {
     }
 
     async fn gh_cli_token(&self) -> Result<Zeroizing<String>, ChangeRequestError> {
+        let scope = gh_config_scope().await;
         {
             let cache = self.gh_cache.lock().await;
-            if let Some(at) = cache.fetched_at {
+            if cache.scope.as_deref() == Some(scope.as_str())
+                && let Some(at) = cache.fetched_at
+            {
                 let ttl = if cache.token.is_some() {
                     CREDENTIAL_TTL
                 } else {
@@ -715,7 +741,9 @@ impl GitHubCredentials {
         // Double-check after acquiring lock so bursts only spawn one `gh auth token`.
         {
             let cache = self.gh_cache.lock().await;
-            if let Some(at) = cache.fetched_at {
+            if cache.scope.as_deref() == Some(scope.as_str())
+                && let Some(at) = cache.fetched_at
+            {
                 let ttl = if cache.token.is_some() {
                     CREDENTIAL_TTL
                 } else {
@@ -729,10 +757,16 @@ impl GitHubCredentials {
                 }
             }
         }
+        let mut cmd = tokio::process::Command::new("gh");
+        zuse_providers::compose_login_shell_path(&mut cmd);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.as_std_mut().creation_flags(0x08000000);
+        }
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            tokio::process::Command::new("gh")
-                .args(["auth", "token", "--hostname", "github.com"])
+            cmd.args(["auth", "token", "--hostname", "github.com"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -754,6 +788,7 @@ impl GitHubCredentials {
             _ => None,
         };
         let mut cache = self.gh_cache.lock().await;
+        cache.scope = Some(scope);
         cache.fetched_at = Some(Instant::now());
         cache.token = fetched.clone();
         fetched.ok_or(ChangeRequestError::Authentication)
@@ -764,12 +799,47 @@ impl GitHubCredentials {
             CredentialSource::App => self.app.invalidate(&rejected.token).await,
             CredentialSource::GhCli => {
                 let mut cache = self.gh_cache.lock().await;
+                cache.scope = None;
                 cache.fetched_at = None;
                 cache.token = None;
             }
             CredentialSource::Env => {}
         }
     }
+}
+
+async fn gh_config_scope() -> String {
+    use tokio::io::AsyncReadExt;
+    let mut hasher = Sha256::new();
+    for name in ["GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"] {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        if let Some(val) = std::env::var_os(name) {
+            hasher.update(val.to_string_lossy().as_bytes());
+        }
+        hasher.update([0]);
+    }
+    let config = std::env::var_os("GH_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .map(|p| p.join("gh"))
+        })
+        .or_else(|| {
+            std::env::var_os("APPDATA")
+                .filter(|_| cfg!(windows))
+                .map(|p| PathBuf::from(p).join("GitHub CLI"))
+        })
+        .or_else(|| Some(crate::repos::home_dir().join(".config/gh")));
+    if let Some(dir) = config
+        && let Ok(file) = tokio::fs::File::open(dir.join("hosts.yml")).await
+    {
+        let mut bytes = Vec::new();
+        let _ = file.take(1024 * 1024).read_to_end(&mut bytes).await;
+        hasher.update(bytes);
+    }
+    crate::repos::hex(&hasher.finalize())
 }
 
 fn env_github_token() -> Option<Zeroizing<String>> {
@@ -883,12 +953,8 @@ impl GitHubHttpClient {
             .build()
             .unwrap();
         let app = GitHubAppSignIn::new(http.clone(), None);
-        let credentials = GitHubCredentials::new(app);
-        {
-            let mut cache = credentials.gh_cache.try_lock().unwrap();
-            cache.fetched_at = Some(Instant::now());
-            cache.token = Some(Zeroizing::new(token.to_owned()));
-        }
+        let mut credentials = GitHubCredentials::new(app);
+        credentials.test_token = Some(Zeroizing::new(token.to_owned()));
         let base = base_url.trim_end_matches('/');
         Self {
             http,

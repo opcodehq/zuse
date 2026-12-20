@@ -28,6 +28,63 @@ impl GitHubCli {
         }
         serde_json::from_slice(&result.stdout).map_err(|_| ChangeRequestError::Decode)
     }
+    /// Preflight check for routing a same-repository pull request through Zuse Cloud's
+    /// GitHub App endpoint: resolves forks' parent repo and verifies that the published
+    /// remote branch tip matches `head_sha`. Returns `Some((canonical_repo, base_branch))`
+    /// only when the effective target is the same repository and the remote SHA matches.
+    pub(crate) async fn preflight_same_repo_pull_request(
+        &self,
+        head_repository: &str,
+        head_branch: &str,
+        head_sha: &str,
+        base: &str,
+        base_repository: Option<&str>,
+    ) -> Option<(String, String)> {
+        if !valid_pr_repository(head_repository)
+            || base_repository.is_some_and(|r| !valid_pr_repository(r))
+            || !zuse_protocol::change_request_assessment::valid_head_oid(head_sha)
+            || head_branch.is_empty()
+            || head_branch.len() > 255
+            || base.len() > 255
+        {
+            return None;
+        }
+        let head_info = self
+            .creation_read(format!("repos/{head_repository}"))
+            .await
+            .ok()?;
+        let head_repo = head_info["full_name"]
+            .as_str()
+            .filter(|r| valid_pr_repository(r))?;
+        let target = base_repository
+            .or_else(|| head_info["parent"]["full_name"].as_str())
+            .unwrap_or(head_repo);
+        if !head_repo.eq_ignore_ascii_case(target) {
+            return None;
+        }
+        let resolved_base = if base.trim().is_empty() {
+            head_info["default_branch"]
+                .as_str()
+                .filter(|b| !b.is_empty())?
+        } else {
+            base
+        };
+        let mut branch_url = reqwest::Url::parse(&format!(
+            "https://api.github.com/repos/{head_repo}/branches/"
+        ))
+        .ok()?;
+        branch_url
+            .path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .push(head_branch);
+        let branch = self.creation_read(branch_url.to_string()).await.ok()?;
+        if branch["commit"]["sha"].as_str() != Some(head_sha) {
+            return None;
+        }
+        Some((head_repo.to_owned(), resolved_base.to_owned()))
+    }
+
     pub(crate) async fn create_pull_request(
         &self,
         head_repository: &str,

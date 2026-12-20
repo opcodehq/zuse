@@ -271,25 +271,37 @@ impl EngineRpc {
                                 )
                             })?;
                         let base_repo = base_repository.as_deref().filter(|s| !s.trim().is_empty());
-                        let is_same_repo =
-                            base_repo.is_none_or(|b| b.eq_ignore_ascii_case(&repository));
-                        // Prefer Zuse Cloud's GitHub App endpoint for connected same-repo PRs
-                        // (gives `-- with Zuse` attribution + isolated App rate-limit bucket),
+                        let head_sha = current.head_sha.as_deref().unwrap();
+                        // Prefer Zuse Cloud's GitHub App endpoint for verified same-repo PRs
+                        // (after resolving fork parents and verifying the published remote SHA),
                         // falling back seamlessly to direct GitHub HTTP / `gh`.
-                        let cloud_url = if is_same_repo
-                            && !base.trim().is_empty()
-                            && let Some(links) = &this.pull_request_links
-                        {
-                            links
-                                .try_create_pull_request(
+                        let cloud_url = if let Some(links) = &this.pull_request_links
+                            && let Some((canonical_repo, resolved_base)) = this
+                                .github
+                                .preflight_same_repo_pull_request(
                                     &repository,
+                                    &source.branch.head_branch,
+                                    head_sha,
+                                    base,
+                                    base_repo,
+                                )
+                                .await
+                        {
+                            let created_via_cloud = links
+                                .try_create_pull_request(
+                                    &canonical_repo,
                                     title,
                                     &source.branch.head_branch,
-                                    base,
+                                    &resolved_base,
                                     body,
                                     *draft,
                                 )
-                                .await
+                                .await;
+                            if created_via_cloud.is_some() {
+                                this.github.invalidate_pr_cache().await;
+                                this.github.invalidate_watches();
+                            }
+                            created_via_cloud
                         } else {
                             None
                         };
@@ -300,7 +312,7 @@ impl EngineRpc {
                                 .create_pull_request(
                                     &repository,
                                     &source.branch.head_branch,
-                                    current.head_sha.as_deref().unwrap(),
+                                    head_sha,
                                     title,
                                     body,
                                     base,

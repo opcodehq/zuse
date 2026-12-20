@@ -490,7 +490,7 @@ pub struct PrWatches {
 
 impl PrWatches {
     pub fn open(root: &Path, workspace: WorkspaceHost, host: DocHost) -> Result<Self, EngineError> {
-        let github = GitHubCli::new();
+        let github = GitHubCli::new().with_app_session_dir(root);
         let store = Store::open(&root.join("pr-watches.sqlite"))?;
         let statuses = store.records.iter().map(|r| r.status.clone()).collect();
         Ok(Self {
@@ -530,8 +530,10 @@ impl PrWatches {
         let cancel = self.inner.shutdown.clone();
         tokio::spawn(async move {
             let mut due: HashMap<String, (Instant, u32, String)> = HashMap::new();
-            let mut fingerprints: HashMap<String, crate::github_graphql::PrWatchFingerprint> =
-                HashMap::new();
+            let mut fingerprints: HashMap<
+                (String, String),
+                crate::github_graphql::PrWatchFingerprint,
+            > = HashMap::new();
             let mut summaries: HashMap<
                 String,
                 watch::Receiver<zuse_protocol::git_workspace::SourceControlFrame>,
@@ -548,10 +550,10 @@ impl PrWatches {
                         .any(|r| r.status.enabled && r.status.url == *url)
                         && rx.has_changed().is_ok()
                 });
-                fingerprints.retain(|url, _| {
-                    records
-                        .iter()
-                        .any(|r| r.status.enabled && r.status.url == *url)
+                fingerprints.retain(|(id, gen_id), _| {
+                    records.iter().any(|r| {
+                        r.status.enabled && watch_id(&r.status) == *id && r.generation == *gen_id
+                    })
                 });
                 if let Some(github) = &service.inner.github_client {
                     for record in records.iter().filter(|r| r.status.enabled) {
@@ -605,49 +607,52 @@ impl PrWatches {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let schedule = due.entry(watch_id(&record.status)).or_insert((
-                        Instant::now(),
-                        0,
-                        record.generation.clone(),
-                    ));
+                    let id = watch_id(&record.status);
+                    let fp_key = (id.clone(), record.generation.clone());
+                    let schedule =
+                        due.entry(id)
+                            .or_insert((Instant::now(), 0, record.generation.clone()));
                     if schedule.2 != record.generation {
                         *schedule = (Instant::now(), 0, record.generation.clone());
-                        fingerprints.remove(&record.status.url);
                     }
                     if Instant::now() < schedule.0 {
                         continue;
                     }
-                    // If the batched fingerprint matches what we already processed, skip `poll_one`
-                    // and apply smart sync decay (quiet >30m -> 5m, merged/closed >24h -> slow).
-                    if let Some(fps) = &batch_fps
-                        && let Some((owner, repo, number)) =
-                            crate::source_control::parse_pr_url_parts(&record.status.url)
-                        && let Some(fp) = fps.get(&(owner, repo, number))
+                    let observed_fp = batch_fps.as_ref().and_then(|fps| {
+                        let (owner, repo, number) =
+                            crate::source_control::parse_pr_url_parts(&record.status.url)?;
+                        fps.get(&(owner, repo, number)).cloned()
+                    });
+                    // Only skip `poll_one` on an unchanged fingerprint when this specific
+                    // (watch_id, generation) has already processed it AND has no pending
+                    // auto-fix / error work that needs local policy re-evaluation.
+                    let can_skip_unchanged = !record.status.auto_fix
+                        && !record.auto_fix_pending
+                        && record.status.error.is_none();
+                    if can_skip_unchanged
+                        && let Some(fp) = &observed_fp
+                        && fingerprints.get(&fp_key) == Some(fp)
                     {
-                        let unchanged = fingerprints.get(&record.status.url) == Some(fp);
-                        fingerprints.insert(record.status.url.clone(), fp.clone());
-                        if unchanged {
-                            let ci_state = if fp.rollup_state.eq_ignore_ascii_case("PENDING") {
-                                CiState::Pending
-                            } else if fp.rollup_state.eq_ignore_ascii_case("FAILURE")
-                                || fp.rollup_state.eq_ignore_ascii_case("ERROR")
-                            {
-                                CiState::Failed
-                            } else {
-                                CiState::Passed
-                            };
-                            let delay = crate::github_graphql::next_poll_interval(
-                                &fp.state,
-                                ci_state,
-                                fp.updated_at,
-                                fp.closed_at,
-                                chrono::Utc::now(),
-                            )
-                            .unwrap_or(Duration::from_secs(600));
-                            schedule.1 = 0;
-                            schedule.0 = Instant::now() + delay;
-                            continue;
-                        }
+                        let ci_state = if fp.rollup_state.eq_ignore_ascii_case("PENDING") {
+                            CiState::Pending
+                        } else if fp.rollup_state.eq_ignore_ascii_case("FAILURE")
+                            || fp.rollup_state.eq_ignore_ascii_case("ERROR")
+                        {
+                            CiState::Failed
+                        } else {
+                            CiState::Passed
+                        };
+                        let delay = crate::github_graphql::next_poll_interval(
+                            &fp.state,
+                            ci_state,
+                            fp.updated_at,
+                            fp.closed_at,
+                            chrono::Utc::now(),
+                        )
+                        .unwrap_or(Duration::from_secs(600));
+                        schedule.1 = 0;
+                        schedule.0 = Instant::now() + delay;
+                        continue;
                     }
                     let result = tokio::select! {
                         _ = cancel.cancelled() => return,
@@ -656,6 +661,10 @@ impl PrWatches {
                     let delay = match result {
                         Ok(state) => {
                             schedule.1 = 0;
+                            // Commit the processed fingerprint only after `poll_one` succeeds.
+                            if let Some(fp) = observed_fp {
+                                fingerprints.insert(fp_key, fp);
+                            }
                             if state == CiState::Pending {
                                 POLL
                             } else {

@@ -606,10 +606,45 @@ pub fn parse_pr_detail(
         }
     }
 
-    let ci = if valid_head_oid(&head_ref_oid) {
+    let rollup = &pr["statusCheckRollup"];
+    let rollup_commit_oid = rollup["commit"]["oid"].as_str();
+    let rollup_matches_head = valid_head_oid(&head_ref_oid)
+        && rollup_commit_oid.is_none_or(|oid| oid == head_ref_oid.as_str());
+
+    let ci = if !rollup_matches_head {
+        checks.clear();
+        ChangeRequestCi::default()
+    } else if rollup.is_null() {
         ChangeRequestCi::from_checks(&checks)
     } else {
-        ChangeRequestCi::default()
+        let mut state = match rollup["state"].as_str() {
+            Some("SUCCESS") => CiState::Passed,
+            Some("FAILURE" | "ERROR") => CiState::Failed,
+            Some("PENDING" | "EXPECTED") => CiState::Pending,
+            _ => ChangeRequestCi::from_checks(&checks).state,
+        };
+        let contexts = &rollup["contexts"];
+        let mut any_failed = false;
+        for field in ["checkRunCountsByState", "statusContextCountsByState"] {
+            if let Some(arr) = contexts[field].as_array() {
+                for item in arr {
+                    if item["count"].as_u64().unwrap_or(0) > 0
+                        && item["state"]
+                            .as_str()
+                            .is_some_and(zuse_protocol::change_request_assessment::check_failed)
+                    {
+                        any_failed = true;
+                    }
+                }
+            }
+        }
+        if any_failed {
+            state = CiState::Failed;
+        }
+        let total_count = contexts["totalCount"]
+            .as_u64()
+            .unwrap_or(checks.len() as u64);
+        ChangeRequestCi { state, total_count }
     };
 
     let viewer_did_author = pr["viewerDidAuthor"].as_bool();

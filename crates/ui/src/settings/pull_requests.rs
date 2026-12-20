@@ -188,13 +188,23 @@ impl PullRequestsPage {
                 .client()
                 .call(methods::GET_CODE_REVIEW_SETUP, json!({}))
                 .await;
-            let github_app = engine
+            let mut github_app = engine
                 .client()
                 .call(methods::GET_GITHUB_APP_STATUS, json!({}))
                 .await
                 .ok()
-                .and_then(|value| serde_json::from_value::<GitHubAppStatus>(value).ok())
-                .unwrap_or_default();
+                .and_then(|value| serde_json::from_value::<GitHubAppStatus>(value).ok());
+            if github_app.is_none() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                github_app = engine
+                    .client()
+                    .call(methods::GET_GITHUB_APP_STATUS, json!({}))
+                    .await
+                    .ok()
+                    .and_then(|value| serde_json::from_value::<GitHubAppStatus>(value).ok());
+            }
             let accounts = engine
                 .client()
                 .call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage": false}))
@@ -207,10 +217,12 @@ impl PullRequestsPage {
                     Ok(value) if value["installed"] == true => Reviewer::Available,
                     _ => Reviewer::Unavailable,
                 };
-                let should_poll = github_app.pending.is_some();
-                page.github_app = github_app;
-                if should_poll {
-                    page.start_github_app_poll(cx);
+                if let Some(github_app) = github_app {
+                    let should_poll = github_app.pending.is_some();
+                    page.github_app = github_app;
+                    if should_poll {
+                        page.start_github_app_poll(cx);
+                    }
                 }
                 page.accounts = accounts;
                 page.load_models(cx);
@@ -260,6 +272,7 @@ impl PullRequestsPage {
             return;
         };
         self.github_app_poll = Some(cx.spawn(async move |this, cx| {
+            let mut consecutive_failures = 0u32;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
@@ -271,8 +284,21 @@ impl PullRequestsPage {
                     .ok()
                     .and_then(|v| serde_json::from_value::<GitHubAppStatus>(v).ok());
                 let Some(status) = status else {
-                    break;
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    if consecutive_failures >= 5 {
+                        let _ = this.update(cx, |page, cx| {
+                            page.github_app.pending = None;
+                            page.github_app.error = Some(
+                                "Lost connection while waiting for GitHub approval. Try again."
+                                    .into(),
+                            );
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    continue;
                 };
+                consecutive_failures = 0;
                 let keep_going = status.pending.is_some();
                 let updated = this.update(cx, |page, cx| {
                     page.github_app = status;

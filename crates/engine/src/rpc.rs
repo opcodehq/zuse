@@ -5826,7 +5826,12 @@ impl EngineRpc {
             }
             methods::SIGN_OUT_GITHUB_APP => {
                 if let Some(client) = self.github.direct_http() {
-                    client.credentials().app_sign_in().sign_out().await;
+                    client
+                        .credentials()
+                        .app_sign_in()
+                        .sign_out()
+                        .await
+                        .map_err(RpcError::Failed)?;
                 }
                 self.github.invalidate_watches();
                 RpcReply::value(&serde_json::json!({ "ok": true }))

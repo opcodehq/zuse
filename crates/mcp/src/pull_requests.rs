@@ -191,7 +191,13 @@ pub async fn call(zuse: &Zuse, name: &str, args: Value) -> anyhow::Result<Value>
             if let Some(oid) = args["headRefOid"].as_str() {
                 params["headRefOid"] = Value::String(oid.to_owned());
             }
-            zuse.call_once(methods::UPDATE_CHANGE_REQUEST, params).await
+            let result = zuse
+                .call_once(methods::UPDATE_CHANGE_REQUEST, params)
+                .await?;
+            if let Some(refusal) = result["refusal"].as_str().filter(|s| !s.is_empty()) {
+                bail!("{refusal}");
+            }
+            Ok(result)
         }
         other => bail!("unknown PR tool: {other}"),
     }
