@@ -1,6 +1,6 @@
 // The workspace page's dialogs: confirm a change, invite people, create a workspace.
 import { Action } from "@/features/plugins-cloud/ui";
-import { Dialog } from "@/ui/primitives";
+import { Button, Dialog } from "@/ui/primitives";
 import { createSignal, For, Show } from "solid-js";
 import { confirmed, type Confirmation } from "./changes";
 import { InviteComposer, InviteResults, inviteReady } from "./Invite";
@@ -26,21 +26,28 @@ function Change(props: { change: Confirmation }) {
       onOpenChange={open => { if (!open) cancelChange(); }}
       title={props.change.title}
       description={props.change.message}
-      footer={<><Action disabled={busy()} onClick={cancelChange}>Cancel</Action><Action primary class={props.change.destructive ? "ws-danger" : ""} busy={busy()} disabled={!ready()} onClick={submit}>{props.change.action}</Action></>}
+      footer={
+        <>
+          <Button variant="ghost" disabled={busy()} onClick={cancelChange}>Cancel</Button>
+          <Button variant={props.change.destructive ? "danger" : "primary"} disabled={!ready() || busy()} onClick={submit}>
+            {busy() ? "Deleting…" : props.change.action}
+          </Button>
+        </>
+      }
     >
       <div class="pc-form">
         <Show when={props.change.details.length}>
-          <ul class={props.change.kind === "delete" ? "ws-details ws-delete-impact" : "ws-details"}>
+          <ul class="ws-details">
             <For each={props.change.details}>{line => <li>{line}</li>}</For>
           </ul>
         </Show>
         <Show when={loading()}>
-          <p class="ws-hint ws-delete-loading" role="status">Checking workspace resources…</p>
+          <p class="ws-hint" role="status">Checking workspace resources…</p>
         </Show>
         <Show when={props.change.typeToConfirm}>
           {name => (
             <label class="pc-field">
-              <span>Type <code class="ws-confirm-name">{name()}</code> to confirm</span>
+              <span>Type <strong class="ws-confirm-name">{name()}</strong> to confirm</span>
               <input
                 class="field"
                 placeholder={name()}

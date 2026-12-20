@@ -985,9 +985,9 @@ impl TeamCard {
 pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
     let Some(preview) = preview else {
         return vec![
-            "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.".into(),
-            "All teammates will lose access and pending invitations will be cancelled. Personal accounts and personal AI subscriptions are not affected.".into(),
-            "The workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into(),
+            "All workspace chats, cloud computers, and automations deleted".into(),
+            "Teammates removed and invites cancelled — personal subscriptions untouched".into(),
+            "Workspace subscription cancelled immediately; billing history remains".into(),
         ];
     };
     let computers = preview["retainedResources"].as_u64().unwrap_or(0) as usize;
@@ -1012,10 +1012,10 @@ pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
         ));
     }
     let chat_line = if chat_parts.is_empty() {
-        "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.".into()
+        "All workspace chats, cloud computers, and automations deleted".into()
     } else {
         format!(
-            "{} will be stopped and permanently deleted, along with automations and shared data.",
+            "{} deleted, along with automations",
             chat_parts.join(" and ")
         )
     };
@@ -1023,29 +1023,29 @@ pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
     let mut people_parts = vec![];
     if teammates > 0 {
         people_parts.push(format!(
-            "{} will lose access",
+            "{} removed",
             style::plural(teammates, "teammate", "teammates")
         ));
     }
     if invites > 0 {
         people_parts.push(format!(
-            "{} will be cancelled",
-            style::plural(invites, "pending invitation", "pending invitations")
+            "{} cancelled",
+            style::plural(invites, "pending invite", "pending invites")
         ));
     }
     let people_line = if people_parts.is_empty() {
-        "Teammates' personal accounts and personal AI subscriptions are not affected.".into()
+        "Personal accounts and personal AI subscriptions are untouched".into()
     } else {
         format!(
-            "{}. Their personal accounts and personal AI subscriptions are not affected.",
-            people_parts.join(" and ")
+            "{} — personal subscriptions untouched",
+            people_parts.join(", ")
         )
     };
 
     let billing_line = if active_subscription {
-        "Your active workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into()
+        "Active workspace subscription cancelled immediately; billing history remains".into()
     } else {
-        "Any workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into()
+        "Workspace subscription cancelled immediately; billing history remains".into()
     };
 
     vec![chat_line, people_line, billing_line]

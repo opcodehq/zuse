@@ -163,8 +163,7 @@ impl TeamCard {
             .as_ref()
             .is_none_or(|expected| self.confirm_input.read(cx).value(cx).trim() == expected.trim());
         let enabled = !loading && typed_ok && !busy;
-        let is_delete = confirmation.destructive && confirmation.type_to_confirm.is_some();
-        let mut card = look::dialog_card(480.)
+        let mut card = look::dialog_card(460.)
             .id("workspace-confirm-dialog")
             .role(Role::AlertDialog)
             .aria_label(SharedString::from(confirmation.title.clone()))
@@ -187,34 +186,20 @@ impl TeamCard {
             let mut lines = div()
                 .flex()
                 .flex_col()
-                .gap(px(if is_delete { 8. } else { 4. }))
+                .gap(px(6.))
                 .px(px(14.))
                 .py(px(12.))
                 .rounded(px(look::RADIUS))
-                .bg(if is_delete {
-                    s::destructive_text().opacity(0.06)
-                } else {
-                    s::frame_bg()
-                })
+                .bg(s::frame_bg())
                 .border_1()
-                .border_color(if is_delete {
-                    s::destructive_text().opacity(0.25)
-                } else {
-                    look::hairline()
-                });
+                .border_color(look::hairline());
             for line in &confirmation.details {
                 lines = lines.child(
                     div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(look::text())
-                        .when(is_delete, |row| {
-                            row.child(div().text_color(s::destructive_text()).child("•"))
-                        })
-                        .child(div().flex_1().min_w_0().child(line.clone())),
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(look::muted())
+                        .child(line.clone()),
                 );
             }
             card = card.child(lines);
@@ -246,12 +231,6 @@ impl TeamCard {
                             .child("Type")
                             .child(
                                 div()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(look::hairline())
-                                    .bg(s::frame_bg())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(look::text())
                                     .child(expected.clone()),

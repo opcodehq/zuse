@@ -196,8 +196,7 @@ impl TeamCard {
             .update(cx, |input, cx| input.set_value(String::new(), cx));
         self.confirmation = Some(Confirmation {
             title: format!("Delete {name}?"),
-            message: "This action cannot be undone. Review what will happen before confirming."
-                .into(),
+            message: "This permanently removes the workspace and cannot be undone.".into(),
             details: deletion_details(None),
             action: "Delete workspace".into(),
             destructive: true,
@@ -978,7 +977,7 @@ impl TeamCard {
                                 .into()
                         }),
                     Some(
-                        danger("workspace-delete-preview", "Delete workspace…")
+                        danger("workspace-delete-preview", "Delete…")
                             .when(disabled, |button| button.opacity(0.45).cursor_default())
                             .when(!disabled, |button| {
                                 button.on_click(cx.listener(|this, _, _, cx| {

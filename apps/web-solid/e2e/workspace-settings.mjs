@@ -128,7 +128,7 @@ try {
   assert.deepEqual(await sent(page, "CloudBillingMemberLimitsUpdate"), [{ expectedRevision: 1, defaultMachineMinutes: null, overrides: [{ membershipId: "om_ada", machineMinutes: 2000 }, { membershipId: "om_me", machineMinutes: 8000 }] }]);
 
   // Delete: opens immediately, requires workspace name, keeps idempotency key across retry, and switches out on success.
-  await button(page, "Delete workspace…").click();
+  await button(page, "Delete…").click();
   const remove = button(page, "Delete workspace", dialog(page));
   assert.equal(await remove.isDisabled(), true);
   await dialog(page).getByRole("textbox").fill("Acme Labs");

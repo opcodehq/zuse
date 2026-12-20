@@ -74,9 +74,9 @@ export const departure = (membershipId: string, workspace: string): Confirmation
 export function deletionDetails(preview: DeletionPreview | null): string[] {
   if (!preview) {
     return [
-      "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.",
-      "All teammates will lose access and pending invitations will be cancelled. Personal accounts and personal AI subscriptions are not affected.",
-      "The workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.",
+      "All workspace chats, cloud computers, and automations deleted",
+      "Teammates removed and invites cancelled — personal subscriptions untouched",
+      "Workspace subscription cancelled immediately; billing history remains",
     ];
   }
   const computers = preview.retainedResources ?? 0;
@@ -88,18 +88,18 @@ export function deletionDetails(preview: DeletionPreview | null): string[] {
     nativeChats > 0 ? plural(nativeChats, "workspace chat", "workspace chats") : null,
   ].filter(Boolean);
   const chatLine = chatParts.length
-    ? `${chatParts.join(" and ")} will be stopped and permanently deleted, along with automations and shared data.`
-    : "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.";
+    ? `${chatParts.join(" and ")} deleted, along with automations`
+    : "All workspace chats, cloud computers, and automations deleted";
   const peopleParts = [
-    teammates > 0 ? `${plural(teammates, "teammate", "teammates")} will lose access` : null,
-    invites > 0 ? `${plural(invites, "pending invitation", "pending invitations")} will be cancelled` : null,
+    teammates > 0 ? `${plural(teammates, "teammate", "teammates")} removed` : null,
+    invites > 0 ? `${plural(invites, "pending invite", "pending invites")} cancelled` : null,
   ].filter(Boolean);
   const peopleLine = peopleParts.length
-    ? `${peopleParts.join(" and ")}. Their personal accounts and personal AI subscriptions are not affected.`
-    : "Teammates' personal accounts and personal AI subscriptions are not affected.";
+    ? `${peopleParts.join(", ")} — personal subscriptions untouched`
+    : "Personal accounts and personal AI subscriptions are untouched";
   const billingLine = preview.activeSubscription
-    ? "Your active workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain."
-    : "Any workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.";
+    ? "Active workspace subscription cancelled immediately; billing history remains"
+    : "Workspace subscription cancelled immediately; billing history remains";
   return [chatLine, peopleLine, billingLine];
 }
 
@@ -113,7 +113,7 @@ export function deletion(
   return {
     kind: "delete",
     title: `Delete ${workspace}?`,
-    message: "This action cannot be undone. Review what will happen before confirming.",
+    message: "This permanently removes the workspace and cannot be undone.",
     details: deletionDetails(preview),
     action: "Delete workspace",
     destructive: true,
