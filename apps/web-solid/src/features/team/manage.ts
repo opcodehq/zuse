@@ -12,13 +12,15 @@ export { manage };
 /** Kept until the server accepts, so retrying a change whose answer was lost never asks for a second one. */
 let renameKey: { intent: string; key: string } | null = null;
 let deleteKey: string | null = null;
+/** Binds each deletion preview reply to the exact dialog opening that requested it. */
+let previewToken = 0;
 
 createRoot(() => {
-  createEffect(() => ownerKey(owner()), () => { renameKey = null; deleteKey = null; setManage(draft => { Object.assign(draft, initial()); }); });
+  createEffect(() => ownerKey(owner()), () => { renameKey = null; deleteKey = null; previewToken++; setManage(draft => { Object.assign(draft, initial()); }); });
 });
 
 const open = (confirm: Confirmation | null) => setManage(draft => { draft.confirm = confirm; });
-export const cancelChange = () => { if (!team.busy) { open(null); setTeam(draft => { draft.error = null; }); } };
+export const cancelChange = () => { if (!team.busy) { previewToken++; open(null); setTeam(draft => { draft.error = null; }); } };
 
 export async function renameWorkspace(name: string): Promise<boolean> {
   const who = owner();
@@ -62,6 +64,7 @@ export async function previewDeletion(): Promise<void> {
   const workspace = currentWorkspaceName();
   deleteKey ??= `workspace-delete:${newId()}`;
   const key = deleteKey;
+  const token = ++previewToken;
   setTeam(draft => { draft.error = null; });
   // Open immediately so clicking Delete always gives instant feedback.
   open(deletion(who.organizationId, workspace, null, key, true));
@@ -70,8 +73,8 @@ export async function previewDeletion(): Promise<void> {
     { previewOnly: true, idempotencyKey: `workspace-delete-preview:${newId()}`, reason: "Review deletion from workspace settings" },
     who,
   );
-  // Ignore if the user closed the dialog or switched workspace while preview loaded.
-  if (!result || manage.confirm?.kind !== "delete") return;
+  // Ignore if the user closed/reopened the dialog or switched workspace while preview loaded.
+  if (!result || token !== previewToken || manage.confirm?.kind !== "delete") return;
   if ("error" in result) {
     open(deletion(who.organizationId, workspace, null, key, false));
     setTeam(draft => { draft.error = result.error; });

@@ -315,6 +315,13 @@ impl TeamCard {
         self.quiet_request = None;
         self.incoming.request = None;
         self.error = None;
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|confirmation| confirmation.loading)
+        {
+            self.confirmation = None;
+        }
         self.invite.interrupt();
         self.refresh_workspace_settings(cx);
     }
@@ -994,10 +1001,18 @@ pub(super) fn deletion_message(preview: Option<&Value>) -> String {
 
     let mut items = vec![];
     if computers > 0 {
-        items.push(style::plural(computers, "cloud computer", "cloud computers"));
+        items.push(style::plural(
+            computers,
+            "cloud computer",
+            "cloud computers",
+        ));
     }
     if native_chats > 0 {
-        items.push(style::plural(native_chats, "workspace chat", "workspace chats"));
+        items.push(style::plural(
+            native_chats,
+            "workspace chat",
+            "workspace chats",
+        ));
     }
     let first = if items.is_empty() {
         "Deletes all workspace chats and cloud computers".to_owned()

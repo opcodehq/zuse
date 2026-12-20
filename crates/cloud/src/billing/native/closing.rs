@@ -54,7 +54,33 @@ impl BillingControl {
                 .unwrap_or(0);
             (invoice_status_known, unpaid, Some(financial))
         } else {
-            (true, 0, None)
+            let customers: Vec<String> = if sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('api_stripe_customers') IS NOT NULL",
+            )
+            .fetch_one(&self.pool)
+            .await?
+            {
+                sqlx::query_scalar(
+                    "SELECT customer_id FROM api_stripe_customers WHERE account_id=$1 AND customer_id IS NOT NULL",
+                )
+                .bind(owner)
+                .fetch_all(&self.pool)
+                .await?
+            } else {
+                vec![]
+            };
+            if customers.is_empty() {
+                (true, 0, None)
+            } else if let Some(stripe) = self
+                .payments
+                .as_ref()
+                .and_then(|p| p.providers.get("stripe"))
+            {
+                let unpaid = stripe.unpaid_invoices(owner, &customers).await?;
+                (true, unpaid, None)
+            } else {
+                (false, 0, None)
+            }
         };
         let mut pending = if let Some(financial) = financial {
             sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('models',(SELECT count(*) FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND state NOT IN ('settled','released','failed')),'nativeWork',(SELECT count(*) FROM brokeboy_work WHERE scope IN ('test:c:'||$2,'live:c:'||$2) AND state<>'done'),'walletReservations',(SELECT count(*) FROM brokeboy_reservations WHERE scope IN ('test:c:'||$2,'live:c:'||$2) AND state NOT IN ('settled','released','expired')),'meterExports',(SELECT count(*) FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL),'storage',(SELECT count(*) FROM api_cloud_snapshots WHERE account_id=$1 AND (state<>'deleted' OR ((record->>'retainedAtMs')::bigint IS NOT NULL AND ((record->>'stoppedAtMs')::bigint IS NULL OR COALESCE((record->>'checkpointAtMs')::bigint,(record->>'retainedAtMs')::bigint)<(record->>'stoppedAtMs')::bigint)))))").bind(owner).bind(financial).fetch_one(&self.pool).await?

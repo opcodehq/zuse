@@ -336,7 +336,10 @@ async fn request_deletion(
     let bg = state.clone();
     tokio::spawn(async move {
         if let Err(error) = reconcile(&bg).await {
-            tracing::warn!(code = error.code, "Immediate workspace deletion reconcile deferred");
+            tracing::warn!(
+                code = error.code,
+                "Immediate workspace deletion reconcile deferred"
+            );
         }
     });
     Ok(Json(
@@ -503,6 +506,18 @@ async fn cleanup_workspace_data(
             .execute(&mut *tx)
             .await?;
     }
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_bridge_session_grants') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::query(
+            "DELETE FROM api_bridge_session_grants g USING api_cloud_workspaces w
+             WHERE w.workspace_id=g.workspace_id AND w.account_id=$1",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    }
     if sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_bridge_attachments') IS NOT NULL")
         .fetch_one(&mut *tx)
         .await?
@@ -515,9 +530,24 @@ async fn cleanup_workspace_data(
         .execute(&mut *tx)
         .await?;
     }
-    for (table, column) in [
-        ("zuse_workspace_native_chats", "organization_id"),
-    ] {
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_rust_slack_members') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('zuse_rust_slack_installs') IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::query(
+            "DELETE FROM zuse_rust_slack_members m USING zuse_rust_slack_installs i
+             WHERE m.team_id=i.team_id AND i.scope_owner=$1",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (table, column) in [("zuse_workspace_native_chats", "organization_id")] {
         delete_scoped_rows(&mut tx, table, column, org).await?;
     }
     for (table, column) in [
@@ -535,7 +565,6 @@ async fn cleanup_workspace_data(
         ("zuse_rust_automation_registrations", "account_id"),
         ("zuse_rust_automation_launch_cancellations", "account_id"),
         ("api_bridge_always_grants", "account_id"),
-        ("api_bridge_session_grants", "account_id"),
         ("api_bridge_requests", "owner_id"),
         ("api_bridge_tasks", "owner_id"),
         ("api_bridge_computers", "owner_id"),
@@ -545,6 +574,7 @@ async fn cleanup_workspace_data(
         ("zuse_rust_discord_jobs", "account_id"),
         ("zuse_rust_discord_servers", "account_id"),
         ("zuse_rust_discord_bots", "account_id"),
+        ("zuse_rust_github_operations", "owner_id"),
         ("zuse_rust_github_installations", "owner_id"),
         ("zuse_rust_github_scopes", "owner_id"),
     ] {
@@ -640,12 +670,32 @@ pub(crate) async fn reconcile(state: &AppState) -> Result<usize, ApiError> {
         let result: Result<bool, ApiError> = async {
             // The owner's authority was verified and durably recorded when deletion
             // was requested. Construct administrative access from that record (using
-            // the live membership when still present so retries work even after the
-            // directory membership is removed).
+            // the live membership when still present; if absent after an earlier
+            // membership removal, confirm absence in the directory before resuming).
             let membership = match state.identity.membership(&actor, &org).await {
                 Ok(m) if m.id == membership_id && m.status == "active" && m.role.slug == "owner" => m,
                 Ok(_) => return Ok(false),
-                Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {
+                Err(error)
+                    if error.status == axum::http::StatusCode::NOT_FOUND
+                        || error.code == "organization_access_denied" =>
+                {
+                    let absent = match state.store.workspace_directory.as_deref() {
+                        Some(api) => match api.members(&org).await {
+                            Ok(roster) => !roster.iter().any(|m| {
+                                m.organization_id == org
+                                    && m.id == membership_id
+                                    && m.status == "active"
+                            }),
+                            Err(dir_err) if dir_err.status == axum::http::StatusCode::NOT_FOUND => {
+                                true
+                            }
+                            Err(dir_err) => return Err(dir_err),
+                        },
+                        None => true,
+                    };
+                    if !absent {
+                        return Ok(false);
+                    }
                     crate::auth::Membership {
                         id: membership_id.clone(),
                         user_id: actor.clone(),
