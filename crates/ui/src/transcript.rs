@@ -61,6 +61,7 @@ use crate::turn_activity::{Line, TurnActivity};
 use zuse_syntax::LanguageId as Lang;
 
 mod annotation;
+mod entrance;
 mod find;
 mod image_generation;
 mod inline_images;
@@ -1502,6 +1503,33 @@ impl Row {
             RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
         )
     }
+}
+
+/// A chat's start as its header label says it: "Today 12:37 PM",
+/// "Yesterday 9:05 AM", "Dec 3, 4:10 PM", or with the year once it is not
+/// this one ("Dec 3, 2025, 4:10 PM"), in `tz`.
+pub(crate) fn day_time_label<Tz: chrono::TimeZone>(
+    ms: i64,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike;
+    let at = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(tz);
+    let today = now.with_timezone(tz).date_naive();
+    let day = at.date_naive();
+    let time = at.format("%-I:%M %p");
+    Some(if day == today {
+        format!("Today {time}")
+    } else if today.pred_opt() == Some(day) {
+        format!("Yesterday {time}")
+    } else if day.year() == today.year() {
+        format!("{}, {time}", at.format("%b %-d"))
+    } else {
+        format!("{}, {time}", at.format("%b %-d, %Y"))
+    })
 }
 
 /// Absolute hover-timestamp label, e.g. "Jul 1, 3:45 PM" — the exact
@@ -3298,7 +3326,6 @@ fn tool_group_title(
         shimmer_started,
         theme.text_muted,
         theme.text_strong,
-        theme,
     )
 }
 
@@ -3337,7 +3364,6 @@ fn shimmer_strip_spans(text_width: f32, shimmer_phase: f32) -> Vec<(f32, f32, f3
 struct ShimmerOverlay {
     key: SharedString,
     text: SharedString,
-    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
     started_at: Instant,
@@ -3351,14 +3377,12 @@ impl RenderOnce for ShimmerOverlay {
         let view = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<Entity<ShimmerOverlayView>>, _| {
                 let text = self.text.clone();
-                let font_family = self.font_family.clone();
                 let base = self.base;
                 let peak = self.peak;
                 let started_at = self.started_at;
                 let view = previous.unwrap_or_else(|| {
                     cx.new(|_| ShimmerOverlayView {
                         text: text.clone(),
-                        font_family: font_family.clone(),
                         base,
                         peak,
                         started_at,
@@ -3366,13 +3390,11 @@ impl RenderOnce for ShimmerOverlay {
                 });
                 view.update(cx, |view, cx| {
                     if view.text != text
-                        || view.font_family != font_family
                         || view.base != base
                         || view.peak != peak
                         || view.started_at != started_at
                     {
                         view.text = text;
-                        view.font_family = font_family;
                         view.base = base;
                         view.peak = peak;
                         view.started_at = started_at;
@@ -3389,7 +3411,6 @@ impl RenderOnce for ShimmerOverlay {
 
 struct ShimmerOverlayView {
     text: SharedString,
-    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
     started_at: Instant,
@@ -3403,13 +3424,24 @@ impl Render for ShimmerOverlayView {
         motion::pulse_lease_slow(cx.entity_id(), cx);
         let shimmer_phase = tool_title_shimmer_phase(self.started_at, Instant::now());
         let overlay_text = self.text.clone();
-        let overlay_font = gpui::font(self.font_family.clone());
         let (base, peak) = (self.base, self.peak);
         canvas(
             move |bounds, window, _| {
+                // The sweep is a recoloured copy of the title painted exactly
+                // over it, so it shapes with the style the title inherits
+                // (font, size, snapped line height), as gpui's text element
+                // does: any other metrics draw a second, offset copy.
+                let style = window.text_style();
+                let overlay_font = style.font();
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let line_height = window.pixel_snap(
+                    style
+                        .line_height
+                        .to_pixels(font_size.into(), window.rem_size()),
+                );
                 let probe = window.text_system().shape_line(
                     overlay_text.clone(),
-                    px(TOOL_LABEL_SIZE),
+                    font_size,
                     &[TextRun {
                         len: overlay_text.len(),
                         font: overlay_font.clone(),
@@ -3426,7 +3458,7 @@ impl Render for ShimmerOverlayView {
                 for (left, right, amount) in spans {
                     let line = window.text_system().shape_line(
                         overlay_text.clone(),
-                        px(TOOL_LABEL_SIZE),
+                        font_size,
                         &[TextRun {
                             len: overlay_text.len(),
                             font: overlay_font.clone(),
@@ -3439,9 +3471,9 @@ impl Render for ShimmerOverlayView {
                     );
                     strips.push((left, right, line));
                 }
-                strips
+                (strips, line_height)
             },
-            move |bounds, strips, window, cx| {
+            move |bounds, (strips, line_height), window, cx| {
                 for (left, right, line) in strips {
                     let mask = ContentMask {
                         bounds: Bounds {
@@ -3450,7 +3482,6 @@ impl Render for ShimmerOverlayView {
                         },
                     };
                     window.with_content_mask(Some(mask), |window| {
-                        let line_height = px(TOOL_LABEL_LINE_HEIGHT);
                         let _ = line.paint(
                             bounds.origin,
                             line_height,
@@ -3476,7 +3507,6 @@ fn shimmer_title(
     shimmer_started: Option<Instant>,
     base: gpui::Hsla,
     peak: gpui::Hsla,
-    theme: &Theme,
 ) -> AnyElement {
     let Some(started_at) = shimmer_started else {
         // Keep the ordinary inherited hover color when the group is settled
@@ -3490,7 +3520,6 @@ fn shimmer_title(
     let overlay = div().absolute().inset_0().child(ShimmerOverlay {
         key: key.into(),
         text: text.clone(),
-        font_family: theme.font_sans_fixed.clone(),
         base,
         peak,
         started_at,
@@ -3668,6 +3697,41 @@ const ANIME_WORKING_PHRASES: &[&str] = &[
     "Loading training arc…",
     "Engaging Ultra Instinct…",
 ];
+
+/// What a Zapper's own working row says while its turn runs.
+pub(crate) const ZAPPER_THINKING: &str = "Thinking it through";
+
+/// A Zapper's working row: its face's activity and the words beside it.
+/// Starting, a send on its way and a turn that hasn't said what it does all
+/// read as [`ZAPPER_THINKING`]: the row never names a delivery step or the
+/// computer. Only a send held on a degraded path, subagents being waited on
+/// and the agent's own notice (a model reconnect) say something else.
+fn zapper_working_row(
+    queued: bool,
+    waiting: u32,
+    notice: Option<String>,
+    progress: Option<(ZapperActivity, &str)>,
+    streaming: bool,
+    elapsed_secs: i64,
+) -> (ZapperActivity, String) {
+    let notice = notice.filter(|notice| !notice.trim().is_empty());
+    if queued || waiting > 0 || notice.is_some() {
+        let activity = if waiting > 0 {
+            ZapperActivity::Delegate
+        } else {
+            ZapperActivity::Wait
+        };
+        return (
+            activity,
+            working_word(queued, false, waiting, notice, elapsed_secs),
+        );
+    }
+    match progress {
+        Some((activity, label)) => (activity, label.to_owned()),
+        None if streaming => (ZapperActivity::Stream, "Writing a reply".into()),
+        None => (ZapperActivity::Thinking, ZAPPER_THINKING.into()),
+    }
+}
 
 /// Sending, queueing, subagent waits and transient notices take priority over
 /// the anime phrase, which rotates every six seconds of the current turn.
@@ -4404,6 +4468,8 @@ pub struct Transcript {
     user_collapse_scroll_scheduled: bool,
     /// Streaming fade veils, one per live markdown row (dropped on completion).
     veils: HashMap<SharedString, Rc<RefCell<RowVeil>>>,
+    /// Messages arriving while the chat is open, easing in.
+    entrances: entrance::Entrances,
     /// Cross-frame flatten/shape-input cache (see [`RenderCache`]): fade
     /// frames reuse settled blocks' text+runs; the incremental parser's stable
     /// boundary invalidates only the live tail per commit.
@@ -5111,6 +5177,7 @@ impl Transcript {
             user_collapse_scroll: None,
             user_collapse_scroll_scheduled: false,
             veils: HashMap::new(),
+            entrances: entrance::Entrances::default(),
             render_cache: Rc::new(RefCell::new(RenderCache::default())),
             workspace_link: None,
             file_link_roots: Default::default(),
@@ -6676,6 +6743,7 @@ impl Transcript {
             self.user_hold_task = None;
             self.user_collapse_scroll = None;
             self.veils.clear();
+            self.entrances.reset();
             self.render_cache.borrow_mut().clear();
             self.highlights.entries.clear();
             self.copied_message = None;
@@ -6783,6 +6851,20 @@ impl Transcript {
             });
             (change, live_following)
         };
+        if self.doc_override.is_none() {
+            let state = self.state.read(cx);
+            self.entrances.observe(
+                state
+                    .transcript
+                    .iter()
+                    .filter(|entry| entry.role == MessageRole::Assistant)
+                    .map(|entry| (entry.id.as_str(), entry.created_at)),
+                // The line the previous frame showed, when it was this chat's.
+                !attached && self.last_line != Line::None,
+                chrono::Utc::now().timestamp_millis(),
+                Instant::now(),
+            );
+        }
         if change.replayed {
             // Retain explicit user pins, but never resume an old arrival or
             // closing animation when revisiting the retained transcript.
@@ -9142,7 +9224,6 @@ impl Transcript {
         }
         let shimmer_started = (working && !reduce_motion).then(shimmer_epoch);
         let (base, peak) = (theme.text_muted, theme.text);
-        let status_theme = theme.clone();
         let state = self
             .workflow_boards
             .get(row_id)
@@ -9171,14 +9252,7 @@ impl Transcript {
                 now_ms: crate::workflow_board::now_ms(),
                 spin: (!reduce_motion).then(|| crate::workflow_board::spin_epoch().elapsed()),
                 status_shimmer: Some(Box::new(move |text| {
-                    shimmer_title(
-                        shimmer_key,
-                        text,
-                        shimmer_started,
-                        base,
-                        peak,
-                        &status_theme,
-                    )
+                    shimmer_title(shimmer_key, text, shimmer_started, base, peak)
                 })),
             },
             dispatch,
@@ -10257,6 +10331,34 @@ impl Transcript {
             .into_any_element()
     }
 
+    /// The day and time a Zapper's chat started, centred over its first
+    /// message ("Today 12:37 PM"): from its chat row, else its first message.
+    fn zapper_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
+        self.coordinator_face(cx)?;
+        let id = self.chat_id.as_deref()?;
+        let state = self.state.read(cx);
+        let started = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .map(|chat| chat.created_at.timestamp_millis())
+            .or_else(|| state.transcript.first().map(|entry| entry.created_at))?;
+        let label = day_time_label(started, chrono::Utc::now(), &chrono::Local)?;
+        let theme = Theme::of(cx);
+        Some(
+            div()
+                .debug_selector(|| "zapper-opening-label".into())
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(Theme::SPACE_MD))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_faint)
+                .child(SharedString::from(label))
+                .into_any_element(),
+        )
+    }
+
     fn coordinator_face(&self, cx: &gpui::App) -> Option<ZapperFace> {
         if self.doc_override.is_some() {
             return None;
@@ -10339,44 +10441,46 @@ impl Transcript {
         // and it is reconnecting) replaces the word until it streams again;
         // the engine clears it on the next event or when the turn settles.
         if let Some(face) = self.coordinator_face(cx) {
-            let last = self.row_model.rows().last().map(|row| &row.kind);
-            let (activity, label) = if sending
-                || waiting > 0
-                || notice.as_deref().is_some_and(|n| !n.trim().is_empty())
-            {
-                (
-                    if waiting > 0 {
-                        ZapperActivity::Delegate
-                    } else {
-                        ZapperActivity::Wait
-                    },
-                    working_word(queued, sending, waiting, notice, elapsed_secs),
-                )
-            } else {
-                let progress = self
-                    .state
-                    .read(cx)
-                    .transcript
-                    .last()
-                    .and_then(zapper_progress);
-                match (progress, last) {
-                    (Some((activity, label)), _) => (activity, label.to_owned()),
-                    (_, Some(RowKind::LiveMarkdown { .. })) => {
-                        (ZapperActivity::Stream, "Writing a reply".into())
-                    }
-                    _ => (ZapperActivity::Thinking, "Thinking".into()),
-                }
-            };
+            let streaming = matches!(
+                self.row_model.rows().last().map(|row| &row.kind),
+                Some(RowKind::LiveMarkdown { .. })
+            );
+            let progress = self
+                .state
+                .read(cx)
+                .transcript
+                .last()
+                .and_then(zapper_progress);
+            let (activity, label) =
+                zapper_working_row(queued, waiting, notice, progress, streaming, elapsed_secs);
+            let theme = Theme::of(cx).clone();
+            // The thinking word shimmers, as a running tool's title does.
+            let shimmer_started =
+                (activity == ZapperActivity::Thinking && !cx.reduce_motion()).then(shimmer_epoch);
             return Some(
                 div()
+                    .debug_selector(|| "zapper-working-row".into())
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .pt(px(Theme::SPACE_LG))
                     .text_size(crate::typography::text_sm())
-                    .text_color(Theme::of(cx).text_muted)
+                    .text_color(theme.text_muted)
                     .child(active_zapper_face(&face, 22., activity))
-                    .child(label)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(shimmer_title(
+                                format!("zapper-working-{}", cx.entity_id()),
+                                SharedString::from(label),
+                                shimmer_started,
+                                theme.text_muted,
+                                theme.text,
+                            )),
+                    )
                     .into_any_element(),
             );
         }
@@ -11104,11 +11208,19 @@ impl Transcript {
                 }
                 let seed_history = !self.veils.contains_key(&row.id)
                     && self.row_model.historical_markdown(&row.id).is_some();
+                // A Zapper message easing in fades as one piece, bubble and
+                // text together: the text it arrived with is its baseline,
+                // and only what streams in after that fades on its own.
+                let entering = zapper_reply
+                    && self
+                        .entrances
+                        .progress(&row.entry_id, Instant::now())
+                        .is_some();
                 let veil = (!reduced_motion).then(|| {
                     self.veils
                         .entry(row.id.clone())
                         .or_insert_with(|| {
-                            if seed_history || self.row_model.veil_seeded(&row.id) {
+                            if seed_history || entering || self.row_model.veil_seeded(&row.id) {
                                 Rc::new(RefCell::new(RowVeil::seeded()))
                             } else {
                                 Rc::default()
@@ -11312,6 +11424,25 @@ impl Transcript {
         } else {
             inner
         };
+        // A Zapper's message arriving while its chat is open eases in, the
+        // way its thinking line moved below it; history and rows scrolled
+        // back into view stay still.
+        let entering = (zapper_reply && !motion::reduced_motion(cx))
+            .then(|| self.entrances.progress(&row.entry_id, Instant::now()))
+            .flatten();
+        let inner = match entering {
+            Some(t) => {
+                window.request_animation_frame();
+                motion::message_in(div().w_full(), t)
+                    .child(inner)
+                    .into_any_element()
+            }
+            None => inner,
+        };
+        // A Zapper's chat opens under the day and time it started.
+        let opening_label = (ix == 0 && coordinator && history_loader.is_none())
+            .then(|| self.zapper_opening_label(cx))
+            .flatten();
         // Diagram fences this row just requested start rendering after layout.
         self.ensure_diagram_worker(cx);
 
@@ -11357,6 +11488,7 @@ impl Transcript {
                     .max_w(px(self.content_width))
                     .min_w_0()
                     .children(history_loader)
+                    .children(opening_label)
                     .child(inner)
                     .children(strip)
                     .children(trailer),
@@ -13415,7 +13547,6 @@ fn compaction_divider(
                 shimmer_started,
                 theme.text_muted,
                 theme.text_strong,
-                theme,
             ))
             .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
             .into_any_element(),
@@ -15384,13 +15515,21 @@ impl Render for Transcript {
         };
         // The working line rides in the last row; a conversation with no
         // rows yet (one whose agent is starting) shows it on its own, where
-        // its first row will be.
+        // its first row will be, under the label that heads that row. It
+        // fades in, so a new Zapper's chat opens calm and fills in.
         let empty_trailer = self
             .row_model
             .rows()
             .is_empty()
             .then(|| self.render_working_trailer(cx))
             .flatten()
+            .map(|trailer| {
+                let label = self.zapper_opening_label(cx);
+                motion::fade_quick(
+                    "empty-working-line",
+                    div().flex().flex_col().children(label).child(trailer),
+                )
+            })
             .map(|trailer| {
                 div()
                     .absolute()
@@ -16432,5 +16571,81 @@ impl Transcript {
         if let Some(action) = action {
             self.dispatch_image_menu(action, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod zapper_start_tests {
+    use super::*;
+
+    /// A Zapper starting, a send on its way and a turn that hasn't said what
+    /// it does all show one thinking row, never a delivery step ("Sending…")
+    /// or the computer; a degraded path, subagents and the agent's own
+    /// notice still say what they are.
+    #[test]
+    fn starting_and_sending_read_as_the_thinking_row() {
+        let thinking = (ZapperActivity::Thinking, ZAPPER_THINKING.to_owned());
+        assert_eq!(zapper_working_row(false, 0, None, None, false, 0), thinking);
+        assert_eq!(
+            zapper_working_row(false, 0, Some("  ".into()), None, false, 12),
+            thinking,
+            "a blank notice is no notice"
+        );
+        assert_eq!(
+            zapper_working_row(false, 0, None, None, true, 3),
+            (ZapperActivity::Stream, "Writing a reply".into())
+        );
+        assert_eq!(
+            zapper_working_row(
+                false,
+                0,
+                None,
+                Some((ZapperActivity::Read, "Reading")),
+                true,
+                3
+            ),
+            (ZapperActivity::Read, "Reading".into())
+        );
+        assert_eq!(
+            zapper_working_row(true, 0, None, None, false, 0),
+            (
+                ZapperActivity::Wait,
+                "Queued — will send automatically".into()
+            )
+        );
+        assert_eq!(
+            zapper_working_row(false, 2, None, None, false, 0).0,
+            ZapperActivity::Delegate
+        );
+        assert_eq!(
+            zapper_working_row(
+                false,
+                0,
+                Some("Reconnecting to the model".into()),
+                None,
+                false,
+                0
+            ),
+            (ZapperActivity::Wait, "Reconnecting to the model".into())
+        );
+    }
+
+    /// The label over a Zapper's first message.
+    #[test]
+    fn the_opening_label_names_the_day_and_time() {
+        let tz = chrono::Utc;
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-20T15:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let at = |rfc: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let label = |rfc: &str| day_time_label(at(rfc), now, &tz).unwrap();
+        assert_eq!(label("2026-12-20T12:37:00Z"), "Today 12:37 PM");
+        assert_eq!(label("2026-12-19T09:05:00Z"), "Yesterday 9:05 AM");
+        assert_eq!(label("2026-12-03T16:10:00Z"), "Dec 3, 4:10 PM");
+        assert_eq!(label("2025-12-03T16:10:00Z"), "Dec 3, 2025, 4:10 PM");
     }
 }
