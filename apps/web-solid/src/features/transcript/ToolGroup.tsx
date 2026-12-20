@@ -8,7 +8,7 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { diffFile, type FileDiff } from "./diff";
 import { frameThrottled } from "./frame";
 import { Markdown } from "./Markdown";
-import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, fileIcon, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, harnessIcon, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
+import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, fileIcon, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
 import { blobState, fetchBlob, isOpen, toggleOpen } from "./resources";
 import { internResults } from "./model";
 

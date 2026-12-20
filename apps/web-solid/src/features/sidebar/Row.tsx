@@ -26,7 +26,7 @@ import { chatEntries, MenuEntries } from "./menus";
 import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
 import { dialog, dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
 import { option } from "./prefs";
-import { compactCount, githubAvatarAccount, harnessIcon, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
+import { compactCount, githubAvatarAccount, harnessTint, initials, now, singleLine, time, timeAgo } from "./util";
 
 const LABELS: Record<Indicator, string | null> = { working: "Working", awaitingInput: "Input", errored: "Failed", completed: "Done", idle: null };
 
