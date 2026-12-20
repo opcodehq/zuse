@@ -573,11 +573,11 @@ impl PrWatches {
                 let now_inst = Instant::now();
                 let mut due_targets = Vec::new();
                 for record in records.iter().filter(|r| r.status.enabled) {
-                    let is_due = due
-                        .get(&watch_id(&record.status))
-                        .is_none_or(|(at, _, gen_id)| {
-                            *gen_id != record.generation || now_inst >= *at
-                        });
+                    let is_due =
+                        due.get(&watch_id(&record.status))
+                            .is_none_or(|(at, _, gen_id)| {
+                                *gen_id != record.generation || now_inst >= *at
+                            });
                     if is_due
                         && let Some((owner, repo, number)) =
                             crate::source_control::parse_pr_url_parts(&record.status.url)
@@ -596,10 +596,7 @@ impl PrWatches {
                     && !due_targets.is_empty()
                 {
                     let targets: Vec<_> = due_targets.iter().map(|(_, t)| t.clone()).collect();
-                    github
-                        .batch_watch_fingerprints(&targets, false)
-                        .await
-                        .ok()
+                    github.batch_watch_fingerprints(&targets, false).await.ok()
                 } else {
                     None
                 };

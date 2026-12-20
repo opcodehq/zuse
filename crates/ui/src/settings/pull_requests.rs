@@ -237,10 +237,9 @@ impl PullRequestsPage {
                 .await;
             let _ = this.update(cx, |page, cx| {
                 page.github_app_busy = false;
-                match result
-                    .map_err(|e| e.to_string())
-                    .and_then(|v| serde_json::from_value::<PendingDevicePrompt>(v).map_err(|e| e.to_string()))
-                {
+                match result.map_err(|e| e.to_string()).and_then(|v| {
+                    serde_json::from_value::<PendingDevicePrompt>(v).map_err(|e| e.to_string())
+                }) {
                     Ok(prompt) => {
                         page.github_app.pending = Some(prompt);
                         page.github_app.error = None;
@@ -779,60 +778,67 @@ impl Render for PullRequestsPage {
                 ))
         });
 
-        let github_app_section = (self.github_app.enabled || self.github_app.signed_in).then(|| {
-            let mut card = widgets::section_card(&theme).mt_0();
-            if self.github_app.signed_in {
-                card = card.child(row(
-                    true,
-                    copy(
-                        &theme,
-                        "Zuse for GitHub",
-                        "Dedicated App rate limits · falls back to gh CLI on other repos",
-                    ),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(widgets::badge_active(&theme, "Connected"))
-                        .child(
-                            widgets::text_action(&theme, widgets::ActionTone::Quiet, "Sign out")
+        let github_app_section =
+            (self.github_app.enabled || self.github_app.signed_in).then(|| {
+                let mut card = widgets::section_card(&theme).mt_0();
+                if self.github_app.signed_in {
+                    card = card.child(row(
+                        true,
+                        copy(
+                            &theme,
+                            "Zuse for GitHub",
+                            "Dedicated App rate limits · falls back to gh CLI on other repos",
+                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(widgets::badge_active(&theme, "Connected"))
+                            .child(
+                                widgets::text_action(
+                                    &theme,
+                                    widgets::ActionTone::Quiet,
+                                    "Sign out",
+                                )
                                 .id("pr-github-app-signout")
-                                .on_click(cx.listener(|page, _, _, cx| {
-                                    page.sign_out_github_app(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |page, _, _, cx| {
+                                        page.sign_out_github_app(cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                        false,
+                    ));
+                } else {
+                    let busy = self.github_app_busy || self.github_app.pending.is_some();
+                    card = card.child(row(
+                        true,
+                        copy(
+                            &theme,
+                            "Zuse for GitHub",
+                            "Higher rate limits and PR attribution via the GitHub App",
+                        ),
+                        widgets::text_action(
+                            &theme,
+                            widgets::ActionTone::Filled,
+                            if busy { "Signing in…" } else { "Sign in" },
                         )
+                        .id("pr-github-app-signin")
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.start_github_app_sign_in(cx);
+                        }))
                         .into_any_element(),
-                    false,
-                ));
-            } else {
-                let busy = self.github_app_busy || self.github_app.pending.is_some();
-                card = card.child(row(
-                    true,
-                    copy(
-                        &theme,
-                        "Zuse for GitHub",
-                        "Higher rate limits and PR attribution via the GitHub App",
-                    ),
-                    widgets::text_action(
-                        &theme,
-                        widgets::ActionTone::Filled,
-                        if busy { "Signing in…" } else { "Sign in" },
-                    )
-                    .id("pr-github-app-signin")
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.start_github_app_sign_in(cx);
-                    }))
-                    .into_any_element(),
-                    false,
-                ));
-            }
-            let error = self
-                .github_app
-                .error
-                .as_ref()
-                .map(|msg| widgets::error_strip(&theme, msg.clone()));
-            widgets::section(&theme, "GitHub", card).children(error)
-        });
+                        false,
+                    ));
+                }
+                let error = self
+                    .github_app
+                    .error
+                    .as_ref()
+                    .map(|msg| widgets::error_strip(&theme, msg.clone()));
+                widgets::section(&theme, "GitHub", card).children(error)
+            });
 
         let device_dialog = self.github_app.pending.as_ref().map(|pending| {
             let code = pending.user_code.clone();

@@ -431,9 +431,7 @@ impl GitHubAppSignIn {
                     let now = now_ms();
                     let session = GitHubAppSession {
                         access_token,
-                        access_token_expires_at_ms: token_resp
-                            .expires_in
-                            .map(|s| now + s * 1000),
+                        access_token_expires_at_ms: token_resp.expires_in.map(|s| now + s * 1000),
                         refresh_token: token_resp.refresh_token,
                         refresh_token_expires_at_ms: token_resp
                             .refresh_token_expires_in
@@ -675,9 +673,7 @@ impl GitHubCredentials {
                 fingerprint,
             });
         }
-        if !prefer_personal
-            && let Some(token) = self.app.token().await
-        {
+        if !prefer_personal && let Some(token) = self.app.token().await {
             let fingerprint = fingerprint_token("github.com", &token);
             return Ok(HeldCredential {
                 token,
@@ -957,11 +953,14 @@ impl GitHubHttpClient {
         })
         .await
         .and_then(|(_, body)| {
-            let value: Value = serde_json::from_str(&body).map_err(|_| ChangeRequestError::Decode)?;
+            let value: Value =
+                serde_json::from_str(&body).map_err(|_| ChangeRequestError::Decode)?;
             if let Some(cost) = value["data"]["rateLimit"]["cost"].as_u64() {
                 tracing::debug!(
                     graphql_cost = cost,
-                    remaining = value["data"]["rateLimit"]["remaining"].as_u64().unwrap_or(0),
+                    remaining = value["data"]["rateLimit"]["remaining"]
+                        .as_u64()
+                        .unwrap_or(0),
                     "GitHub GraphQL response"
                 );
             }
@@ -1186,7 +1185,10 @@ impl GitHubHttpClient {
                 return Err(ChangeRequestError::RateLimited);
             }
             let (status, headers, body) = send(cred.clone()).await?;
-            let exhausted = self.quota.observe("github.com", &cred.fingerprint, &headers).await;
+            let exhausted = self
+                .quota
+                .observe("github.com", &cred.fingerprint, &headers)
+                .await;
 
             // Check if GitHub App token was refused because the App isn't installed on this repo.
             if cred.source == CredentialSource::App && is_app_refusal(status, &body) {
@@ -1226,8 +1228,8 @@ impl GitHubHttpClient {
     where
         F: Fn(HeldCredential) -> Fut,
         Fut: std::future::Future<
-            Output = Result<(u16, HeaderMap, String, bool, bool), ChangeRequestError>,
-        >,
+                Output = Result<(u16, HeaderMap, String, bool, bool), ChangeRequestError>,
+            >,
     {
         let mut cred = self.credentials.get(false).await?;
         loop {
@@ -1245,7 +1247,10 @@ impl GitHubHttpClient {
                 return Err(ChangeRequestError::RateLimited);
             }
             let (status, headers, body, not_modified, has_next) = send(cred.clone()).await?;
-            let exhausted = self.quota.observe("github.com", &cred.fingerprint, &headers).await;
+            let exhausted = self
+                .quota
+                .observe("github.com", &cred.fingerprint, &headers)
+                .await;
 
             if cred.source == CredentialSource::App && is_app_refusal(status, &body) {
                 if let Ok(personal) = self.credentials.get(true).await {
@@ -1351,13 +1356,33 @@ mod tests {
 
         assert_eq!(quota.observe("github.com", "fp1", &headers).await, None);
         // Background polling (< 10% = 500) is paused until reset.
-        assert!(quota.admit("github.com", "graphql", "fp1", false).await.is_err());
+        assert!(
+            quota
+                .admit("github.com", "graphql", "fp1", false)
+                .await
+                .is_err()
+        );
         // Interactive user requests can still spend the 10% reserve.
-        assert!(quota.admit("github.com", "graphql", "fp1", true).await.is_ok());
+        assert!(
+            quota
+                .admit("github.com", "graphql", "fp1", true)
+                .await
+                .is_ok()
+        );
         // Other resources (e.g. core) are unaffected.
-        assert!(quota.admit("github.com", "core", "fp1", false).await.is_ok());
+        assert!(
+            quota
+                .admit("github.com", "core", "fp1", false)
+                .await
+                .is_ok()
+        );
         // Other credentials are unaffected.
-        assert!(quota.admit("github.com", "graphql", "fp2", false).await.is_ok());
+        assert!(
+            quota
+                .admit("github.com", "graphql", "fp2", false)
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -1371,11 +1396,24 @@ mod tests {
         headers.insert("x-ratelimit-reset", reset.to_string().parse().unwrap());
 
         assert_eq!(
-            quota.observe("github.com", "fp1", &headers).await.as_deref(),
+            quota
+                .observe("github.com", "fp1", &headers)
+                .await
+                .as_deref(),
             Some("core")
         );
-        assert!(quota.admit("github.com", "core", "fp1", true).await.is_err());
-        assert!(quota.admit("github.com", "core", "fp1", false).await.is_err());
+        assert!(
+            quota
+                .admit("github.com", "core", "fp1", true)
+                .await
+                .is_err()
+        );
+        assert!(
+            quota
+                .admit("github.com", "core", "fp1", false)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -1572,8 +1610,14 @@ mod tests {
             .unwrap();
         assert_eq!(http_calls.load(Ordering::SeqCst), 1);
         assert_eq!(fps.len(), 2);
-        assert_eq!(fps[&("opcodehq".into(), "zuse".into(), 10)].head_ref_oid, "aaa");
-        assert_eq!(fps[&("opcodehq".into(), "zuse".into(), 20)].rollup_state, "PENDING");
+        assert_eq!(
+            fps[&("opcodehq".into(), "zuse".into(), 10)].head_ref_oid,
+            "aaa"
+        );
+        assert_eq!(
+            fps[&("opcodehq".into(), "zuse".into(), 20)].rollup_state,
+            "PENDING"
+        );
 
         // Now remaining=250 (<10% of 5000): background call is rejected locally (0 HTTP calls).
         let bg = crate::github_graphql::batch_watch_fingerprints(&client, &targets, false).await;
@@ -1593,7 +1637,9 @@ mod tests {
     #[ignore = "hits real api.github.com (run manually with --ignored --nocapture)"]
     async fn live_real_github_smoke_test() {
         let cli = crate::source_control::GitHubCli::new();
-        let client = cli.direct_http().expect("local direct_http should be active");
+        let client = cli
+            .direct_http()
+            .expect("local direct_http should be active");
 
         // 1. Real full PR detail (PR_DETAIL_QUERY + 5-min cached repo metadata + review threads).
         let t0 = Instant::now();
@@ -1635,7 +1681,11 @@ mod tests {
             .await
             .expect("real diff failed");
         assert!(diff.contains("diff --git "));
-        println!("[1b] diff #1152 ({}ms): {} bytes", td.elapsed().as_millis(), diff.len());
+        println!(
+            "[1b] diff #1152 ({}ms): {} bytes",
+            td.elapsed().as_millis(),
+            diff.len()
+        );
 
         // 2. Real GraphQL PR list page.
         let t1 = Instant::now();

@@ -498,81 +498,82 @@ impl GitHubCli {
                 )>,
             >,
         > = Arc::new(tokio::sync::Mutex::new(None));
-        Ok(self.refresh.watch(format!("pr:{url}:{scope}"), move || {
-            let github = github.clone();
-            let url = url.clone();
-            let scope = scope.clone();
-            let last_good = last_good.clone();
-            async move {
-                if github.credential_scope().await != scope {
-                    return Err(
+        Ok(
+            self.refresh.watch(format!("pr:{url}:{scope}"), move || {
+                let github = github.clone();
+                let url = url.clone();
+                let scope = scope.clone();
+                let last_good = last_good.clone();
+                async move {
+                    if github.credential_scope().await != scope {
+                        return Err(
                         "Account changed. Reopen this pull request to load the current account."
                             .into(),
                     );
-                }
-                // Zero-cost ETag 304 revalidation before spending GraphQL quota.
-                if let Some(client) = github.direct_http()
-                    && let Some((owner, repo, number)) = parse_pr_url_parts(&url)
-                    && let Some((cached_value, updated_at, closed_at)) =
-                        last_good.lock().await.clone()
-                    && let Ok(crate::github_http::ChecksRevalidation::Unchanged { .. }) = client
-                        .revalidate_pr_checks(&format!("{owner}/{repo}"), number, false)
-                        .await
-                {
-                    if let Ok(detail) =
-                        serde_json::from_value::<zuse_protocol::ChangeRequestDetail>(
-                            cached_value.clone(),
-                        )
-                    {
-                        let delay = crate::github_graphql::next_poll_interval(
-                            &detail.state,
-                            detail.ci.state,
-                            updated_at,
-                            closed_at,
-                            chrono::Utc::now(),
-                        )
-                        .unwrap_or(Duration::from_secs(600));
-                        return Ok((cached_value, delay));
                     }
-                }
-                let value = github
-                    .summary_request(&url, true)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if github.credential_scope().await != scope {
-                    return Err(
+                    // Zero-cost ETag 304 revalidation before spending GraphQL quota.
+                    if let Some(client) = github.direct_http()
+                        && let Some((owner, repo, number)) = parse_pr_url_parts(&url)
+                        && let Some((cached_value, updated_at, closed_at)) =
+                            last_good.lock().await.clone()
+                        && let Ok(crate::github_http::ChecksRevalidation::Unchanged { .. }) = client
+                            .revalidate_pr_checks(&format!("{owner}/{repo}"), number, false)
+                            .await
+                    {
+                        if let Ok(detail) = serde_json::from_value::<
+                            zuse_protocol::ChangeRequestDetail,
+                        >(cached_value.clone())
+                        {
+                            let delay = crate::github_graphql::next_poll_interval(
+                                &detail.state,
+                                detail.ci.state,
+                                updated_at,
+                                closed_at,
+                                chrono::Utc::now(),
+                            )
+                            .unwrap_or(Duration::from_secs(600));
+                            return Ok((cached_value, delay));
+                        }
+                    }
+                    let value = github
+                        .summary_request(&url, true)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if github.credential_scope().await != scope {
+                        return Err(
                         "Account changed. Reopen this pull request to load the current account."
                             .into(),
                     );
+                    }
+                    let detail: zuse_protocol::ChangeRequestDetail =
+                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    let now = chrono::Utc::now();
+                    let updated_at = detail
+                        .activity_comments()
+                        .filter_map(|c| {
+                            let ts = if c.submitted_at.is_empty() {
+                                &c.created_at
+                            } else {
+                                &c.submitted_at
+                            };
+                            chrono::DateTime::parse_from_rfc3339(ts)
+                                .ok()
+                                .map(|d| d.with_timezone(&chrono::Utc))
+                        })
+                        .max();
+                    *last_good.lock().await = Some((value.clone(), updated_at, None));
+                    let delay = crate::github_graphql::next_poll_interval(
+                        &detail.state,
+                        detail.ci.state,
+                        updated_at,
+                        None,
+                        now,
+                    )
+                    .unwrap_or(Duration::from_secs(600));
+                    Ok((value, delay))
                 }
-                let detail: zuse_protocol::ChangeRequestDetail =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                let now = chrono::Utc::now();
-                let updated_at = detail
-                    .activity_comments()
-                    .filter_map(|c| {
-                        let ts = if c.submitted_at.is_empty() {
-                            &c.created_at
-                        } else {
-                            &c.submitted_at
-                        };
-                        chrono::DateTime::parse_from_rfc3339(ts)
-                            .ok()
-                            .map(|d| d.with_timezone(&chrono::Utc))
-                    })
-                    .max();
-                *last_good.lock().await = Some((value.clone(), updated_at, None));
-                let delay = crate::github_graphql::next_poll_interval(
-                    &detail.state,
-                    detail.ci.state,
-                    updated_at,
-                    None,
-                    now,
-                )
-                .unwrap_or(Duration::from_secs(600));
-                Ok((value, delay))
-            }
-        }))
+            }),
+        )
     }
 
     pub(crate) fn invalidate_watches(&self) {
@@ -934,7 +935,10 @@ impl GitHubCli {
                 )
                 .await;
             client
-                .invalidate_etags(&format!("repos/{}/{}/pulls/{}", parts[0], parts[1], parts[3]))
+                .invalidate_etags(&format!(
+                    "repos/{}/{}/pulls/{}",
+                    parts[0], parts[1], parts[3]
+                ))
                 .await;
             let mut cache = self.pr_cache.lock().await;
             cache.entries.retain(|entry| !entry.0.contains(&url));
@@ -1065,7 +1069,11 @@ impl GitHubCli {
         owner: &str,
         repo: &str,
     ) -> Option<crate::github_graphql::RepoMetadata> {
-        let key = format!("{}/{}", owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+        let key = format!(
+            "{}/{}",
+            owner.to_ascii_lowercase(),
+            repo.to_ascii_lowercase()
+        );
         {
             let cache = self.repo_metadata_cache.lock().await;
             if let Some((at, meta)) = cache.get(&key)
@@ -1151,8 +1159,11 @@ impl GitHubCli {
                     });
                 }
                 detail.stack = pull_request_stack(detail.number, &open);
-                detail.stack_partial =
-                    stack_partial(&detail.stack, meta.more_open, meta.default_branch.as_deref());
+                detail.stack_partial = stack_partial(
+                    &detail.stack,
+                    meta.more_open,
+                    meta.default_branch.as_deref(),
+                );
             }
             return serde_json::to_value(detail).map_err(|_| ChangeRequestError::Decode);
         }

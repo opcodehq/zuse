@@ -246,7 +246,8 @@ pub fn next_poll_interval(
     if state.eq_ignore_ascii_case("CLOSED") {
         if let Some(closed) = closed_at
             && now.signed_duration_since(closed)
-                >= chrono::Duration::from_std(CLOSED_FINAL_AFTER).unwrap_or(chrono::Duration::hours(24))
+                >= chrono::Duration::from_std(CLOSED_FINAL_AFTER)
+                    .unwrap_or(chrono::Duration::hours(24))
         {
             return None;
         }
@@ -305,7 +306,10 @@ pub async fn batch_watch_fingerprints(
                 continue;
             }
             if let Some(fp) = parse_fingerprint(pr) {
-                results.insert((target.owner.clone(), target.repo.clone(), target.number), fp);
+                results.insert(
+                    (target.owner.clone(), target.repo.clone(), target.number),
+                    fp,
+                );
             }
         }
     }
@@ -456,8 +460,14 @@ pub fn parse_repo_metadata(response: &Value) -> RepoMetadata {
 /// Parse `PR_DETAIL_QUERY` response into `ChangeRequestDetail` + optional `updatedAt`/`closedAt`.
 pub fn parse_pr_detail(
     response: &Value,
-) -> Result<(ChangeRequestDetail, Option<DateTime<Utc>>, Option<DateTime<Utc>>), ChangeRequestError>
-{
+) -> Result<
+    (
+        ChangeRequestDetail,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    ),
+    ChangeRequestError,
+> {
     let data = &response["data"];
     let pr = &data["repository"]["pullRequest"];
     if pr.is_null() {

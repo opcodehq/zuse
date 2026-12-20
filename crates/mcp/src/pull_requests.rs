@@ -12,13 +12,7 @@ use zuse_rpc::methods;
 use crate::tools::ToolDef;
 use crate::zuse::Zuse;
 
-pub const NAMES: &[&str] = &[
-    "pr_list",
-    "pr_read",
-    "pr_diff",
-    "pr_comment",
-    "pr_update",
-];
+pub const NAMES: &[&str] = &["pr_list", "pr_read", "pr_diff", "pr_comment", "pr_update"];
 
 pub fn definitions() -> Vec<ToolDef> {
     vec![
@@ -135,9 +129,7 @@ pub fn definitions() -> Vec<ToolDef> {
 pub async fn call(zuse: &Zuse, name: &str, args: Value) -> anyhow::Result<Value> {
     match name {
         "pr_list" => {
-            let repository = args["repository"]
-                .as_str()
-                .context("missing repository")?;
+            let repository = args["repository"].as_str().context("missing repository")?;
             let filter = args["filter"].as_str().unwrap_or("all");
             let refresh = args["refresh"].as_bool().unwrap_or(false);
             let mut params = json!({
