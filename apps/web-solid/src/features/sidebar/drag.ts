@@ -5,21 +5,24 @@
 // needs a time, so neither takes drops (the row menu snoozes).
 import { createSignal } from "solid-js";
 import type { Zone } from "./model";
-import { dragging, setDragging } from "./overlay";
-import { changePins, changeSection, pinnedIds, placePin, sections } from "./pins";
+import { dragging, draggingGroup, setDragging, setDraggingGroup } from "./overlay";
+import { changePins, changeSection, changeThreadGroup, pinnedIds, placePin, sections, threadGroupFor } from "./pins";
 import { pinDropReopens, type Shelf } from "@/core/activity-model";
 import { changeAttention, policyFor } from "./attention";
 import { stateOf } from "@/core/attention-model";
 import { chatAttentionState, reopenChat, setChatAttention } from "./attention";
+import { pinThreadGroup, settleThreadGroup, wakeThreadGroup } from "./thread-group-actions";
 
 const MIME = "application/x-zuse-chat";
+const GROUP_MIME = "application/x-zuse-thread-group";
 
 export type DropTarget =
   | { kind: "row"; chatId: string; zone: Zone }
   | { kind: "pinned" }
   | { kind: "section"; id: string }
   | { kind: "regular" }
-  | { kind: "shelf"; shelf: Shelf };
+  | { kind: "shelf"; shelf: Shelf }
+  | { kind: "threadGroup"; shelf: Shelf; groupId: string };
 
 /** Shelves a row can be dropped on. */
 export const shelfTakesDrops = (shelf: Shelf) => shelf === "pinned" || shelf === "active" || shelf === "settled";
@@ -32,7 +35,12 @@ const [indicator, setIndicator] = createSignal<{ key: string; position: Position
 const inRegular = (target: DropTarget) => target.kind === "regular" || (target.kind === "row" && target.zone.kind === "regular");
 
 const keyOf = (target: DropTarget) =>
-  inRegular(target) ? "regular" : target.kind === "row" ? `row:${target.chatId}` : target.kind === "section" ? `section:${target.id}` : target.kind === "shelf" ? `shelf:${target.shelf}` : target.kind;
+  inRegular(target) ? "regular"
+    : target.kind === "row" ? `row:${target.chatId}`
+      : target.kind === "section" ? `section:${target.id}`
+        : target.kind === "threadGroup" ? `threadGroup:${target.shelf}:${target.groupId}`
+          : target.kind === "shelf" ? `shelf:${target.shelf}`
+            : target.kind;
 
 export function startDrag(event: DragEvent, chatId: string) {
   if (!event.dataTransfer) return;
@@ -43,6 +51,17 @@ export function startDrag(event: DragEvent, chatId: string) {
   pending = requestAnimationFrame(() => {
     pending = 0;
     setDragging(chatId);
+  });
+}
+
+export function startGroupDrag(event: DragEvent, shelf: Shelf, groupId: string) {
+  if (!event.dataTransfer) return;
+  event.dataTransfer.setData(GROUP_MIME, `${shelf}:${groupId}`);
+  event.dataTransfer.setData("text/plain", groupId);
+  event.dataTransfer.effectAllowed = "move";
+  pending = requestAnimationFrame(() => {
+    pending = 0;
+    setDraggingGroup({ shelf, groupId });
   });
 }
 
@@ -76,12 +95,14 @@ export function endDrag() {
   if (pending) cancelAnimationFrame(pending);
   pending = 0;
   setDragging(null);
+  setDraggingGroup(null);
   setIndicator(null);
 }
 
 function position(event: DragEvent, target: DropTarget): Position {
   if (inRegular(target)) return "zone";
-  if (target.kind !== "row" || target.zone.kind === "shelf") return "into";
+  if (target.kind === "threadGroup") return "into";
+  if (target.kind !== "row" || (target.zone.kind === "shelf" && !target.zone.groupId)) return "into";
   // The list item includes the gap above its row as padding. The centerline belongs to the row alone.
   const el = event.currentTarget as HTMLElement;
   const rect = el.getBoundingClientRect();
@@ -90,11 +111,21 @@ function position(event: DragEvent, target: DropTarget): Position {
 }
 
 function accepts(target: DropTarget) {
+  const grp = draggingGroup();
+  if (grp) {
+    const shelf = target.kind === "pinned" ? "pinned"
+      : target.kind === "shelf" ? target.shelf
+        : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf
+          : target.kind === "row" && target.zone.kind === "pinned" ? "pinned" : null;
+    return !!shelf && shelfTakesDrops(shelf) && shelf !== grp.shelf;
+  }
   const id = dragging();
   if (!id) return false;
-  const shelf = target.kind === "shelf" ? target.shelf : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
+  const shelf = target.kind === "shelf" ? target.shelf
+    : target.kind === "threadGroup" ? target.shelf
+      : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
   if (shelf && !shelfTakesDrops(shelf)) return false;
-  return !(target.kind === "row" && target.chatId === id && target.zone.kind !== "regular" && target.zone.kind !== "shelf");
+  return !(target.kind === "row" && target.chatId === id && target.zone.kind !== "regular" && (target.zone.kind !== "shelf" || !!target.zone.groupId));
 }
 
 // The element the pointer is over. Browsers send dragenter for the next element before dragleave for the
@@ -137,30 +168,65 @@ export function dropHandlers(target: () => DropTarget | null, base = "") {
     },
     onDrop: (event: DragEvent) => {
       const t = target();
+      const grp = draggingGroup();
       const id = dragging();
-      if (!id || !t || !accepts(t)) return;
+      if ((!id && !grp) || !t || !accepts(t)) return;
       event.preventDefault();
       const where = position(event, t);
-      dropPoint = pointOf(id, event, where);
+      if (id) dropPoint = pointOf(id, event, where);
       endDrag();
-      drop(id, t, where);
+      if (grp) {
+        const shelf: Shelf | null = t.kind === "pinned" ? "pinned"
+          : t.kind === "shelf" ? t.shelf
+            : t.kind === "row" && t.zone.kind === "shelf" ? t.zone.shelf
+              : t.kind === "row" && t.zone.kind === "pinned" ? "pinned" : null;
+        if (shelf) dropGroupOnShelf(grp, shelf);
+        return;
+      }
+      if (id) drop(id, t, where);
     },
   };
 }
 
+function dropGroupOnShelf(grp: { shelf: Shelf; groupId: string }, shelf: Shelf) {
+  if (shelf === "pinned" && grp.shelf !== "pinned") pinThreadGroup(grp.shelf, grp.groupId);
+  else if (shelf === "active") {
+    if (grp.shelf === "pinned") pinThreadGroup("pinned", grp.groupId);
+    else if (grp.shelf === "settled") settleThreadGroup("settled", grp.groupId);
+    else if (grp.shelf === "snoozed") wakeThreadGroup(grp.groupId);
+  } else if (shelf === "settled" && grp.shelf !== "settled") {
+    settleThreadGroup(grp.shelf, grp.groupId);
+  }
+}
+
 /** Activity drops: intent, not placement. Section membership is left alone for Standard. */
-function dropOnShelf(chatId: string, shelf: Shelf) {
+function dropOnShelf(chatId: string, shelf: Shelf, targetGroupId?: string, after?: string | null, before?: string | null) {
+  if (targetGroupId) {
+    changeThreadGroup({ action: "assign", sessionId: chatId, groupId: targetGroupId, after: after ?? null, before: before ?? null });
+  } else if (threadGroupFor(chatId)) {
+    changeThreadGroup({ action: "assign", sessionId: chatId, groupId: null });
+  }
   const cloudTarget = chatId.startsWith("cloud:") ? { kind: "cloudWorkspace" as const, workspaceId: chatId.slice(6) } : null;
   const quiet = cloudTarget ? stateOf(policyFor(cloudTarget), Date.now()).mode !== "active" : chatAttentionState(chatId).mode !== "active";
   if (shelf === "settled") return cloudTarget ? changeAttention(cloudTarget, { mode: "settled" }) : setChatAttention(chatId, { mode: "settled" });
   if (shelf === "active" && pinnedIds().includes(chatId)) changePins({ action: "unpin", sessionId: chatId });
+  if (shelf === "pinned" && !pinnedIds().includes(chatId)) placePin(chatId, null, pinnedIds()[0] ?? null);
   if (quiet) { if (cloudTarget) void changeAttention(cloudTarget, { mode: "active" }); else reopenChat(chatId); }
 }
 
 function drop(chatId: string, target: DropTarget, where: Position) {
   const pins = pinnedIds();
-  const shelf = target.kind === "shelf" ? target.shelf : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf : null;
-  if (shelf) return dropOnShelf(chatId, shelf);
+  if (target.kind === "threadGroup") {
+    return dropOnShelf(chatId, target.shelf, target.groupId);
+  }
+  const rowGroupId = target.kind === "row" && (target.zone.kind === "shelf" || target.zone.kind === "pinned") ? target.zone.groupId : undefined;
+  const shelf = target.kind === "shelf" ? target.shelf
+    : target.kind === "row" && target.zone.kind === "shelf" ? target.zone.shelf
+      : target.kind === "row" && target.zone.kind === "pinned" && rowGroupId ? "pinned" : null;
+  if (shelf) {
+    const anchor = target.kind === "row" ? target.chatId : null;
+    return dropOnShelf(chatId, shelf, rowGroupId, where === "after" ? anchor : null, where === "before" ? anchor : null);
+  }
   // Pinning from a quiet Activity shelf also wakes the thread; reordering an existing pin doesn't.
   const intoPinned = target.kind === "pinned" || (target.kind === "row" && target.zone.kind === "pinned");
   if (intoPinned) {
