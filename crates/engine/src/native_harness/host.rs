@@ -287,7 +287,7 @@ fn application_verdict(
         let routine = match name {
             "intern_acknowledge" | pr_review::TOOL => true,
             // The owner turns automations on; the cloud bounds Slack posts.
-            "intern_automation" | "intern_slack" | "intern_discord" => true,
+            "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => true,
             "intern_command" => {
                 serde_json::from_value::<InternCommand>(input.clone()).is_ok_and(|command| {
                     match command.action {

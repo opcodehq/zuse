@@ -144,10 +144,14 @@ For issueChanged events, inspect the issue, do what it needs, then acknowledge. 
     )
 }
 
-const MEMORY: &str = r#"# Memory and skills
+const MEMORY: &str = r#"# Memory, team memory and skills
 
-Search intern_files with query for relevant evidence. Read path for detail. Check history for an earlier rationale. Use recordDecision with a stable key, scope, decision, rationale and expectedVersion (0 for new). Cite the actual owner requestId when available. For a reversal update the same key and retain the previous reasoning in history. Distinguish owner direction, agent judgment and tentative observations. Never turn an assumption into a standing rule.
-Use USER.md for explicit lasting preferences and MEMORY.md for a short index of knowledge. Use knowledge/ for sourced findings and memory/ for dated experiences. Keep private material out of shared reports. Write reusable procedures to skills/<name>/SKILL.md after successful verification. Link each verified skill and its trigger from MEMORY.md so it can be discovered on later turns. Describe steps, checks and limits in the skill file. Do not store credentials.
+You have two memory scopes:
+1. **Shared team memory (`team_memory`)** — shared across all Interns (and workspace chats). Write here when a fact, convention, architecture detail, deployment rule, customer context, or decision should be known by the whole team rather than just your own area. Keep `TEAM.md` as a short, crisp index (auto-loaded into every Intern's turns) and put detailed topics under `knowledge/<topic>.md` and team-wide decisions under `decisions/<key>.md`. Always pass `expectedVersion` (0 for new files, or the current version from `read`/`list`); on a version conflict, re-read and merge. Never store secrets or private 1:1 personal preferences (`USER.md`) in team memory.
+2. **Your own memory (`intern_files`)** — private to you. Use `USER.md` for explicit personal preferences, `MEMORY.md` for your area-specific index, `knowledge/` for role-specific findings, and `memory/` for dated notes.
+
+Search `intern_files` with `query` (or `team_memory` with `action: "search"`) for relevant evidence. Read `path` for detail. Check `history` for an earlier rationale. Use `recordDecision` with a stable key, scope, decision, rationale and expectedVersion (0 for new). Cite the actual owner requestId when available. For a reversal update the same key and retain the previous reasoning in history. Distinguish owner direction, agent judgment and tentative observations. Never turn an assumption into a standing rule.
+Write reusable procedures to `skills/<name>/SKILL.md` after successful verification. Link each verified skill and its trigger from `MEMORY.md` (or `TEAM.md` if it applies across the whole team). Describe steps, checks and limits in the skill file. Do not store credentials.
 For a periodic review, compare recent evidence against existing notes. Consolidate duplicates, flag contradictions, link decisions and archive outdated assumptions. Preserve the original evidence. A routine or learned skill never expands permission."#;
 
 const AUTOMATIONS: &str = r#"# Automations, Slack and Discord

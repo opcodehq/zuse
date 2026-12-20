@@ -21,6 +21,7 @@ mod remote_threads;
 mod requests;
 mod slack;
 mod supervision;
+mod team_memory;
 mod turn_prompt;
 mod turns;
 

@@ -10,6 +10,8 @@ use zuse_protocol::drive as wire;
 
 /// Top-level Drive folder holding every Intern's folder.
 const INTERNS_FOLDER: &str = "interns";
+/// Top-level Drive folder holding workspace-wide shared team memory.
+const TEAM_MEMORY_FOLDER: &str = "team-memory";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -147,6 +149,12 @@ impl RuntimeControl {
         access: &Access,
         now: i64,
     ) -> Result<String, ApiError> {
+        if intern == zuse_protocol::interns::TEAM_MEMORY_SCOPE {
+            return self
+                .drive()?
+                .ensure_shared_root_tx(tx, access, TEAM_MEMORY_FOLDER, now)
+                .await;
+        }
         let known: Option<String> = sqlx::query_scalar(
             "SELECT item_id FROM zuse_rust_zapper_drive_roots WHERE workspace_id=$1 AND zapper_id=$2",
         )
@@ -434,11 +442,16 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
-        // Serialize this computer's file commands, including concurrent retries,
-        // until the mutation and its durable replay result commit together.
+        // Serialize file commands (per workspace scope for shared team memory,
+        // per computer for an Intern's own files) until commit.
+        let lock_key = if intern == zuse_protocol::interns::TEAM_MEMORY_SCOPE {
+            format!("team-memory:{}", access.owner_id)
+        } else {
+            format!("intern-files:{id}")
+        };
         if command.is_some() {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("intern-files:{id}"))
+                .bind(&lock_key)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -613,15 +626,33 @@ impl RuntimeControl {
                 {
                     return Err(ApiError::conflict("workspace_sharing_changed"));
                 }
+                let write_lock_key = if intern == zuse_protocol::interns::TEAM_MEMORY_SCOPE {
+                    format!("team-memory:{}", final_access.owner_id)
+                } else {
+                    format!("intern-files:{id}")
+                };
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                    .bind(format!("intern-files:{id}"))
+                    .bind(&write_lock_key)
                     .execute(&mut *tx)
                     .await?;
                 drive.lock_tree_tx(&mut tx, final_access).await?;
                 if let Some(done) = sqlx::query_scalar::<_,Value>("SELECT result FROM zuse_rust_zapper_drive_writes WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&command_id).fetch_optional(&mut *tx).await? {
                     return Ok(done);
                 }
-                let current_root:Option<String> = sqlx::query_scalar("SELECT item_id FROM zuse_rust_zapper_drive_roots WHERE workspace_id=$1 AND zapper_id=$2").bind(id).bind(intern).fetch_optional(&mut *tx).await?;
+                let current_root: Option<String> = if intern
+                    == zuse_protocol::interns::TEAM_MEMORY_SCOPE
+                {
+                    drive
+                        .child_tx(&mut tx, final_access, None, TEAM_MEMORY_FOLDER)
+                        .await?
+                        .map(|item| item.id)
+                } else {
+                    sqlx::query_scalar("SELECT item_id FROM zuse_rust_zapper_drive_roots WHERE workspace_id=$1 AND zapper_id=$2")
+                            .bind(id)
+                            .bind(intern)
+                            .fetch_optional(&mut *tx)
+                            .await?
+                };
                 if current_root.as_deref() != Some(root.as_str()) {
                     return Err(ApiError::conflict("intern_file_identity_conflict"));
                 }
