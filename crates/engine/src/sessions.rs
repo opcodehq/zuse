@@ -2319,8 +2319,16 @@ impl SessionsEngine {
                 .map_err(|e| EngineError::Other(e.to_string()))?;
         }
         self.begin_usage_turn(chat_id, &user_id)?;
-        let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent)?;
-        let delivered = bootstrap.as_deref().unwrap_or(prompt);
+        // A coordinator reads an owner message steered into its running turn
+        // as the owner's request, whatever that turn was doing.
+        let framed = self
+            .inner
+            .zappers
+            .get()
+            .and_then(|zappers| zappers.steered_request(chat_id, &user_id, prompt));
+        let agent_prompt = framed.as_deref().unwrap_or(prompt);
+        let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;
+        let delivered = bootstrap.as_deref().unwrap_or(agent_prompt);
         // A steer runs on the configuration live now; record it with the
         // message so a re-dispatch keeps it.
         let sent_with = self.last_request(chat_id).map(|mut request| {
