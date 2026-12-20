@@ -62,8 +62,10 @@ function answer(method: string, params: Row): unknown {
     case M.CLOUD_WORKSPACE_DEFAULTS_UPDATE: server.defaults = { newChatSharing: String(params.newChatSharing), revision: server.defaults.revision + 1, available: true }; return server.defaults;
     case M.CLOUD_WORKSPACE_DELETION: return { deletion: server.deletion };
     case M.CLOUD_WORKSPACE_DELETION_REQUEST:
-      if (params.previewOnly) return { preview: { retainedResources: 2, hostedMachines: 1 }, retainsFinancialHistory: true, requiresConfirmation: server.org };
-      server.deletion = { state: "requested" }; return { accepted: true, state: "requested", resources: {} };
+      if (params.previewOnly) return { preview: { retainedResources: 2, hostedMachines: 1, nativeChats: 3, teammates: 2, pendingInvitations: 1, activeSubscription: true, alreadyRequested: false }, retainsFinancialHistory: true, requiresConfirmation: server.org };
+      server.deletion = { state: "requested" };
+      server.rows = server.rows.filter(row => row.id !== server.org);
+      return { accepted: true, state: "requested", resources: {} };
     case M.CLOUD_MODEL_POLICY: return policy();
     case M.CLOUD_MODEL_POLICY_UPDATE:
       if (params.expectedRevision !== server.policy.revision) throw new Error("Cloud settings are unavailable.");

@@ -156,13 +156,15 @@ impl TeamCard {
         let Some(confirmation) = self.confirmation.clone() else {
             return div().into_any_element();
         };
-        let busy = matches!(self.pending, Some((_, Kind::Mutation | Kind::Admin(_))));
+        let loading = confirmation.loading;
+        let busy = !loading && matches!(self.pending, Some((_, Kind::Mutation | Kind::Admin(_))));
         let typed_ok = confirmation
             .type_to_confirm
             .as_ref()
             .is_none_or(|expected| self.confirm_input.read(cx).value(cx).trim() == expected.trim());
-        let enabled = typed_ok && !busy;
-        let mut card = look::dialog_card(460.)
+        let enabled = !loading && typed_ok && !busy;
+        let is_delete = confirmation.destructive && confirmation.type_to_confirm.is_some();
+        let mut card = look::dialog_card(480.)
             .id("workspace-confirm-dialog")
             .role(Role::AlertDialog)
             .aria_label(SharedString::from(confirmation.title.clone()))
@@ -185,23 +187,47 @@ impl TeamCard {
             let mut lines = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(if is_delete { 8. } else { 4. }))
                 .px(px(14.))
                 .py(px(12.))
                 .rounded(px(look::RADIUS))
-                .bg(s::frame_bg())
+                .bg(if is_delete {
+                    s::destructive_text().opacity(0.06)
+                } else {
+                    s::frame_bg()
+                })
                 .border_1()
-                .border_color(look::hairline());
+                .border_color(if is_delete {
+                    s::destructive_text().opacity(0.25)
+                } else {
+                    look::hairline()
+                });
             for line in &confirmation.details {
                 lines = lines.child(
                     div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
                         .text_size(px(13.))
                         .line_height(px(19.))
                         .text_color(look::text())
-                        .child(line.clone()),
+                        .when(is_delete, |row| {
+                            row.child(div().text_color(s::destructive_text()).child("•"))
+                        })
+                        .child(div().flex_1().min_w_0().child(line.clone())),
                 );
             }
             card = card.child(lines);
+        }
+        if loading {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(look::spinner("workspace-delete-preview-loading", 13.))
+                    .child(look::note("Checking workspace resources…")),
+            );
         }
         if let Some(expected) = &confirmation.type_to_confirm {
             card = card.child(
@@ -211,9 +237,26 @@ impl TeamCard {
                     .gap(px(6.))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .flex_wrap()
                             .text_size(px(13.))
                             .text_color(look::muted())
-                            .child(format!("Type {expected} to confirm.")),
+                            .child("Type")
+                            .child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(look::hairline())
+                                    .bg(s::frame_bg())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(look::text())
+                                    .child(expected.clone()),
+                            )
+                            .child("to confirm"),
                     )
                     .child(
                         look::field()

@@ -29,7 +29,7 @@ export interface Confirmation {
   kind: "member" | "delete";
   title: string;
   message: string;
-  /** What the change costs, from the server's billing preview. */
+  /** What the change costs or affects, from the server's preview. */
   details: string[];
   action: string;
   destructive: boolean;
@@ -39,6 +39,18 @@ export interface Confirmation {
   body: Record<string, unknown>;
   /** The person is removing themselves. */
   leaving: boolean;
+  /** Preview is still loading while the dialog is already open. */
+  loading?: boolean;
+}
+
+export interface DeletionPreview {
+  retainedResources?: number;
+  hostedMachines?: number;
+  nativeChats?: number;
+  teammates?: number;
+  pendingInvitations?: number;
+  activeSubscription?: boolean;
+  alreadyRequested?: boolean;
 }
 
 export const removal = (member: Member, name: string, workspace: string): Confirmation => ({
@@ -59,13 +71,57 @@ export const departure = (membershipId: string, workspace: string): Confirmation
   details: [], action: "Leave workspace", destructive: true, typeToConfirm: null, success: `You left ${workspace}.`,
   body: { membershipId, role: null }, leaving: true,
 });
-export function deletion(organizationId: string, workspace: string, retained: number, idempotencyKey: string): Confirmation {
-  const kept = retained > 0 ? ` ${retained} kept cloud ${retained === 1 ? "computer" : "computers"} will be cleaned up.` : "";
+export function deletionDetails(preview: DeletionPreview | null): string[] {
+  if (!preview) {
+    return [
+      "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.",
+      "All teammates will lose access and pending invitations will be cancelled. Personal accounts and personal AI subscriptions are not affected.",
+      "The workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.",
+    ];
+  }
+  const computers = preview.retainedResources ?? 0;
+  const nativeChats = preview.nativeChats ?? 0;
+  const teammates = preview.teammates ?? 0;
+  const invites = preview.pendingInvitations ?? 0;
+  const chatParts = [
+    computers > 0 ? plural(computers, "cloud computer", "cloud computers") : null,
+    nativeChats > 0 ? plural(nativeChats, "workspace chat", "workspace chats") : null,
+  ].filter(Boolean);
+  const chatLine = chatParts.length
+    ? `${chatParts.join(" and ")} will be stopped and permanently deleted, along with automations and shared data.`
+    : "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.";
+  const peopleParts = [
+    teammates > 0 ? `${plural(teammates, "teammate", "teammates")} will lose access` : null,
+    invites > 0 ? `${plural(invites, "pending invitation", "pending invitations")} will be cancelled` : null,
+  ].filter(Boolean);
+  const peopleLine = peopleParts.length
+    ? `${peopleParts.join(" and ")}. Their personal accounts and personal AI subscriptions are not affected.`
+    : "Teammates' personal accounts and personal AI subscriptions are not affected.";
+  const billingLine = preview.activeSubscription
+    ? "Your active workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain."
+    : "Any workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.";
+  return [chatLine, peopleLine, billingLine];
+}
+
+export function deletion(
+  organizationId: string,
+  workspace: string,
+  preview: DeletionPreview | null,
+  idempotencyKey: string,
+  loading = false,
+): Confirmation {
   return {
-    kind: "delete", title: `Delete ${workspace}?`,
-    message: `This cancels the subscription, stops its cloud computers and removes workspace data for everyone. Billing history and any outstanding balance remain.${kept}`,
-    details: [], action: "Delete workspace", destructive: true, typeToConfirm: workspace, success: "Deletion started. This can take a few minutes.",
-    body: { idempotencyKey, reason: "Requested from workspace settings", confirmWorkspaceId: organizationId }, leaving: false,
+    kind: "delete",
+    title: `Delete ${workspace}?`,
+    message: "This action cannot be undone. Review what will happen before confirming.",
+    details: deletionDetails(preview),
+    action: "Delete workspace",
+    destructive: true,
+    typeToConfirm: workspace,
+    success: `${workspace} is being deleted.`,
+    body: { idempotencyKey, reason: "Requested from workspace settings", confirmWorkspaceId: organizationId },
+    leaving: false,
+    loading,
   };
 }
 export const confirmed = (change: Confirmation, typed: string) => change.typeToConfirm === null || typed.trim() === change.typeToConfirm.trim();

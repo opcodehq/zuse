@@ -17,7 +17,8 @@ export function ChangeDialog() {
 function Change(props: { change: Confirmation }) {
   const [typed, setTyped] = createSignal("");
   const busy = () => team.busy !== null;
-  const ready = () => confirmed(props.change, typed());
+  const loading = () => !!props.change.loading;
+  const ready = () => !loading() && confirmed(props.change, typed());
   const submit = () => { if (ready() && !busy()) void confirmChange(); };
   return (
     <Dialog
@@ -28,12 +29,28 @@ function Change(props: { change: Confirmation }) {
       footer={<><Action disabled={busy()} onClick={cancelChange}>Cancel</Action><Action primary class={props.change.destructive ? "ws-danger" : ""} busy={busy()} disabled={!ready()} onClick={submit}>{props.change.action}</Action></>}
     >
       <div class="pc-form">
-        <Show when={props.change.details.length}><ul class="ws-details"><For each={props.change.details}>{line => <li>{line}</li>}</For></ul></Show>
+        <Show when={props.change.details.length}>
+          <ul class={props.change.kind === "delete" ? "ws-details ws-delete-impact" : "ws-details"}>
+            <For each={props.change.details}>{line => <li>{line}</li>}</For>
+          </ul>
+        </Show>
+        <Show when={loading()}>
+          <p class="ws-hint ws-delete-loading" role="status">Checking workspace resources…</p>
+        </Show>
         <Show when={props.change.typeToConfirm}>
           {name => (
             <label class="pc-field">
-              <span>Type {name()} to confirm.</span>
-              <input class="field" autocomplete="off" spellcheck="false" value={typed()} onInput={event => setTyped(event.currentTarget.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); submit(); } }} />
+              <span>Type <code class="ws-confirm-name">{name()}</code> to confirm</span>
+              <input
+                class="field"
+                placeholder={name()}
+                autocomplete="off"
+                spellcheck="false"
+                autofocus
+                value={typed()}
+                onInput={event => setTyped(event.currentTarget.value)}
+                onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); submit(); } }}
+              />
             </label>
           )}
         </Show>

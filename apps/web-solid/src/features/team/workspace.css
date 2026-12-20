@@ -60,7 +60,12 @@
 .ws-save { display: flex; justify-content: flex-end; gap: 6px; }
 .ws-routing { padding: 8px 0 4px; }
 .ws-details { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--wash); list-style: none; font-size: var(--text-sm); color: var(--text); font-variant-numeric: tabular-nums; }
+.ws-delete-impact { gap: 8px; padding: 12px 14px 12px 26px; border-color: color-mix(in srgb, var(--pc-destructive) 25%, var(--hairline)); background: color-mix(in srgb, var(--pc-destructive) 5%, var(--wash)); list-style: disc; font-size: var(--text-xs); line-height: 18px; }
+.ws-delete-loading { margin-top: -2px; }
+.ws-confirm-name { padding: 1px 6px; border: 1px solid var(--hairline); border-radius: 5px; background: var(--wash); font-family: var(--font-mono, monospace); font-size: 0.92em; font-weight: 500; color: var(--text-strong); user-select: all; }
 .ws-composer { display: flex; flex-direction: column; gap: 8px; }
+.pc-action.ws-danger-outline { border-color: color-mix(in srgb, var(--pc-destructive) 38%, transparent); color: var(--pc-destructive); }
+.pc-action.ws-danger-outline:hover:not(:disabled) { border-color: color-mix(in srgb, var(--pc-destructive) 60%, transparent); background: color-mix(in srgb, var(--pc-destructive) 10%, transparent); }
 .pc-action.ws-danger[data-primary="true"], .pc-action.ws-danger[data-primary="true"]:hover:not(:disabled) { border-color: var(--pc-destructive); background: var(--pc-destructive); color: #fff; }
 
 .ws-minutes { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; width: 150px; height: 28px; padding: 0 9px; border: 1px solid var(--card-border); border-radius: 7px; background: var(--bg); font-size: 11px; color: var(--text-muted); white-space: nowrap; }

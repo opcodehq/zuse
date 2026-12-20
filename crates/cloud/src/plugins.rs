@@ -1594,6 +1594,24 @@ impl PluginControl {
         Ok(())
     }
 
+    pub async fn remove_workspace(&self, tenant: &str) -> Result<(), ApiError> {
+        let connections: Vec<String> = sqlx::query_scalar(
+            "SELECT connection_id FROM zuse_plugin_connections WHERE tenant_id=$1 ORDER BY connection_id",
+        )
+        .bind(tenant)
+        .fetch_all(&self.pool)
+        .await?;
+        for id in connections {
+            let _admitted = self.admit(tenant).await?;
+            self.remove_connection(tenant, &id).await?;
+        }
+        sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1")
+            .bind(tenant)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn remove_connection(&self, tenant: &str, id: &str) -> Result<(), ApiError> {
         sqlx::query("UPDATE zuse_plugin_connections SET state='error' WHERE tenant_id=$1 AND connection_id=$2").bind(tenant).bind(id).execute(&self.pool).await?;
         self.remove_executor(tenant, id).await?;

@@ -79,6 +79,8 @@ pub(super) struct Confirmation {
     pub(super) success: String,
     pub(super) method: &'static str,
     pub(super) body: Value,
+    /// Preview is still loading while the dialog is already open.
+    pub(super) loading: bool,
 }
 
 /// Shown on the settings page right after creating or joining a workspace.
@@ -791,46 +793,31 @@ impl TeamCard {
                 if method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
                     && !data["preview"].is_object()
                 {
+                    let name = self.current_name();
+                    let deleted_org = self.selected_org().map(str::to_owned);
                     self.confirmation = None;
-                    self.flash("Deletion started. This can take a few minutes.", cx);
-                    self.send(
-                        Kind::Admin(methods::CLOUD_WORKSPACE_DELETION),
-                        methods::CLOUD_WORKSPACE_DELETION,
-                        json!({}),
-                        cx,
-                    );
+                    self.flash(format!("{name} is being deleted."), cx);
+                    if let Some(org) = deleted_org {
+                        self.leave_deleted_workspace(&org, cx);
+                    }
                 }
                 if method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
                     && data["preview"].is_object()
                 {
-                    if let Some(org) = self.owner.as_ref().and_then(|(_, org)| org.clone()) {
+                    let preview = &data["preview"];
+                    if preview["alreadyRequested"] == true {
                         let name = self.current_name();
-                        let retained = data["preview"]["retainedResources"].as_u64().unwrap_or(0);
-                        let mut message = "This cancels the subscription, stops its cloud computers and removes workspace data for everyone. Billing history and any outstanding balance remain.".to_owned();
-                        if retained > 0 {
-                            message.push_str(&format!(
-                                " {} kept cloud {} will be cleaned up.",
-                                retained,
-                                if retained == 1 {
-                                    "computer"
-                                } else {
-                                    "computers"
-                                }
-                            ));
+                        let deleted_org = self.selected_org().map(str::to_owned);
+                        self.confirmation = None;
+                        self.flash(format!("{name} is already being deleted."), cx);
+                        if let Some(org) = deleted_org {
+                            self.leave_deleted_workspace(&org, cx);
                         }
-                        self.confirm_input
-                            .update(cx, |input, cx| input.set_value(String::new(), cx));
-                        self.confirmation = Some(Confirmation {
-                            title: format!("Delete {name}?"),
-                            message,
-                            details: vec![],
-                            action: "Delete workspace".into(),
-                            destructive: true,
-                            type_to_confirm: Some(name),
-                            success: "Deletion started.".into(),
-                            method: methods::CLOUD_WORKSPACE_DELETION_REQUEST,
-                            body: json!({"idempotencyKey":format!("workspace-delete:{}",uuid::Uuid::new_v4()),"reason":"Requested from workspace settings","confirmWorkspaceId":org}),
-                        });
+                    } else if let Some(confirmation) = self.confirmation.as_mut()
+                        && confirmation.method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
+                    {
+                        confirmation.details = deletion_details(Some(preview));
+                        confirmation.loading = false;
                     }
                 }
             }
@@ -875,6 +862,14 @@ impl TeamCard {
                             return;
                         }
                     }
+                }
+            }
+            Kind::Admin(methods::CLOUD_WORKSPACE_DELETION_REQUEST) => {
+                if let Some(confirmation) = self.confirmation.as_mut()
+                    && confirmation.method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
+                    && confirmation.loading
+                {
+                    confirmation.loading = false;
                 }
             }
             _ => {}
@@ -929,11 +924,31 @@ impl TeamCard {
             self.pending_success = Some(success);
         }
     }
+    /// Removes a deleted workspace locally and switches to the next available one.
+    fn leave_deleted_workspace(&mut self, org: &str, cx: &mut Context<Self>) {
+        self.workspaces
+            .retain(|row| row["id"].as_str() != Some(org));
+        self.data = Value::Null;
+        self.welcome = None;
+        let next = self
+            .workspaces
+            .iter()
+            .find(|row| !is_legacy_personal(row))
+            .or_else(|| self.workspaces.first())
+            .and_then(|row| row["id"].as_str())
+            .unwrap_or(LEGACY_PERSONAL)
+            .to_owned();
+        self.select_workspace(next, cx);
+    }
+
     /// Runs the confirmed change.
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(confirmation) = self.confirmation.clone() else {
             return;
         };
+        if confirmation.loading {
+            return;
+        }
         if let Some(expected) = &confirmation.type_to_confirm
             && self.confirm_input.read(cx).value(cx).trim() != expected.trim()
         {
@@ -942,21 +957,98 @@ impl TeamCard {
         self.mutate(confirmation.method, confirmation.body, cx);
     }
     fn cancel_confirmation(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.pending,
-            Some((
-                _,
-                Kind::Mutation
-                    | Kind::Preview
-                    | Kind::Admin(methods::CLOUD_WORKSPACE_DELETION_REQUEST)
-            ))
-        ) {
+        let loading_preview = self
+            .confirmation
+            .as_ref()
+            .is_some_and(|confirmation| confirmation.loading);
+        if !loading_preview
+            && matches!(
+                self.pending,
+                Some((
+                    _,
+                    Kind::Mutation
+                        | Kind::Preview
+                        | Kind::Admin(methods::CLOUD_WORKSPACE_DELETION_REQUEST)
+                ))
+            )
+        {
             return;
         }
         self.confirmation = None;
         self.member_preview = None;
+        self.error = None;
         cx.notify();
     }
+}
+
+/// Plain-language impact lines for the workspace deletion confirmation dialog.
+pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
+    let Some(preview) = preview else {
+        return vec![
+            "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.".into(),
+            "All teammates will lose access and pending invitations will be cancelled. Personal accounts and personal AI subscriptions are not affected.".into(),
+            "The workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into(),
+        ];
+    };
+    let computers = preview["retainedResources"].as_u64().unwrap_or(0) as usize;
+    let native_chats = preview["nativeChats"].as_u64().unwrap_or(0) as usize;
+    let teammates = preview["teammates"].as_u64().unwrap_or(0) as usize;
+    let invites = preview["pendingInvitations"].as_u64().unwrap_or(0) as usize;
+    let active_subscription = preview["activeSubscription"].as_bool().unwrap_or(false);
+
+    let mut chat_parts = vec![];
+    if computers > 0 {
+        chat_parts.push(style::plural(
+            computers,
+            "cloud computer",
+            "cloud computers",
+        ));
+    }
+    if native_chats > 0 {
+        chat_parts.push(style::plural(
+            native_chats,
+            "workspace chat",
+            "workspace chats",
+        ));
+    }
+    let chat_line = if chat_parts.is_empty() {
+        "All workspace chats, cloud computers, automations, and shared data will be permanently deleted.".into()
+    } else {
+        format!(
+            "{} will be stopped and permanently deleted, along with automations and shared data.",
+            chat_parts.join(" and ")
+        )
+    };
+
+    let mut people_parts = vec![];
+    if teammates > 0 {
+        people_parts.push(format!(
+            "{} will lose access",
+            style::plural(teammates, "teammate", "teammates")
+        ));
+    }
+    if invites > 0 {
+        people_parts.push(format!(
+            "{} will be cancelled",
+            style::plural(invites, "pending invitation", "pending invitations")
+        ));
+    }
+    let people_line = if people_parts.is_empty() {
+        "Teammates' personal accounts and personal AI subscriptions are not affected.".into()
+    } else {
+        format!(
+            "{}. Their personal accounts and personal AI subscriptions are not affected.",
+            people_parts.join(" and ")
+        )
+    };
+
+    let billing_line = if active_subscription {
+        "Your active workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into()
+    } else {
+        "Any workspace subscription will be cancelled immediately. Billing history and any outstanding balance remain.".into()
+    };
+
+    vec![chat_line, people_line, billing_line]
 }
 
 /// The billing lines of a member-change preview.

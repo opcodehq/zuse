@@ -199,6 +199,7 @@ fn confirmation(body: Value) -> Confirmation {
         success: "Role changed.".into(),
         method: methods::CLOUD_WORKSPACE_MEMBER_UPDATE,
         body,
+        loading: false,
     }
 }
 
@@ -577,17 +578,38 @@ fn deleting_the_workspace_waits_for_its_name_to_be_typed(cx: &mut TestAppContext
         json!([{"id":"team","name":"Acme","role":"owner"}]),
         owner_team(),
     );
-    act(cx, &window, |card, cx| card.ask_delete(cx));
+    act(cx, &window, |card, cx| {
+        card.ask_delete(cx);
+        // Dialog opens immediately while preview loads.
+        let confirmation = card.confirmation.clone().unwrap();
+        assert_eq!(confirmation.type_to_confirm.as_deref(), Some("Acme"));
+        assert!(confirmation.loading);
+    });
     let (preview, _) = last(&seen, methods::CLOUD_WORKSPACE_DELETION_REQUEST);
     act(cx, &window, |card, cx| {
         card.receive(
             preview,
-            bound(Some("team"), json!({"preview":{"retainedResources":2}})),
+            bound(
+                Some("team"),
+                json!({"preview":{"retainedResources":2,"nativeChats":3,"teammates":1,"activeSubscription":true}}),
+            ),
             cx,
         );
         let confirmation = card.confirmation.clone().unwrap();
         assert_eq!(confirmation.type_to_confirm.as_deref(), Some("Acme"));
-        assert!(confirmation.message.contains("2 kept cloud computers"));
+        assert!(!confirmation.loading);
+        assert!(
+            confirmation
+                .details
+                .iter()
+                .any(|line| line.contains("2 cloud computers") && line.contains("3 workspace chats"))
+        );
+        assert!(
+            confirmation
+                .details
+                .iter()
+                .any(|line| line.contains("1 teammate"))
+        );
         card.confirm(cx);
     });
     assert_eq!(
@@ -605,8 +627,19 @@ fn deleting_the_workspace_waits_for_its_name_to_be_typed(cx: &mut TestAppContext
         card.cancel_confirmation(cx);
         assert!(card.confirmation.is_some());
     });
-    let (_, params) = last(&seen, methods::CLOUD_WORKSPACE_DELETION_REQUEST);
+    let (confirm_id, params) = last(&seen, methods::CLOUD_WORKSPACE_DELETION_REQUEST);
     assert_eq!(params["confirmWorkspaceId"], "team");
+    act(cx, &window, |card, cx| {
+        card.receive(
+            confirm_id,
+            bound(Some("team"), json!({"accepted":true,"state":"requested"})),
+            cx,
+        );
+        assert!(card.confirmation.is_none());
+        assert!(card.workspaces.is_empty());
+    });
+    let (_, select_params) = last(&seen, methods::SELECT_ORG);
+    assert_eq!(select_params["organizationId"], LEGACY_PERSONAL);
 }
 
 #[gpui::test]
