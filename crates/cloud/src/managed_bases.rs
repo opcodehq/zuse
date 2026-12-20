@@ -1070,3 +1070,7 @@ mod inference_tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "managed_bases/stable_runtime.rs"]
+mod stable_runtime_tests;

@@ -26,11 +26,19 @@ pub(super) async fn register(
     file.register(
         owner,
         &key.verifying_key(),
-        crate::runtime_releases::ReleaseState::Stable,
+        crate::runtime_releases::ReleaseState::Staging,
         now,
     )
     .await
     .unwrap();
+    // These tests are about updating to a stable release, not promoting one:
+    // promotion needs a verified base that boots the release (ROLL-10,
+    // `managed_bases/stable_runtime.rs`), so the fixture moves the row itself.
+    sqlx::query("UPDATE zuse_rust_runtime_releases SET state='stable' WHERE sha256=$1")
+        .bind(sha)
+        .execute(owner)
+        .await
+        .unwrap();
 }
 
 /// Give the computer a live runtime credential and a pinned runtime.

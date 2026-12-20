@@ -25,7 +25,7 @@ Status counts come from each file's Invariants table:
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
-| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 15 | 6 | 5 | 4 (ROLL-2, 3, 10, 14) |
+| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
@@ -51,7 +51,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
 | **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
 | **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
-| **Total (excluding reconnect)** | | **168** | **87** | **43** | **38** |
+| **Total (excluding reconnect)** | | **169** | **87** | **45** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

@@ -1,6 +1,11 @@
 # Base follows runtime
 
-Status: part 1 implemented (`Billing::turn_capability`, 2026-12-15); part 2 is a proposal.
+Status: part 1 implemented (`Billing::turn_capability`, 2026-12-15). Part 2
+is partly in (2026-12-20): a runtime cannot become stable until a verified
+base boots it (ROLL-10 in `reliability/base-runtime-rollouts.md`, error
+`runtime_release_stable_requires_base`), enforced by `set-runtime-release-state`,
+`register-runtime-release --state stable` and `infra/cloud/promote.py`. The
+`base-follow.py` tool that bakes the base automatically is not built yet.
 
 ## What happened
 

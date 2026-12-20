@@ -112,6 +112,13 @@ The server verifies the signature again before it stores the release.
 
 ## Promote
 
+A runtime becomes `stable` only once a verified managed base boots it
+(`runtime_release_stable_requires_base`, ROLL-10 in
+`internal-docs/reliability/base-runtime-rollouts.md`). Register the runtime as
+`staging`, bake and register the base that bakes it, then set the runtime
+`stable`, then rebuild account images. Roll back in reverse: retire the base,
+then the runtime.
+
 Certify the release against every verified base it can land on (install,
 `runtime-capabilities`, bootstrap, one prompt, sleep and wake; see "Base
 certification" in the design). Then request `staging` → `canary` → `stable` through the separate
