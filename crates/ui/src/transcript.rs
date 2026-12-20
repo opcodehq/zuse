@@ -3318,7 +3318,6 @@ fn tool_group_title(
         shimmer_started,
         theme.text_muted,
         theme.text_strong,
-        theme,
     )
 }
 
@@ -3357,7 +3356,6 @@ fn shimmer_strip_spans(text_width: f32, shimmer_phase: f32) -> Vec<(f32, f32, f3
 struct ShimmerOverlay {
     key: SharedString,
     text: SharedString,
-    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
     started_at: Instant,
@@ -3371,14 +3369,12 @@ impl RenderOnce for ShimmerOverlay {
         let view = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<Entity<ShimmerOverlayView>>, _| {
                 let text = self.text.clone();
-                let font_family = self.font_family.clone();
                 let base = self.base;
                 let peak = self.peak;
                 let started_at = self.started_at;
                 let view = previous.unwrap_or_else(|| {
                     cx.new(|_| ShimmerOverlayView {
                         text: text.clone(),
-                        font_family: font_family.clone(),
                         base,
                         peak,
                         started_at,
@@ -3386,13 +3382,11 @@ impl RenderOnce for ShimmerOverlay {
                 });
                 view.update(cx, |view, cx| {
                     if view.text != text
-                        || view.font_family != font_family
                         || view.base != base
                         || view.peak != peak
                         || view.started_at != started_at
                     {
                         view.text = text;
-                        view.font_family = font_family;
                         view.base = base;
                         view.peak = peak;
                         view.started_at = started_at;
@@ -3409,7 +3403,6 @@ impl RenderOnce for ShimmerOverlay {
 
 struct ShimmerOverlayView {
     text: SharedString,
-    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
     started_at: Instant,
@@ -3423,13 +3416,24 @@ impl Render for ShimmerOverlayView {
         motion::pulse_lease_slow(cx.entity_id(), cx);
         let shimmer_phase = tool_title_shimmer_phase(self.started_at, Instant::now());
         let overlay_text = self.text.clone();
-        let overlay_font = gpui::font(self.font_family.clone());
         let (base, peak) = (self.base, self.peak);
         canvas(
             move |bounds, window, _| {
+                // The sweep is a recoloured copy of the title painted exactly
+                // over it, so it shapes with the style the title inherits
+                // (font, size, snapped line height), as gpui's text element
+                // does: any other metrics draw a second, offset copy.
+                let style = window.text_style();
+                let overlay_font = style.font();
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let line_height = window.pixel_snap(
+                    style
+                        .line_height
+                        .to_pixels(font_size.into(), window.rem_size()),
+                );
                 let probe = window.text_system().shape_line(
                     overlay_text.clone(),
-                    px(TOOL_LABEL_SIZE),
+                    font_size,
                     &[TextRun {
                         len: overlay_text.len(),
                         font: overlay_font.clone(),
@@ -3446,7 +3450,7 @@ impl Render for ShimmerOverlayView {
                 for (left, right, amount) in spans {
                     let line = window.text_system().shape_line(
                         overlay_text.clone(),
-                        px(TOOL_LABEL_SIZE),
+                        font_size,
                         &[TextRun {
                             len: overlay_text.len(),
                             font: overlay_font.clone(),
@@ -3459,9 +3463,9 @@ impl Render for ShimmerOverlayView {
                     );
                     strips.push((left, right, line));
                 }
-                strips
+                (strips, line_height)
             },
-            move |bounds, strips, window, cx| {
+            move |bounds, (strips, line_height), window, cx| {
                 for (left, right, line) in strips {
                     let mask = ContentMask {
                         bounds: Bounds {
@@ -3470,7 +3474,6 @@ impl Render for ShimmerOverlayView {
                         },
                     };
                     window.with_content_mask(Some(mask), |window| {
-                        let line_height = px(TOOL_LABEL_LINE_HEIGHT);
                         let _ = line.paint(
                             bounds.origin,
                             line_height,
@@ -3496,7 +3499,6 @@ fn shimmer_title(
     shimmer_started: Option<Instant>,
     base: gpui::Hsla,
     peak: gpui::Hsla,
-    theme: &Theme,
 ) -> AnyElement {
     let Some(started_at) = shimmer_started else {
         // Keep the ordinary inherited hover color when the group is settled
@@ -3510,7 +3512,6 @@ fn shimmer_title(
     let overlay = div().absolute().inset_0().child(ShimmerOverlay {
         key: key.into(),
         text: text.clone(),
-        font_family: theme.font_sans_fixed.clone(),
         base,
         peak,
         started_at,
@@ -6841,6 +6842,8 @@ impl Transcript {
                     .iter()
                     .filter(|entry| entry.role == MessageRole::Assistant)
                     .map(|entry| (entry.id.as_str(), entry.created_at)),
+                // The line the previous frame showed, when it was this chat's.
+                !attached && self.last_line != Line::None,
                 chrono::Utc::now().timestamp_millis(),
                 Instant::now(),
             );
@@ -9204,7 +9207,6 @@ impl Transcript {
         }
         let shimmer_started = (working && !reduce_motion).then(shimmer_epoch);
         let (base, peak) = (theme.text_muted, theme.text);
-        let status_theme = theme.clone();
         let state = self
             .workflow_boards
             .get(row_id)
@@ -9233,14 +9235,7 @@ impl Transcript {
                 now_ms: crate::workflow_board::now_ms(),
                 spin: (!reduce_motion).then(|| crate::workflow_board::spin_epoch().elapsed()),
                 status_shimmer: Some(Box::new(move |text| {
-                    shimmer_title(
-                        shimmer_key,
-                        text,
-                        shimmer_started,
-                        base,
-                        peak,
-                        &status_theme,
-                    )
+                    shimmer_title(shimmer_key, text, shimmer_started, base, peak)
                 })),
             },
             dispatch,
@@ -10467,7 +10462,6 @@ impl Transcript {
                                 shimmer_started,
                                 theme.text_muted,
                                 theme.text,
-                                &theme,
                             )),
                     )
                     .into_any_element(),
@@ -11197,11 +11191,19 @@ impl Transcript {
                 }
                 let seed_history = !self.veils.contains_key(&row.id)
                     && self.row_model.historical_markdown(&row.id).is_some();
+                // A Zapper message easing in fades as one piece, bubble and
+                // text together: the text it arrived with is its baseline,
+                // and only what streams in after that fades on its own.
+                let entering = zapper_reply
+                    && self
+                        .entrances
+                        .progress(&row.entry_id, Instant::now())
+                        .is_some();
                 let veil = (!reduced_motion).then(|| {
                     self.veils
                         .entry(row.id.clone())
                         .or_insert_with(|| {
-                            if seed_history || self.row_model.veil_seeded(&row.id) {
+                            if seed_history || entering || self.row_model.veil_seeded(&row.id) {
                                 Rc::new(RefCell::new(RowVeil::seeded()))
                             } else {
                                 Rc::default()
@@ -13524,7 +13526,6 @@ fn compaction_divider(
                 shimmer_started,
                 theme.text_muted,
                 theme.text_strong,
-                theme,
             ))
             .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
             .into_any_element(),

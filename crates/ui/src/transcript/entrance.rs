@@ -27,22 +27,27 @@ impl Entrances {
         *self = Self::default();
     }
 
-    /// Note the chat's messages (id, epoch ms stamp). One first seen now and
-    /// stamped after the chat opened starts its entrance at `now`.
+    /// Note the chat's messages (id, epoch ms stamp). One first seen now
+    /// starts its entrance at `now` when it is stamped after the chat opened,
+    /// or when it is the first the chat shows under a thinking line that was
+    /// on screen (`thinking`): a new Zapper's first reply, whatever clock
+    /// stamped it.
     pub(super) fn observe<'a>(
         &mut self,
         messages: impl IntoIterator<Item = (&'a str, i64)>,
+        thinking: bool,
         wall_ms: i64,
         now: Instant,
     ) {
         let opened = *self.opened_ms.get_or_insert(wall_ms);
+        let first = thinking && self.known.is_empty();
         for (id, stamped) in messages {
             if self.known.contains(id) {
                 continue;
             }
             let id = SharedString::from(id.to_owned());
             self.known.insert(id.clone());
-            if stamped >= opened - CLOCK_SLACK_MS {
+            if first || stamped >= opened - CLOCK_SLACK_MS {
                 self.started.insert(id, now);
             }
         }
@@ -72,10 +77,10 @@ mod tests {
     fn only_messages_arriving_after_the_chat_opened_ease_in() {
         let now = Instant::now();
         let mut entrances = Entrances::default();
-        entrances.observe([("old", 1_000), ("older", 500)], 60_000, now);
+        entrances.observe([("old", 1_000), ("older", 500)], false, 60_000, now);
         assert_eq!(entrances.progress("old", now), None, "history is still");
 
-        entrances.observe([("old", 1_000), ("hello", 61_000)], 61_000, now);
+        entrances.observe([("old", 1_000), ("hello", 61_000)], true, 61_000, now);
         assert_eq!(entrances.progress("hello", now), Some(0.0));
         let later = now + crate::motion::MESSAGE_IN.total() / 2;
         assert!(
@@ -87,19 +92,37 @@ mod tests {
         assert_eq!(entrances.progress("hello", landed), None);
 
         // Seen again (a row scrolled back into view): never replays.
-        entrances.observe([("hello", 61_000)], 62_000, landed);
+        entrances.observe([("hello", 61_000)], true, 62_000, landed);
         assert_eq!(entrances.progress("hello", landed), None);
     }
 
     /// A computer whose clock runs a little behind still gets the entrance;
-    /// older history paged in later does not.
+    /// older history paged in later does not, even under a thinking line.
     #[test]
     fn clock_skew_counts_but_paged_history_does_not() {
         let now = Instant::now();
         let mut entrances = Entrances::default();
-        entrances.observe(std::iter::empty(), 60_000, now);
-        entrances.observe([("skewed", 57_000), ("paged", 10_000)], 70_000, now);
+        entrances.observe(std::iter::empty(), false, 60_000, now);
+        entrances.observe([("skewed", 57_000)], false, 70_000, now);
+        entrances.observe([("paged", 10_000)], true, 70_000, now);
         assert!(entrances.progress("skewed", now).is_some());
         assert_eq!(entrances.progress("paged", now), None);
+    }
+
+    /// A new Zapper's first reply under its thinking line eases in even
+    /// when its computer stamped it with a clock far behind; without a
+    /// thinking line on screen, an old stamp is history.
+    #[test]
+    fn a_first_reply_under_the_thinking_line_eases_in_whatever_its_stamp() {
+        let now = Instant::now();
+        let mut entrances = Entrances::default();
+        entrances.observe(std::iter::empty(), true, 60_000, now);
+        entrances.observe([("hello", 1_000)], true, 61_000, now);
+        assert!(entrances.progress("hello", now).is_some());
+
+        let mut opened = Entrances::default();
+        opened.observe(std::iter::empty(), false, 60_000, now);
+        opened.observe([("hello", 1_000)], false, 61_000, now);
+        assert_eq!(opened.progress("hello", now), None);
     }
 }

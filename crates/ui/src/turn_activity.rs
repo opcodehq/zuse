@@ -78,7 +78,8 @@ impl TurnActivity {
 
     /// A new Zapper speaks first: its coordinator shows the same thinking
     /// line a running turn does, from the moment it is created until its
-    /// first reply, on this computer or another (a cloud computer still
+    /// first reply has finished (below that reply while it streams), on this
+    /// computer or another (a cloud computer still
     /// starting or enrolling included). Starting is never its own state on
     /// screen: no banner, no "Starting" word, never an empty chat. Only the
     /// line changes: nothing runs yet that the composer could stop. A turn
@@ -88,11 +89,13 @@ impl TurnActivity {
         let new_zapper = state
             .coordinator_for_chat(chat)
             .is_some_and(|zapper| zapper.coordinator_chat_id == chat);
+        // A first reply still streaming has not ended the start: the line
+        // moves below it and stays while the agent keeps going.
         let replied = state.selected_chat.as_deref() != Some(chat)
-            || state
-                .transcript
-                .iter()
-                .any(|entry| entry.role == zuse_model::MessageRole::Assistant);
+            || state.transcript.iter().any(|entry| {
+                entry.role == zuse_model::MessageRole::Assistant
+                    && entry.status != Some(zuse_model::MessageStatus::Streaming)
+            });
         if quiet && new_zapper && !replied {
             self.line = Line::Working {
                 since: None,
@@ -364,10 +367,18 @@ mod tests {
         );
         assert!(!thinking.running(), "nothing runs yet to stop");
 
-        let hello: zuse_model::SessionMessageEntry = serde_json::from_value(serde_json::json!({
-            "id": "hello", "role": "assistant", "parts": [], "createdAt": 0,
-            "deviceId": "cloud-device"}))
-        .unwrap();
+        let mut hello: zuse_model::SessionMessageEntry =
+            serde_json::from_value(serde_json::json!({
+                "id": "hello", "role": "assistant", "parts": [], "createdAt": 0,
+                "deviceId": "cloud-device", "status": "streaming"}))
+            .unwrap();
+        state.apply_transcript(vec![hello.clone()]);
+        assert_eq!(
+            TurnActivity::local(&state, &chat, Utc::now()).line,
+            thinking.line,
+            "the line moves below a first reply still streaming"
+        );
+        hello.status = Some(zuse_model::MessageStatus::Complete);
         state.apply_transcript(vec![hello]);
         assert_eq!(
             TurnActivity::local(&state, &chat, Utc::now()).line,
