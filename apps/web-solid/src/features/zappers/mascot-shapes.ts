@@ -10,23 +10,24 @@ export const clamp = (v: number, low = 0, high = 1) => Math.min(high, Math.max(l
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const ANGLES = Array.from({ length: SAMPLES }, (_, i) => (i / SAMPLES) * TAU);
 
-/** The radii of a polygon seen from the origin. */
-function cast(points: Point[]) {
-  return ANGLES.map(angle => {
-    const [dx, dy] = [Math.cos(angle), Math.sin(angle)];
-    let best = 0;
-    for (const [i, p] of points.entries()) {
-      const q = points[(i + 1) % points.length]!;
-      const [ex, ey] = [q[0] - p[0], q[1] - p[1]];
-      const den = dx * ey - dy * ex;
-      if (Math.abs(den) < 1e-9) continue;
-      const along = (p[0] * ey - p[1] * ex) / den;
-      const across = (p[0] * dy - p[1] * dx) / den;
-      if (along > best && across >= -1e-6 && across <= 1 + 1e-6) best = along;
-    }
-    return best;
-  });
+/** How far a polygon's edge is from `from`, a point inside it, at `angle`. */
+export function reach(points: Point[], from: Point, angle: number) {
+  const [dx, dy] = [Math.cos(angle), Math.sin(angle)];
+  let best = 0;
+  for (const [i, a] of points.entries()) {
+    const b = points[(i + 1) % points.length]!;
+    const p: Point = [a[0] - from[0], a[1] - from[1]];
+    const [ex, ey] = [b[0] - a[0], b[1] - a[1]];
+    const den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const along = (p[0] * ey - p[1] * ex) / den;
+    const across = (p[0] * dy - p[1] * dx) / den;
+    if (along > best && across >= -1e-6 && across <= 1 + 1e-6) best = along;
+  }
+  return best;
 }
+/** The radii of a polygon seen from the origin. */
+const cast = (points: Point[]) => ANGLES.map(angle => reach(points, [0, 0], angle));
 function polygon(sides: number, radius: number, corner: number, turn: number) {
   const points: Point[] = [];
   for (let i = 0; i < sides; i++) {

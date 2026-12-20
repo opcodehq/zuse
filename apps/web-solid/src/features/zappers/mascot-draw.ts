@@ -2,11 +2,11 @@
 // zapper_mascots/draw.rs; mascot-parity.json holds both to the same shapes.
 // Placing the face on a sphere follows github.com/jeremy-prt/bloub (MIT).
 import type { Dot, Eye, Mouth, Pose } from "./mascot-pose";
-import { ANGLES, block, clamp, cubic, cut, disc, grow, lerp, path, ribbon, SAMPLES, star, TAU, trim, wrap, type Point } from "./mascot-shapes";
+import { ANGLES, block, clamp, cubic, cut, disc, grow, lerp, path, reach, ribbon, SAMPLES, star, TAU, trim, wrap, type Point } from "./mascot-shapes";
 
 /** The side of the square a mascot is drawn in, centred on 0; streaks may leave it. */
 export const SIDE = 210;
-export type Layer = { color: number; alpha: number; smooth: boolean; points: Point[] };
+export type Layer = { color: number; alpha: number; smooth: boolean; /** The body or a ball: what the 3D style shades. */ lit: boolean; points: Point[] };
 const [INK, WHITE, PINK, BLUSH, GOLD, WATER, SMOKE] = [0x1b1b1d, 0xfafafa, 0xff6f86, 0xff5d7d, 0xffd84d, 0x6cc6ff, 0xb4b4bc];
 
 function blend(a: number, b: number, t: number) {
@@ -101,7 +101,7 @@ function onSphere(p: Pose, lon: number, lat: number) {
 export function draw(p: Pose, color: number): Layer[] {
   const out: Layer[] = [], body = p.dim > 0 ? blend(color, 0x77777d, p.dim * 0.8) : color, edge = blend(body, INK, 0.55);
   const put = (fill: number, points: Point[], alpha = 1, curved = false) => {
-    if (points.length > 2 && alpha > 0.01) out.push({ color: fill, alpha, smooth: curved, points });
+    if (points.length > 2 && alpha > 0.01) out.push({ color: fill, alpha, smooth: curved, lit: curved && fill === body, points });
   };
   const streaks = (front: boolean) => {
     for (const arc of p.arcs) for (let i = 0; i < 6; i++) {
@@ -166,6 +166,18 @@ export function draw(p: Pose, color: number): Layer[] {
     else for (const [a, b] of [[[-6, -7], [6, -7]], [[6, -7], [-6, 7]], [[-6, 7], [6, 7]]] as [Point, Point][]) put(blend(body, WHITE, 0.3), to(ribbon([a, b], 1.9)), alpha);
   }
   return out;
+}
+
+const LIGHT = [[0, 0.62], [0.2, 0.28], [0.45, 0], [1, -0.45]] as const;
+/** The 3D style's gradient for a lit layer, from its brightest point outward; see `Layer::shaded` in Rust. */
+export function light({ points, color }: Layer) {
+  const [xs, ys] = [points.map(p => p[0]), points.map(p => p[1])];
+  const [l, r, t, b] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const middle: Point = [(l + r) / 2, (t + b) / 2], out = reach(points, middle, -2.16) * 0.56;
+  return {
+    x: middle[0] - out * 0.556, y: middle[1] - out * 0.831, r: (r - l + b - t) * 0.43,
+    stops: LIGHT.map(([at, level]) => [at, cssColor(blend(color, level > 0 ? WHITE : 0x12061f, Math.abs(level)))] as const),
+  };
 }
 
 /** 0xRRGGBB as CSS. */

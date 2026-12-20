@@ -3,6 +3,7 @@ import type { Zapper, ZapperAvatar } from "@/core/zapper-types";
 import { state } from "@/core/store";
 import { deviceOnline } from "@/core/util";
 import { indicatorFor } from "@/features/sidebar/model";
+import { pref } from "@/features/settings/prefs";
 import { attach } from "./mascot-clock";
 import type { Activity } from "../transcript/turn-activity";
 import { SIDE } from "./mascot-draw";
@@ -49,10 +50,10 @@ function Mascot(props: { avatar: ZapperAvatar; size: number; mood: Mood; activit
   const color = createMemo(() => colors.find(c => c.id === props.avatar.color) ?? colors[0]!);
   let face: ReturnType<typeof attach> | undefined;
   onSettled(() => {
-    face = attach(svg, mascot(), color().body, props.mood, props.activity);
+    face = attach(svg, mascot(), color().body, props.mood, props.activity, pref("mascotStyle"));
     return () => face?.detach();
   });
-  createEffect(() => [mascot(), color().body, props.mood, props.activity] as const, args => face?.update(...args));
+  createEffect(() => [mascot(), color().body, props.mood, props.activity, pref("mascotStyle")] as const, args => face?.update(...args));
   return (
     <svg ref={svg} class="zp-avatar zp-mascot" data-mood={props.mood} data-mascot={mascot().id} viewBox={`${-SIDE / 2} ${-SIDE / 2} ${SIDE} ${SIDE}`} width={props.size} height={props.size} aria-hidden="true" />
   );

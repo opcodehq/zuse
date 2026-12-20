@@ -31,6 +31,8 @@ struct ZapperMascotView: View {
   let avatar: ZapperAvatar
   var resting = false
   var size: CGFloat = 28
+  /// "flat" or "solid", from Appearance settings.
+  @AppStorage("native.mascotStyle") private var style = "flat"
   var body: some View {
     let (mascot, color) = ZapperMascots.resolve(avatar)
     Canvas { context, canvas in
@@ -38,11 +40,29 @@ struct ZapperMascotView: View {
       context.scaleBy(
         x: canvas.width / ZapperMascots.side, y: canvas.height / ZapperMascots.side)
       for layer in resting ? mascot.resting : mascot.awake {
-        let fill = Color(hex: layer.color ?? color.body).opacity(layer.alpha)
-        context.fill(Self.path(layer.path), with: .color(fill))
+        let path = Self.path(layer.path)
+        if layer.color == nil && style == "solid" {
+          context.fill(path, with: Self.light(on: path.boundingRect, color: Color(hex: color.body)))
+        } else {
+          let fill = Color(hex: layer.color ?? color.body).opacity(layer.alpha)
+          context.fill(path, with: .color(fill))
+        }
       }
     }
     .frame(width: size, height: size)
+  }
+  /// The 3D style's shading, as `Layer::shaded` in the Rust engine does it.
+  private static func light(on box: CGRect, color: Color) -> GraphicsContext.Shading {
+    let shadow = Color(hex: 0x12061f)
+    return .radialGradient(
+      Gradient(stops: [
+        .init(color: color.mix(with: .white, by: 0.62, in: .device), location: 0),
+        .init(color: color.mix(with: .white, by: 0.28, in: .device), location: 0.2),
+        .init(color: color, location: 0.45),
+        .init(color: color.mix(with: shadow, by: 0.45, in: .device), location: 1),
+      ]),
+      center: CGPoint(x: box.minX + box.width * 0.35, y: box.minY + box.height * 0.27),
+      startRadius: 0, endRadius: (box.width + box.height) * 0.43)
   }
   private static func path(_ data: String) -> Path {
     if let known = paths[data] { return known }

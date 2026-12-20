@@ -13,6 +13,7 @@ use gpui::{
     KeyDownEvent, Pixels, Point, Render, ScrollDelta, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
+use zuse_protocol::presentation::zapper_mascots::MascotStyle;
 use zuse_theme::vscode::{ImportReport, SourceCompilation};
 use zuse_theme::{
     AccentSelection, CustomThemeEntry, CustomThemeStatus, InstallMode, SurfacePreference,
@@ -464,6 +465,7 @@ pub struct AppearancePage {
     code_layout_size_select: widgets::SelectState,
     diff_view_select: widgets::SelectState,
     diff_colors_select: widgets::SelectState,
+    mascot_style_select: widgets::SelectState,
     reduce_motion_select: widgets::SelectState,
     import_dialog: Option<ImportDialog>,
     import_request: u64,
@@ -736,6 +738,7 @@ impl AppearancePage {
             code_layout_size_select: widgets::SelectState::default(),
             diff_view_select: widgets::SelectState::default(),
             diff_colors_select: widgets::SelectState::default(),
+            mascot_style_select: widgets::SelectState::default(),
             reduce_motion_select: widgets::SelectState::default(),
             import_dialog: None,
             import_request: 0,
@@ -4736,6 +4739,48 @@ impl Render for AppearancePage {
         }
         settings_rows.extend([folder_row, glass_row]);
         let code_layout = self.render_code_layout(&theme, cx);
+        let mascot_style_control = widgets::select(
+            "mascot-style",
+            "Character style",
+            &theme,
+            |page: &mut Self| &mut page.mascot_style_select,
+        )
+        .options(
+            MascotStyle::ALL
+                .into_iter()
+                .map(|style| widgets::SelectOption::new(style.label())),
+            MascotStyle::ALL
+                .into_iter()
+                .position(|style| style == ui_settings.mascot_style)
+                .unwrap_or_default(),
+        )
+        .compact()
+        .width(128.0)
+        .on_select(|_, ix, _, cx| {
+            let style = MascotStyle::ALL[ix];
+            zuse_viewport::zapper_avatar::set_mascot_style(style, cx);
+            crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
+                settings.mascot_style = style;
+            });
+            cx.notify();
+        })
+        .render(&self.mascot_style_select, cx);
+        let mascot_style_row = widgets::card_row(&theme, true)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .child(widgets::row_title(&theme, "Character style"))
+                    .child(widgets::meta_line(
+                        &theme,
+                        vec![
+                            div()
+                                .child("Draw Zapper characters flat, or shaded in 3D.")
+                                .into_any_element(),
+                        ],
+                    )),
+            )
+            .child(mascot_style_control);
         let current_reduce_motion = crate::motion::preference(cx);
         let reduce_motion_control = widgets::select(
             "reduce-motion",
@@ -5010,6 +5055,13 @@ impl Render for AppearancePage {
                                                 .children(settings_rows),
                                         ))
                                         .child(code_layout)
+                                        .child(widgets::section(
+                                            &theme,
+                                            "Zappers",
+                                            widgets::section_card(&theme)
+                                                .mt_0()
+                                                .child(mascot_style_row),
+                                        ))
                                         .child(widgets::section(
                                             &theme,
                                             crate::localization::text("native-motion", cx),

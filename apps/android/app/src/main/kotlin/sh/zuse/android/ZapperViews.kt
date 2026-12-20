@@ -24,6 +24,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
@@ -74,10 +76,25 @@ private val mascotPaths = mutableMapOf<String, Path>()
 /** A parsed outline; the art is a fixed, small set. */
 private fun mascotPath(data: String): Path = mascotPaths.getOrPut(data) { PathParser().parsePathString(data).toPath() }
 
+/** The 3D style's shading, as `Layer::shaded` in the Rust engine does it. */
+private fun mascotLight(path: Path, color: Color): Brush {
+    val box = path.getBounds()
+    val shadow = ZapperTint.hex(0x12061f)
+    return Brush.radialGradient(
+        0f to lerp(color, Color.White, .62f),
+        .2f to lerp(color, Color.White, .28f),
+        .45f to color,
+        1f to lerp(color, shadow, .45f),
+        center = Offset(box.left + box.width * .35f, box.top + box.height * .27f),
+        radius = (box.width + box.height) * .43f,
+    )
+}
+
 /** The shared mascot, standing still. */
 @Composable
 fun ZapperMascot(avatar: ZapperAvatar, size: Dp = 28.dp, resting: Boolean = false) {
     val (mascot, color) = ZapperMascots.resolve(avatar)
+    val solid = LocalNativeAppearance.current.mascots == "solid"
     Canvas(Modifier.size(size)) {
         val unit = this.size.width / ZapperMascots.SIDE
         val middle = this.size.width / 2
@@ -86,7 +103,10 @@ fun ZapperMascot(avatar: ZapperAvatar, size: Dp = 28.dp, resting: Boolean = fals
             scale(unit, unit, pivot = Offset.Zero)
         }) {
             for (layer in if (resting) mascot.resting else mascot.awake) {
-                drawPath(mascotPath(layer.path), ZapperTint.hex(layer.color ?: color.body), alpha = layer.alpha)
+                val path = mascotPath(layer.path)
+                val fill = ZapperTint.hex(layer.color ?: color.body)
+                if (layer.color == null && solid) drawPath(path, mascotLight(path, fill))
+                else drawPath(path, fill, alpha = layer.alpha)
             }
         }
     }

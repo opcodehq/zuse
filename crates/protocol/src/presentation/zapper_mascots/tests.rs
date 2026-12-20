@@ -382,3 +382,24 @@ fn configs_saved_before_custom_images_still_load() {
     );
     assert!(!avatar_image_ok(&huge));
 }
+
+#[test]
+fn shading_stays_on_the_body() {
+    for mascot in MASCOTS {
+        for seconds in 0..12 {
+            for (act, name) in ACTS {
+                for layer in draw(&act_pose(mascot, act, f64::from(seconds)), 0x108dfb) {
+                    let [l, t, r, b] = bounds(&layer);
+                    let lit = layer.lit;
+                    let shaded = layer.shaded();
+                    assert_eq!(shaded.len() > 1, lit);
+                    for ring in &shaded {
+                        let [x, y, w, h] = bounds(ring);
+                        let inside = x > l - 0.01 && y > t - 0.01 && w < r + 0.01 && h < b + 0.01;
+                        assert!(inside, "{} {name}", mascot.id);
+                    }
+                }
+            }
+        }
+    }
+}

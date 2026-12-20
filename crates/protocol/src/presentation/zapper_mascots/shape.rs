@@ -30,23 +30,27 @@ fn sides(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
 
 /// The radii of a polygon seen from the origin.
 fn cast(points: &[Point]) -> Radii {
-    radii(|angle| {
-        let (dy, dx) = angle.sin_cos();
-        let mut best = 0.;
-        for (p, q) in sides(points) {
-            let (ex, ey) = (q.0 - p.0, q.1 - p.1);
-            let den = dx * ey - dy * ex;
-            if den.abs() < 1e-9 {
-                continue;
-            }
-            let along = (p.0 * ey - p.1 * ex) / den;
-            let across = (p.0 * dy - p.1 * dx) / den;
-            if along > best && (-1e-6..=1. + 1e-6).contains(&across) {
-                best = along;
-            }
+    radii(|angle| reach(points, (0., 0.), angle))
+}
+/// How far a polygon's edge is from `from`, a point inside it, at `angle`.
+pub fn reach(points: &[Point], from: Point, angle: f64) -> f64 {
+    let (dy, dx) = angle.sin_cos();
+    let mut best = 0.;
+    for (p, q) in sides(points) {
+        let p = (p.0 - from.0, p.1 - from.1);
+        let q = (q.0 - from.0, q.1 - from.1);
+        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+        let den = dx * ey - dy * ex;
+        if den.abs() < 1e-9 {
+            continue;
         }
-        best
-    })
+        let along = (p.0 * ey - p.1 * ex) / den;
+        let across = (p.0 * dy - p.1 * dx) / den;
+        if along > best && (-1e-6..=1. + 1e-6).contains(&across) {
+            best = along;
+        }
+    }
+    best
 }
 fn polygon(count: usize, radius: f64, corner: f64, turn: f64) -> Radii {
     let mut points = Vec::new();

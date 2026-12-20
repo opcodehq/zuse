@@ -83,6 +83,26 @@ pub static MASCOTS: &[Mascot] = &[
     mascot("breeze", "Breeze", "Nothing but blue skies", BodyId::Cloud, LookId::Happy),
 ];
 
+/// How mascots are drawn. Each app has a setting for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MascotStyle {
+    #[default]
+    Flat,
+    /// Shaded as if round: the body and balls go through [`Layer::shaded`].
+    Solid,
+}
+
+impl MascotStyle {
+    pub const ALL: [Self; 2] = [Self::Flat, Self::Solid];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Solid => "3D",
+        }
+    }
+}
+
 pub struct MascotColor {
     pub id: &'static str,
     pub body: u32,

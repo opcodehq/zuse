@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zuse_protocol::presentation::zapper_mascots::{
-    self, Act, Animator, Mascot, Mood, Pose, SIDE, Step,
+    self, Act, Animator, Mascot, MascotStyle, Mood, Pose, SIDE, Step,
 };
 use zuse_protocol::zappers::{AVATAR_IMAGE_MAX_LEN, Zapper, ZapperAvatar, avatar_image_ok};
 
@@ -128,14 +128,28 @@ fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -
                 } else {
                     live_pose(mascot, act, size, bounds, window, cx)
                 };
-                paint(&pose, body, bounds, window);
+                paint(&pose, body, mascot_style(cx), bounds, window);
             },
         )
         .size(px(size)),
     )
 }
 
-fn paint(pose: &Pose, body: u32, bounds: Bounds<Pixels>, window: &mut Window) {
+struct Style(MascotStyle);
+impl Global for Style {}
+
+/// How mascots are drawn in this app.
+pub fn mascot_style(cx: &App) -> MascotStyle {
+    cx.try_global::<Style>()
+        .map_or_else(Default::default, |s| s.0)
+}
+
+pub fn set_mascot_style(style: MascotStyle, cx: &mut App) {
+    cx.set_global(Style(style));
+    cx.refresh_windows();
+}
+
+fn paint(pose: &Pose, body: u32, style: MascotStyle, bounds: Bounds<Pixels>, window: &mut Window) {
     let unit = f32::from(bounds.size.width.min(bounds.size.height)) / SIDE as f32;
     let centre = bounds.center();
     let at = |(x, y): (f64, f64)| {
@@ -144,7 +158,12 @@ fn paint(pose: &Pose, body: u32, bounds: Bounds<Pixels>, window: &mut Window) {
             centre.y + px(y as f32 * unit),
         )
     };
-    for layer in zapper_mascots::draw(pose, body) {
+    let layers = zapper_mascots::draw(pose, body);
+    let layers: Vec<_> = match style {
+        MascotStyle::Flat => layers,
+        MascotStyle::Solid => layers.into_iter().flat_map(|l| l.shaded()).collect(),
+    };
+    for layer in layers {
         // Strokes are outlines that can cross themselves on tight curves.
         let solid = PathStyle::Fill(FillOptions::non_zero());
         let mut path = PathBuilder::fill().with_style(solid);

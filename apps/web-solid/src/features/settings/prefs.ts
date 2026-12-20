@@ -4,6 +4,8 @@ import { setView, view } from "@/core/view";
 
 export const PRESETS = ["chime", "soft", "pop", "bell", "rise", "bloom"] as const;
 export type CompletionPreset = (typeof PRESETS)[number];
+/** How Zapper characters are drawn. */
+export type MascotStyle = "flat" | "solid";
 export type ReduceMotion = "system" | "on" | "off";
 /** What a plain Enter does in the composer. "auto" inserts a newline only on a software keyboard. */
 export type EnterKeyMode = "auto" | "send" | "newline";
@@ -21,6 +23,7 @@ export interface SettingsPrefs {
   /** Desktop's `agent_update_notifications`. */
   providerUpdateNotifications: boolean;
   reduceMotion: ReduceMotion;
+  mascotStyle: MascotStyle;
   enterKey: EnterKeyMode;
   promptSuggestions: boolean;
 }
@@ -35,6 +38,7 @@ const DEFAULTS: SettingsPrefs = {
   notifyInBackgroundOnly: true,
   providerUpdateNotifications: false,
   reduceMotion: "system",
+  mascotStyle: "flat",
   enterKey: "auto",
   promptSuggestions: true,
 };
@@ -42,6 +46,7 @@ const DEFAULTS: SettingsPrefs = {
 const CHOICES: Partial<Record<keyof SettingsPrefs, readonly string[]>> = {
   completionPreset: PRESETS,
   reduceMotion: ["system", "on", "off"],
+  mascotStyle: ["flat", "solid"],
   enterKey: ["auto", "send", "newline"],
 };
 

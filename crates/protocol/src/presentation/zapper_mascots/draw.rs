@@ -3,7 +3,8 @@
 //! github.com/jeremy-prt/bloub (MIT).
 use super::pose::{Dot, Eye, MarkKind, Mouth, Pose};
 use super::shape::{
-    Point, SAMPLES, angle, block, cubic, cut, disc, grow, lerp, ribbon, star, trim, unit, wrap,
+    Point, SAMPLES, angle, block, cubic, cut, disc, grow, lerp, reach, ribbon, star, trim, unit,
+    wrap,
 };
 use std::f64::consts::TAU;
 
@@ -25,6 +26,8 @@ pub struct Layer {
     /// 0xRRGGBB.
     pub color: u32,
     pub alpha: f64,
+    /// The body or a ball, rather than the face: what the 3D style shades.
+    pub lit: bool,
     pub(super) smooth: bool,
     pub(super) points: Vec<Point>,
 }
@@ -37,7 +40,68 @@ pub enum Step {
     Curve(Point, Point, Point),
 }
 
+/// How the 3D style colours a lit surface from its brightest point outward:
+/// how far out, and how much white (or, below 0, shadow) is mixed in.
+const LIGHT: [(f64, f64); 4] = [(0., 0.62), (0.2, 0.28), (0.45, 0.), (1., -0.45)];
+const SHADOW: u32 = 0x12061f;
+
+/// `color` as the light falls on it `t` of the way out.
+fn lit(color: u32, t: f64) -> u32 {
+    let next = LIGHT
+        .iter()
+        .position(|stop| stop.0 >= t)
+        .unwrap_or(3)
+        .max(1);
+    let (a, b) = (LIGHT[next - 1], LIGHT[next]);
+    let level = lerp(a.1, b.1, unit((t - a.0) / (b.0 - a.0)));
+    blend(color, if level > 0. { WHITE } else { SHADOW }, level.abs())
+}
+
 impl Layer {
+    /// Where the light is brightest, and how far its shading runs.
+    fn light(&self) -> (Point, f64) {
+        let span = |axis: fn(&Point) -> f64| {
+            let all = self.points.iter().map(axis);
+            (
+                all.clone().fold(f64::MAX, f64::min),
+                all.fold(f64::MIN, f64::max),
+            )
+        };
+        let ((l, r), (t, b)) = (span(|p| p.0), span(|p| p.1));
+        let middle = ((l + r) / 2., (t + b) / 2.);
+        let out = reach(&self.points, middle, -2.16) * 0.56;
+        let focus = (middle.0 - out * 0.556, middle.1 - out * 0.831);
+        (focus, (r - l + b - t) * 0.43)
+    }
+
+    /// The 3D style for renderers without round gradients: this layer as
+    /// nested flat ones, each a step closer to the light.
+    pub fn shaded(self) -> Vec<Layer> {
+        if !self.lit {
+            return vec![self];
+        }
+        let (focus, reach) = self.light();
+        let steps = if reach > 40. { 22 } else { 9 };
+        let mut out = vec![Layer {
+            color: lit(self.color, 1.),
+            ..self.clone()
+        }];
+        for i in (0..steps).rev() {
+            let radius = reach * f64::from(i + 1) / f64::from(steps);
+            let points = self.points.iter().map(|p| {
+                let (x, y) = (p.0 - focus.0, p.1 - focus.1);
+                let k = (radius / x.hypot(y).max(1e-6)).min(1.);
+                (focus.0 + x * k, focus.1 + y * k)
+            });
+            out.push(Layer {
+                color: lit(self.color, f64::from(i) / f64::from(steps)),
+                points: points.collect(),
+                ..self
+            });
+        }
+        out
+    }
+
     /// The outline, to be closed after the last step.
     pub fn steps(&self) -> impl Iterator<Item = Step> + '_ {
         let n = self.points.len();
@@ -232,6 +296,7 @@ pub fn draw(p: &Pose, color: u32) -> Vec<Layer> {
             out.push(Layer {
                 color,
                 alpha,
+                lit: smooth && color == body,
                 smooth,
                 points,
             });
