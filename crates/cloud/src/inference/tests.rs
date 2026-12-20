@@ -1605,6 +1605,236 @@ async fn unlimited_plan_reconciles_stream_text_mismatch_while_credits_pass_throu
     task.abort();
 }
 
+/// A plan upstream at `http://{address}/{upstream}/responses` that records
+/// every request it receives, for the placement tests below.
+async fn recording_upstream() -> (
+    std::net::SocketAddr,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let router = {
+        let seen = seen.clone();
+        Router::new().route(
+            "/{upstream}/responses",
+            post(
+                move |axum::extract::Path(upstream): axum::extract::Path<String>, body: String| {
+                    let seen = seen.clone();
+                    async move {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        let model = body["model"].as_str().unwrap().to_owned();
+                        seen.lock().unwrap().push((upstream, model));
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            SUCCESS,
+                        )
+                    }
+                },
+            ),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (address, seen, task)
+}
+
+#[tokio::test]
+async fn local_requests_run_only_on_the_plan_and_never_on_credits() {
+    let (address, seen, task) = recording_upstream().await;
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let ledger = Arc::new(FakeLedger::default());
+    // The add-on covers the model: it runs on the plan, uncharged.
+    let response = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap();
+    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    // No add-on: a credit model from the user's own computer is refused
+    // before anything is held or sent upstream, whatever app asks.
+    let refused = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "credit-account".into(),
+            "two".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CLOUD_ONLY);
+    // The plan is down: a cloud computer would fall back to credits, the
+    // user's own computer fails instead of spending them.
+    let down = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-down".into(),
+            "three".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(down.code, PLAN_UNAVAILABLE);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("plan".into(), "maker/fixture-model".into())]
+    );
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true]);
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(0)]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_local_catalog_lists_only_models_the_add_on_covers() {
+    let mut other = model();
+    other.id = "other/model".into();
+    let inference = Inference::new("fixture-key".into(), vec![model(), other], None)
+        .unwrap()
+        .with_plan(Arc::new(FixturePlan {
+            endpoint: "http://127.0.0.1:9/plan/responses".into(),
+        }));
+    let ids = |models: Vec<Model>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(inference.local_offer("plan-account", &[]).await),
+        vec!["fixture/model"]
+    );
+    // No add-on: no model at all, never the credit list.
+    assert!(
+        inference
+            .local_offer("credit-account", &[])
+            .await
+            .is_empty()
+    );
+    // The workspace model policy still narrows it.
+    assert!(
+        inference
+            .local_offer("plan-account", &["other/model".into()])
+            .await
+            .is_empty()
+    );
+    // Without a plan upstream nothing is Unlimited, so nothing is local.
+    let credits_only = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    assert!(
+        credits_only
+            .local_offer("plan-account", &[])
+            .await
+            .is_empty()
+    );
+}
+
+/// Covers every model for every owner, closed ones included, like a
+/// misconfigured allow-list.
+struct EverythingPlan {
+    endpoint: String,
+}
+#[async_trait::async_trait]
+impl PlanUpstream for EverythingPlan {
+    async fn covered(
+        &self,
+        _: &str,
+        models: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        Ok(models.iter().map(|model| (*model).to_owned()).collect())
+    }
+    async fn credential(&self, _: &str, model: &str) -> Result<Option<PlanCredential>, ApiError> {
+        Ok(Some(PlanCredential {
+            key: Zeroizing::new("plan-key".into()),
+            endpoint: self.endpoint.clone(),
+            model: model.into(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn closed_models_never_reach_the_plan_from_anywhere() {
+    let (address, seen, task) = recording_upstream().await;
+    let mut closed = model();
+    closed.id = "claude-fixture".into();
+    let mut inference = Inference::new("fixture-key".into(), vec![closed], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(EverythingPlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let mut request = body();
+    request["model"] = json!("claude-fixture");
+    let ledger = Arc::new(FakeLedger::default());
+    // A cloud computer runs it on credits, never on the plan.
+    let response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "plan-account".into(),
+            "one".into(),
+            "chat".into(),
+            request.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    // The user's own computer is refused: it is a credit model there.
+    let refused = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-account".into(),
+            "two".into(),
+            "chat".into(),
+            request,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CLOUD_ONLY);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("credits".into(), "claude-fixture".into())]
+    );
+    // Nor is it ever marked Unlimited, so no picker lists it locally.
+    assert!(
+        inference
+            .unlimited("plan-account", &["claude-fixture"])
+            .await
+            .is_empty()
+    );
+    assert!(inference.local_offer("plan-account", &[]).await.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_member_session_never_reaches_the_cloud_computer_inference_route() {
+    // Older apps never call the local route; a member session sent to the
+    // cloud computer route (any app version) is refused before anything.
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer member-session".parse().unwrap());
+    let Err(refused) = principal(None, &headers, Some("computer")).await else {
+        panic!("a member session reached the cloud computer route");
+    };
+    assert_eq!(refused.code, "managed_inference_cloud_computer_required");
+}
+
 #[test]
 fn plan_only_defaults_off_and_round_trips() {
     let models: Vec<Model> = serde_json::from_value(json!([
@@ -1665,7 +1895,7 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
         let inference = inference.clone();
         async move {
             inference
-                .offered(owner, &[])
+                .offered(owner, &[], Placement::Cloud)
                 .await
                 .into_iter()
                 .map(|(model, unlimited)| (model.id.clone(), unlimited))
@@ -1687,21 +1917,42 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
     // The workspace model policy still narrows a covering plan's list.
     assert_eq!(
         inference
-            .offered("plan-account", &["managed/fixture/model".into()])
+            .offered(
+                "plan-account",
+                &["managed/fixture/model".into()],
+                Placement::Cloud
+            )
             .await
             .into_iter()
             .map(|(model, _)| model.id.as_str())
             .collect::<Vec<_>>(),
         vec!["fixture/model"]
     );
+    // The same rule on the user's own computer: only what the plan covers.
+    let local = |owner: &'static str| {
+        let inference = inference.clone();
+        async move {
+            inference
+                .offered(owner, &[], Placement::Local)
+                .await
+                .into_iter()
+                .map(|(model, _)| model.id.clone())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        local("plan-account").await,
+        vec!["fixture/model".to_owned(), "fixture/plan-only".to_owned()]
+    );
+    assert!(local("credit-account").await.is_empty());
     let ledger = Arc::new(FakeLedger::default());
     let mut request = body();
     request["model"] = json!("fixture/plan-only");
-    for (owner, id, runs) in [
-        ("plan-account", "one", true),
+    for (owner, id, refused) in [
+        ("plan-account", "one", None),
         // No plan, or a plan that is down: never falls back to credits.
-        ("credit-account", "two", false),
-        ("plan-down", "three", false),
+        ("credit-account", "two", Some(PLAN_ONLY)),
+        ("plan-down", "three", Some(PLAN_UNAVAILABLE)),
     ] {
         let result = inference
             .clone()
@@ -1715,12 +1966,12 @@ async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
             )
             .await;
         match result {
-            Ok(response) if runs => {
+            Ok(response) if refused.is_none() => {
                 axum::body::to_bytes(response.into_body(), BODY_LIMIT)
                     .await
                     .unwrap();
             }
-            Err(error) if !runs => assert_eq!(error.code, "inference_model_unavailable"),
+            Err(error) if refused == Some(error.code) => {}
             _ => panic!("{owner}: unexpected outcome"),
         }
     }

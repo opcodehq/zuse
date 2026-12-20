@@ -101,9 +101,15 @@ impl Pickers {
                     }
                     catalog.providers.retain(|agent| !agent.models.is_empty());
                 }
+                // The same offer rule as this computer's lists: a cloud
+                // computer offers every credit model the server lists.
                 // Rows are named once, here: a refresh whose rows only carry
                 // their ids keeps the names earlier catalogs gave them.
                 for agent in &mut catalog.providers {
+                    super::offered_rows(
+                        zuse_protocol::model_offer::Placement::Cloud,
+                        &mut agent.models,
+                    );
                     zuse_protocol::model_names::name_rows(&mut agent.models);
                 }
                 let changed = self.cloud.model_error.take().is_some() || self.cloud.model_waiting;

@@ -1776,10 +1776,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
-                    &format!("managed/gpt-{index}"),
-                    &format!("GPT {index}"),
-                )
+                // Locally only Unlimited open credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
+                    &format!("managed/qwen-{index}"),
+                    &format!("Qwen {index}"),
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
@@ -1811,12 +1814,12 @@ mod tests {
         );
 
         let row = cx
-            .debug_bounds("model-row-Zuse-managed/gpt-3")
+            .debug_bounds("model-row-Zuse-managed/qwen-3")
             .expect("visible model");
         picker.update(cx, |picker, _| picker.model_menu.rows_built = 0);
         cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
         picker.read_with(cx, |picker, cx| {
-            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-3");
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-3");
             assert!(Arc::ptr_eq(&items, &picker.reference_items(cx)));
             assert!(
                 picker.model_menu.rows_built < 48,
@@ -1834,10 +1837,10 @@ mod tests {
             let mut refreshed = models;
             refreshed.insert(
                 0,
-                super::super::tests::bare_model("managed/gpt-new", "GPT new"),
+                super::super::tests::bare_model("managed/qwen-new", "Qwen new"),
             );
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
-            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-3");
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-3");
             let _ = picker.reference_items(cx);
             assert_eq!(picker.model_menu.list.logical_scroll_top().item_ix, 82);
         });
@@ -1857,10 +1860,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
-                    &format!("managed/gpt-{index}"),
-                    &format!("GPT {index}"),
-                )
+                // Locally only Unlimited open credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
+                    &format!("managed/qwen-{index}"),
+                    &format!("Qwen {index}"),
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
@@ -1877,7 +1883,7 @@ mod tests {
         });
         cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
         cx.run_until_parked();
-        for query in ["gpt", "GPT", " GPT ", ""] {
+        for query in ["qwen", "QWEN", " Qwen ", ""] {
             picker.update(cx, |picker, cx| {
                 let _ = picker.reference_items(cx);
                 picker.active = 80;
@@ -1898,12 +1904,12 @@ mod tests {
                     0,
                     "query {query:?}"
                 );
-                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-0");
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-0");
             });
         }
         picker.update(cx, |picker, cx| {
             picker.activate_model_row(cx);
-            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-0"));
+            assert_eq!(picker.selection(cx).model_id, Some("managed/qwen-0"));
         });
     }
 
@@ -1920,10 +1926,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
-                    &format!("managed/gpt-{index}"),
-                    &format!("GPT {index}"),
-                )
+                // Locally only Unlimited open credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
+                    &format!("managed/qwen-{index}"),
+                    &format!("Qwen {index}"),
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
@@ -1952,23 +1961,23 @@ mod tests {
                     cx,
                 );
                 assert_eq!(picker.active, 299);
-                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-299");
             })
         });
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            cx.debug_bounds("model-row-Zuse-managed/qwen-299").is_some(),
             "keyboard target must be rendered"
         );
         picker.update(cx, |picker, cx| {
-            picker.pick_model("managed/gpt-299".into(), cx);
-            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            picker.pick_model("managed/qwen-299".into(), cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/qwen-299"));
             picker.scope_model_menu(Some(HarnessId::Zuse), cx);
             assert_eq!(picker.active, 299);
         });
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            cx.debug_bounds("model-row-Zuse-managed/qwen-299").is_some(),
             "tab switch must reveal the active model"
         );
         picker.update(cx, |picker, cx| {
@@ -1976,22 +1985,22 @@ mod tests {
             refreshed.rotate_right(1);
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
             assert_eq!(picker.active, 0);
-            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-299");
         });
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            cx.debug_bounds("model-row-Zuse-managed/qwen-299").is_some(),
             "catalog reorder must reveal the keyboard target"
         );
         picker.update(cx, |picker, cx| {
             picker.activate_model_row(cx);
-            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            assert_eq!(picker.selection(cx).model_id, Some("managed/qwen-299"));
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(models), cx);
         });
         cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            cx.debug_bounds("model-row-Zuse-managed/qwen-299").is_some(),
             "opening must reveal the selected model"
         );
     }

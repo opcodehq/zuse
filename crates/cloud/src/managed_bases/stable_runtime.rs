@@ -16,6 +16,12 @@ fn base(id: &str, runtime: &str) -> ManagedBaseRelease {
     let mut value = json!(release());
     value["releaseId"] = json!(id);
     value["manifest"]["buildId"] = json!(id);
+    // A base that boots a known runtime is one certified for server-admitted
+    // commands: the receipt needs its admission version and the managed
+    // GitHub CLI beside it, or the release does not validate.
+    value["manifest"]["rustCommandAdmissionVersion"] = json!(2);
+    value["manifest"]["githubCli"] = json!({"version":"gh version 2.80.0","sha256":"a".repeat(64),"wrapperSha256":"b".repeat(64),"loginShellResolvedManaged":true});
+    value["manifest"]["rustGithubCliVersion"] = json!(1);
     value["manifest"]["commandAdmission"] = json!({"version":1,"runtimeSha256":runtime,"commandAdmissionVersion":2,"runtimeRpcProtocol":"zuse-rpc-v1","storageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"sessionCommandVersion":1,"executionProgressVersion":1});
     serde_json::from_value(value).unwrap()
 }

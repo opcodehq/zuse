@@ -37,6 +37,10 @@ pub struct HarnessModel {
     pub auto_compact_token_limit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_context_window_percent: Option<f64>,
+    /// The account's add-on covers this credit model: it uses no credits.
+    /// Only the server's list sets it ([`crate::harness_managed`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlimited: bool,
 }
 #[derive(Debug, Clone)]
 pub struct AccountNotice {
@@ -249,6 +253,7 @@ pub(crate) fn inventory(provider: Provider, body: Value) -> Result<Vec<HarnessMo
                 effective_context_window_percent: row["effective_context_window_percent"]
                     .as_f64()
                     .filter(|n| n.is_finite() && *n > 0. && *n <= 100.),
+                unlimited: false,
             },
         );
     }
@@ -281,13 +286,21 @@ struct Transport {
     stop: CancellationToken,
     local: OnceLock<crate::harness_local::LocalModels>,
     workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
+    /// A cloud computer's credit models ([`HarnessModels::set_hosted_managed_inference`]).
     managed: OnceLock<crate::harness_managed::ManagedModels>,
+    /// The user's own computer's Unlimited models, on the account's add-on.
+    unlimited: OnceLock<crate::harness_managed::ManagedModels>,
     hosted: OnceLock<HarnessModels>,
 }
 /// Hosted engines acquire short-lived inference credentials on demand.
 #[async_trait::async_trait]
 pub trait ManagedInferenceCredentials: Send + Sync {
     async fn token(&self) -> Option<zeroize::Zeroizing<String>>;
+    /// The selected organization a member's session works in; `None` for a
+    /// personal workspace and for a cloud computer's grant.
+    fn workspace(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -301,6 +314,7 @@ impl HarnessModels {
         let keys = crate::harness_vendors::ApiKeys::open(directory.join("api-keys.json"));
         let custom = crate::harness_endpoints::CustomEndpoints::open(&directory);
         let workspace = accounts.workspace_models();
+        let member = accounts.member_session();
         let result = Self::configured_api(
             crate::harness_api::ApiModels::load(&directory.join("providers.json"), keys, custom)?,
             Arc::new(accounts),
@@ -312,6 +326,16 @@ impl HarnessModels {
         )?;
         if let Some(workspace) = workspace {
             let _ = result.transport.workspace.set(workspace);
+        }
+        match crate::harness_managed::ManagedModels::local(
+            crate::api_origins::from_env().cloud,
+            Arc::new(member),
+            result.transport.stop.clone(),
+        ) {
+            Ok(unlimited) => {
+                let _ = result.transport.unlimited.set(unlimited);
+            }
+            Err(error) => tracing::warn!(%error, "Unlimited models unavailable on this computer"),
         }
         Ok(result)
     }
@@ -351,6 +375,7 @@ impl HarnessModels {
             local: OnceLock::new(),
             workspace: OnceLock::new(),
             managed: OnceLock::new(),
+            unlimited: OnceLock::new(),
             hosted: OnceLock::new(),
         });
         let broker = Arc::new(AccountBroker::new(transport.clone()));
@@ -368,8 +393,10 @@ impl HarnessModels {
             .set(crate::harness_local::LocalModels::new(accounts, registry));
         self
     }
+    /// Whether this engine can run any `managed/` model: every credit model
+    /// on a cloud computer, the Unlimited ones on the user's own computer.
     pub(crate) fn supports_managed_inference(&self) -> bool {
-        self.transport.managed.get().is_some()
+        self.transport.managed_models().is_some()
     }
 
     pub fn set_hosted_managed_inference(
@@ -459,6 +486,13 @@ impl HarnessModels {
             };
             if let Some(workspace) = self.transport.workspace.get() {
                 local.extend(workspace.models().await.unwrap_or_default());
+            }
+            // A slow server never holds up the rest of the list.
+            if let Some(unlimited) = self.transport.unlimited.get()
+                && let Ok(models) =
+                    tokio::time::timeout(Duration::from_secs(3), unlimited.models(force)).await
+            {
+                local.extend(models);
             }
             let rows = self.transport.sync().await?;
             let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();

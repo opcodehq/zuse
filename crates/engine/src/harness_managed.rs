@@ -1,4 +1,10 @@
-//! Managed inference transport for hosted runtimes.
+//! Managed inference through the Zuse server.
+//!
+//! On a cloud computer ([`Placement::Cloud`]) it lists and runs every credit
+//! model with the computer's workload grant. On the user's own computer
+//! ([`Placement::Local`]) it lists and runs only the Unlimited models the
+//! account's add-on covers, with the member's session; the server refuses
+//! credit models there ([`zuse_protocol::model_offer`]).
 use crate::harness_models::{HarnessModel, ManagedInferenceCredentials};
 use serde::Deserialize;
 use std::{
@@ -11,6 +17,7 @@ use zuse_harness::{
     Error,
     transport::{Authentication, Capabilities, Credential, Protocol, Route},
 };
+use zuse_protocol::model_offer::{self, Placement};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,10 +32,13 @@ struct Model {
 }
 struct Cached {
     at: Instant,
+    /// The workspace the list was read for ([`Placement::Local`]).
+    workspace: Option<String>,
     models: Vec<Model>,
 }
 pub(crate) struct ManagedModels {
     computer: String,
+    placement: Placement,
     credentials: Arc<dyn ManagedInferenceCredentials>,
     cancel: CancellationToken,
     origin: String,
@@ -36,7 +46,32 @@ pub(crate) struct ManagedModels {
     cached: Mutex<Option<Cached>>,
 }
 impl ManagedModels {
+    /// A cloud computer's credit models, with its workload grant.
     pub(crate) fn new(
+        computer: String,
+        origin: String,
+        credentials: Arc<dyn ManagedInferenceCredentials>,
+        cancel: CancellationToken,
+    ) -> Result<Self, Error> {
+        Self::at(Placement::Cloud, computer, origin, credentials, cancel)
+    }
+    /// The Unlimited models of the user's own computer, with the member's
+    /// session. Against a server without the local routes it lists nothing.
+    pub(crate) fn local(
+        origin: String,
+        credentials: Arc<dyn ManagedInferenceCredentials>,
+        cancel: CancellationToken,
+    ) -> Result<Self, Error> {
+        Self::at(
+            Placement::Local,
+            "local".into(),
+            origin,
+            credentials,
+            cancel,
+        )
+    }
+    fn at(
+        placement: Placement,
         computer: String,
         origin: String,
         credentials: Arc<dyn ManagedInferenceCredentials>,
@@ -62,6 +97,7 @@ impl ManagedModels {
         }
         Ok(Self {
             computer,
+            placement,
             credentials,
             cancel,
             origin: origin.trim_end_matches('/').into(),
@@ -73,8 +109,34 @@ impl ManagedModels {
             cached: Mutex::new(None),
         })
     }
-    fn endpoint(&self, operation: &str) -> String {
-        format!("{}/v1/inference/{operation}", self.origin)
+    fn endpoint(&self, operation: &str, workspace: Option<&str>) -> Result<String, Error> {
+        Ok(match (self.placement, workspace) {
+            (Placement::Cloud, _) => format!("{}/v1/inference/{operation}", self.origin),
+            (Placement::Local, None) => {
+                format!("{}/v1/inference/local/{operation}", self.origin)
+            }
+            (Placement::Local, Some(organization)) => {
+                if organization.is_empty()
+                    || !organization
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(Error::AccountsUnavailable);
+                }
+                format!(
+                    "{}/v1/workspaces/{organization}/inference/local/{operation}",
+                    self.origin
+                )
+            }
+        })
+    }
+    /// The workspace requests are made for: none on a cloud computer, whose
+    /// grant names its owner.
+    fn workspace(&self) -> Option<String> {
+        match self.placement {
+            Placement::Cloud => None,
+            Placement::Local => self.credentials.workspace(),
+        }
     }
     async fn token(&self) -> Result<zeroize::Zeroizing<String>, Error> {
         tokio::select! {
@@ -85,21 +147,24 @@ impl ManagedModels {
     }
     async fn inventory(&self, force: bool) -> Result<Vec<Model>, Error> {
         let token = self.token().await?;
+        let workspace = self.workspace();
         let mut cached = self.cached.lock().await;
         if self.cancel.is_cancelled() {
             return Err(Error::Interrupted);
         }
         if !force
             && let Some(cached) = cached.as_ref()
+            && cached.workspace == workspace
             && cached.at.elapsed() < Duration::from_secs(60)
         {
             return Ok(cached.models.clone());
         }
+        let endpoint = self.endpoint("models", workspace.as_deref())?;
         let request = async {
             use futures::StreamExt;
             let response = self
                 .http
-                .get(self.endpoint("models"))
+                .get(&endpoint)
                 .bearer_auth(token.as_str())
                 .send()
                 .await
@@ -131,9 +196,35 @@ impl ManagedModels {
             }
             Ok(catalog.data)
         };
-        let models = tokio::select! { biased; _=self.cancel.cancelled()=>return Err(Error::Interrupted), result=request=>result? };
+        let models = tokio::select! { biased; _=self.cancel.cancelled()=>return Err(Error::Interrupted), result=request=>result };
+        let models = match (models, self.placement) {
+            (Ok(models), _) => models,
+            // The user's own computer lists no Unlimited models while the
+            // server cannot say which (an older server without the local
+            // routes, or a brief outage), and asks again a minute later
+            // rather than on every list.
+            (Err(_), Placement::Local) => vec![],
+            (Err(error), Placement::Cloud) => return Err(error),
+        };
+        let models: Vec<Model> = match self.placement {
+            Placement::Cloud => models,
+            // Every row the local list carries is one the add-on covers; the
+            // shared rule still drops a closed model a server listed.
+            Placement::Local => models
+                .into_iter()
+                .filter(|m| {
+                    model_offer::offered(
+                        Placement::Local,
+                        &format!("managed/{}", m.id),
+                        true,
+                        false,
+                    )
+                })
+                .collect(),
+        };
         *cached = Some(Cached {
             at: Instant::now(),
+            workspace,
             models: models.clone(),
         });
         Ok(models)
@@ -160,6 +251,7 @@ impl ManagedModels {
                 context_window_tokens: Some(m.context_window_tokens),
                 auto_compact_token_limit: None,
                 effective_context_window_percent: None,
+                unlimited: self.placement == Placement::Local,
             })
             .collect()
     }
@@ -175,7 +267,7 @@ impl ManagedModels {
             .ok_or(Error::AccountsUnavailable)?;
         let token = self.token().await?;
         let route = Route {
-            endpoint: self.endpoint("responses"),
+            endpoint: self.endpoint("responses", self.workspace().as_deref())?,
             protocol: Protocol::Responses,
             subscription: false,
             authentication: Authentication::ManagedInference,
@@ -257,6 +349,19 @@ impl ManagedModels {
     }
 }
 
+/// The member's own session, for the Unlimited models of their own computer.
+pub(crate) struct MemberSession(pub(crate) crate::account::Account);
+#[async_trait::async_trait]
+impl ManagedInferenceCredentials for MemberSession {
+    async fn token(&self) -> Option<zeroize::Zeroizing<String>> {
+        let credential = self.0.credential().await.ok()?;
+        Some(zeroize::Zeroizing::new(credential.access_token))
+    }
+    fn workspace(&self) -> Option<String> {
+        self.0.selected_workspace()
+    }
+}
+
 /// Credit models and Cloud computers share the plan's allowance and cap.
 pub(crate) const MEMBER_LIMIT_REACHED: &str = "You've used your monthly limit in this workspace, which covers Cloud computers and credit models. Ask a workspace admin to raise it.";
 pub(crate) const USAGE_CAP_REACHED: &str = "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models.";
@@ -331,6 +436,111 @@ mod tests {
         );
         cancel.cancel();
         assert!(managed.credential("managed/fixture/190").await.is_err());
+        task.abort();
+    }
+
+    /// A member signed in to `workspace` (`None`: personal).
+    struct MemberFixture(Option<&'static str>);
+    #[async_trait::async_trait]
+    impl ManagedInferenceCredentials for MemberFixture {
+        async fn token(&self) -> Option<zeroize::Zeroizing<String>> {
+            Some(zeroize::Zeroizing::new("member-session".into()))
+        }
+        fn workspace(&self) -> Option<String> {
+            self.0.map(str::to_owned)
+        }
+    }
+
+    async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (origin, task)
+    }
+
+    fn row(id: &str) -> serde_json::Value {
+        json!({"id": id, "label": id, "contextWindowTokens": 10000, "maxOutputTokens": 100,
+            "reasoning": [], "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 2})
+    }
+
+    #[tokio::test]
+    async fn local_models_are_the_unlimited_ones_on_the_member_session() {
+        let list = |headers: axum::http::HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer member-session");
+            // A closed model a server lists by mistake is still dropped.
+            Json(json!({"data":[row("qwen4-35b-a3b"), row("claude-fixture")]}))
+        };
+        let router = Router::new()
+            .route("/v1/inference/local/models", get(list))
+            .route("/v1/workspaces/org_team/inference/local/models", get(list));
+        let (origin, task) = serve(router).await;
+        for workspace in [None, Some("org_team")] {
+            let local = ManagedModels::local(
+                origin.clone(),
+                Arc::new(MemberFixture(workspace)),
+                CancellationToken::new(),
+            )
+            .unwrap();
+            let models = local.models(false).await;
+            assert_eq!(
+                models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                vec!["managed/qwen4-35b-a3b"]
+            );
+            assert!(models.iter().all(|m| m.unlimited));
+            let (slug, credential) = local.credential("managed/qwen4-35b-a3b").await.unwrap();
+            assert_eq!(slug, "qwen4-35b-a3b");
+            assert_eq!(credential.access_token, "member-session");
+            assert_eq!(
+                credential.route.endpoint,
+                match workspace {
+                    None => format!("{origin}/v1/inference/local/responses"),
+                    Some(org) => format!("{origin}/v1/workspaces/{org}/inference/local/responses"),
+                }
+            );
+            assert_eq!(
+                credential.route.authentication,
+                Authentication::ManagedInference
+            );
+            // A credit model the add-on does not cover is never runnable here.
+            assert!(local.credential("managed/claude-fixture").await.is_err());
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_older_server_without_local_routes_lists_no_unlimited_models() {
+        // The current production server answers 404 for the local routes.
+        let (origin, task) = serve(Router::new()).await;
+        let local = ManagedModels::local(
+            origin,
+            Arc::new(MemberFixture(None)),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(local.models(false).await.is_empty());
+        assert!(local.credential("managed/qwen4-35b-a3b").await.is_err());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn hosted_rows_are_never_marked_unlimited_by_the_device() {
+        let router = Router::new().route(
+            "/v1/inference/models",
+            get(|| async { Json(json!({"data":[row("kimi-k3")]})) }),
+        );
+        let (origin, task) = serve(router).await;
+        let hosted = ManagedModels::new(
+            "computer".into(),
+            origin,
+            Arc::new(FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let models = hosted.models(false).await;
+        assert_eq!(models.len(), 1);
+        assert!(!models[0].unlimited);
         task.abort();
     }
 
