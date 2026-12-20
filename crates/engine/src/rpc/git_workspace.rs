@@ -270,21 +270,59 @@ impl EngineRpc {
                                     "This checkout has no supported GitHub remote.".into(),
                                 )
                             })?;
-                        Some(
-                            this.github
+                        let base_repo = base_repository.as_deref().filter(|s| !s.trim().is_empty());
+                        let head_sha = current.head_sha.as_deref().unwrap();
+                        // Prefer Zuse Cloud's GitHub App endpoint for verified same-repo PRs
+                        // (after resolving fork parents and verifying the published remote SHA),
+                        // falling back seamlessly to direct GitHub HTTP / `gh`.
+                        let cloud_url = if let Some(links) = &this.pull_request_links
+                            && let Some((canonical_repo, resolved_base)) = this
+                                .github
+                                .preflight_same_repo_pull_request(
+                                    &repository,
+                                    &source.branch.head_branch,
+                                    head_sha,
+                                    base,
+                                    base_repo,
+                                )
+                                .await
+                        {
+                            let created_via_cloud = links
+                                .try_create_pull_request(
+                                    &canonical_repo,
+                                    title,
+                                    &source.branch.head_branch,
+                                    &resolved_base,
+                                    body,
+                                    *draft,
+                                )
+                                .await;
+                            if created_via_cloud.is_some() {
+                                this.github.invalidate_pr_cache().await;
+                                this.github.invalidate_watches();
+                            }
+                            created_via_cloud
+                        } else {
+                            None
+                        };
+                        let url = match cloud_url {
+                            Some(url) => url,
+                            None => this
+                                .github
                                 .create_pull_request(
                                     &repository,
                                     &source.branch.head_branch,
-                                    current.head_sha.as_deref().unwrap(),
+                                    head_sha,
                                     title,
                                     body,
                                     base,
-                                    base_repository.as_deref().filter(|s| !s.trim().is_empty()),
+                                    base_repo,
                                     *draft,
                                 )
                                 .await
                                 .map_err(change_request_rpc_error)?,
-                        )
+                        };
+                        Some(url)
                     } else {
                         let result = crate::git_workspace::apply(
                             &this.repos,

@@ -69,6 +69,10 @@ pub struct Route {
     pub tool_namespace: Option<String>,
     #[serde(default)]
     pub include_encrypted_reasoning: bool,
+    /// Use persistent WebSocket mode for OpenAI Responses API when supported,
+    /// falling back to HTTP SSE if the upgrade handshake fails.
+    #[serde(default)]
+    pub websocket: bool,
     /// The installed Grok CLI version, sent as `x-grok-client-version` on the
     /// Grok login route. That endpoint refuses a request without it (HTTP 426,
     /// "Your Grok CLI version (none) is outdated"). Filled in just before the
@@ -184,6 +188,7 @@ impl Route {
                 None
             },
             include_encrypted_reasoning: provider == "chatgpt",
+            websocket: false,
             client_version: None,
         })
     }
@@ -205,6 +210,7 @@ pub struct NativeTransport {
     budget: Option<Arc<dyn RequestBudget>>,
     observer: Arc<dyn Fn(Attempt) + Send + Sync>,
     diagnostics: Arc<diagnostics::Monitor>,
+    ws: Arc<ws::WsPool>,
 }
 pub(super) fn failed(code: &str) -> Error {
     Error::Model {
@@ -256,11 +262,13 @@ impl NativeTransport {
             budget: None,
             observer: Arc::new(|_| {}),
             diagnostics: Arc::new(diagnostics::Monitor::default()),
+            ws: Arc::new(ws::WsPool::default()),
         })
     }
 }
 mod request;
 mod stream;
+mod ws;
 use futures::StreamExt;
 use serde_json::Value;
 
@@ -289,6 +297,7 @@ impl ModelTransport for NativeTransport {
     async fn close(&self) {
         self.stop.cancel();
         self.admission.close();
+        self.ws.close().await;
     }
 }
 impl NativeTransport {
@@ -322,8 +331,29 @@ impl NativeTransport {
             return Err(failed("invalid_model_endpoint"));
         }
         credential.route.validate_authentication()?;
-        let body = request::body(input, credential)?;
-        let body = serde_json::to_vec(&body).map_err(|_| failed("invalid_model_request"))?;
+        let body_value = request::body(input, credential)?;
+        if credential.route.websocket && credential.route.protocol == Protocol::Responses {
+            audit
+                .timing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .preparation_ms = Some(preparation_started.elapsed().as_secs_f64() * 1000.);
+            match self
+                .ws
+                .send(
+                    input,
+                    credential,
+                    body_value.clone(),
+                    self.budget.as_ref(),
+                    audit,
+                )
+                .await?
+            {
+                ws::WsResult::Completed(output) => return Ok(*output),
+                ws::WsResult::FallbackToHttp => {}
+            }
+        }
+        let body = serde_json::to_vec(&body_value).map_err(|_| failed("invalid_model_request"))?;
         if body.len() > 96 * 1024 * 1024 {
             return Err(failed("model_input_too_large"));
         }

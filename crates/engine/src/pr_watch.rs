@@ -490,7 +490,7 @@ pub struct PrWatches {
 
 impl PrWatches {
     pub fn open(root: &Path, workspace: WorkspaceHost, host: DocHost) -> Result<Self, EngineError> {
-        let github = GitHubCli::new();
+        let github = GitHubCli::new().with_app_session_dir(root);
         let store = Store::open(&root.join("pr-watches.sqlite"))?;
         let statuses = store.records.iter().map(|r| r.status.clone()).collect();
         Ok(Self {
@@ -530,6 +530,10 @@ impl PrWatches {
         let cancel = self.inner.shutdown.clone();
         tokio::spawn(async move {
             let mut due: HashMap<String, (Instant, u32, String)> = HashMap::new();
+            let mut fingerprints: HashMap<
+                (String, String),
+                crate::github_graphql::PrWatchFingerprint,
+            > = HashMap::new();
             let mut summaries: HashMap<
                 String,
                 watch::Receiver<zuse_protocol::git_workspace::SourceControlFrame>,
@@ -546,6 +550,11 @@ impl PrWatches {
                         .any(|r| r.status.enabled && r.status.url == *url)
                         && rx.has_changed().is_ok()
                 });
+                fingerprints.retain(|(id, gen_id), _| {
+                    records.iter().any(|r| {
+                        r.status.enabled && watch_id(&r.status) == *id && r.generation == *gen_id
+                    })
+                });
                 if let Some(github) = &service.inner.github_client {
                     for record in records.iter().filter(|r| r.status.enabled) {
                         if !summaries.contains_key(&record.status.url) {
@@ -560,19 +569,89 @@ impl PrWatches {
                         .iter()
                         .any(|r| watch_id(&r.status) == *id && r.status.enabled)
                 });
+
+                // Batch-fingerprint all due PRs in 1 aliased GraphQL HTTP call (up to 25 PRs/call)
+                // so unchanged PRs skip expensive full `poll_one` reads.
+                let now_inst = Instant::now();
+                let mut due_targets = Vec::new();
+                for record in records.iter().filter(|r| r.status.enabled) {
+                    let is_due =
+                        due.get(&watch_id(&record.status))
+                            .is_none_or(|(at, _, gen_id)| {
+                                *gen_id != record.generation || now_inst >= *at
+                            });
+                    if is_due
+                        && let Some((owner, repo, number)) =
+                            crate::source_control::parse_pr_url_parts(&record.status.url)
+                    {
+                        due_targets.push((
+                            record.status.url.clone(),
+                            crate::github_graphql::PrWatchTarget {
+                                owner,
+                                repo,
+                                number,
+                            },
+                        ));
+                    }
+                }
+                let batch_fps = if let Some(github) = &service.inner.github_client
+                    && !due_targets.is_empty()
+                {
+                    let targets: Vec<_> = due_targets.iter().map(|(_, t)| t.clone()).collect();
+                    github.batch_watch_fingerprints(&targets, false).await.ok()
+                } else {
+                    None
+                };
+
                 for record in records.into_iter().filter(|r| r.status.enabled) {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let schedule = due.entry(watch_id(&record.status)).or_insert((
-                        Instant::now(),
-                        0,
-                        record.generation.clone(),
-                    ));
+                    let id = watch_id(&record.status);
+                    let fp_key = (id.clone(), record.generation.clone());
+                    let schedule =
+                        due.entry(id)
+                            .or_insert((Instant::now(), 0, record.generation.clone()));
                     if schedule.2 != record.generation {
                         *schedule = (Instant::now(), 0, record.generation.clone());
                     }
                     if Instant::now() < schedule.0 {
+                        continue;
+                    }
+                    let observed_fp = batch_fps.as_ref().and_then(|fps| {
+                        let (owner, repo, number) =
+                            crate::source_control::parse_pr_url_parts(&record.status.url)?;
+                        fps.get(&(owner, repo, number)).cloned()
+                    });
+                    // Only skip `poll_one` on an unchanged fingerprint when this specific
+                    // (watch_id, generation) has already processed it AND has no pending
+                    // auto-fix / error work that needs local policy re-evaluation.
+                    let can_skip_unchanged = !record.status.auto_fix
+                        && !record.auto_fix_pending
+                        && record.status.error.is_none();
+                    if can_skip_unchanged
+                        && let Some(fp) = &observed_fp
+                        && fingerprints.get(&fp_key) == Some(fp)
+                    {
+                        let ci_state = if fp.rollup_state.eq_ignore_ascii_case("PENDING") {
+                            CiState::Pending
+                        } else if fp.rollup_state.eq_ignore_ascii_case("FAILURE")
+                            || fp.rollup_state.eq_ignore_ascii_case("ERROR")
+                        {
+                            CiState::Failed
+                        } else {
+                            CiState::Passed
+                        };
+                        let delay = crate::github_graphql::next_poll_interval(
+                            &fp.state,
+                            ci_state,
+                            fp.updated_at,
+                            fp.closed_at,
+                            chrono::Utc::now(),
+                        )
+                        .unwrap_or(Duration::from_secs(600));
+                        schedule.1 = 0;
+                        schedule.0 = Instant::now() + delay;
                         continue;
                     }
                     let result = tokio::select! {
@@ -582,6 +661,10 @@ impl PrWatches {
                     let delay = match result {
                         Ok(state) => {
                             schedule.1 = 0;
+                            // Commit the processed fingerprint only after `poll_one` succeeds.
+                            if let Some(fp) = observed_fp {
+                                fingerprints.insert(fp_key, fp);
+                            }
                             if state == CiState::Pending {
                                 POLL
                             } else {

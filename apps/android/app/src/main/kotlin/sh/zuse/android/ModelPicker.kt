@@ -148,7 +148,7 @@ fun ModelPickerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ProviderMark(shownAgent, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        ProviderMark(shownAgent, 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant, model = row.id)
                         Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (on)
                             Icon(

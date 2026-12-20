@@ -190,6 +190,84 @@ impl EngineRpc {
         )
     }
 
+    pub(super) async fn team_memory(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let interns = self
+            .interns
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability(zuse_protocol::interns::CAPABILITY.into()))?;
+        let action = params["action"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("action is required".into()))?;
+        match action {
+            "list" => {
+                let files = interns.team_memory_list().map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "files": files }))
+            }
+            "read" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let version = params["version"]
+                    .as_u64()
+                    .map(|v| {
+                        u32::try_from(v).map_err(|_| RpcError::BadParams("invalid version".into()))
+                    })
+                    .transpose()?;
+                let file = interns.team_memory_read(path, version).map_err(failed)?;
+                RpcReply::value(&file)
+            }
+            "search" => {
+                let query = params["query"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("query is required".into()))?;
+                let hits = interns.team_memory_search(query).map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "hits": hits }))
+            }
+            "history" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let versions = interns.team_memory_history(path).map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "path": path, "versions": versions }))
+            }
+            "write" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let content = params["content"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("content is required".into()))?;
+                let expected = params["expectedVersion"]
+                    .as_u64()
+                    .ok_or_else(|| RpcError::BadParams("expectedVersion is required".into()))
+                    .and_then(|v| {
+                        u32::try_from(v)
+                            .map_err(|_| RpcError::BadParams("invalid expectedVersion".into()))
+                    })?;
+                let command_id = params["commandId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("team-mem-{}", uuid::Uuid::new_v4()));
+                let version = interns
+                    .team_memory_write(&command_id, path, content, expected)
+                    .map_err(failed)?;
+                RpcReply::value(&serde_json::json!({
+                    "path": path,
+                    "version": version,
+                    "ok": true,
+                }))
+            }
+            other => Err(RpcError::BadParams(format!(
+                "Unknown team_memory action: {other}"
+            ))),
+        }
+    }
+
     pub fn set_website_connector(
         &mut self,
         connector: std::sync::Arc<dyn crate::website::Connector>,

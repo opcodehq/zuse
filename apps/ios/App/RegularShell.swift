@@ -471,6 +471,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       case .help: HelpSettingsView { section = .computers }
       case .issues: IssuesListView(workspace: workspace) { issuePath = [$0] }
       case .computers: ComputersView(workspace: workspace)
+      case .tailscale: TailscaleSettingsView()
       }
     }
     .readableColumn()

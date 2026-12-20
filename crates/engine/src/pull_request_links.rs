@@ -331,6 +331,39 @@ impl PullRequestLinks {
         Ok(owned)
     }
 
+    /// Try to open a same-repository pull request through Zuse Cloud's GitHub App
+    /// (`POST /v1/cloud/github/pull-requests`). Returns `Some(url)` on success, or
+    /// `None` if Zuse Cloud / GitHub App isn't connected for this repo so the caller
+    /// can fall back seamlessly to direct GitHub HTTP / `gh`.
+    pub async fn try_create_pull_request(
+        &self,
+        repository: &str,
+        title: &str,
+        head: &str,
+        base: &str,
+        body: &str,
+        draft: bool,
+    ) -> Option<String> {
+        let value = self
+            .request(
+                reqwest::Method::POST,
+                &[],
+                Some(json!({
+                    "repository": repository,
+                    "title": title,
+                    "head": head,
+                    "base": base,
+                    "body": body,
+                    "draft": draft,
+                })),
+            )
+            .await
+            .ok()?;
+        value["url"]
+            .as_str()
+            .and_then(|u| crate::source_control::validated_pull_request_url(u).ok())
+    }
+
     async fn request(
         &self,
         verb: reqwest::Method,

@@ -2147,6 +2147,7 @@ struct SubagentTab {
     /// engine reaches the cloud computer holding the doc, or the shell's.
     state: Entity<AppState>,
     harness: Option<zuse_protocol::HarnessId>,
+    model: Option<String>,
     title: SharedString,
     transcript: Entity<Transcript>,
     /// Keeps a frozen-blob fetch alive (it falls back to a live doc watch).
@@ -6209,20 +6210,20 @@ impl ChatSurface {
         view.update(cx, |view, _| view.set_workspace_link_handler(links));
         let events = cx.subscribe(&view, Self::on_transcript_event);
         // Workflows are a Claude Code feature.
-        let harness = tab_state
+        let (harness, model) = tab_state
             .read(cx)
             .selected_chat_row()
             .and_then(|chat| chat.config.as_ref())
-            .map_or(
-                zuse_protocol::HarnessId::ClaudeCode,
-                crate::pickers::chat_provider,
-            );
+            .map_or((zuse_protocol::HarnessId::ClaudeCode, None), |c| {
+                (crate::pickers::chat_provider(c), c.model.clone())
+            });
         self.chat.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
                 state: tab_state,
                 harness: Some(harness),
+                model,
                 title: title.into(),
                 transcript: view,
                 _fetch: None,
@@ -6302,19 +6303,27 @@ impl ChatSurface {
         }
         self.chat.subagent_seq += 1;
         let id = self.chat.subagent_seq;
-        let harness = state
+        let (harness, model) = state
             .read(cx)
             .chats
             .iter()
             .find(|chat| chat.id == chat_id)
-            .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
+            .and_then(|chat| {
+                chat.config
+                    .as_ref()
+                    .map(|c| (Some(crate::pickers::chat_provider(c)), c.model.clone()))
+            })
             .or_else(|| {
                 self.chat.side_chats.values().find_map(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
                         .filter(|chat| chat.id == chat_id)
-                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
+                        .and_then(|chat| {
+                            chat.config
+                                .as_ref()
+                                .map(|c| (Some(crate::pickers::chat_provider(c)), c.model.clone()))
+                        })
                 })
             })
             .or_else(|| {
@@ -6323,8 +6332,9 @@ impl ChatSurface {
                     .subagent_tabs
                     .values()
                     .find(|tab| tab.doc_id == chat_id)
-                    .and_then(|tab| tab.harness)
-            });
+                    .map(|tab| (tab.harness, tab.model.clone()))
+            })
+            .unwrap_or((None, None));
         // A live subagent follows its streaming end (main-transcript feel);
         // a frozen one reads top-down.
         let transcript =
@@ -6346,6 +6356,7 @@ impl ChatSurface {
                 doc_id,
                 state,
                 harness,
+                model,
                 title: title.into(),
                 transcript,
                 _fetch: fetch,
@@ -16109,12 +16120,10 @@ impl ChatSurface {
                         })
                     })
                 }),
-                RightSurface::Subagent(id) => self
-                    .chat
-                    .subagent_tabs
-                    .get(&id)
-                    .and_then(|tab| tab.harness)
-                    .map(crate::pickers::harness_brand_icon),
+                RightSurface::Subagent(id) => self.chat.subagent_tabs.get(&id).and_then(|tab| {
+                    tab.harness
+                        .map(|h| crate::pickers::agent_brand_icon(h, tab.model.as_deref()))
+                }),
                 _ => None,
             };
             let icon_path = match surface {

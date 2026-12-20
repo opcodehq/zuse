@@ -188,6 +188,7 @@ struct PrivacySettingsView: View {
     List {
       Section {
         Toggle("Share with AI services", isOn: $consent.allowed)
+          .tint(AppTheme.accent)
           .accessibilityIdentifier("privacy-ai-sharing")
       } footer: {
         Text(
@@ -259,7 +260,9 @@ struct DeleteAccountView: View {
           ForEach(impacts) { impact in
             Section("Workspace \(impact.id)") {
               if impact.blocksDeletion {
-                Text("Make someone else an owner or delete this workspace before deleting your account.")
+                Text(
+                  "Make someone else an owner or delete this workspace before deleting your account."
+                )
                 NavigationLink("Workspace members") {
                   AccountDeletionMembers(client: workspace.cloud.inWorkspace(impact.id)) {
                     await refreshImpacts()
@@ -307,7 +310,8 @@ struct DeleteAccountView: View {
       } message: {
         Text("Everything in it is deleted for good.")
       }
-      .alert("Delete workspace?", isPresented: $confirmingWorkspace, presenting: workspaceToDelete) { impact in
+      .alert("Delete workspace?", isPresented: $confirmingWorkspace, presenting: workspaceToDelete)
+      { impact in
         Button("Cancel", role: .cancel) {}
         Button("Delete workspace", role: .destructive) { deleteWorkspace(impact) }
       } message: { _ in
@@ -356,7 +360,8 @@ struct DeleteAccountView: View {
       defer { deleting = false }
       do {
         _ = try await workspace.cloud.inWorkspace(impact.id).request(
-          "/v1/workspace/deletion", method: "POST", body: .object([
+          "/v1/workspace/deletion", method: "POST",
+          body: .object([
             "idempotencyKey": .string(key),
             "reason": .string("Owner requested deletion from account settings"),
             "confirmWorkspaceId": .string(impact.id),
@@ -432,17 +437,23 @@ private struct AccountDeletionMembers: View {
       defer { busy = false }
       do {
         let path = "/v1/workspace/members/update"
-        let change: [String: JSONValue] = ["membershipId": .string(member.id), "role": .string("owner")]
+        let change: [String: JSONValue] = [
+          "membershipId": .string(member.id), "role": .string("owner"),
+        ]
         let preview = try await client.request(
-          path, method: "POST", body: .object(change.merging(["previewOnly": .bool(true)]) { _, new in new }))
+          path, method: "POST",
+          body: .object(change.merging(["previewOnly": .bool(true)]) { _, new in new }))
         guard let fingerprint = preview["previewFingerprint"].string else {
           throw ClientError("The membership change could not be confirmed.")
         }
         guard preview["preview"]["seatChargeMicros"].int == 0 else {
-          throw ClientError("Review the seat charge in Workspace settings before making this member an owner.")
+          throw ClientError(
+            "Review the seat charge in Workspace settings before making this member an owner.")
         }
-        _ = try await client.request(path, method: "POST", body: .object(
-          change.merging(["expectedPreview": .string(fingerprint)]) { _, new in new }))
+        _ = try await client.request(
+          path, method: "POST",
+          body: .object(
+            change.merging(["expectedPreview": .string(fingerprint)]) { _, new in new }))
         await updated()
         dismiss()
       } catch {

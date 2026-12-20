@@ -23,6 +23,8 @@ pub const INTERN_AUTOMATIONS: &str = "InternAutomations";
 pub const INTERN_SLACK: &str = "InternSlack";
 /// The Discord channels an Intern can read and post in (see `discord::InternDiscordAction`).
 pub const INTERN_DISCORD: &str = "InternDiscord";
+/// Workspace-wide shared team memory readable and writable by Interns (and later chats).
+pub const TEAM_MEMORY: &str = "TeamMemory";
 /// Engine-to-engine: place a worker on the device that hosts it.
 pub const BIND_INTERN_WORKER: &str = "BindInternWorker";
 
@@ -39,6 +41,7 @@ pub const METHODS: &[&str] = &[
     INTERN_AUTOMATIONS,
     INTERN_SLACK,
     INTERN_DISCORD,
+    TEAM_MEMORY,
     "ControlUpdateStatus",
     "RetryControlUpdate",
     "EngineInfo",

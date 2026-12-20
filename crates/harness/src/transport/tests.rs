@@ -300,6 +300,7 @@ async fn encoded_fixture(
                 allowed_reasoning: None,
                 tool_namespace: None,
                 include_encrypted_reasoning: false,
+                websocket: false,
                 client_version: None,
             },
         },
@@ -602,4 +603,191 @@ fn grok_client_version_is_the_installed_cli_or_the_pinned_fallback() {
         .map(|part| part.parse().unwrap())
         .collect();
     assert!(fallback >= vec![1, 0, 13]);
+}
+
+#[tokio::test]
+async fn responses_websocket_reuses_connection_and_sends_incremental_previous_response_id() {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_requests = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let accepted_connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_clone = seen_requests.clone();
+    let acc_clone = accepted_connections.clone();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        acc_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+
+        // Turn 1: full request -> returns function_call with response id "resp_1"
+        let msg1 = ws.next().await.unwrap().unwrap();
+        let req1: Value = serde_json::from_str(msg1.to_text().unwrap()).unwrap();
+        seen_clone.lock().unwrap().push(req1);
+        for ev in [
+            json!({"type":"response.created","response":{"id":"resp_1"}}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}),
+            json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}}),
+        ] {
+            ws.send(WsMessage::Text(ev.to_string())).await.unwrap();
+        }
+
+        // Turn 2 on SAME socket: should carry previous_response_id="resp_1" and only the tool output!
+        let msg2 = ws.next().await.unwrap().unwrap();
+        let req2: Value = serde_json::from_str(msg2.to_text().unwrap()).unwrap();
+        seen_clone.lock().unwrap().push(req2);
+        for ev in [
+            json!({"type":"response.created","response":{"id":"resp_2"}}),
+            json!({"type":"response.output_text.delta","delta":"all done"}),
+            json!({"type":"response.completed","response":{"id":"resp_2","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"all done"}]}],"usage":{"input_tokens":12,"output_tokens":3}}}),
+        ] {
+            ws.send(WsMessage::Text(ev.to_string())).await.unwrap();
+        }
+    });
+
+    let transport = NativeTransport::new().unwrap();
+    let make_cred = || Credential {
+        connection_id: "conn-ws".into(),
+        access_token: "token".into(),
+        authorization_generation: 1,
+        route: Route {
+            endpoint: format!("http://{addr}/v1/responses"),
+            protocol: Protocol::Responses,
+            subscription: false,
+            authentication: Authentication::ProtocolDefault,
+            betas: vec![],
+            capabilities: Capabilities {
+                images: true,
+                tools: true,
+                reasoning: false,
+                prompt_cache: true,
+            },
+            max_output_tokens: 1024,
+            allowed_reasoning: None,
+            tool_namespace: None,
+            include_encrypted_reasoning: false,
+            websocket: true,
+            client_version: None,
+        },
+    };
+
+    let mut turn1 = input();
+    let mut tools = Tools::new();
+    tools.insert(
+        "read_file".into(),
+        ToolDefinition {
+            description: "Read file".into(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+            category: ToolCategory::Read,
+        },
+    );
+    turn1.tools = Arc::new(tools);
+    let out1 = transport.request(turn1.clone(), make_cred()).await.unwrap();
+    assert_eq!(out1.calls.len(), 1);
+
+    // Append assistant turn 1 output + tool result for turn 2.
+    let mut msgs = (*turn1.messages).clone();
+    msgs.extend(out1.messages);
+    msgs.push(Message::tool(
+        &out1.calls[0],
+        &crate::ToolOutput::Text("file contents".into()),
+    ));
+    turn1.messages = Arc::new(msgs);
+
+    let out2 = transport.request(turn1, make_cred()).await.unwrap();
+    assert_eq!(out2.text, "all done");
+
+    server.await.unwrap();
+    transport.close().await;
+
+    assert_eq!(
+        accepted_connections.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "Turn 2 must reuse the persistent WebSocket connection"
+    );
+    let reqs = seen_requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["type"], "response.create");
+    assert!(reqs[0].get("previous_response_id").is_none());
+    assert_eq!(reqs[1]["type"], "response.create");
+    assert_eq!(reqs[1]["previous_response_id"], "resp_1");
+    assert_eq!(
+        reqs[1]["input"].as_array().unwrap().len(),
+        1,
+        "Incremental WS turn should send only the new function_call_output item"
+    );
+    assert_eq!(reqs[1]["input"][0]["type"], "function_call_output");
+}
+
+#[tokio::test]
+async fn responses_websocket_falls_back_to_http_sse_when_upgrade_is_rejected() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // Connection 1: reject WebSocket upgrade.
+        let (mut ws_attempt, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = ws_attempt.read(&mut buf).await;
+        ws_attempt
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        drop(ws_attempt);
+
+        // Connection 2: serve HTTP POST SSE fallback.
+        let (mut http_conn, _) = listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 4096];
+        let _ = http_conn.read(&mut req_buf).await;
+        let events = [
+            json!({"type":"response.created","response":{"id":"resp_http"}}),
+            json!({"type":"response.output_text.delta","delta":"via http"}),
+            json!({"type":"response.completed","response":{"id":"resp_http","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"via http"}]}],"usage":{"input_tokens":5,"output_tokens":2}}}),
+        ];
+        let mut sse = String::new();
+        for ev in events {
+            sse.push_str(&format!("data: {ev}\n\n"));
+        }
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse.len(),
+            sse
+        );
+        http_conn.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let credential = Credential {
+        connection_id: "conn-fallback".into(),
+        access_token: "token".into(),
+        authorization_generation: 1,
+        route: Route {
+            endpoint: format!("http://{addr}/v1/responses"),
+            protocol: Protocol::Responses,
+            subscription: false,
+            authentication: Authentication::ProtocolDefault,
+            betas: vec![],
+            capabilities: Capabilities {
+                images: true,
+                tools: true,
+                reasoning: false,
+                prompt_cache: true,
+            },
+            max_output_tokens: 1024,
+            allowed_reasoning: None,
+            tool_namespace: None,
+            include_encrypted_reasoning: false,
+            websocket: true,
+            client_version: None,
+        },
+    };
+    let transport = NativeTransport::new().unwrap();
+    let out = transport.request(input(), credential).await.unwrap();
+    assert_eq!(out.text, "via http");
+    server.await.unwrap();
+    transport.close().await;
 }

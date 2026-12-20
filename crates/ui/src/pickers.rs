@@ -5364,7 +5364,7 @@ impl Pickers {
         let is_selected = self.row_is_selected(row, cx);
         let is_active = ix == self.active;
         let is_fav = self.defaults.is_favorite(row.harness, &row.model.id);
-        let (icon_path, tint) = harness_brand_icon(row.harness);
+        let (icon_path, tint) = ModelGroup::of(row.harness, &row.model).icon();
         let label: SharedString = row.model.label.clone().into();
         let harness_name = row.harness_name.clone();
         let harness = row.harness;

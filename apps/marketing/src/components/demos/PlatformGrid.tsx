@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { Brand, type BrandName } from "./brands";
-import { Mascot } from "./Mascots";
+import { Blob } from "@/components/mascots/Blob";
 import { AndroidRun, IosRun } from "./PhoneDuo";
 import { useLoop } from "./use-loop";
 import "./platform.css";
@@ -232,7 +232,7 @@ function Interns() {
 	return (
 		<div ref={root} className="pz pg-fade" data-fading={(!still && t > 9600) || undefined}>
 			<div className="pz-goal fill" data-lit>
-				<Mascot kind="bolt" size={26} bare />
+				<Blob mascot="bolt" color="lime" size={30} mood={merged ? "done" : asking ? "needsYou" : "delegating"} />
 				<span className="pz-goal-copy">
 					<span className="pz-goal-who">Pebble split this goal across your agents</span>
 					<span className="pz-goal-text">Ship everything in the Q4 roadmap</span>

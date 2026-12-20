@@ -1,6 +1,6 @@
 {
-	"meta_title": "Zuse：開源雲端程式開發代理",
-	"meta_description": "Zuse 是開源的程式開發代理工作區，支援本機與雲端執行。沿用你現有的模型訂閱，隔離每個任務，審查每一處變更。",
+	"meta_title": "Zuse：為工程團隊打造的開源 AI Intern",
+	"meta_description": "Zuse 為你的團隊配備 AI Intern。在 Slack、Linear 或 GitHub 中指派工單，程式開發代理會在各自的雲端電腦上工作，並交回拉取要求供你審查。開源，沿用你自己的模型方案。",
 	"schema_parallel": "在同一工作區中執行多個程式開發代理",
 	"schema_environments": "本機和雲端執行環境",
 	"schema_subscriptions": "繼續使用你現有的模型訂閱",

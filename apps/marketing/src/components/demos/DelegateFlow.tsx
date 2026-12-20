@@ -1,13 +1,16 @@
 import { useRef } from "react";
+import { Blob, type BlobColor } from "@/components/mascots/Blob";
 import { BRANDS, Brand, type BrandName } from "./brands";
 import { progress, useLoop } from "./use-loop";
 import "./delegate.css";
 
 // Tag @zuse, get work back: three cards on one clock. Someone mentions @zuse
-// where the work is, an agent picks it up on a cloud computer, and a pull
-// request comes back. Each loop is a different source, task and agent.
+// where the work is, one of the team's Interns answers and picks an agent on a
+// cloud computer, and a pull request comes back. Each loop is a different
+// source, Intern, task and agent.
 
 type Run = {
+	intern: { name: string; mascot: string; color: BlobColor };
 	source: BrandName;
 	where: string;
 	who: string;
@@ -22,6 +25,7 @@ type Run = {
 
 const RUNS: Run[] = [
 	{
+		intern: { name: "Bean", mascot: "squire", color: "yellow" },
 		source: "slack",
 		where: "#eng-checkout",
 		who: "Maya",
@@ -34,6 +38,7 @@ const RUNS: Run[] = [
 		pr: 482,
 	},
 	{
+		intern: { name: "Comet", mascot: "ace", color: "coral" },
 		source: "linear",
 		where: "ENG-142",
 		who: "Dev",
@@ -46,6 +51,7 @@ const RUNS: Run[] = [
 		pr: 483,
 	},
 	{
+		intern: { name: "Hex", mascot: "hex", color: "violet" },
 		source: "github",
 		where: "acme/web · PR #479",
 		who: "sam-k",
@@ -58,6 +64,7 @@ const RUNS: Run[] = [
 		pr: 484,
 	},
 	{
+		intern: { name: "Pebble", mascot: "bolt", color: "lime" },
 		source: "gitlab",
 		where: "infra!311",
 		who: "Ana",
@@ -128,11 +135,13 @@ export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 					</div>
 				</div>
 				<div className="dl-msg fill dl-reply" data-on={replied || undefined}>
-					<span className="dl-avatar dl-avatar-zuse">
-						<Brand name="zuse" size={12} />
+					<span className="dl-avatar dl-avatar-intern">
+						<Blob key={run.intern.mascot} mascot={run.intern.mascot} color={run.intern.color} size={26} mood={replied ? "awake" : "resting"} />
 					</span>
 					<div className="min-w-0">
-						<div className="dl-who">Zuse</div>
+						<div className="dl-who">
+							{run.intern.name} <span className="dl-time">Intern</span>
+						</div>
 						<p className="dl-text">On it. Running {BRANDS[run.agent].label} in the cloud.</p>
 					</div>
 				</div>
@@ -141,7 +150,7 @@ export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 			{/* Any agent, in the cloud: the agent is picked, the computer boots */}
 			<Tile copy={cards[1]}>
 				<div className="dl-where">
-					<Brand name="zuse" size={13} />
+					<Blob key={run.intern.mascot} mascot={run.intern.mascot} color={run.intern.color} size={18} mood={booted && !reviewing ? "working" : picking ? "delegating" : "awake"} />
 					<span className="truncate">{run.title}</span>
 				</div>
 				<div className="dl-picker">
@@ -167,7 +176,7 @@ export default function DelegateFlow({ cards }: { cards: Copy[] }) {
 			{/* Review what comes back: the pull request fills in and turns green */}
 			<Tile copy={cards[2]}>
 				<div className="dl-where">
-					<Brand name={run.source === "gitlab" ? "gitlab" : "github"} size={15} />
+					<Blob key={run.intern.mascot} mascot={run.intern.mascot} color={run.intern.color} size={18} mood={ready ? "done" : reviewing ? "working" : "awake"} />
 					<span className="truncate">{run.title}</span>
 					<span className="dl-mono">#{run.pr}</span>
 				</div>

@@ -404,6 +404,9 @@ impl Assembly {
             usage
         })
     }
+    pub fn output_item_count(&self) -> usize {
+        self.items.len()
+    }
     pub fn end_chat(&mut self) -> Result<(), Error> {
         if !matches!(self.stop.as_deref(), Some("stop" | "tool_calls")) {
             return Err(failed("stream_incomplete"));

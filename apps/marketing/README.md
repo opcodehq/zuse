@@ -59,6 +59,11 @@ bun run preview  # build, then serve the Worker locally with Wrangler
   These are plain Astro with small inline scripts, so they ship no framework code.
 - `src/components/demos/`: the interactive landing demos, loaded as React
   islands with `client:visible`.
+- `src/components/mascots/`: the Intern mascots (`Blob`), the Slack
+  conversation (`Talk`), the three stories (`Stories`) and the ones sitting on the hero window and final call
+  (`Perch`). `engine/` is a copy of the web client's mascot engine
+  (`apps/web-solid/src/features/interns`), so they move like the app's; run
+  `node scripts/sync-mascots.mjs` after it changes (a test fails until you do).
 - `src/components/stageshow/kit/`: the [Stageshow](https://github.com/benjitaylor/skills)
   kit (MIT, see `src/components/stageshow/LICENSE`), vendored for the
   product demos. Its bundled third-party brand artwork was removed.

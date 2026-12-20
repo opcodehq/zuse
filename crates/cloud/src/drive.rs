@@ -506,6 +506,63 @@ impl<'a> Drive<'a> {
         self.read_in(tx, access, &id).await
     }
 
+    /// Look up or create a top-level Drive folder shared across the whole
+    /// workspace (`organization` + `edit` in organization scopes; private to
+    /// the owner in personal scopes). Child files and folders inherit this policy.
+    pub(crate) async fn ensure_shared_root_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        name: &str,
+        now: i64,
+    ) -> Result<String, ApiError> {
+        if !valid_name(name) {
+            return Err(invalid());
+        }
+        self.lock_tree_tx(tx, access).await?;
+        if let Some(existing) = self.child_tx(tx, access, None, name).await? {
+            return Ok(existing.id);
+        }
+        let id = new_id();
+        let membership = access
+            .membership
+            .as_ref()
+            .map(|m| m.id.as_str())
+            .unwrap_or(&access.actor.account_id);
+        let (audience, permission) = if access.scope.organization_id().is_some() {
+            ("organization", "edit")
+        } else {
+            ("private", "view")
+        };
+        let sharing = serde_json::json!({
+            "audience": audience,
+            "permission": permission,
+            "creatorSubject": access.actor.account_id,
+            "creatorMembershipId": membership,
+            "grants": [],
+            "revision": 1,
+        });
+        sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,$2,NULL,$3,'folder',$4,$5,$6,$6) ON CONFLICT DO NOTHING")
+            .bind(&access.owner_id)
+            .bind(&id)
+            .bind(name)
+            .bind(&access.actor.account_id)
+            .bind(sharing)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        let resolved = self
+            .child_tx(tx, access, None, name)
+            .await?
+            .ok_or_else(|| {
+                ApiError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "drive_shared_root_missing",
+                )
+            })?;
+        Ok(resolved.id)
+    }
+
     /// Signed links to read one version of a file, the current one by default.
     pub async fn content(
         &self,

@@ -3267,8 +3267,12 @@ impl EngineRpc {
                     .coordinator(&chat)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 if let Some(intern) = coordinator {
-                    // A coordinator reads only its own Intern's threads.
-                    if operation == zuse_protocol::control::INTERN_THREAD {
+                    // A coordinator reads only its own Intern's threads, and
+                    // team_memory carries its verified coordinator identity.
+                    if matches!(
+                        operation,
+                        zuse_protocol::control::INTERN_THREAD | zuse_protocol::control::TEAM_MEMORY
+                    ) {
                         operation_params["internId"] = serde_json::json!(intern.id);
                     }
                     let args = operation_params.clone();
@@ -3315,6 +3319,7 @@ impl EngineRpc {
                             | zuse_protocol::control::INTERN_AUTOMATIONS
                             | zuse_protocol::control::INTERN_SLACK
                             | zuse_protocol::control::INTERN_DISCORD
+                            | zuse_protocol::control::TEAM_MEMORY
                     ) {
                         return Err(denied());
                     } else if matches!(
@@ -3322,6 +3327,7 @@ impl EngineRpc {
                         zuse_protocol::control::INTERN_AUTOMATIONS
                             | zuse_protocol::control::INTERN_SLACK
                             | zuse_protocol::control::INTERN_DISCORD
+                            | zuse_protocol::control::TEAM_MEMORY
                     ) {
                         operation_params["_internActor"] =
                             serde_json::json!(intern.coordinator_chat_id);
@@ -3850,6 +3856,7 @@ impl EngineRpc {
             zuse_protocol::control::INTERN_AUTOMATIONS => self.intern_automations(params).await,
             zuse_protocol::control::INTERN_SLACK => self.intern_slack(params).await,
             zuse_protocol::control::INTERN_DISCORD => self.intern_discord(params).await,
+            zuse_protocol::control::TEAM_MEMORY => self.team_memory(params).await,
             zuse_protocol::control::INTERN_FILES
             | zuse_protocol::control::INTERN_EVENTS
             | zuse_protocol::control::INTERN_ISSUE
@@ -5809,6 +5816,50 @@ impl EngineRpc {
                     .await
                     .map_err(change_request_rpc_error)?;
                 RpcReply::value(&page)
+            }
+            methods::GET_GITHUB_APP_STATUS => {
+                let status = match self.github.direct_http() {
+                    Some(client) => client.credentials().app_sign_in().status().await,
+                    None => crate::github_http::GitHubAppStatus {
+                        enabled: false,
+                        signed_in: false,
+                        pending: None,
+                        error: None,
+                    },
+                };
+                RpcReply::value(&status)
+            }
+            methods::START_GITHUB_APP_SIGN_IN => {
+                let Some(client) = self.github.direct_http() else {
+                    return Err(RpcError::Failed(
+                        "Local GitHub App sign-in is unavailable on this host.".into(),
+                    ));
+                };
+                let prompt = client
+                    .credentials()
+                    .app_sign_in()
+                    .start_sign_in()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&prompt)
+            }
+            methods::CANCEL_GITHUB_APP_SIGN_IN => {
+                if let Some(client) = self.github.direct_http() {
+                    client.credentials().app_sign_in().cancel_sign_in().await;
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::SIGN_OUT_GITHUB_APP => {
+                if let Some(client) = self.github.direct_http() {
+                    client
+                        .credentials()
+                        .app_sign_in()
+                        .sign_out()
+                        .await
+                        .map_err(RpcError::Failed)?;
+                }
+                self.github.invalidate_watches();
+                RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::POST_CHANGE_REQUEST_COMMENT => {
                 #[derive(Deserialize)]

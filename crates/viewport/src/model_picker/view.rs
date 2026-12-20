@@ -390,9 +390,12 @@ impl WorkspaceView {
                             )),
                             entry.model.label.clone(),
                             provider.then(|| entry.name.clone().into()),
-                            icon(provider_icon(&entry.provider))
-                                .size(px(16.))
-                                .text_color(rgb(MUTED)),
+                            icon(crate::shell::agent_icon(
+                                &entry.provider,
+                                Some(&entry.model.id),
+                            ))
+                            .size(px(16.))
+                            .text_color(rgb(MUTED)),
                             selected,
                             active,
                             (*index < 9).then_some(index + 1),

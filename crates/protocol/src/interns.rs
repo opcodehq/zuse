@@ -5,6 +5,13 @@ use ts_rs::TS;
 
 pub const CAPABILITY: &str = "interns.v1";
 
+/// Reserved scope key for workspace-wide shared team memory (backed by
+/// `/team-memory/` on Drive for cloud workspaces, and local `intern_files`
+/// under this key on desktop).
+pub const TEAM_MEMORY_SCOPE: &str = "__team__";
+/// Short index file at the root of shared team memory, auto-injected into turns.
+pub const TEAM_MEMORY_INDEX: &str = "TEAM.md";
+
 pub const REACTIONS: &[(&str, &str)] = &[
     ("👍", "Like"),
     ("👎", "Dislike"),

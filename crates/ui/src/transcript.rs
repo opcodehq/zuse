@@ -12368,7 +12368,10 @@ impl Transcript {
             .and_then(|id| self.state.read(cx).chats.iter().find(|chat| chat.id == id))
             .and_then(|chat| chat.config.as_ref())
             .map(|config| {
-                crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+                crate::pickers::agent_brand_icon(
+                    crate::pickers::chat_provider(config),
+                    config.model.as_deref(),
+                )
             });
         let toggle_id = row_id.clone();
         // A quiet summary sits above the activity rail. No disclosure arrow:

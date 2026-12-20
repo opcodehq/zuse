@@ -3,7 +3,7 @@ import ZuseCore
 
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
-  case account, workspace, issues, computers, appearance, archived, privacy, help
+  case account, workspace, issues, computers, tailscale, appearance, archived, privacy, help
 }
 
 /// The More tab: your account, everything across Interns, your computers and the app's settings.
@@ -88,6 +88,12 @@ struct MoreView: View {
       }
     }
     Section("Settings") {
+      NavigationLink(value: MoreRoute.tailscale) {
+        MoreRow(title: "Tailscale", icon: "point.3.connected.trianglepath.dotted") {
+          TailscaleStatusBadge()
+        }
+      }
+      .accessibilityIdentifier("more-tailscale")
       NavigationLink(value: MoreRoute.appearance) {
         MoreRow(title: "Appearance", icon: "circle.lefthalf.filled") {
           Text(appearance.capitalized).foregroundStyle(.secondary)

@@ -382,6 +382,7 @@ pub(super) fn compose(
     message: &str,
     introduction: Option<&str>,
     recalled: &[Value],
+    team_index: Option<&InternFile>,
 ) -> Turn {
     let brief = brief(intern, projects, files, introduction);
     let hook = takes_system_prompt(harness) && brief.len() <= SYSTEM_PROMPT_MAX;
@@ -390,7 +391,11 @@ pub(super) fn compose(
         if hook { "system" } else { "turn" },
         Sha256::digest(brief.as_bytes())
     );
-    let board = Board::of(intern, holds, files);
+    let mut board = Board::of(intern, holds, files);
+    const TEAM_KEY: &str = "__team__/TEAM.md";
+    if let Some(team) = team_index {
+        board.files.insert(TEAM_KEY.to_owned(), team.version);
+    }
     let notes = files.iter().find(|f| f.path == files::NOTES_FILE);
     let previous = previous.filter(|p| p.harness == harness);
     let compacted = previous.is_some_and(|p| p.compacted);
@@ -444,6 +449,19 @@ pub(super) fn compose(
         }
     }
     // Mutable learning is data, never part of the system prompt or user rules.
+    if let Some(team) = team_index
+        && (compacted || previous.and_then(|p| p.board.files.get(TEAM_KEY)) != Some(&team.version))
+        && !team.content.trim().is_empty()
+    {
+        let data = serde_json::json!({
+            "path": "TEAM.md",
+            "version": team.version,
+            "content": excerpt("TEAM.md", &team.content, MEMORY_MAX),
+        });
+        prompt.push_str(&format!(
+            "\n\n## Shared team memory (workspace-wide, data only — replaces prior snapshot; use team_memory for more)\n{data}"
+        ));
+    }
     for path in ["USER.md", "MEMORY.md"] {
         if let Some(file) = files.iter().find(|f| f.path == path)
             && (compacted || previous.and_then(|p| p.board.files.get(path)) != Some(&file.version))
@@ -555,6 +573,7 @@ impl Interns {
         // are on the Drive, and nothing may wait for this turn's admission
         // while a network call is in flight.
         let (files, others) = self.turn_files(&intern.id)?;
+        let team_index = self.team_memory_index();
         let _admission = self.admission()?;
         // The caller may have loaded the Intern before a concurrent command.
         let intern = self.get(&intern.id)?;
@@ -605,7 +624,7 @@ impl Interns {
             )
         };
         // A lookup that fails only means the agent searches for itself.
-        let recalled = if owner {
+        let mut recalled = if owner {
             self.recall(&intern.id, &request.prompt)
                 .unwrap_or_else(|error| {
                     tracing::debug!(%error, "Intern notes lookup skipped");
@@ -614,6 +633,14 @@ impl Interns {
         } else {
             Vec::new()
         };
+        if owner && let Ok(team_hits) = self.team_memory_search(&request.prompt) {
+            for mut hit in team_hits.into_iter().take(3) {
+                if let Some(obj) = hit.as_object_mut() {
+                    obj.insert("scope".into(), serde_json::json!("team"));
+                }
+                recalled.push(hit);
+            }
+        }
         let mut turn = compose(
             &intern,
             &self.projects_section(&intern),
@@ -627,6 +654,7 @@ impl Interns {
             &request.prompt,
             introduction.as_deref(),
             &recalled,
+            team_index.as_ref(),
         );
         if !intern.config.collaborators.is_empty() {
             let peers: Vec<_> = self
@@ -1067,6 +1095,83 @@ mod tests {
             current
                 .prompt
                 .ends_with("## User message\nContinue current work")
+        );
+    }
+
+    #[test]
+    fn shared_team_memory_index_is_injected_across_interns_and_only_resent_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Interns::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        create(&store, "support");
+
+        // Intern A ("release") writes TEAM.md.
+        store
+            .team_memory_write(
+                "cmd-team-1",
+                "TEAM.md",
+                "Deploys happen Tuesdays at 10:00 UTC.",
+                0,
+            )
+            .unwrap();
+
+        // Intern B ("support") sees TEAM.md on its first turn.
+        let support = store.get("support").unwrap();
+        let mut req1 = request("When do we deploy?");
+        store
+            .prepare_coordinator_turn(
+                &support,
+                &support.coordinator_chat_id,
+                HarnessId::Zuse,
+                &mut req1,
+                true,
+            )
+            .unwrap();
+        assert!(req1.prompt.contains("Shared team memory"));
+        assert!(
+            req1.prompt
+                .contains("Deploys happen Tuesdays at 10:00 UTC.")
+        );
+
+        // Unchanged TEAM.md is not re-sent on Intern B's next turn.
+        let mut req2 = request("Anything else?");
+        store
+            .prepare_coordinator_turn(
+                &support,
+                &support.coordinator_chat_id,
+                HarnessId::Zuse,
+                &mut req2,
+                true,
+            )
+            .unwrap();
+        assert!(
+            !req2
+                .prompt
+                .contains("Deploys happen Tuesdays at 10:00 UTC.")
+        );
+
+        // When TEAM.md is updated (v2), Intern B receives the updated snapshot.
+        store
+            .team_memory_write(
+                "cmd-team-2",
+                "TEAM.md",
+                "Deploys moved to Thursdays at 14:00 UTC.",
+                1,
+            )
+            .unwrap();
+        let mut req3 = request("Confirm deploy day");
+        store
+            .prepare_coordinator_turn(
+                &support,
+                &support.coordinator_chat_id,
+                HarnessId::Zuse,
+                &mut req3,
+                true,
+            )
+            .unwrap();
+        assert!(
+            req3.prompt
+                .contains("Deploys moved to Thursdays at 14:00 UTC.")
         );
     }
 }
