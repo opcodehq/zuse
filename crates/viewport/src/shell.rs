@@ -73,8 +73,29 @@ pub(super) fn provider_icon(id: &str) -> &'static str {
         "antigravity" => "antigravity-mark",
         "gemini" | "acp-gemini" => "gemini-mark",
         "kiro" => "kiro-mark",
-        _ => "zuse-logo",
+        _ => "chat-round-line",
     }
+}
+
+pub(super) fn agent_icon(id: &str, model: Option<&str>) -> &'static str {
+    if id == "zuse"
+        && let Some(model) = model.filter(|m| !m.trim().is_empty())
+    {
+        use zuse_protocol::model_maker::ModelMaker;
+        return match ModelMaker::of(model, model) {
+            ModelMaker::Claude => "claude-mark",
+            ModelMaker::OpenAi => "codex-mark",
+            ModelMaker::Grok => "grok-mark",
+            ModelMaker::Gemini => "gemini-mark",
+            ModelMaker::DeepSeek => "deepseek-mark",
+            ModelMaker::Kimi => "kimi-mark",
+            ModelMaker::Glm => "glm-mark",
+            ModelMaker::Qwen => "qwen-mark",
+            ModelMaker::MiniMax => "minimax-mark",
+            ModelMaker::Other => "chat-round-line",
+        };
+    }
+    provider_icon(id)
 }
 
 impl WorkspaceView {

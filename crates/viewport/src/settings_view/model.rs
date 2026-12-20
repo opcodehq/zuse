@@ -51,7 +51,10 @@ impl WorkspaceView {
                             .min_w_0()
                             .gap_2()
                             .when_some(provider, |view, provider| {
-                                view.child(icon(provider_icon(provider)).size(px(14.)))
+                                view.child(
+                                    icon(crate::shell::agent_icon(provider, Some(&label)))
+                                        .size(px(14.)),
+                                )
                             })
                             .child(
                                 div()

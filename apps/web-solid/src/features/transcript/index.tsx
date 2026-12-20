@@ -323,6 +323,7 @@ function ChatTranscript(props: { chatId: string }) {
     chatId: props.chatId,
     device: () => chat()?.deviceId ?? null,
     harness: () => chatProvider(chat()?.config) ?? undefined,
+    model: () => chat()?.config?.model ?? undefined,
     last: () => index() === messages().length - 1,
     references,
     previous: () => messages()[index() - 1],

@@ -340,9 +340,26 @@ struct ComposerSendGlyph: View {
 
 struct ProviderMark: View {
   let providerID: String
+  var model: String? = nil
   var size: CGFloat = 16
   private var asset: String? {
     let id = providerID.lowercased()
+    if id == "zuse", let model, !model.isEmpty {
+      let text = model.lowercased()
+      if text.contains("claude") || text.contains("anthropic") || text.contains("opus")
+        || text.contains("sonnet") || text.contains("haiku")
+      {
+        return "provider-claude"
+      }
+      if text.contains("grok") || text.contains("x-ai") || text.contains("xai/") {
+        return "provider-grok"
+      }
+      if text.contains("gemini") || text.contains("gemma") { return "provider-gemini" }
+      if text.contains("gpt") || text.contains("codex") || text.contains("openai") {
+        return "provider-codex"
+      }
+      return nil
+    }
     if id == "preview" || id.contains("openai") || id.contains("codex") { return "provider-codex" }
     if id.contains("anthropic") || id.contains("claude") { return "provider-claude" }
     if id == "cliproxyapi" { return "provider-claude" }
@@ -353,7 +370,6 @@ struct ProviderMark: View {
   }
   private static let logos: Set<String> = [
     "antigravity", "cursor", "devin", "grok", "hermes", "kiro", "muse", "omp", "opencode", "pi",
-    "zuse",
   ]
   var body: some View {
     Group {

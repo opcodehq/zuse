@@ -2,6 +2,7 @@
 import { openSubagent } from "@/features/workspace/agents";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
+import { agentIcon } from "@/ui/harness";
 import { type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { diffFile, type FileDiff } from "./diff";
@@ -13,6 +14,7 @@ import { internResults } from "./model";
 
 export interface GroupContext {
   harness: () => string | undefined;
+  model?: () => string | undefined;
 }
 
 /** A run of tool calls and thoughts. Ordinary groups fold behind a summary; lone agents and thinking stay open. */
@@ -37,7 +39,7 @@ export function ToolGroup(props: { id: string; tools: ToolItem[]; live: boolean;
           onClick={() => toggleOpen(props.id, liveAgents())}
         >
           <Show when={agentGroup()}>
-            <AvatarStack count={props.tools.length} icon={harnessIcon(props.ctx.harness())} />
+            <AvatarStack count={props.tools.length} icon={agentIcon(props.ctx.harness(), props.ctx.model?.())} />
           </Show>
           <span class={["tool-group-title", { shimmer: summary().running || liveAgents() }]} >{summary().text}</span>
         </button>

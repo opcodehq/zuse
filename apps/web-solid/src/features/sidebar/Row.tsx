@@ -14,6 +14,7 @@ import { state } from "@/core/store";
 import { createAvatar } from "@/core/avatar";
 import { narrowLayout, navigate, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
+import { agentIcon, agentTint } from "@/ui/harness";
 import { TerminalSpinner } from "@/ui/loaders";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { Dynamic, type JSX } from "@solidjs/web";
@@ -267,7 +268,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         <Show when={!nested() && harness()}>
           {(h) => (
             <span class="sb-avatar" style={{ display: "flex", "align-items": "center", "justify-content": "center", color: harnessTint(h()) ?? "color-mix(in srgb, var(--text-muted) 80%, transparent)" }}>
-              <Icon name={harnessIcon(h())} size={14} />
+              <Icon name={agentIcon(h(), props.chat.config?.model)} size={14} />
             </span>
           )}
         </Show>
@@ -372,7 +373,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                       {locationLabel(props.chat)}
                       <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
                     </span>
-                    <Show when={harness()}>{provider => <span style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
+                    <Show when={harness()}>{provider => <span style={{ display: "inline-flex", color: agentTint(provider(), props.chat.config?.model) ?? undefined }}><Icon name={agentIcon(provider(), props.chat.config?.model)} size={11} /></span>}</Show>
                     <Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show>
                     <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
                   </span>
@@ -418,7 +419,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           </>
         }>
           <ActivityRowContent editing={renaming() === id()} title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} menuOpen={menuOpen()} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
-            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={harnessIcon(h())} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /></span></>}
+            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={agentIcon(h(), props.chat.config?.model)} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /></span></>}
             age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()}
             status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
             button={{ "aria-label": `${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}`, "aria-keyshortcuts": "F2 Shift+F10", "aria-current": selected() ? "page" : undefined, onClick: () => selectChat(id()), onDblClick: () => setRenaming(id()), onKeyDown: (e: KeyboardEvent) => { if (e.key === "F2") { e.preventDefault(); setRenaming(id()); } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); openMenu(); } } }}
