@@ -251,7 +251,8 @@ impl Composer {
                     .flex_1()
                     .min_w_0()
                     .rounded(px(11.))
-                    .bg(theme.muted_fill())
+                    // The card is bubble-filled; the field stands out on it.
+                    .bg(theme.surface_card)
                     .border_1()
                     .border_color(if focused {
                         theme.text_muted
@@ -287,16 +288,17 @@ impl Composer {
             return None;
         }
         let theme = Theme::of(cx).clone();
+        let look = question_card::Look::inline(&theme);
         let mut card = div()
             .flex()
             .flex_col()
             .gap(px(9.))
             .w_full()
-            .rounded(px(12.))
+            .rounded(px(look.radius_top))
             .border_1()
-            .border_color(theme.border)
+            .border_color(look.border)
             .p(px(12.))
-            .bg(theme.surface_card)
+            .bg(look.fill)
             .text_color(theme.text)
             .text_size(px(14.))
             .line_height(px(20.));
