@@ -38,6 +38,10 @@ pub(super) struct Screen {
     /// The connection strip of a cloud conversation: `(stopped, text)`.
     pub(super) strip: Option<(bool, String)>,
     pub(super) live: Option<bool>,
+    /// The agent's tool calls, oldest first, each as its call (shortened),
+    /// whether it failed and its one-line output: what the agent did, for a
+    /// failure that turns on how it went about a request.
+    pub(super) tools: Vec<String>,
 }
 
 impl Screen {
@@ -125,6 +129,35 @@ impl Gate<'_> {
                 })
                 .filter(|text| !text.is_empty())
                 .collect();
+            let tools = state
+                .transcript
+                .iter()
+                .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+                .flat_map(|entry| entry.parts.iter())
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Tool {
+                        call,
+                        is_error,
+                        output,
+                        ..
+                    } => {
+                        let call = serde_json::to_string(call).unwrap_or_default();
+                        Some(format!(
+                            "{}{}{}",
+                            call.chars().take(240).collect::<String>(),
+                            if *is_error { " (failed)" } else { "" },
+                            output
+                                .as_deref()
+                                .map(|out| format!(
+                                    " -> {}",
+                                    out.chars().take(160).collect::<String>()
+                                ))
+                                .unwrap_or_default()
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
             Screen {
                 host,
                 chat,
@@ -135,6 +168,7 @@ impl Gate<'_> {
                 question: shell.conversation_composer(cx).read(cx).gate_question(),
                 strip: cloud.as_ref().and_then(|view| view.read(cx).gate_strip(cx)),
                 live: cloud.as_ref().map(|view| view.read(cx).gate_live(cx)),
+                tools,
             }
         })
     }
@@ -351,6 +385,8 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     // A thread appears where the user sees it: the strip above the
     // Zapper's composer, read from the same entries it paints.
     let mut last_note = Instant::now();
+    // What the coordinator did with the request, for a failure to name.
+    let mut tools: Vec<String> = Vec::new();
     let worker = gate.wait(
         "a worker thread starts under the Zapper",
         Duration::from_secs(480),
@@ -370,9 +406,11 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 last_note = Instant::now();
                 let screen = gate.screen();
                 gate.note(format!(
-                    "waiting for a thread: strip {strip:?}; this computer's Zapper row lists {listed}; {}",
-                    screen.brief()
+                    "waiting for a thread: strip {strip:?}; this computer's Zapper row lists {listed}; {}; coordinator tools {:?}",
+                    screen.brief(),
+                    screen.tools
                 ));
+                tools = screen.tools;
             }
             strip
                 .iter()
@@ -380,7 +418,7 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 .map(|(chat, _)| chat.clone())
                 .ok_or_else(|| {
                     format!(
-                        "{} threads in the strip, none started (this computer's Zapper row lists {listed})",
+                        "{} threads in the strip, none started (this computer's Zapper row lists {listed}; coordinator tools {tools:?})",
                         strip.len()
                     )
                 })
