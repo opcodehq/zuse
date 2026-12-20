@@ -401,7 +401,9 @@ impl Host for Application {
         // Acknowledgements set a flag. Intern commands require a stable
         // commandId and atomically store their input and result with the
         // mutation. RPC returns that receipt or rejects a changed payload.
-        let Some(tool @ ("intern_acknowledge" | "intern_command")) = name.strip_prefix("zuse_")
+        let Some(tool @ ("intern_acknowledge" | "intern_command")) = name
+            .strip_prefix("zuse_")
+            .map(|name| zuse_protocol::interns::legacy::current_tool(name).unwrap_or(name))
         else {
             return false;
         };
@@ -501,6 +503,8 @@ impl Host for Application {
         let name = name
             .strip_prefix("zuse_")
             .ok_or_else(|| Error::Tool("Unknown application tool".into()))?;
+        // Calls journaled before Zappers were renamed Interns use `zapper_*`.
+        let name = zuse_protocol::interns::legacy::current_tool(name).unwrap_or(name);
         if name == "read_upload" {
             let path = input["path"]
                 .as_str()

@@ -10,7 +10,8 @@ export function experimentScope() {
 
 const preferenceKey = () => {
   const scope = experimentScope();
-  return scope && `zuse.web.experimental.interns:${scope}`;
+  // The pre-rename key, so the opt-in survives the rename and works in older builds.
+  return scope && `zuse.web.experimental.zappers:${scope}`;
 };
 
 const [revision, refresh] = createSignal(0);

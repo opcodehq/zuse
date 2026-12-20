@@ -95,7 +95,13 @@ impl WorkspaceView {
                             )
                             });
                         } else {
-                            let remote = this.call(method, params.clone());
+                            // Intern usage goes out under its pre-rename name,
+                            // which every engine accepts.
+                            let remote = if zuse_protocol::methods::spec(method).legacy.is_some() {
+                                this.intern_call(method, params.clone())
+                            } else {
+                                this.call(method, params.clone())
+                            };
                             this.usage_requests.insert(remote, *id);
                         }
                     }

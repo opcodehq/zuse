@@ -316,6 +316,21 @@ impl RpcService for Controller {
         if self.closed.is_cancelled() {
             return Err(RpcError::Closed);
         }
+        // Legacy, remove after one release: web clients send renamed Intern
+        // methods under their pre-rename names, which controllers from before
+        // the rename serve. Answer in the shape those names promise.
+        if let Some(current) = methods::current_name(method) {
+            use zuse_protocol::interns::legacy;
+            return match self
+                .handle(current, legacy::from_legacy_params(params))
+                .await?
+            {
+                RpcReply::Value(value) => {
+                    Ok(RpcReply::Value(legacy::reply_to_legacy(current, value)))
+                }
+                reply => Ok(reply),
+            };
+        }
         // Data streams keep their permits for their full lifetime. A separate
         // small lane keeps Stop/queue and sign-out reachable under that load.
         let control = matches!(

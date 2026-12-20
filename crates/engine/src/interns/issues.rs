@@ -695,10 +695,11 @@ fn owner_label(owner: &InternIssueOwner) -> String {
         InternIssueOwner::Thread { chat_id } => chat_id.clone(),
     }
 }
-/// An owner as a change value: `user`, `intern`, or the thread's chat id.
+/// An owner as a change value: `user`, `zapper` (the Intern itself, by the
+/// stored name older apps read), or the thread's chat id.
 fn owner_value(owner: &InternIssueOwner) -> String {
     match owner {
-        InternIssueOwner::Intern => "intern".into(),
+        InternIssueOwner::Intern => "zapper".into(),
         InternIssueOwner::User => "user".into(),
         InternIssueOwner::Thread { chat_id } => chat_id.clone(),
     }

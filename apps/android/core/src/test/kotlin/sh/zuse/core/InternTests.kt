@@ -112,7 +112,9 @@ class InternTests {
         val decision = InternDecision("d1", question = "Cut the release today?", answer = "Yes")
         val payload = InternCommand("release", 12, InternAction.Decide(decision), "cmd-1").payload
         assertEquals("cmd-1", payload.text("commandId"))
-        assertEquals("release", payload.text("internId"))
+        // Sent under the pre-rename field so engines from before the rename read it too.
+        assertEquals("release", payload.text("zapperId"))
+        assertNull(payload["internId"])
         assertEquals(12L, payload.long("expectedRevision"))
         assertEquals("decide", payload.field("action").text("type"))
         assertEquals("Yes", payload.field("action").field("decision").text("answer"))
@@ -177,7 +179,7 @@ class InternTests {
             InternCommands.send(InternCommand("z", 7, InternAction.SetStatus(InternStatus.Paused)), backoff = { 0 }) {
                 method,
                 payload ->
-                assertEquals("InternCommand", method)
+                assertEquals("ZapperCommand", method)
                 sent += payload
                 replies.removeFirst()()
             }
@@ -268,6 +270,22 @@ class InternTests {
         assertEquals("Thread rules", InternDrive.title("WORKERS.md"))
         assertEquals("Ship it", InternDrive.preview(latest[2].content))
         assertEquals("Notes", InternDrive.preview("# Notes"))
+    }
+
+    @Test
+    fun readsAndWritesPreRenameWireNames() {
+        assertEquals(InternIssueOwner.Intern, InternIssueOwner.from(Json.parseToJsonElement("""{"type":"zapper"}""")))
+        assertEquals(InternIssueOwner.Intern, InternIssueOwner.from(Json.parseToJsonElement("""{"type":"intern"}""")))
+        assertEquals("zapper", InternIssueOwner.Intern.json.text("type"))
+        val event = InternEvent.from(
+            Json.parseToJsonElement(
+                """{"id":"e","zapperId":"z","workerChatId":"","kind":"settled","summary":"","acknowledged":false}"""
+            )
+        )!!
+        assertEquals("z", event.internId)
+        assertTrue("zappers.v1" in InternProtocol.capabilities)
+        assertTrue("zapper-" in InternProtocol.coordinatorPrefixes)
+        assertTrue("zapper-worker-" in InternProtocol.workerPrefixes)
     }
 
     @Test

@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InternSender {
-    // Legacy, remove after one release: transcripts saved before the rename
-    // carry `zotId`.
-    #[serde(alias = "zotId")]
+    /// `zapperId`, its pre-rename name: transcripts store this envelope and
+    /// clients and engines from before the rename read only that name (older
+    /// ones wrote `zotId`).
+    #[serde(rename = "zapperId", alias = "internId", alias = "zotId")]
     pub intern_id: String,
     pub chat_id: String,
     pub name: String,
@@ -31,16 +32,31 @@ pub struct SenderPerson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
 }
-/// Opens an Intern-attributed message. Models read this, so it names the
-/// product; [`LEGACY_PREFIX`] still parses in transcripts saved before.
-pub const PREFIX: &str = "[Message from Intern ";
-// Legacy, remove after one release.
-const LEGACY_PREFIX: &str = "[Message from Zot ";
-pub const EXECUTION_CONTEXT: &str = "\n\n[Intern execution context]\n";
-// Legacy, remove after one release.
-const LEGACY_EXECUTION_CONTEXT: &str = "\n\n[Zot execution context]\n";
+/// Opens an Intern-attributed message. It is stored in transcripts and
+/// clients, engines and computers from before the rename only recognise this
+/// pre-rename header, so it is still written; [`PREFIXES`] all parse.
+pub const PREFIX: &str = "[Message from Zapper ";
+/// Every header an attributed message may open with: the written one, the
+/// one #1146 briefly wrote, and the one from before Zots were renamed.
+pub const PREFIXES: [&str; 3] = [PREFIX, "[Message from Intern ", "[Message from Zot "];
+/// Marks where private host context starts. Written under its pre-rename name
+/// so older readers still hide what follows; every name in
+/// [`EXECUTION_CONTEXTS`] is cut on read.
+pub const EXECUTION_CONTEXT: &str = "\n\n[Zapper execution context]\n";
+const EXECUTION_CONTEXTS: [&str; 3] = [
+    EXECUTION_CONTEXT,
+    "\n\n[Intern execution context]\n",
+    "\n\n[Zot execution context]\n",
+];
 
-const INTRODUCTION_ID: &str = "intern-introduction-";
+/// Message ids are stored and older clients match this pre-rename prefix.
+const INTRODUCTION_ID: &str = "zapper-introduction-";
+const INTRODUCTION_IDS: [&str; 2] = [INTRODUCTION_ID, "intern-introduction-"];
+
+/// Whether `text` opens with an Intern attribution header, under any name.
+pub fn is_envelope(text: &str) -> bool {
+    PREFIXES.iter().any(|prefix| text.starts_with(prefix))
+}
 
 /// The message id of the turn in which a new Intern opens its conversation.
 pub fn introduction_id(chat: &str) -> String {
@@ -50,7 +66,9 @@ pub fn introduction_id(chat: &str) -> String {
 /// Whether a message only asked a new Intern to speak first. Nobody wrote it,
 /// so a transcript starts at the Intern's own words.
 pub fn is_introduction(message_id: &str) -> bool {
-    message_id.starts_with(INTRODUCTION_ID)
+    INTRODUCTION_IDS
+        .iter()
+        .any(|prefix| message_id.starts_with(prefix))
 }
 
 pub fn envelope(intern: &Intern, body: &str) -> String {
@@ -133,7 +151,7 @@ pub fn parse_display(text: &str) -> Option<(InternSender, &str)> {
 /// The message up to the first execution-context marker, current or legacy,
 /// so private host context never shows as message text whichever comes first.
 fn visible_body(body: &str) -> &str {
-    [EXECUTION_CONTEXT, LEGACY_EXECUTION_CONTEXT]
+    EXECUTION_CONTEXTS
         .iter()
         .filter_map(|marker| body.find(marker))
         .min()
@@ -141,9 +159,9 @@ fn visible_body(body: &str) -> &str {
 }
 
 pub fn parse(text: &str) -> Option<(InternSender, &str)> {
-    let rest = text
-        .strip_prefix(PREFIX)
-        .or_else(|| text.strip_prefix(LEGACY_PREFIX))?;
+    let rest = PREFIXES
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))?;
     let (json, body) = rest.split_once("]\n\n")?;
     let mut sender: InternSender = serde_json::from_str(json).ok()?;
     // Prompt text is typed by people and agents; only a server-attributed
@@ -165,5 +183,28 @@ mod workspace_tests {
         let (sender, body) = parse(text).unwrap();
         assert_eq!(body, "hi");
         assert!(sender.person.is_none());
+    }
+
+    #[test]
+    fn envelopes_are_written_under_pre_rename_names_and_read_under_any() {
+        let sender = InternSender {
+            intern_id: "z".into(),
+            chat_id: "zapper-z-0".into(),
+            name: "Ada".into(),
+            avatar: None,
+            activity: false,
+            person: None,
+        };
+        let text = from_sender(&sender, "hi");
+        assert!(text.starts_with("[Message from Zapper {\"zapperId\":\"z\""));
+        assert_eq!(parse(&text), Some((sender.clone(), "hi")));
+        let renamed = "[Message from Intern {\"internId\":\"z\",\"chatId\":\"zapper-z-0\",\"name\":\"Ada\",\"avatar\":null}]\n\nhi\n\n[Intern execution context]\nprivate";
+        assert_eq!(parse(renamed), Some((sender, "hi")));
+        assert!(is_envelope(renamed) && is_envelope(&text));
+        assert!(EXECUTION_CONTEXT.contains("[Zapper execution context]"));
+        assert!(introduction_id("c").starts_with("zapper-introduction-"));
+        assert!(
+            is_introduction("intern-introduction-c") && is_introduction("zapper-introduction-c")
+        );
     }
 }

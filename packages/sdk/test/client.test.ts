@@ -42,3 +42,14 @@ test('malformed response frames fail pending operations as transport errors', as
     api.close();
   }
 });
+test('Intern operations go out under their pre-rename names', async () => {
+  const api=client(); void api.interns.files('z', true).catch(()=>{}); const socket=await sent();
+  const request=socket.sent[0]; assert.equal(request.params.method,'ZapperFiles');
+  assert.deepEqual(request.params.params,{history:true,zapperId:'z'});
+  assert.equal(api.zappers, api.interns); api.close();
+});
+test('events read either id field', async () => {
+  const api=client(); const result=api.interns.events('z'); const socket=await sent();
+  socket.receive({id:socket.sent[0].id,ok:[{id:'e',zapperId:'z',workerChatId:'',kind:'settled',summary:'',acknowledged:false}]});
+  assert.equal((await result)[0]!.internId,'z'); api.close();
+});

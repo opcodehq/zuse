@@ -23,6 +23,7 @@ const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
     pub(super) workspace_id: String,
+    #[serde(alias = "zapperId")]
     pub(super) intern_id: String,
 }
 #[derive(Deserialize)]
@@ -59,6 +60,7 @@ pub(super) enum Change {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Request {
     workspace_id: String,
+    #[serde(alias = "zapperId")]
     intern_id: String,
     #[serde(flatten)]
     change: Change,
@@ -227,7 +229,7 @@ impl Discord {
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         crate::access::WorkspaceChat::from_row(&row)?
             .authorize(access, crate::access::ChatOperation::ManageIntern)
-            .map_err(|_| ApiError::forbidden("intern_owner_required"))
+            .map_err(|_| ApiError::forbidden("zapper_owner_required"))
     }
 }
 

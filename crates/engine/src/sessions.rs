@@ -3632,13 +3632,30 @@ impl Inner {
                 self.interns
                     .get()
                     .and_then(|interns| interns.coordinator(chat_id).ok().flatten())
-                    .map(|intern| ("ZUSE_INTERN_ID".into(), intern.id)),
+                    .into_iter()
+                    // Also under its pre-rename name, which an MCP server
+                    // binary from before the rename reads.
+                    .flat_map(|intern| {
+                        [
+                            ("ZUSE_INTERN_ID".into(), intern.id.clone()),
+                            (
+                                zuse_protocol::interns::legacy::COORDINATOR_ENV.into(),
+                                intern.id,
+                            ),
+                        ]
+                    }),
             )
             .chain(
                 self.interns
                     .get()
                     .and_then(|interns| interns.worker_home(chat_id).ok().flatten())
-                    .map(|(id, _)| ("ZUSE_INTERN_WORKER_ID".into(), id)),
+                    .into_iter()
+                    .flat_map(|(id, _)| {
+                        [
+                            ("ZUSE_INTERN_WORKER_ID".into(), id.clone()),
+                            (zuse_protocol::interns::legacy::WORKER_ENV.into(), id),
+                        ]
+                    }),
             )
             .collect(),
         })
@@ -4670,7 +4687,8 @@ fn start_failure_state(not_started: bool, message: &str) -> crate::execution_pro
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
-    if !zuse_protocol::chat_bridges::InternRequest::is_message_id(message) && !message.starts_with("intern-report-") && !doc.read_entries().ok().is_some_and(|entries| {
+    // Thread reports keep the server's pre-rename `zapper-report-` ids.
+    if !zuse_protocol::chat_bridges::InternRequest::is_message_id(message) && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry.id == message
                 && entry
@@ -8046,12 +8064,12 @@ mod slack_tests {
         );
         record_slack_result(
             &doc,
-            "intern-report-worker-message",
+            "zapper-report-worker-message",
             &parts,
             DoneStatus::Completed,
         );
         assert_eq!(
-            doc.slack_turn_results()["intern-report-worker-message"].text,
+            doc.slack_turn_results()["zapper-report-worker-message"].text,
             "Workers finished."
         );
     }

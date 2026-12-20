@@ -30,6 +30,47 @@ export function launchPlaceholder(launch: LaunchCommand | null | undefined): Int
   return { id: launch.internId, revision: 0, activityRevision: 0, config: action.config, status: "active", coordinatorChatId: "", previousCoordinatorChats: [], workers: [], decisions: [], issues: [] };
 }
 
+// Legacy, remove after one release: servers and engines from before Zappers were renamed Interns
+// only read and send the old names (`purpose: "zapper"`, `zapper: {zapperId}`, `zapperComputers`,
+// `zappers`, `{zapper}` snapshots). Every newer one reads both, so requests go out under the old
+// names and replies are read under either.
+type Wire = Record<string, unknown>;
+const idOf = (row: Wire) => (row.internId ?? row.zapperId) as string | undefined;
+
+/** A launch command from any server, with current names. */
+export function launchFromWire(launch: unknown): LaunchCommand | null {
+  if (!launch || typeof launch !== "object") return null;
+  const rest: Wire = { ...(launch as Wire) };
+  delete rest.zapperId;
+  return { ...rest, internId: idOf(launch as Wire) } as unknown as LaunchCommand;
+}
+/** A computer row from any server, with current names. */
+export function computerFromWire(row: unknown): ComputerRow | null {
+  if (!row || typeof row !== "object") return null;
+  const rest: Wire = { ...(row as Wire) };
+  const launch = rest.launch;
+  delete rest.zapperId;
+  delete rest.launch;
+  return { ...rest, internId: idOf(row as Wire), ...(launch === undefined ? {} : { launch: launchFromWire(launch) }) } as unknown as ComputerRow;
+}
+/** The computer list of a `CloudInternComputers` reply from any engine. */
+export const computersFromWire = (reply: unknown): ComputerRow[] => {
+  const row = (reply ?? {}) as Wire;
+  const listed = row.internComputers ?? row.zapperComputers;
+  return Array.isArray(listed) ? listed.map(computerFromWire).filter((item): item is ComputerRow => !!item) : [];
+};
+/** The snapshots of a `CloudInterns` reply from any engine; null when it has none. */
+export const snapshotsFromWire = (reply: unknown): InternSnapshot[] | null => {
+  const row = (reply ?? {}) as Wire;
+  const listed = row.interns ?? row.zappers;
+  if (!Array.isArray(listed)) return null;
+  return listed.map(item => {
+    if (!item || typeof item !== "object") return item as InternSnapshot;
+    const { zapper, ...rest } = item as Wire;
+    return (rest.intern === undefined && zapper !== undefined ? { ...rest, intern: zapper } : rest) as unknown as InternSnapshot;
+  });
+};
+
 const newer = (next: Intern, old: Intern) => next.revision > old.revision || (next.revision === old.revision && next.activityRevision >= old.activityRevision);
 
 /**
@@ -120,7 +161,8 @@ export function launchConfig(draft: InternConfig, model: LaunchModel): InternCon
 export interface LaunchProject { projectId: string; providerId: string; defaultBranch?: string }
 /** An Intern's computer, with the command that creates its Intern sealed in. Retrying the same id never starts two. */
 export function createBody(internId: string, draft: InternConfig, project: LaunchProject, provider: string | null, model: LaunchModel): Record<string, unknown> {
-  const command: LaunchCommand = { commandId: `intern-launch-${internId}`, internId, expectedRevision: null, action: { type: "create", config: launchConfig(draft, model) } };
+  // The pre-rename command id, key, purpose and fields: older servers and engines read only these.
+  const command = { commandId: `zapper-launch-${internId}`, zapperId: internId, expectedRevision: null, action: { type: "create", config: launchConfig(draft, model) } };
   return {
     projectId: project.projectId,
     providerId: provider ?? project.providerId,
@@ -130,9 +172,9 @@ export function createBody(internId: string, draft: InternConfig, project: Launc
     ...(model.connectionId ? { agentConnectionId: model.connectionId } : {}),
     runtimeMode: "approval-required",
     initialMessageDelivery: "server-admitted-v2",
-    idempotencyKey: `intern:${internId}`,
+    idempotencyKey: `zapper:${internId}`,
     firstMessage: null,
-    purpose: "intern",
-    intern: command,
+    purpose: "zapper",
+    zapper: command,
   };
 }

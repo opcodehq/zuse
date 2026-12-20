@@ -125,10 +125,10 @@ impl Discord {
         // Also include servers where this Intern is placed through the shared bot.
         let rows = sqlx::query(
             "SELECT b.bot_id, b.credentials, s.guild_id, s.guild_name \
-             FROM zuse_rust_discord_interns z \
+             FROM zuse_rust_discord_zappers z \
              JOIN zuse_rust_discord_servers s USING(guild_id) \
              JOIN zuse_rust_discord_bots b USING(bot_id) \
-             WHERE z.workspace_id=$1 AND z.intern_id=$2 AND s.account_id=$3 \
+             WHERE z.workspace_id=$1 AND z.zapper_id=$2 AND s.account_id=$3 \
              ORDER BY lower(s.guild_name), s.guild_id",
         )
         .bind(workspace)
@@ -368,10 +368,10 @@ impl Discord {
                 if raw_text.is_empty() || q.message_id.is_empty() || q.message_id.len() > 256 {
                     return Err(invalid());
                 }
-                let owner_key = format!("intern:{workspace}:{}:{}", intern.id, channel.id);
+                let owner_key = format!("zapper:{workspace}:{}:{}", intern.id, channel.id);
                 let refused =
                     |reason: &str| Ok(json!({"linked":true,"posted":false,"reason":reason}));
-                sqlx::query("DELETE FROM zuse_rust_discord_intern_posts WHERE (owner_key=$1 AND created_at<$2) OR (workspace_id=$3 AND intern_id=$4 AND message_id=$5 AND discord_message_id IS NULL AND created_at<$6)")
+                sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE (owner_key=$1 AND created_at<$2) OR (workspace_id=$3 AND zapper_id=$4 AND message_id=$5 AND discord_message_id IS NULL AND created_at<$6)")
                     .bind(&owner_key)
                     .bind(now() - UNANSWERED_MS)
                     .bind(workspace)
@@ -383,7 +383,7 @@ impl Discord {
                 if q.unprompted {
                     // Enforce at most one unprompted post per turn across ALL Discord channels.
                     let already_in_turn: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_intern_posts WHERE workspace_id=$1 AND intern_id=$2 AND message_id=$3)",
+                        "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3)",
                     )
                     .bind(workspace)
                     .bind(&intern.id)
@@ -395,7 +395,7 @@ impl Discord {
                             "You already posted in this turn. A turn nobody asked for can post once.",
                         );
                     }
-                    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_discord_intern_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
+                    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
                         .bind(&owner_key)
                         .bind(&q.message_id)
                         .fetch_one(&self.pool)
@@ -406,7 +406,7 @@ impl Discord {
                         );
                     }
                 }
-                let claimed = sqlx::query("INSERT INTO zuse_rust_discord_intern_posts(owner_key,message_id,bot_id,channel_id,thread_id,unprompted,created_at,workspace_id,intern_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
+                let claimed = sqlx::query("INSERT INTO zuse_rust_discord_zapper_posts(owner_key,message_id,bot_id,channel_id,thread_id,unprompted,created_at,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
                     .bind(&owner_key)
                     .bind(&q.message_id)
                     .bind(&bot.bot_id)
@@ -452,7 +452,7 @@ impl Discord {
                 let msg_id = match posted {
                     Ok(id) => id,
                     Err(error) => {
-                        sqlx::query("DELETE FROM zuse_rust_discord_intern_posts WHERE owner_key=$1 AND message_id=$2 AND discord_message_id IS NULL")
+                        sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND message_id=$2 AND discord_message_id IS NULL")
                             .bind(&owner_key)
                             .bind(&q.message_id)
                             .execute(&self.pool)
@@ -460,7 +460,7 @@ impl Discord {
                         return Err(error);
                     }
                 };
-                sqlx::query("UPDATE zuse_rust_discord_intern_posts SET discord_message_id=$3 WHERE owner_key=$1 AND message_id=$2")
+                sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET discord_message_id=$3 WHERE owner_key=$1 AND message_id=$2")
                     .bind(&owner_key)
                     .bind(&q.message_id)
                     .bind(&msg_id)
@@ -487,7 +487,7 @@ impl Discord {
         intern_id: &str,
     ) {
         let reply = reply_channel.unwrap_or(parent_channel);
-        let _ = sqlx::query("UPDATE zuse_rust_discord_intern_posts SET answered=true WHERE bot_id=$1 AND (channel_id=$2 OR channel_id=$3 OR thread_id=$3) AND workspace_id=$4 AND intern_id=$5 AND NOT answered")
+        let _ = sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET answered=true WHERE bot_id=$1 AND (channel_id=$2 OR channel_id=$3 OR thread_id=$3) AND workspace_id=$4 AND zapper_id=$5 AND NOT answered")
             .bind(bot_id)
             .bind(parent_channel)
             .bind(reply)

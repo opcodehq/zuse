@@ -35,13 +35,13 @@ fn member(account: &str) -> Access {
     }
 }
 fn launch(intern: &str) -> Value {
-    json!({"commandId": format!("intern-launch-{intern}"), "internId": intern,
+    json!({"commandId": format!("zapper-launch-{intern}"), "zapperId": intern,
         "action": {"type": "create", "config": {"name": "Captain"}}})
 }
 fn intern_row(owner: &str, workspace: &str, intern: &str, config: Value) -> Value {
     json!({"workspace_id": workspace, "account_id": owner, "project_id": "p", "state": "ready",
         "desired_state": "ready", "chat_id": format!("chat-{workspace}"), "created_at": 2,
-        "idempotency_key": format!("intern:{intern}"), "request_config": config})
+        "idempotency_key": format!("zapper:{intern}"), "request_config": config})
 }
 
 #[test]
@@ -50,18 +50,18 @@ fn a_intern_computer_row_names_its_intern() {
         "alice",
         "w1",
         "captain",
-        json!({"computerPurpose": "intern", "internLaunch": launch("captain")}),
+        json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain")}),
     );
     let public = Workspace { row: launched }.public();
-    assert_eq!(public["computerPurpose"], "intern");
-    assert_eq!(public["internId"], "captain");
+    assert_eq!(public["computerPurpose"], "zapper");
+    assert_eq!(public["zapperId"], "captain");
     // A computer from before the launch carried its Intern keeps it in its key.
-    let older = intern_row("alice", "w2", "scout", json!({"computerPurpose": "intern"}));
+    let older = intern_row("alice", "w2", "scout", json!({"computerPurpose": "zapper"}));
     assert_eq!(Workspace::intern_id(&older), Some("scout"));
     let chat = json!({"workspace_id": "w3", "idempotency_key": "chat-key", "request_config": {}});
     assert!(!Workspace::intern_computer(&chat));
     let public = Workspace { row: chat }.public();
-    assert!(public.get("computerPurpose").is_none() && public.get("internId").is_none());
+    assert!(public.get("computerPurpose").is_none() && public.get("zapperId").is_none());
 }
 
 /// A computer an Intern started for a thread lists with its Intern link, so
@@ -69,22 +69,22 @@ fn a_intern_computer_row_names_its_intern() {
 /// Intern computer itself.
 #[test]
 fn a_intern_thread_computer_row_carries_its_intern_link() {
-    let link = json!({"internId": "seo", "coordinatorChatId": "intern-seo-0",
-        "workerChatId": "intern-worker-1", "name": "Audit titles"});
+    let link = json!({"zapperId": "seo", "coordinatorChatId": "zapper-seo-0",
+        "workerChatId": "zapper-worker-1", "name": "Audit titles"});
     let thread = json!({"workspace_id": "w4", "idempotency_key": "agent-thread:x",
-        "request_config": {"computerPurpose": "intern-thread", "internThread": link}});
+        "request_config": {"computerPurpose": "zapper-thread", "zapperThread": link}});
     assert!(!Workspace::intern_computer(&thread) && Workspace::intern_id(&thread).is_none());
     let public = Workspace { row: thread }.public();
-    assert_eq!(public["computerPurpose"], "intern-thread");
-    assert_eq!(public["internThread"], link);
-    assert!(public.get("internId").is_none());
+    assert_eq!(public["computerPurpose"], "zapper-thread");
+    assert_eq!(public["zapperThread"], link);
+    assert!(public.get("zapperId").is_none());
     assert!(zuse_protocol::interns::intern_owned_row(&public));
     // A link without its purpose is not trusted.
-    let stray = json!({"workspace_id": "w5", "request_config": {"internThread": link}});
+    let stray = json!({"workspace_id": "w5", "request_config": {"zapperThread": link}});
     assert!(
         Workspace { row: stray }
             .public()
-            .get("internThread")
+            .get("zapperThread")
             .is_none()
     );
 }
@@ -95,12 +95,12 @@ fn a_team_intern_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
         "alice",
         "w1",
         "captain",
-        json!({"computerPurpose": "intern", "internLaunch": launch("captain")}),
+        json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain")}),
     );
     let entry = intern_computer_entry(&personal("alice"), row.clone()).unwrap();
-    assert_eq!(entry["internId"], "captain");
+    assert_eq!(entry["zapperId"], "captain");
     assert_eq!(entry["workspace"]["workspaceId"], "w1");
-    assert_eq!(entry["launch"]["internId"], "captain");
+    assert_eq!(entry["launch"]["zapperId"], "captain");
     assert_eq!(entry["owned"], true);
     // A personal Intern stays private: another account never sees it.
     assert!(intern_computer_entry(&personal("bob"), row).is_none());
@@ -111,7 +111,7 @@ fn a_team_intern_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
         "organization:team",
         "w2",
         "captain",
-        json!({"computerPurpose": "intern", "internLaunch": launch("captain"), "sharingPolicy": policy}),
+        json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain"), "sharingPolicy": policy}),
     );
     assert_eq!(
         intern_computer_entry(&member("alice"), team.clone()).unwrap()["owned"],
@@ -143,14 +143,14 @@ async fn chat_lists_leave_intern_computers_out() {
             "idempotency_key": "chat-key", "request_config": {}}),
         intern_row(
             "alice",
-            "intern-computer",
+            "zapper-computer",
             "captain",
-            json!({"computerPurpose": "intern", "internLaunch": launch("captain")}),
+            json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain")}),
         ),
-        intern_row("bob", "bobs", "scout", json!({"computerPurpose": "intern"})),
+        intern_row("bob", "bobs", "scout", json!({"computerPurpose": "zapper"})),
         json!({"workspace_id": "thread", "account_id": "alice", "state": "ready", "created_at": 2,
-            "idempotency_key": "agent-thread:x", "request_config": {"computerPurpose": "intern-thread",
-            "internThread": {"internId": "captain", "coordinatorChatId": "c", "workerChatId": "w", "name": "Audit"}}}),
+            "idempotency_key": "agent-thread:x", "request_config": {"computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "captain", "coordinatorChatId": "c", "workerChatId": "w", "name": "Audit"}}}),
     ] {
         sqlx::query("INSERT INTO api_cloud_workspaces SELECT * FROM jsonb_populate_record(NULL::api_cloud_workspaces, $1)")
             .bind(row)
@@ -174,8 +174,8 @@ async fn chat_lists_leave_intern_computers_out() {
     );
     let computers = store.intern_computers(&alice).await.unwrap();
     assert_eq!(computers.len(), 1);
-    assert_eq!(computers[0]["internId"], "captain");
-    assert_eq!(computers[0]["workspace"]["internId"], "captain");
+    assert_eq!(computers[0]["zapperId"], "captain");
+    assert_eq!(computers[0]["workspace"]["zapperId"], "captain");
     assert!(
         store
             .intern_computer(&alice, "captain")
@@ -204,7 +204,7 @@ pub(crate) async fn fixture() -> (Store, PgPool, String) {
         Some("127.0.0.1" | "localhost" | "::1")
     ));
     let admin = PgPool::connect(&url).await.unwrap();
-    let schema = format!("intern_computers_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("zapper_computers_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE SCHEMA {schema}"))
         .execute(&admin)
         .await

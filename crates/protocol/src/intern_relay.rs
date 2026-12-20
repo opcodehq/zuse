@@ -9,10 +9,13 @@ use crate::control;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Mailbox kind of a relayed Intern call.
-pub const KIND: &str = "zuse.intern.call";
-/// Advertised by runtimes that run relayed Intern calls.
-pub const CAPABILITY: &str = "rust-intern-relay-v1";
+/// Mailbox kind of a relayed Intern call. Stored in the server's mailbox and
+/// matched by every runtime, so it keeps its name from before Zappers were
+/// renamed Interns.
+pub const KIND: &str = "zuse.zapper.call";
+/// Advertised by runtimes that run relayed Intern calls. Keeps its pre-rename
+/// name so servers and runtimes of every version still find each other.
+pub const CAPABILITY: &str = "rust-zapper-relay-v1";
 /// Reads the next page of a reply too large for one acknowledgment:
 /// `{internId, cursor}`, with the cursor the previous page named.
 pub const PAGE_METHOD: &str = "InternReplyPage";
@@ -24,7 +27,53 @@ pub const METHODS: &[&str] = &[
     control::INTERN_ISSUE,
     control::INTERN_AUTOMATIONS,
     PAGE_METHOD,
+    // Names from before Zappers were renamed Interns: clients send these
+    // (see [`LEGACY_METHODS`]), so they are allowed too.
+    "ZapperCommand",
+    "ZapperFiles",
+    "ZapperEvents",
+    "ZapperIssue",
+    "ZapperAutomations",
+    "ZapperReplyPage",
 ];
+/// Relayed method names from before Zappers were renamed Interns, with their
+/// current names. A server or computer from before the rename only knows the
+/// old names, so clients send these ([`wire_call`]) and every reader maps them
+/// back ([`current_method`]). Legacy, remove after one release.
+pub const LEGACY_METHODS: &[(&str, &str)] = &[
+    ("ZapperCommand", control::INTERN_COMMAND),
+    ("ZapperFiles", control::INTERN_FILES),
+    ("ZapperEvents", control::INTERN_EVENTS),
+    ("ZapperIssue", control::INTERN_ISSUE),
+    ("ZapperAutomations", control::INTERN_AUTOMATIONS),
+    ("ZapperReplyPage", PAGE_METHOD),
+];
+/// The current name of a relayed method sent by either name.
+pub fn current_method(method: &str) -> &str {
+    LEGACY_METHODS
+        .iter()
+        .find(|(old, _)| *old == method)
+        .map_or(method, |(_, new)| new)
+}
+/// A relayed call as servers and computers of every version read it: the
+/// pre-rename method name and request fields (`zapperId`).
+pub fn wire_call(method: &str, params: Value) -> (String, Value) {
+    let method = LEGACY_METHODS
+        .iter()
+        .find(|(_, new)| *new == method)
+        .map_or(method, |(old, _)| old);
+    (
+        method.to_owned(),
+        crate::interns::legacy::to_legacy_params(params),
+    )
+}
+/// A relayed call from a sender of any version, with current names.
+pub fn current_call(method: &str, params: Value) -> (String, Value) {
+    (
+        current_method(method).to_owned(),
+        crate::interns::legacy::from_legacy_params(params),
+    )
+}
 /// Largest sealed reply, kept under the mailbox's sealed-payload limit. A
 /// bigger result is sent in [`Page`]s.
 pub const REPLY_BYTES: usize = 120 * 1024;
@@ -87,7 +136,9 @@ pub struct Page {
 pub fn manages(method: &str, params: &Value) -> bool {
     use crate::automation::InternAutomationAction as Automation;
     use crate::interns::InternAction as Action;
-    match method {
+    let (method, params) = current_call(method, params.clone());
+    let params = &params;
+    match method.as_str() {
         control::INTERN_COMMAND => {
             crate::interns::parse_command(params.clone()).map_or(true, |command| {
                 matches!(
@@ -142,5 +193,37 @@ mod tests {
         ));
         assert!(!manages(PAGE_METHOD, &json!({"internId":"z","cursor":"c"})));
         assert!(manages("Mutate", &json!({})));
+        // Pre-rename names, as every client sends them, mean the same.
+        assert!(manages(
+            "ZapperCommand",
+            &json!({"commandId":"c","zapperId":"z","action":{"type":"delete"}})
+        ));
+        assert!(!manages("ZapperFiles", &json!({"zapperId":"z"})));
+        assert!(!manages(
+            "ZapperReplyPage",
+            &json!({"zapperId":"z","cursor":"c"})
+        ));
+    }
+
+    /// A server or computer from before the rename only knows `zuse.zapper.call`,
+    /// `rust-zapper-relay-v1`, the Zapper method names and `zapperId`.
+    #[test]
+    fn calls_go_out_under_pre_rename_names_and_read_back_under_either() {
+        assert_eq!(KIND, "zuse.zapper.call");
+        assert_eq!(CAPABILITY, "rust-zapper-relay-v1");
+        let (method, params) = wire_call(
+            control::INTERN_COMMAND,
+            json!({"commandId":"c","internId":"z","action":{"type":"list"}}),
+        );
+        assert_eq!(method, "ZapperCommand");
+        assert_eq!(params["zapperId"], "z");
+        assert!(params.get("internId").is_none());
+        assert_eq!(wire_call(PAGE_METHOD, json!({})).0, "ZapperReplyPage");
+        assert_eq!(wire_call("Other", json!({})).0, "Other");
+        for (old, new) in LEGACY_METHODS {
+            assert!(METHODS.contains(old) && METHODS.contains(new), "{old}");
+            let (method, params) = current_call(old, json!({"zapperId":"z"}));
+            assert_eq!((method.as_str(), &params["internId"]), (*new, &json!("z")));
+        }
     }
 }

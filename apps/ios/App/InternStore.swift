@@ -90,7 +90,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         guard await client.canonical else { return }
         do {
           let info = try await client.call("ControlInfo")
-          guard info["capabilities"].array.contains(.string(InternProtocol.capability)) else {
+          guard InternProtocol.capabilities.contains(where: { info["capabilities"].array.contains(.string($0)) })
+          else {
             return
           }
         } catch {
@@ -100,7 +101,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         guard let self, !Task.isCancelled, self.rpc === client else { return }
         self.available = true
         self.watch(client) {
-          try await client.stream("WatchInterns")
+          try await client.stream(InternProtocol.Legacy.watch)
         } apply: { store, value in
           store.apply(interns: value)
         }
@@ -206,13 +207,13 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     }
     guard let rpc else { throw ClientError("Connect to this computer to read its Drive.") }
     return try await rpc.call(
-      "InternFiles", ["internId": .string(internID), "history": .bool(history)]
+      InternProtocol.Legacy.files, [InternProtocol.Legacy.idField: .string(internID), "history": .bool(history)]
     ).decode([InternFile].self)
   }
   func events(_ internID: String) async throws -> [InternEvent] {
     if preview { return previewEvents[internID] ?? [] }
     guard let rpc else { throw ClientError("Connect to this computer to read reports.") }
-    return try await rpc.call("InternEvents", ["internId": .string(internID)])
+    return try await rpc.call(InternProtocol.Legacy.events, [InternProtocol.Legacy.idField: .string(internID)])
       .decode([InternEvent].self)
   }
   func acknowledge(_ internID: String, events: [String]) async {
@@ -227,8 +228,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     guard let rpc, !events.isEmpty else { return }
     do {
       _ = try await rpc.call(
-        "AckInternEvents",
-        ["internId": .string(internID), "eventIds": .array(events.map(JSONValue.string))])
+        InternProtocol.Legacy.ackEvents,
+        [InternProtocol.Legacy.idField: .string(internID), "eventIds": .array(events.map(JSONValue.string))])
     } catch { failure[internID] = error.localizedDescription }
   }
 

@@ -46,7 +46,7 @@ const PROTOCOL_DICT: &[u8] = concat!(
     r#""role":"assistant","role":"user","status":"working","status":"idle","status":"awaitingInput","status":"completed","status":"errored","archived":false,"plan":false,"#,
     r#""config":{"harness":"claude-code","harness":"codex","model":"claude-sonnet-4-6","model":"claude-opus-4-6","reasoning":"medium","reasoning":"high","sandbox":"workspace-write","sandbox":"danger-full-access","modelOptions":{}},"#,
     r#""title":"","cwd":"","branch":"","name":"","path":"","oldPath":"","gitDetected":true,"runningSubagents":0,"backgroundTasks":[],"stoppable":false,"outcome":"completed","#,
-    r#""pinnedSessionIds":[],"sections":[],"attention":[],"internBindings":[],"capabilities":[],"lastMessagePreview":"","awaitingInput":"question","notice":""#,
+    r#""pinnedSessionIds":[],"sections":[],"attention":[],"zapperBindings":[],"capabilities":[],"lastMessagePreview":"","awaitingInput":"question","notice":""#,
     r#""diffSummary":[],"files":[],"additions":,"deletions":,"binary":false,"index":"modified","worktree":"modified","complete":true,"truncated":false"#,
 )
 .as_bytes();
@@ -372,6 +372,19 @@ pub fn generate_session_id() -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ends of a link compress with this dictionary, and they may run
+    /// different versions: any edit, even a rename inside it, breaks every
+    /// message between them.
+    #[test]
+    fn the_protocol_dictionary_never_changes() {
+        let fnv = PROTOCOL_DICT
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        assert_eq!((PROTOCOL_DICT.len(), fnv), (1748, 0xe8ce_9f5b_cf4d_9d5d));
+    }
 
     #[test]
     fn a_replacement_socket_gets_exactly_the_missing_messages() {

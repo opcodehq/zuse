@@ -116,18 +116,29 @@ pub struct Workspace {
     /// leave it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machine_setup: bool,
-    /// `"intern"` for an Intern's computer, which is never a chat
+    /// `"zapper"` (pre-rename, still what servers write) for an Intern's computer, which is never a chat
     /// (`zuse_protocol::interns::COMPUTER_PURPOSE_FIELD`). Older servers
     /// leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_purpose: Option<String>,
-    /// The Intern owning this computer, when it is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The Intern owning this computer, when it is one. Servers send it under
+    /// its pre-rename name (`zapperId`); either reads.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapperId",
+        alias = "internId"
+    )]
     pub intern_id: Option<String>,
     /// The Intern whose thread this computer runs
     /// (`zuse_protocol::interns::THREAD_FIELD`): it is that Intern's, never
     /// a project chat. Older servers leave it out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapperThread",
+        alias = "internThread"
+    )]
     pub intern_thread: Option<zuse_protocol::cloud_orchestration::InternThread>,
     /// How this chat is shared in its workspace, from the caller's point of view.
     #[serde(
@@ -386,6 +397,28 @@ mod tests {
     fn recovery(id: &str, phase: &str) -> zuse_protocol::cloud::CloudArchiveStatus {
         serde_json::from_value(serde_json::json!({"workspaceId":id,"archived":true,"machineRetained":true,
             "backupVerified":false,"computeRetired":false,"verifiedChunks":1,"totalChunks":2,"phase":phase})).unwrap()
+    }
+    /// Rows carry an Intern's link under its pre-rename names (what servers
+    /// write and older apps read); rows under the current names read too.
+    #[test]
+    fn intern_fields_read_under_either_name_and_write_the_pre_rename_one() {
+        let link = serde_json::json!({"coordinatorChatId":"zapper-seo-0",
+            "workerChatId":"zapper-worker-1","name":"Audit"});
+        for (id, thread, link_id) in [
+            ("zapperId", "zapperThread", "zapperId"),
+            ("internId", "internThread", "internId"),
+        ] {
+            let mut row = serde_json::to_value(workspace("one")).unwrap();
+            row[id] = serde_json::json!("seo");
+            row[thread] = link.clone();
+            row[thread][link_id] = serde_json::json!("seo");
+            let read: Workspace = serde_json::from_value(row).unwrap();
+            assert_eq!(read.intern_id.as_deref(), Some("seo"));
+            assert_eq!(read.intern_thread.as_ref().unwrap().intern_id, "seo");
+            let wire = serde_json::to_value(&read).unwrap();
+            assert_eq!(wire["zapperId"], "seo");
+            assert_eq!(wire["zapperThread"]["zapperId"], "seo");
+        }
     }
     #[test]
     fn optional_recovery_metadata_round_trips_and_keeps_old_catalogs_readable() {

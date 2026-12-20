@@ -53,6 +53,45 @@ fn event(id: &str) -> AutomationDispatch {
         context: Default::default(),
     }
 }
+/// An Intern's automation saved by an engine before the rename (v0.28.6:
+/// `"action":"zapper"`, `zapperId`, a `zapper:` scope) opens and runs as an
+/// Intern's, and is saved back under those names so an older engine (and
+/// older hosts that refuse unknown fields) still read it.
+#[test]
+fn pre_rename_intern_automations_load_and_save_under_their_old_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = serde_json::to_value(state()).unwrap();
+    let config = &mut saved["definitions"]["automation"]["config"];
+    config["action"] = "zapper".into();
+    config["zapperId"] = "release".into();
+    config["projectId"] = "zapper:release".into();
+    std::fs::write(
+        dir.path().join("automations-v1.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let loaded = store.read().definitions["automation"].config.clone();
+    assert_eq!(loaded.action, AutomationAction::Intern);
+    assert_eq!(loaded.intern_id.as_deref(), Some("release"));
+    assert_eq!(scoped_intern(&loaded.project_id), Some("release"));
+    store.update(|_| Ok(())).unwrap();
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("automations-v1.json")).unwrap())
+            .unwrap();
+    let config = &written["definitions"]["automation"]["config"];
+    assert_eq!(config["action"], "zapper");
+    assert_eq!(config["zapperId"], "release");
+    assert!(config.get("internId").is_none());
+    assert_eq!(intern_scope("release"), "zapper:release");
+    // Clients built after the rename may send the new names.
+    let mut renamed = config.clone();
+    renamed["action"] = "intern".into();
+    renamed["internId"] = renamed.as_object_mut().unwrap().remove("zapperId").unwrap();
+    let renamed: AutomationConfig = serde_json::from_value(renamed).unwrap();
+    assert_eq!(renamed.action, AutomationAction::Intern);
+    assert_eq!(renamed.intern_id.as_deref(), Some("release"));
+}
 #[test]
 fn redelivery_is_exact_even_after_disabling() {
     let mut s = state();
@@ -643,7 +682,7 @@ mod owned {
             .await
             .unwrap();
         assert!(made.config.enabled && !made.needs_approval);
-        assert_eq!(made.config.project_id, "intern:release");
+        assert_eq!(made.config.project_id, "zapper:release");
         // Project-wide tools can't hand it to another Intern.
         let mut stolen = made.config.clone();
         stolen.intern_id = Some("other".into());

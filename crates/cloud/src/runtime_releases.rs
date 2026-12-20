@@ -301,6 +301,7 @@ impl ReleaseFile {
             {
                 return Err(ApiError::conflict("runtime_release_immutable"));
             }
+            require_base_for(&mut tx, &release.sha256, state).await?;
             sqlx::query("UPDATE zuse_rust_runtime_releases SET state=$2,updated_at=$3 WHERE sha256=$1 AND state<>$2")
                 .bind(&release.sha256)
                 .bind(state.as_str())
@@ -308,6 +309,7 @@ impl ReleaseFile {
                 .execute(&mut *tx)
                 .await?;
         } else {
+            require_base_for(&mut tx, &release.sha256, state).await?;
             sqlx::query("INSERT INTO zuse_rust_runtime_releases(sha256,version,architecture,storage_formats,capabilities,bootstrap_capabilities,signature,artifact_key,compressed_size_bytes,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)")
                 .bind(&release.sha256)
                 .bind(&release.version)
@@ -338,17 +340,72 @@ pub async fn set_state(
     if !sha256_valid(sha256) {
         return Err(ApiError::bad_request("runtime_release_invalid"));
     }
-    let changed =
-        sqlx::query("UPDATE zuse_rust_runtime_releases SET state=$2,updated_at=$3 WHERE sha256=$1")
-            .bind(sha256)
-            .bind(state.as_str())
-            .bind(now)
-            .execute(pool)
-            .await?;
-    if changed.rows_affected() != 1 {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("runtime-release:{sha256}"))
+        .execute(&mut *tx)
+        .await?;
+    let exists: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM zuse_rust_runtime_releases WHERE sha256=$1 FOR UPDATE",
+    )
+    .bind(sha256)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
         return Err(ApiError::not_found("runtime_release_not_found"));
     }
+    require_base_for(&mut tx, sha256, state).await?;
+    sqlx::query("UPDATE zuse_rust_runtime_releases SET state=$2,updated_at=$3 WHERE sha256=$1")
+        .bind(sha256)
+        .bind(state.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+/// Refused promotion: no verified managed base boots this runtime.
+pub const STABLE_REQUIRES_BASE: &str = "runtime_release_stable_requires_base";
+
+/// Base follows runtime (ROLL-10, `internal-docs/base-follows-runtime.md`):
+/// a runtime becomes stable only once a verified managed base boots it.
+/// Stable is what every computer updates to, so without such a base each new
+/// computer runs its first turn on an older runtime and swaps in place only
+/// afterwards (2026-12-15, 2026-12-19: the first Intern answer was refused).
+///
+/// Order a rollout as: register the runtime (`staging`), register the base
+/// that bakes it, then set the runtime `stable`. Any other state change,
+/// including retiring, is never held. A release that is already stable stays
+/// promotable, so re-registering it is idempotent. The base row stays share-
+/// locked until the promotion commits, so a base retired at the same moment
+/// cannot slip through.
+async fn require_base_for(
+    tx: &mut sqlx::PgConnection,
+    sha256: &str,
+    state: ReleaseState,
+) -> Result<(), ApiError> {
+    if state != ReleaseState::Stable {
+        return Ok(());
+    }
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT state FROM zuse_rust_runtime_releases WHERE sha256=$1")
+            .bind(sha256)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current.as_deref() == Some(ReleaseState::Stable.as_str()) {
+        return Ok(());
+    }
+    let base: Option<String> = sqlx::query_scalar(
+        "SELECT release_id FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest#>>'{manifest,commandAdmission,runtimeSha256}'=$1 ORDER BY created_at DESC LIMIT 1 FOR SHARE",
+    )
+    .bind(sha256)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match base {
+        Some(_) => Ok(()),
+        None => Err(ApiError::conflict(STABLE_REQUIRES_BASE)),
+    }
 }
 pub async fn set_state_url(
     url: &str,

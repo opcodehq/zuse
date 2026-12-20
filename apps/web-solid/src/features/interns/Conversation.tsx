@@ -24,7 +24,7 @@ export function Conversation(props: Props) {
   const coordinators = () => [props.intern.coordinatorChatId, ...props.intern.previousCoordinatorChats];
   const isThread = (id: string) => props.intern.workers.some(w => w.chatId === id) || props.issue.threads.includes(id);
   const name = (id: string) =>
-    id === "user" ? "you" : id === "intern" || coordinators().includes(id) ? props.intern.config.name : threadTitle(id, props.intern.workers.find(w => w.chatId === id)?.objective.split("\n")[0] ?? "Earlier thread");
+    id === "user" ? "you" : id === "intern" || id === "zapper" || coordinators().includes(id) ? props.intern.config.name : threadTitle(id, props.intern.workers.find(w => w.chatId === id)?.objective.split("\n")[0] ?? "Earlier thread");
   const pr = (url: string) => {
     const parts = url.replace(/\/$/, "").split("/");
     return `${parts.at(-3) ?? ""}#${parts.at(-1) ?? ""}`;

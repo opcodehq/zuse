@@ -49,7 +49,7 @@ impl RuntimeControl {
             || !valid(&link.name)
             || link.name.len() > 256
         {
-            return Err(ApiError::bad_request("intern_thread_invalid"));
+            return Err(ApiError::bad_request("zapper_thread_invalid"));
         }
         let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')")
             .bind(parent)
@@ -57,7 +57,7 @@ impl RuntimeControl {
             .fetch_one(&self.pool)
             .await?;
         if !registered {
-            return Err(ApiError::bad_request("intern_thread_coordinator_unknown"));
+            return Err(ApiError::bad_request("zapper_thread_coordinator_unknown"));
         }
         Ok(())
     }
@@ -254,7 +254,7 @@ impl RuntimeControl {
             },
             &body,
         );
-        let id = format!("intern-report-{}", hash(&format!("{child}\n{command}")));
+        let id = format!("zapper-report-{}", hash(&format!("{child}\n{command}")));
         let request = wire::Request {
             command_id: id.clone(),
             session_id: coordinator,
@@ -349,8 +349,8 @@ pub(crate) async fn queue_worker_replies(
 ) -> Result<(), ApiError> {
     use sqlx::Row;
     let Some(row) = sqlx::query(
-        "SELECT t.parent_workspace,t.coordinator_chat,t.intern_id,t.created_at,e.message_id AS origin_message \
-         FROM zuse_rust_intern_threads t \
+        "SELECT t.parent_workspace,t.coordinator_chat,t.zapper_id,t.created_at,e.message_id AS origin_message \
+         FROM zuse_rust_zapper_threads t \
          JOIN LATERAL ( \
              SELECT message_id FROM zuse_rust_task_command_execution \
              WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat \
@@ -369,7 +369,7 @@ pub(crate) async fn queue_worker_replies(
         child_workspace: child.to_owned(),
         parent_workspace: row.get("parent_workspace"),
         coordinator_chat: row.get("coordinator_chat"),
-        intern_id: row.get("intern_id"),
+        intern_id: row.get("zapper_id"),
         origin_message: row.get("origin_message"),
         thread_created_at: row.get("created_at"),
         report_id: report.to_owned(),

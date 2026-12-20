@@ -16,6 +16,7 @@ pub(crate) async fn call(
     within: Duration,
 ) -> Result<Value> {
     let deadline = tokio::time::Instant::now() + within;
+    let params = zuse_protocol::interns::legacy::from_legacy_params(params);
     let intern = params["internId"].clone();
     let mut text = Vec::new();
     let mut outcome = once(&api, auth, workspace, method, params, deadline).await?;
@@ -65,6 +66,9 @@ fn assemble(text: &mut Vec<u8>, page: zuse_protocol::intern_relay::Page) -> Resu
     Ok(page.next)
 }
 
+/// The calls route under its pre-rename name, which every server mounts.
+const CALLS: &str = "zapper-calls";
+
 async fn once(
     api: &CloudApi,
     auth: &Auth,
@@ -75,15 +79,18 @@ async fn once(
 ) -> Result<Outcome> {
     let organization = auth.state().org_id().map(str::to_owned);
     let command = uuid::Uuid::new_v4().to_string();
+    // Pre-rename method, fields and route: a server or computer from before
+    // Zappers were renamed Interns only knows those; newer ones accept both.
+    let (method, params) = zuse_protocol::intern_relay::wire_call(method, params);
     let request = zuse_protocol::intern_relay::Request {
         command_id: command.clone(),
-        method: method.to_owned(),
+        method,
         params,
     };
     let token = auth.access_token().await.map_err(session_error)?;
     api.request_unmapped(
         &token,
-        &["v1", "cloud", "workspaces", workspace, "intern-calls"],
+        &["v1", "cloud", "workspaces", workspace, CALLS],
         Some(serde_json::to_value(&request)?),
         organization.as_deref(),
         reqwest::Method::POST,
@@ -100,14 +107,7 @@ async fn once(
         let status = match api
             .request_unmapped(
                 &token,
-                &[
-                    "v1",
-                    "cloud",
-                    "workspaces",
-                    workspace,
-                    "intern-calls",
-                    &command,
-                ],
+                &["v1", "cloud", "workspaces", workspace, CALLS, &command],
                 None,
                 organization.as_deref(),
                 reqwest::Method::GET,
@@ -166,10 +166,13 @@ fn refusal(error: anyhow::Error) -> anyhow::Error {
         return error;
     };
     match code {
-        "intern_owner_required" => {
+        "zapper_owner_required" | "intern_owner_required" => {
             anyhow::anyhow!("Only the Intern's owner can change its settings or status.")
         }
-        "intern_computer_not_found" | "intern_call_not_found" => {
+        "zapper_computer_not_found"
+        | "zapper_call_not_found"
+        | "intern_computer_not_found"
+        | "intern_call_not_found" => {
             anyhow::anyhow!("This Intern's computer is gone.")
         }
         code => match conflict_message(code) {

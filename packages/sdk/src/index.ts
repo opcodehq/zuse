@@ -1,12 +1,42 @@
 import { API_VERSION, type AttentionChange, type AttentionEntry, type ControlInfo, type ControlMethod, type Intern, type InternCommand, type InternEvent, type InternFile, type InternBinding, type InternIssue } from './generated.js';
 export * from './generated.js';
 
+// Legacy, removed after one release: type names from before Zappers were renamed Interns.
+/** @deprecated Use `Intern`. */ export type Zapper = Intern;
+/** @deprecated Use `InternCommand`. */ export type ZapperCommand = InternCommand;
+/** @deprecated Use `InternEvent`. */ export type ZapperEvent = InternEvent;
+/** @deprecated Use `InternFile`. */ export type ZapperFile = InternFile;
+/** @deprecated Use `InternIssue`. */ export type ZapperIssue = InternIssue;
 // Legacy, removed after one release: type names from before Zots were renamed Interns.
 /** @deprecated Use `Intern`. */ export type Zot = Intern;
 /** @deprecated Use `InternCommand`. */ export type ZotCommand = InternCommand;
 /** @deprecated Use `InternEvent`. */ export type ZotEvent = InternEvent;
 /** @deprecated Use `InternFile`. */ export type ZotFile = InternFile;
 /** @deprecated Use `InternIssue`. */ export type ZotIssue = InternIssue;
+
+// Legacy, remove after one release: Intern operations go out under their names from before Zappers
+// were renamed Interns. Every engine accepts them, and engines from before the rename know only them.
+// Mirrors `zuse_protocol::interns::legacy`.
+const LEGACY_METHODS: Readonly<Record<string, string>> = {
+  InternCommand: 'ZapperCommand', WatchInterns: 'WatchZappers', InternFiles: 'ZapperFiles', InternEvents: 'ZapperEvents',
+  InternIssue: 'ZapperIssue', AckInternEvents: 'AckZapperEvents', InternThread: 'ZapperThread',
+  InternAutomations: 'ZapperAutomations', InternSlack: 'ZapperSlack', InternDiscord: 'ZapperDiscord',
+};
+/** The method and params as every engine reads them. */
+export function wireRequest(method: string, params: object): { method: string; params: object } {
+  const old = LEGACY_METHODS[method];
+  if (!old) return { method, params };
+  const { internId, ...rest } = params as { internId?: unknown };
+  return { method: old, params: internId === undefined ? rest : { ...rest, zapperId: internId } };
+}
+/** Events from any engine, with the current `internId` field. */
+function eventsFromWire(events: InternEvent[]): InternEvent[] {
+  return events.map(event => {
+    const { zapperId, zotId, ...rest } = event as InternEvent & { zapperId?: string; zotId?: string };
+    const id = zapperId ?? zotId;
+    return (id === undefined ? event : { ...rest, internId: id }) as InternEvent;
+  });
+}
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type ErrorCode = 'unauthorized' | 'unsupported' | 'transport' | 'cancelled' | 'overflow' | 'operation';
@@ -115,8 +145,9 @@ export function createZuseClient(options: ClientOptions) {
     pending.set(id, { ...receiver, cleanup: () => { settings.signal?.removeEventListener('abort', abort); receiver.cleanup(); } });
     settings.signal?.addEventListener('abort', abort, { once: true });
     try {
+      const wire = wireRequest(method, params);
       socket.send(JSON.stringify({ id, method: 'ControlCall', params: {
-        token: options.token, method, params: { ...params, ...(settings.targetDeviceId ? { targetDeviceId: settings.targetDeviceId } : {}) },
+        token: options.token, method: wire.method, params: { ...wire.params, ...(settings.targetDeviceId ? { targetDeviceId: settings.targetDeviceId } : {}) },
       } }));
     } catch { finish(id); throw new ZuseError('transport', 'Could not send request'); }
   }
@@ -207,7 +238,7 @@ export function createZuseClient(options: ClientOptions) {
     watch: (settings?: RequestOptions) => watch<Intern[]>('WatchInterns', {}, settings),
     command: (command: InternCommand, settings?: RequestOptions) => call<Intern | null>('InternCommand', command, settings),
     files: (internId: string, history = false, settings?: RequestOptions) => call<InternFile[]>('InternFiles', { internId, history }, settings),
-    events: (internId: string, settings?: RequestOptions) => call<InternEvent[]>('InternEvents', { internId }, settings),
+    events: (internId: string, settings?: RequestOptions) => call<InternEvent[]>('InternEvents', { internId }, settings).then(eventsFromWire),
     issue: (internId: string, issueId: string, settings?: RequestOptions) => call<InternIssue>('InternIssue', { internId, issueId }, settings),
     acknowledge: (internId: string, eventIds: string[], settings?: RequestOptions) => call('AckInternEvents', { internId, eventIds }, settings),
   };
@@ -230,6 +261,8 @@ export function createZuseClient(options: ClientOptions) {
     },
     interns,
     attention,
+    /** @deprecated Renamed to `interns`; legacy alias, removed after one release. */
+    zappers: interns,
     /** @deprecated Renamed to `interns`; legacy alias, removed after one release. */
     zots: interns,
     close() { disconnect(); socket.close(); },

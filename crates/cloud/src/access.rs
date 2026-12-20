@@ -921,7 +921,7 @@ mod sharing_tests {
     fn every_team_member_may_talk_to_a_team_intern_which_acts_as_its_owner() {
         let owner = "organization:team";
         let mut intern = policy("private", "view", json!([]));
-        intern["computerPurpose"] = json!("intern");
+        intern["computerPurpose"] = json!("zapper");
         intern["rustActorId"] = json!("alice");
         let chat = |config| WorkspaceChat::from_config(owner, config).unwrap();
         let bob = access("member", "bob", "bob-member");
@@ -971,7 +971,7 @@ mod sharing_tests {
         outsider.membership.as_mut().unwrap().organization_id = "other".into();
         assert!(outsider.workspace_permission(owner, &intern).is_err());
         // A personal Intern stays its owner's alone, and acts as its owner.
-        let personal = json!({"computerPurpose": "intern", "rustActorId": "alice"});
+        let personal = json!({"computerPurpose": "zapper", "rustActorId": "alice"});
         let alice = Access {
             actor: Principal {
                 account_id: "alice".into(),
@@ -1012,7 +1012,7 @@ mod sharing_tests {
             crate::billing::turn_member(&intern, Some("bob-member")),
             Some("bob-member")
         );
-        intern["request_config"]["computerPurpose"] = json!("intern");
+        intern["request_config"]["computerPurpose"] = json!("zapper");
         assert_eq!(
             crate::billing::turn_member(&intern, Some("bob-member")),
             Some("alice-member")

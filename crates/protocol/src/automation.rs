@@ -55,7 +55,9 @@ pub enum AutomationTrigger {
 pub enum AutomationAction {
     NewSession,
     ExistingSession,
-    /// Deliver one durable event to a project Intern on this host.
+    /// Deliver one durable event to a project Intern on this host. Saved
+    /// automations and older hosts and clients know it as `zapper`.
+    #[serde(rename = "zapper", alias = "intern")]
     Intern,
     CodeScan,
     AutoTriage,
@@ -73,7 +75,14 @@ pub struct AutomationConfig {
     #[serde(default)]
     pub session_id: Option<String>,
     /// Stable across coordinator conversation changes.
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapperId")]
+    /// `zapperId`, its pre-rename name: saved automations hold it and older
+    /// hosts refuse unknown fields.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapperId",
+        alias = "internId"
+    )]
     pub intern_id: Option<String>,
     /// A new-session run starts in its own git worktree instead of the
     /// project folder. Omitted when false so older hosts still accept it.
@@ -101,9 +110,10 @@ pub struct AutomationConfig {
     pub only_when_new: bool,
 }
 /// The scope of an automation that belongs to an Intern instead of one of its
-/// projects, stored as the automation's `projectId`.
+/// projects, stored as the automation's `projectId`. The `zapper:` prefix is
+/// the one saved automations and older hosts use.
 pub fn intern_scope(intern_id: &str) -> String {
-    format!("intern:{intern_id}")
+    format!("zapper:{intern_id}")
 }
 /// The Intern a [`intern_scope`] names.
 pub fn scoped_intern(project_id: &str) -> Option<&str> {
