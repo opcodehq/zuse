@@ -6,6 +6,9 @@ import Workflow from "@/components/demos/Workflow";
 import { AgentCluster } from "@/components/demos/AgentChips";
 import DelegateFlow from "@/components/demos/DelegateFlow";
 import PlatformGrid from "@/components/demos/PlatformGrid";
+import Perch from "@/components/mascots/Perch";
+import Stories from "@/components/mascots/Stories";
+import Talk from "@/components/mascots/Talk";
 import "@/components/demos/sections.css";
 import DownloadButton from "@/components/site/DownloadButton.astro";
 import ZuseMark from "@/components/site/ZuseMark.astro";
@@ -76,8 +79,10 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 				</div>
 			</div>
 
-			<div class="container-page relative mt-14 md:mt-20">
+			<div class="container-page relative mt-24 md:mt-32">
 				<div class="relative mx-auto max-w-[1152px] xl:mr-[160px]">
+					<!-- A few Interns sitting on the window, watching the pointer -->
+					<Perch client:visible seats="hero" />
 					<div class="glass-frame">
 						<!-- Rendered in the browser only: the demo's timestamps come from the current time -->
 						<div class="inner min-h-[720px]">
@@ -92,13 +97,46 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 			</div>
 		</section>
 
+		<!-- Interns in Slack -->
+		<section id="interns" class="container-page scroll-mt-24 pt-32 md:pt-44" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<div>
+					<span class="section-eyebrow">{t.talkEyebrow}</span>
+					<h2 class="mt-5 max-w-[16ch] text-4xl md:text-[56px]">{t.talkTitle}</h2>
+				</div>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.talkBody}</p>
+			</div>
+			<div class="mt-14">
+				<Talk client:visible />
+			</div>
+		</section>
+
 		<!-- Tag @zuse -->
-		<section id="cloud" class="container-page scroll-mt-24 pt-32 md:pt-44" data-reveal>
+		<section id="cloud" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
 			<span class="section-eyebrow">{t.delegateEyebrow}</span>
 			<h2 class="mt-5 max-w-[18ch] text-4xl md:text-[56px]">{t.delegateTitle}</h2>
 			<p class="text-ink-2 mt-4 max-w-[56ch] text-lg">{t.delegateBody}</p>
 			<div class="mt-14">
 				<DelegateFlow client:visible cards={t.delegateCards} />
+			</div>
+		</section>
+
+		<!-- What makes them more than a chat window -->
+		<section class="container-page pt-28 md:pt-40" data-reveal>
+			<Stories client:visible stories={t.stories} />
+		</section>
+
+		<!-- Platform -->
+		<section id="platform" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<div>
+					<span class="section-eyebrow">{t.platformEyebrow}</span>
+					<h2 class="mt-5 max-w-[16ch] text-4xl md:text-[56px]">{t.platformTitle}</h2>
+				</div>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.platformBody}</p>
+			</div>
+			<div class="mt-14">
+				<PlatformGrid client:visible tiles={t.platformTiles} />
 			</div>
 		</section>
 
@@ -113,20 +151,6 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 			</a>
 			<div class="wk-panel mt-12">
 				<Workflow client:visible />
-			</div>
-		</section>
-
-		<!-- Platform -->
-		<section id="platform" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
-			<div class="grid gap-6 md:grid-cols-2 md:items-end">
-				<div>
-					<span class="section-eyebrow">{t.platformEyebrow}</span>
-					<h2 class="mt-5 max-w-[16ch] text-4xl md:text-[56px]">{t.platformTitle}</h2>
-				</div>
-				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.platformBody}</p>
-			</div>
-			<div class="mt-14">
-				<PlatformGrid client:visible tiles={t.platformTiles} />
 			</div>
 		</section>
 
@@ -239,6 +263,9 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 		<!-- Final call -->
 		<section class="relative pt-32 pb-12 md:pt-44">
 			<div class="container-page relative text-center">
+				<div class="mx-auto mb-16 max-w-[760px]">
+					<Perch client:visible seats="crowd" />
+				</div>
 				<h2 class="mx-auto max-w-[20ch] text-5xl md:text-[72px]">{t.finalTitle}</h2>
 				<p class="text-ink-2 mx-auto mt-5 max-w-[44ch] text-lg">
 					{t.finalBody}

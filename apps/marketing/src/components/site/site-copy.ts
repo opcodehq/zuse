@@ -54,7 +54,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "Star Zuse on GitHub ({n} stars)",
 		github: "Zuse on GitHub",
 		download: "Download",
-		tagline: "The open source workspace for your coding agents.",
+		tagline: "Open source AI interns for your engineering team.",
 		columns: { product: "Product", resources: "Resources", community: "Community", legal: "Legal", trust: "Trust" },
 		links: {
 			download: "Download",
@@ -87,7 +87,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "Mettre une étoile à Zuse sur GitHub ({n} étoiles)",
 		github: "Zuse sur GitHub",
 		download: "Télécharger",
-		tagline: "L'espace de travail open source pour vos agents de code.",
+		tagline: "Des Interns IA open source pour votre équipe d'ingénierie.",
 		columns: { product: "Produit", resources: "Ressources", community: "Communauté", legal: "Mentions légales", trust: "Confiance" },
 		links: {
 			download: "Télécharger",
@@ -120,7 +120,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "Zuse auf GitHub einen Stern geben ({n} Sterne)",
 		github: "Zuse auf GitHub",
 		download: "Download",
-		tagline: "Der Open-Source-Workspace für Ihre Coding-Agenten.",
+		tagline: "Open-Source-KI-Interns für Ihr Engineering-Team.",
 		columns: { product: "Produkt", resources: "Ressourcen", community: "Community", legal: "Rechtliches", trust: "Vertrauen" },
 		links: {
 			download: "Download",
@@ -153,7 +153,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "在 GitHub 上为 Zuse 加星（{n} 颗星）",
 		github: "GitHub 上的 Zuse",
 		download: "下载",
-		tagline: "为编程智能体打造的开源工作区。",
+		tagline: "为你的工程团队打造的开源 AI Intern。",
 		columns: { product: "产品", resources: "资源", community: "社区", legal: "法律信息", trust: "信任中心" },
 		links: {
 			download: "下载",
@@ -186,7 +186,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "在 GitHub 上為 Zuse 加星（{n} 顆星）",
 		github: "GitHub 上的 Zuse",
 		download: "下載",
-		tagline: "為程式開發代理打造的開源工作區。",
+		tagline: "為你的工程團隊打造的開源 AI Intern。",
 		columns: { product: "產品", resources: "資源", community: "社群", legal: "法律資訊", trust: "信任中心" },
 		links: {
 			download: "下載",
@@ -219,7 +219,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "GitHub で Zuse にスターする（{n} スター）",
 		github: "GitHub の Zuse",
 		download: "ダウンロード",
-		tagline: "コーディングエージェントのためのオープンソースのワークスペース。",
+		tagline: "エンジニアリングチームのためのオープンソースの AI Intern。",
 		columns: { product: "製品", resources: "リソース", community: "コミュニティ", legal: "法的情報", trust: "信頼" },
 		links: {
 			download: "ダウンロード",
@@ -252,7 +252,7 @@ export const SITE_COPY: Record<WebsiteLocale, SiteCopy> = {
 		githubStars: "GitHub에서 Zuse에 스타 주기 (스타 {n}개)",
 		github: "GitHub의 Zuse",
 		download: "다운로드",
-		tagline: "코딩 에이전트를 위한 오픈 소스 워크스페이스.",
+		tagline: "엔지니어링 팀을 위한 오픈 소스 AI Intern.",
 		columns: { product: "제품", resources: "리소스", community: "커뮤니티", legal: "법률", trust: "신뢰" },
 		links: {
 			download: "다운로드",

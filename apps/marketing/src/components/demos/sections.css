@@ -96,58 +96,6 @@
 
 /* ---------- Platform tiles: see platform.css ---------- */
 
-/* Intern mascots */
-.mascot {
-	position: relative;
-	display: inline-block;
-	flex: none;
-}
-.mascot svg {
-	display: block;
-}
-.mascot-body {
-	animation: mascot-bob 3.2s ease-in-out infinite;
-	animation-delay: calc(var(--md, 0s) * -1);
-}
-.mascot-floor {
-	transform-box: fill-box;
-	transform-origin: center;
-	animation: mascot-floor 3.2s ease-in-out infinite;
-	animation-delay: calc(var(--md, 0s) * -1);
-}
-.mascot-eyes {
-	transform-box: fill-box;
-	transform-origin: center;
-	animation: mascot-blink 4.6s infinite;
-	animation-delay: calc(var(--md, 0s) * -3);
-}
-@keyframes mascot-bob {
-	50% {
-		transform: translateY(-5px) rotate(-1.5deg);
-	}
-}
-@keyframes mascot-floor {
-	50% {
-		transform: scale(0.82);
-		opacity: 0.14;
-	}
-}
-@keyframes mascot-blink {
-	0%,
-	92%,
-	100% {
-		transform: scaleY(1);
-	}
-	95% {
-		transform: scaleY(0.1);
-	}
-}
-
-/* Mascot without its bob, for small avatars */
-.mascot-bare .mascot-body {
-	animation: none;
-}
-
 /* Zuse for Android, from apps/android (Theme.kt dark scheme, MessageRow,
    Composer). Sizes are dp; the Phone scales them. */
 .zan .zan-screen {
@@ -446,10 +394,7 @@
 	.pg-core::after,
 	.dl-shimmer,
 	.dl-beam::after,
-	.pg-toast,
-	.mascot-body,
-	.mascot-floor,
-	.mascot-eyes {
+	.pg-toast {
 		animation: none !important;
 	}
 	.reveal-ready [data-reveal] {
