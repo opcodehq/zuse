@@ -23,6 +23,7 @@ use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels};
 use zuse_protocol::cloud_launch::{LaunchChoice, Offers, Preference, Refusal};
 use zuse_protocol::model_names as names;
+use zuse_protocol::model_offer::{self, Placement};
 use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
 
@@ -150,6 +151,26 @@ pub(super) enum Source<'a> {
 impl<'a> Catalog<'a> {
     fn is_cloud(&self) -> bool {
         matches!(self.source, Source::Cloud(_))
+    }
+
+    /// Where the chat this catalog serves runs.
+    pub fn placement(&self) -> Placement {
+        if self.is_cloud() {
+            Placement::Cloud
+        } else {
+            Placement::Local
+        }
+    }
+
+    /// Whether a chat on this catalog may pick `model` for `harness`
+    /// ([`model_offer::offered`]): locally a credit model only when its
+    /// listed row is Unlimited, so a credit pick made on a Cloud canvas never
+    /// carries over to a chat on this computer.
+    fn offers(&self, harness: Option<HarnessId>, model: &str) -> bool {
+        let unlimited = harness
+            .and_then(|harness| self.models_of(harness))
+            .is_some_and(|models| models.iter().any(|m| m.id == model && m.unlimited));
+        model_offer::offered(self.placement(), model, unlimited)
     }
 
     /// The harness list is loading, or still the previous device's.
@@ -588,7 +609,8 @@ fn resolve_model_id<'a>(
         let harness = harness?;
         let models = c.models_of(harness).filter(|_| !c.stale(harness))?;
         return [
-            s.draft_model(harness),
+            s.draft_model(harness)
+                .filter(|id| c.offers(Some(harness), id)),
             saved(harness).filter(|id| !super::is_billed_by_zuse(id)),
             remembered(harness).filter(|id| !super::is_billed_by_zuse(id)),
         ]
@@ -597,14 +619,19 @@ fn resolve_model_id<'a>(
         .find(|id| models.iter().any(|model| model.id == *id))
         .or_else(|| default_model(models).map(|model| model.id.as_str()));
     }
-    // An explicit or remembered id is kept as-is, listed or not.
-    s.draft.model.as_deref().or_else(|| {
-        harness.and_then(|h| {
-            saved(h)
-                .filter(|id| !super::is_billed_by_zuse(id))
-                .or_else(|| remembered(h).filter(|id| !super::is_billed_by_zuse(id)))
+    // An explicit or remembered id is kept as-is, listed or not, unless it
+    // is a credit model this computer may not run.
+    s.draft
+        .model
+        .as_deref()
+        .filter(|id| c.offers(harness, id))
+        .or_else(|| {
+            harness.and_then(|h| {
+                saved(h)
+                    .filter(|id| !super::is_billed_by_zuse(id))
+                    .or_else(|| remembered(h).filter(|id| !super::is_billed_by_zuse(id)))
+            })
         })
-    })
 }
 
 impl<'a> Selection<'a> {
@@ -943,10 +970,10 @@ mod tests {
 
     #[test]
     fn managed_models_without_reasoning_do_not_inherit_the_harness_ladder() {
-        let mut world = World::local(&[HarnessId::Zuse]).models(
-            HarnessId::Zuse,
-            vec![bare_model("managed/fixture", "Fixture")],
-        );
+        // Locally only an Unlimited credit model is ever listed.
+        let mut fixture = bare_model("managed/fixture", "Fixture");
+        fixture.unlimited = true;
+        let mut world = World::local(&[HarnessId::Zuse]).models(HarnessId::Zuse, vec![fixture]);
         if let Loadable::Ready(ref mut descriptors) = world.harnesses {
             descriptors[0].reasoning_levels = vec![ReasoningLevel::High];
         }
@@ -1573,12 +1600,12 @@ mod tests {
 
     #[test]
     fn returning_to_local_credits_requires_an_explicit_model_choice() {
+        // Locally only an Unlimited credit model is ever listed.
+        let mut unlimited = laddered("managed/fixture", "Fixture");
+        unlimited.unlimited = true;
         let mut world = World::local(&[HarnessId::Zuse]).models(
             HarnessId::Zuse,
-            vec![
-                laddered("managed/fixture", "Fixture"),
-                laddered("local-model", "Local model"),
-            ],
+            vec![unlimited, laddered("local-model", "Local model")],
         );
         world.draft.harness = Some(HarnessId::Zuse);
         world.draft.revalidate_local_model = true;
@@ -1595,6 +1622,45 @@ mod tests {
             world.new_chat().resolved().model.as_deref(),
             Some("managed/fixture")
         );
+    }
+
+    /// The owner's report (2026-12-20): a credit model picked on a Cloud
+    /// canvas showed as "Kimi K3 · Credits" in a new chat on this computer
+    /// once the canvas went local without `leave_cloud` (so without
+    /// revalidation), because the draft id was kept "listed or not".
+    #[test]
+    fn a_credit_pick_never_carries_over_to_a_chat_on_this_computer() {
+        let mut world = World::local(&[HarnessId::Zuse]).models(
+            HarnessId::Zuse,
+            vec![laddered("local-model", "Local model")],
+        );
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("managed/kimi-k3".into());
+        assert_ne!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("managed/kimi-k3")
+        );
+        // Revalidating (the canvas left Cloud through `leave_cloud`) agrees.
+        world.draft.revalidate_local_model = true;
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("local-model")
+        );
+        // An Unlimited model the add-on covers is a pick like any other.
+        let mut unlimited = laddered("managed/qwen4-35b-a3b", "Qwen4 35B");
+        unlimited.unlimited = true;
+        world = world.models(
+            HarnessId::Zuse,
+            vec![unlimited, laddered("local-model", "Local model")],
+        );
+        world.draft.model = Some("managed/qwen4-35b-a3b".into());
+        for revalidate in [false, true] {
+            world.draft.revalidate_local_model = revalidate;
+            assert_eq!(
+                world.new_chat().resolved().model.as_deref(),
+                Some("managed/qwen4-35b-a3b")
+            );
+        }
     }
 
     /// Only an unset choice follows the default.

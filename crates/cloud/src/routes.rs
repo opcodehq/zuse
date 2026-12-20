@@ -594,6 +594,26 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(crate::inference::workspace_responses)
                 .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
         )
+        // The user's own computer: Unlimited models on the account's
+        // add-on, with the member's session. Never credit models.
+        .route(
+            "/v1/inference/local/models",
+            get(crate::inference::local_models),
+        )
+        .route(
+            "/v1/inference/local/responses",
+            post(crate::inference::local_responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
+        )
+        .route(
+            "/v1/workspaces/{organization}/inference/local/models",
+            get(crate::inference::workspace_local_models),
+        )
+        .route(
+            "/v1/workspaces/{organization}/inference/local/responses",
+            post(crate::inference::workspace_local_responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
+        )
         .route("/v1/billing/entitlements", get(entitlements))
         .route("/v1/billing/portal", post(billing_portal))
         .route("/v1/billing/prepaid", get(prepaid_balance))

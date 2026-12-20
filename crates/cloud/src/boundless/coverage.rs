@@ -29,17 +29,9 @@ const LIVE_TTL: Duration = Duration::from_secs(10 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// Closed models Boundless bills to the team at list price. They never run
-/// on a plan, whatever the allow-list says.
-pub fn closed_model(id: &str) -> bool {
-    let id = id.trim().to_ascii_lowercase();
-    let (maker, name) = id.split_once('/').unwrap_or(("", id.as_str()));
-    matches!(
-        maker,
-        "anthropic" | "openai" | "google" | "x-ai" | "xai" | "cohere"
-    ) || ["claude", "gpt", "gemini", "grok", "o1", "o3", "o4"]
-        .iter()
-        .any(|family| name.starts_with(family))
-}
+/// on a plan, whatever the allow-list says. The rule is shared with the apps
+/// ([`zuse_protocol::model_offer`]), so a picker never marks one Unlimited.
+pub use zuse_protocol::model_offer::closed_model;
 
 pub fn parse_allow_list(raw: &str) -> BTreeSet<String> {
     raw.split(',')
