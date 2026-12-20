@@ -165,16 +165,11 @@ impl Inference {
         } else {
             vec![]
         };
-        let offered: Vec<&Model> = self
-            .models
-            .iter()
-            .filter(|model| managed_model_allowed(&allowed, &model.id))
-            .collect();
-        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
-        let unlimited = self.unlimited(owner, &ids).await;
-        let models: Vec<_> = offered
+        let models: Vec<_> = self
+            .offered(owner, &allowed)
+            .await
             .into_iter()
-            .map(|model| model.launch_model(unlimited.contains(&model.id)))
+            .map(|(model, unlimited)| model.launch_model(unlimited))
             .collect();
         Ok(
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
@@ -197,6 +192,11 @@ impl Inference {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
         let (plan, endpoint, bearer) = match self.route(&owner, &model).await? {
+            // The credits upstream cannot serve it: refuse before admission,
+            // as for a model the catalog does not list.
+            Route::Credits if model.plan_only => {
+                return Err(ApiError::bad_request("inference_model_unavailable"));
+            }
             Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
             Route::Plan(credential) => {
                 // Name the billing owner upstream, so a shared team key's
@@ -495,9 +495,10 @@ pub(crate) async fn models_relay(
     inference.authorize(&owner)?;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     let models: Vec<_> = inference
-        .models
-        .iter()
-        .filter(|model| managed_model_allowed(&allowed, &model.id))
+        .offered(&owner, &allowed)
+        .await
+        .into_iter()
+        .map(|(model, _)| model)
         .collect();
     Ok(Json(json!({"data": models, "object":"list"})))
 }

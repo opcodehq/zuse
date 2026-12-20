@@ -12,6 +12,7 @@ fn model() -> Model {
         output_micros_per_million: 2_000_000,
         price_version: "fixture-v1".into(),
         reasoning: vec!["max".into()],
+        plan_only: false,
     }
 }
 fn body() -> Value {
@@ -1277,9 +1278,11 @@ async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
         .unwrap();
 }
 
-/// Covers `fixture/model` for `plan-account` only, like an account with the
-/// unlimited add-on; every other owner or model runs on credits.
-/// `plan-down`'s plan fails, like the plan's API being unreachable.
+/// Covers `fixture/model` and the plan-only `fixture/plan-only` for
+/// `plan-account` only, like an account with the unlimited add-on; every
+/// other owner or model runs on credits. `plan-down`'s plan fails, like the
+/// plan's API being unreachable.
+const PLAN_COVERED: [&str; 2] = ["fixture/model", "fixture/plan-only"];
 struct FixturePlan {
     endpoint: String,
 }
@@ -1292,7 +1295,7 @@ impl PlanUpstream for FixturePlan {
     ) -> Result<std::collections::BTreeSet<String>, ApiError> {
         Ok(models
             .iter()
-            .filter(|model| owner == "plan-account" && **model == "fixture/model")
+            .filter(|model| owner == "plan-account" && PLAN_COVERED.contains(*model))
             .map(|model| (*model).to_owned())
             .collect())
     }
@@ -1305,7 +1308,7 @@ impl PlanUpstream for FixturePlan {
             return Err(ApiError::unavailable("boundless_unavailable"));
         }
         Ok(
-            (owner == "plan-account" && model == "fixture/model").then(|| PlanCredential {
+            (owner == "plan-account" && PLAN_COVERED.contains(&model)).then(|| PlanCredential {
                 key: Zeroizing::new("plan-key".into()),
                 endpoint: self.endpoint.clone(),
                 model: "maker/fixture-model".into(),
@@ -1415,5 +1418,131 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
             .await
             .is_empty()
     );
+    task.abort();
+}
+
+#[test]
+fn plan_only_defaults_off_and_round_trips() {
+    let models: Vec<Model> = serde_json::from_value(json!([
+        {"id":"a","label":"A","contextWindowTokens":10,"maxOutputTokens":5,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v1"},
+        {"id":"b","label":"B","contextWindowTokens":10,"maxOutputTokens":5,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v1","planOnly":true}
+    ]))
+    .unwrap();
+    assert!(!models[0].plan_only && models[1].plan_only);
+    // Only a plan-only model carries the field, so model lists stay as before.
+    assert!(
+        serde_json::to_value(&models[0])
+            .unwrap()
+            .get("planOnly")
+            .is_none()
+    );
+    assert_eq!(serde_json::to_value(&models[1]).unwrap()["planOnly"], true);
+}
+
+#[tokio::test]
+async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let router = {
+        let seen = seen.clone();
+        Router::new().route(
+            "/{upstream}/responses",
+            post(
+                move |axum::extract::Path(upstream): axum::extract::Path<String>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.lock().unwrap().push(upstream);
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            SUCCESS,
+                        )
+                    }
+                },
+            ),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let plan_only = Model {
+        id: "fixture/plan-only".into(),
+        plan_only: true,
+        ..model()
+    };
+    let mut inference =
+        Inference::new("fixture-key".into(), vec![model(), plan_only], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let offered = |owner: &'static str| {
+        let inference = inference.clone();
+        async move {
+            inference
+                .offered(owner, &[])
+                .await
+                .into_iter()
+                .map(|(model, unlimited)| (model.id.clone(), unlimited))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        offered("plan-account").await,
+        vec![
+            ("fixture/model".into(), true),
+            ("fixture/plan-only".into(), true)
+        ]
+    );
+    // Without a covering plan the plan-only model is not listed at all.
+    assert_eq!(
+        offered("credit-account").await,
+        vec![("fixture/model".into(), false)]
+    );
+    // The workspace model policy still narrows a covering plan's list.
+    assert_eq!(
+        inference
+            .offered("plan-account", &["managed/fixture/model".into()])
+            .await
+            .into_iter()
+            .map(|(model, _)| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fixture/model"]
+    );
+    let ledger = Arc::new(FakeLedger::default());
+    let mut request = body();
+    request["model"] = json!("fixture/plan-only");
+    for (owner, id, runs) in [
+        ("plan-account", "one", true),
+        // No plan, or a plan that is down: never falls back to credits.
+        ("credit-account", "two", false),
+        ("plan-down", "three", false),
+    ] {
+        let result = inference
+            .clone()
+            .execute(
+                ledger.clone(),
+                owner.into(),
+                id.into(),
+                "chat".into(),
+                request.clone(),
+                None,
+            )
+            .await;
+        match result {
+            Ok(response) if runs => {
+                axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+                    .await
+                    .unwrap();
+            }
+            Err(error) if !runs => assert_eq!(error.code, "inference_model_unavailable"),
+            _ => panic!("{owner}: unexpected outcome"),
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*seen.lock().unwrap(), vec!["plan".to_owned()]);
+    // Refused requests are never admitted, so nothing is held or charged.
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true]);
     task.abort();
 }

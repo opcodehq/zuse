@@ -37,7 +37,7 @@ Status counts come from each file's Invariants table:
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
-| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 7 | 0 | 6 | 1 (INF-5) |
+| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 8 | 0 | 7 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 3 | 0 | 3 | 0 |
@@ -51,7 +51,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
 | **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
 | **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
-| **Total (excluding reconnect)** | | **167** | **87** | **42** | **38** |
+| **Total (excluding reconnect)** | | **168** | **87** | **43** | **38** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

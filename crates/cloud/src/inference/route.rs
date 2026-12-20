@@ -58,8 +58,30 @@ impl Inference {
         }
     }
 
+    /// The models `owner` may see and run, each with whether its plan covers
+    /// it: the catalog narrowed by `allowed` (the workspace model policy,
+    /// empty for every model), minus plan-only models the plan does not
+    /// cover. The picker and the runtime's model list both read this.
+    pub(super) async fn offered(&self, owner: &str, allowed: &[String]) -> Vec<(&Model, bool)> {
+        let candidates: Vec<&Model> = self
+            .models
+            .iter()
+            .filter(|model| managed_model_allowed(allowed, &model.id))
+            .collect();
+        let ids: Vec<&str> = candidates.iter().map(|model| model.id.as_str()).collect();
+        let unlimited = self.unlimited(owner, &ids).await;
+        candidates
+            .into_iter()
+            .filter_map(|model| {
+                let covered = unlimited.contains(&model.id);
+                (covered || !model.plan_only).then_some((model, covered))
+            })
+            .collect()
+    }
+
     /// The credit models `owner`'s plan covers, for the picker's marks. An
-    /// error only loses the marks: the models still show as Credits.
+    /// error only loses the marks: the models still show as Credits, and
+    /// plan-only models are hidden.
     pub(super) async fn unlimited(&self, owner: &str, models: &[&str]) -> BTreeSet<String> {
         let Some(plan) = &self.plan else {
             return BTreeSet::new();
