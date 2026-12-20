@@ -298,6 +298,52 @@ impl BrowserServer {
             .await
     }
 
+    /// Serves paired RPC + pair requests from a loopback listener whose
+    /// connections begin with an authenticated `ZUSE-PEER <token> <addr>\n`
+    /// line (used by the embedded `tsnet` node so the real tailnet peer IP is
+    /// preserved for admission and WhoIs checks).
+    pub async fn serve_paired_with_peer_header<F>(
+        self,
+        listener: TcpListener,
+        peer_header_token: String,
+        allow: PeerFilter,
+        signal: F,
+    ) -> anyhow::Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let shutdown = self.shutdown.clone();
+        let _guard = shutdown.clone().drop_guard();
+        let connections = self.connections.clone();
+        let signal = async move {
+            signal.await;
+            shutdown.cancel();
+        };
+        let mut router = Router::new().route("/api/paired-rpc/{pair_id}", get(paired::upgrade));
+        if self.pair_requests.is_some() {
+            router = router
+                .route("/.well-known/zuse/host", get(pair_requests::host))
+                .route("/api/pair-requests", post(pair_requests::request))
+                .route(
+                    "/api/pair-requests/{id}",
+                    get(pair_requests::status).delete(pair_requests::withdraw),
+                );
+        }
+        let router = router.with_state(self);
+        axum::serve(
+            PrivatePeers(
+                PeerHeaderListener::new(listener, peer_header_token),
+                Some(allow),
+            ),
+            router.into_make_service_with_connect_info::<PeerAddress>(),
+        )
+        .with_graceful_shutdown(signal)
+        .await?;
+        connections.close();
+        connections.wait().await;
+        Ok(())
+    }
+
     async fn serve_private<F>(
         self,
         listener: TcpListener,
@@ -442,6 +488,73 @@ async fn no_owner_session() -> Response {
 
 /// Decides whether a private peer may connect, by its address.
 pub type PeerFilter = std::sync::Arc<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>;
+
+/// Accepts loopback connections forwarded by the embedded `tsnet` node,
+/// authenticating the single `ZUSE-PEER <token> <remoteAddr>\n` preamble line
+/// and returning the real tailnet peer `SocketAddr`.
+struct PeerHeaderListener {
+    listener: TcpListener,
+    token: String,
+}
+
+impl PeerHeaderListener {
+    fn new(listener: TcpListener, token: String) -> Self {
+        Self { listener, token }
+    }
+
+    async fn read_peer(
+        stream: &mut tokio::net::TcpStream,
+        expected_token: &str,
+    ) -> Option<std::net::SocketAddr> {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::with_capacity(128);
+        let read_line = async {
+            while buf.len() < 256 {
+                let b = stream.read_u8().await.ok()?;
+                if b == b'\n' {
+                    return Some(());
+                }
+                buf.push(b);
+            }
+            None
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), read_line)
+            .await
+            .ok()??;
+        let line = std::str::from_utf8(&buf).ok()?.trim_end_matches('\r');
+        let rest = line.strip_prefix("ZUSE-PEER ")?;
+        let (token, addr_str) = rest.split_once(' ')?;
+        if !bool::from(token.as_bytes().ct_eq(expected_token.as_bytes())) {
+            return None;
+        }
+        addr_str.parse::<std::net::SocketAddr>().ok()
+    }
+}
+
+impl axum::serve::Listener for PeerHeaderListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let Ok((mut stream, peer)) = self.listener.accept().await else {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            if !peer.ip().to_canonical().is_loopback() {
+                continue;
+            }
+            if let Some(real_peer) = Self::read_peer(&mut stream, &self.token).await {
+                return (stream, real_peer);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
 
 /// Accepts private network peers only, for any transport on top of TCP.
 struct PrivatePeers<L>(L, Option<PeerFilter>);

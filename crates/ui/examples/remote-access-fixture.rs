@@ -58,6 +58,39 @@ impl RpcService for Engine {
             methods::DIRECT_ACCESS_STATUS | methods::START_DIRECT_ACCESS => {
                 RpcReply::value(&self.direct())
             }
+            methods::TAILSCALE_STATUS
+            | methods::START_TAILSCALE
+            | methods::STOP_TAILSCALE
+            | methods::LOGOUT_TAILSCALE => {
+                let (enabled, state, auth_url, dns_name, ips) = match self.scene.as_str() {
+                    "missing" => (false, "stopped", None, None, json!([])),
+                    "signin" => (
+                        true,
+                        "needs_login",
+                        Some("https://login.tailscale.com/a/abc123"),
+                        None,
+                        json!([]),
+                    ),
+                    _ => (
+                        true,
+                        "running",
+                        None,
+                        Some("studio-mac.tail1234.ts.net"),
+                        json!(["100.96.243.59"]),
+                    ),
+                };
+                RpcReply::value(&json!({
+                    "supported": self.scene != "missing",
+                    "enabled": enabled,
+                    "state": state,
+                    "authUrl": auth_url,
+                    "dnsName": dns_name,
+                    "ips": ips,
+                    "loginName": (state == "running").then_some("swaraj@example.com"),
+                    "tailnetName": (state == "running").then_some("tail1234.ts.net"),
+                    "error": null,
+                }))
+            }
             methods::BROWSER_ACCESS_STATUS => RpcReply::value(&json!({"running": false})),
             methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running": false})),
             methods::LIST_PAIRINGS => RpcReply::value(&json!([

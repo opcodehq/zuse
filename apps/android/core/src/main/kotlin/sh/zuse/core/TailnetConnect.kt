@@ -237,7 +237,8 @@ object TailnetConnect {
     private suspend fun send(request: Request, base: String): Pair<Int, String> =
         withContext(Dispatchers.IO) {
             try {
-                val (resolvedUrl, client) = TailnetRouting.resolve(request.url.toString(), http)
+                val (resolvedUrl, client) =
+                    TailnetRouting.resolve(request.url.toString(), http, includeShortNames = true)
                 val routed =
                     if (resolvedUrl == request.url.toString()) request
                     else request.newBuilder().url(resolvedUrl).build()

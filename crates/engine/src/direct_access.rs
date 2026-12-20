@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -34,17 +33,15 @@ mod requests;
 pub use requests::Waiting;
 
 pub const DEFAULT_PORT: u16 = 27657;
-/// Tailscale HTTPS uses the standard port when nothing else on this machine
-/// claimed it, so the address is just `https://name.tailnet.ts.net`.
+/// Tailscale HTTPS uses the standard port on the embedded `tsnet` node, so the
+/// address is just `https://name.tailnet.ts.net`.
 const SERVE_STANDARD_PORT: u16 = 443;
-const SERVE_HTTPS_PORT: u16 = 27658;
 const LAN_HTTPS_PORT: u16 = 27659;
 const FILE: &str = "direct-access.json";
 const LAN_CERTIFICATE: &str = "lan-https.json";
 const MAX_CERTIFICATE_BYTES: u64 = 64 * 1024;
 const MAX_CERTIFICATE_ADDRESSES: usize = 32;
 const REFRESH: Duration = Duration::from_secs(15);
-const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
 const CLOUD_METADATA: &str = "169.254.169.254:80";
 const CLOUD_METADATA_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -246,22 +243,9 @@ fn origin_for(ip: IpAddr, port: u16) -> String {
     format!("http://{}", SocketAddr::new(ip, port))
 }
 
-/// Routes for the listener's port. Advertised addresses are only hints: every
-/// client still proves a route by completing Noise through it.
-fn interface_routes(
-    interfaces: &[(String, IpAddr)],
-    tailnet_addresses: &[IpAddr],
-    port: u16,
-    on_cloud_vm: bool,
-) -> Vec<Route> {
-    let tailscale_interfaces: Vec<&str> = interfaces
-        .iter()
-        .filter(|(name, ip)| {
-            name.to_ascii_lowercase().starts_with("tailscale")
-                || (ip.is_ipv6() && is_tailnet_host(&ip.to_string()))
-        })
-        .map(|(name, _)| name.as_str())
-        .collect();
+/// LAN routes for the listener's port. Tailnet routes come exclusively from
+/// the built-in `tsnet` node.
+fn interface_routes(interfaces: &[(String, IpAddr)], port: u16, on_cloud_vm: bool) -> Vec<Route> {
     let mut routes: Vec<Route> = interfaces
         .iter()
         .filter_map(|(name, ip)| {
@@ -270,14 +254,9 @@ fn interface_routes(
                 return None;
             }
             let text = v4.to_string();
-            // The tailnet's range is shared with other carrier-grade NAT users.
+            // Exclude shared address space (tailnet / CGNAT) from LAN routes.
             if is_tailnet_host(&text) {
-                let confirmed =
-                    tailscale_interfaces.contains(&name.as_str()) || tailnet_addresses.contains(ip);
-                return confirmed.then(|| Route {
-                    kind: RouteKind::Tailnet,
-                    origin: origin_for(*ip, port),
-                });
+                return None;
             }
             // A cloud VM's private network belongs to its provider.
             (!on_cloud_vm && is_private_host(&text) && !is_virtual_interface(name)).then(|| Route {
@@ -302,86 +281,22 @@ fn local_interfaces() -> Vec<(String, IpAddr)> {
         .collect()
 }
 
-/// The Tailscale command line, wherever its installer put it. Apps started
-/// from a desktop launcher often get a short PATH, so the usual install
-/// locations are checked too.
-fn tailscale_binary() -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "tailscale.exe"
-    } else {
-        "tailscale"
-    };
-    let bundled = cfg!(target_os = "macos")
-        .then(|| PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
-    let on_path = std::env::var_os("PATH")
-        .map(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join(name))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let usual: &[&str] = if cfg!(windows) {
-        &[r"C:\Program Files\Tailscale\tailscale.exe"]
-    } else {
-        &[
-            "/usr/local/bin/tailscale",
-            "/opt/homebrew/bin/tailscale",
-            "/usr/bin/tailscale",
-            "/usr/sbin/tailscale",
-            "/snap/bin/tailscale",
-        ]
-    };
-    bundled
-        .into_iter()
-        .chain(on_path)
-        .chain(usual.iter().map(PathBuf::from))
-        .find(|path| path.is_file())
+fn random_hex(bytes: usize) -> String {
+    use rand_core::RngCore;
+    let mut buffer = vec![0u8; bytes];
+    rand_core::OsRng.fill_bytes(&mut buffer);
+    buffer.iter().map(|b| format!("{b:02x}")).collect()
 }
-enum Ran {
-    /// No Tailscale command on this computer.
-    Missing,
-    /// The command exists but did not answer: usually its service is not running.
-    Failed,
-    Output(Vec<u8>),
-}
-fn tailscale_command(binary: &Path, arguments: &[&str]) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(binary);
-    // The macOS app executable otherwise launches its GUI without a terminal environment.
-    command
-        .env("TAILSCALE_BE_CLI", "1")
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    command
-}
-async fn run_tailscale(arguments: &[&str]) -> Ran {
-    let Some(binary) = tailscale_binary() else {
-        return Ran::Missing;
-    };
-    let run = tailscale_command(&binary, arguments).output();
-    match tokio::time::timeout(TAILSCALE_TIMEOUT, run).await {
-        Ok(Ok(output)) if output.status.success() || !output.stdout.is_empty() => {
-            Ran::Output(output.stdout)
-        }
-        _ => Ran::Failed,
-    }
-}
-async fn tailscale(arguments: &[&str]) -> Option<Vec<u8>> {
-    match run_tailscale(arguments).await {
-        Ran::Output(stdout) => Some(stdout),
-        _ => None,
-    }
-}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TailscaleState {
-    /// Not installed, as far as this computer can tell.
-    #[default]
+    /// Built-in Tailscale is not compiled into this binary.
     Missing,
-    /// Installed, but its service is not running or the user turned it off.
+    /// Built-in Tailscale is turned off.
+    #[default]
     Stopped,
-    /// Running, but nobody is signed in.
+    /// Running, waiting for interactive sign-in.
     SignedOut,
     /// Signed in, waiting for an admin to approve this computer.
     NeedsApproval,
@@ -403,89 +318,6 @@ impl Tailscale {
         self.me.as_ref()
     }
 }
-fn parse_tailscale_status(json: &[u8]) -> Option<TailscaleSelf> {
-    let status: serde_json::Value = serde_json::from_slice(json).ok()?;
-    if status["BackendState"] != "Running" {
-        return None;
-    }
-    let me = &status["Self"];
-    Some(TailscaleSelf {
-        dns_name: me["DNSName"]
-            .as_str()
-            .map(|name| name.trim_end_matches('.').to_owned())
-            .filter(|name| !name.is_empty()),
-        addresses: me["TailscaleIPs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|ip| ip.as_str()?.parse().ok())
-            .collect(),
-    })
-}
-fn read_tailscale_state(json: &[u8]) -> Tailscale {
-    let Ok(status) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return Tailscale {
-            state: TailscaleState::Stopped,
-            ..Default::default()
-        };
-    };
-    if let Some(me) = parse_tailscale_status(json) {
-        return Tailscale {
-            state: TailscaleState::Running,
-            login_url: None,
-            me: Some(me),
-        };
-    }
-    let login_url = status["AuthURL"]
-        .as_str()
-        .filter(|url| url.starts_with("https://"))
-        .map(str::to_owned);
-    let state = match status["BackendState"].as_str() {
-        Some("NeedsLogin") => TailscaleState::SignedOut,
-        Some("NeedsMachineAuth") => TailscaleState::NeedsApproval,
-        _ => TailscaleState::Stopped,
-    };
-    Tailscale {
-        state,
-        login_url,
-        me: None,
-    }
-}
-async fn read_tailscale() -> Tailscale {
-    match run_tailscale(&["status", "--json"]).await {
-        Ran::Missing => Tailscale::default(),
-        Ran::Failed => Tailscale {
-            state: TailscaleState::Stopped,
-            ..Default::default()
-        },
-        Ran::Output(stdout) => read_tailscale_state(&stdout),
-    }
-}
-/// The standard HTTPS port unless another service already uses it there.
-/// A mapping Zuse made earlier is Zuse's to replace.
-async fn choose_serve_port(previous: Option<u16>) -> u16 {
-    let status = tailscale(&["serve", "status", "--json"])
-        .await
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .unwrap_or_default();
-    let taken = status["TCP"].get(SERVE_STANDARD_PORT.to_string()).is_some();
-    if !taken || previous == Some(SERVE_STANDARD_PORT) {
-        SERVE_STANDARD_PORT
-    } else {
-        SERVE_HTTPS_PORT
-    }
-}
-async fn enable_tailscale_serve(https_port: u16, port: u16) -> bool {
-    let https = format!("--https={https_port}");
-    let target = format!("http://127.0.0.1:{port}");
-    tailscale(&["serve", "--bg", &https, &target])
-        .await
-        .is_some()
-}
-async fn disable_tailscale_serve(https_port: u16) {
-    let https = format!("--https={https_port}");
-    let _ = tailscale(&["serve", &https, "off"]).await;
-}
 fn serve_origin(name: &str, https_port: u16) -> String {
     if https_port == SERVE_STANDARD_PORT {
         format!("https://{name}")
@@ -504,8 +336,9 @@ struct Running {
     port: u16,
     stop: CancellationToken,
     task: JoinHandle<anyhow::Result<()>>,
+    tailnet_ingress: Option<(u16, String)>,
+    tailnet_task: Option<JoinHandle<anyhow::Result<()>>>,
     app: BrowserApp,
-    used_system_serve_port: Option<u16>,
 }
 /// Listeners that carry the browser app. Missing web files or a failed
 /// certificate only cost browser access; paired apps keep working without them.
@@ -842,7 +675,7 @@ impl DirectAccess {
             .with_pair_requests(Arc::new(requests::Gate(self.clone())));
         let mut saved = saved;
         if saved.tailscale_serve {
-            saved.serve_port = Some(choose_serve_port(saved.serve_port).await);
+            saved.serve_port = Some(crate::tailscale_access::EMBEDDED_HTTPS_PORT);
         }
         if persist || saved.tailscale_serve {
             write_saved(&self.0.profile, &saved)?;
@@ -866,51 +699,53 @@ impl DirectAccess {
             Arc::new(move |ip| admitted.admits(ip)),
             signal.cancelled_owned(),
         ));
+        // Dedicated loopback ingress listener for the embedded `tsnet` node so
+        // incoming tailnet connections preserve their real tailnet peer IP for
+        // admission, pair requests, and WhoIs auto-admit.
+        let (tailnet_ingress, tailnet_task) = if saved.tailnet {
+            let ingress_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+            let ingress_port = ingress_listener.local_addr()?.port();
+            let ingress_token = random_hex(24);
+            let ingress_server = self
+                .paired_server(service.clone(), &stop)?
+                .with_pair_requests(Arc::new(requests::Gate(self.clone())));
+            let ingress_admitted = saved.clone();
+            let ingress_stop = stop.clone();
+            let ingress_task = tokio::spawn(ingress_server.serve_paired_with_peer_header(
+                ingress_listener,
+                ingress_token.clone(),
+                Arc::new(move |ip| ingress_admitted.admits(ip)),
+                ingress_stop.cancelled_owned(),
+            ));
+            (Some((ingress_port, ingress_token)), Some(ingress_task))
+        } else {
+            (None, None)
+        };
         let embedded_tailscale = self.embedded_tailscale();
         // Record active ports on TailscaleAccess only when tailnet access is allowed.
         if let Some(ts) = &embedded_tailscale {
             ts.sync_exposed(
                 saved.tailnet.then_some(port),
+                tailnet_ingress.clone(),
                 (saved.tailnet && saved.tailscale_serve)
                     .then_some(app.tailscale_target.unwrap_or(port)),
             )
             .await;
         }
-        let use_embedded = if let Some(ts) = &embedded_tailscale {
-            !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
-        } else {
-            false
-        };
-        let mut used_system_serve_port = None;
         let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
             false
-        } else if use_embedded {
-            if let Some(ts) = &embedded_tailscale {
-                ts.status().await.error.is_some()
-            } else {
-                false
-            }
+        } else if let Some(ts) = &embedded_tailscale {
+            ts.status().await.error.is_some()
         } else {
-            match saved.serve_port {
-                Some(https_port) => {
-                    if enable_tailscale_serve(https_port, app.tailscale_target.unwrap_or(port))
-                        .await
-                    {
-                        used_system_serve_port = Some(https_port);
-                        false
-                    } else {
-                        true
-                    }
-                }
-                None => false,
-            }
+            false
         };
         state.running = Some(Running {
             port,
             stop,
             task,
+            tailnet_ingress,
+            tailnet_task,
             app,
-            used_system_serve_port,
         });
         state.error = None;
         // Paired apps work without it, so this is a hint rather than an error.
@@ -963,74 +798,37 @@ impl DirectAccess {
     pub async fn notify_tailscale_changed(&self) {
         let _lifecycle = self.0.lifecycle.lock().await;
         let embedded_tailscale = self.embedded_tailscale();
-        let use_embedded = if let Some(ts) = &embedded_tailscale {
-            !ts.use_system_tailscale().await && ts.embedded_self().await.is_some()
-        } else {
-            false
-        };
 
         let snapshot = {
             let state = self.0.state.lock().await;
             state.running.as_ref().map(|r| {
                 (
                     r.port,
+                    r.tailnet_ingress.clone(),
                     r.app.tailscale_target,
-                    r.used_system_serve_port,
                     state.saved.clone(),
                 )
             })
         };
 
-        if let Some((port, tailscale_target, prev_system_port, Some(saved))) = snapshot {
+        if let Some((port, tailnet_ingress, tailscale_target, Some(saved))) = snapshot {
             if let Some(ts) = &embedded_tailscale {
                 ts.sync_exposed(
                     saved.tailnet.then_some(port),
+                    tailnet_ingress,
                     (saved.tailnet && saved.tailscale_serve)
                         .then_some(tailscale_target.unwrap_or(port)),
                 )
                 .await;
             }
-            let mut next_system_port = prev_system_port;
             let serve_failed = if !saved.tailnet || !saved.tailscale_serve {
-                if let Some(old_port) = next_system_port.take() {
-                    disable_tailscale_serve(old_port).await;
-                }
                 false
-            } else if use_embedded {
-                if let Some(old_port) = next_system_port.take() {
-                    disable_tailscale_serve(old_port).await;
-                }
-                if let Some(ts) = &embedded_tailscale {
-                    ts.status().await.error.is_some()
-                } else {
-                    false
-                }
+            } else if let Some(ts) = &embedded_tailscale {
+                ts.status().await.error.is_some()
             } else {
-                match saved.serve_port {
-                    Some(https_port) => {
-                        if next_system_port == Some(https_port) {
-                            false
-                        } else {
-                            if let Some(old_port) = next_system_port.take() {
-                                disable_tailscale_serve(old_port).await;
-                            }
-                            if enable_tailscale_serve(https_port, tailscale_target.unwrap_or(port))
-                                .await
-                            {
-                                next_system_port = Some(https_port);
-                                false
-                            } else {
-                                true
-                            }
-                        }
-                    }
-                    None => false,
-                }
+                false
             };
             let mut state = self.0.state.lock().await;
-            if let Some(running) = state.running.as_mut() {
-                running.used_system_serve_port = next_system_port;
-            }
             state.serve_problem = serve_failed.then(|| {
                 "Turn on HTTPS certificates in your Tailscale admin console to open Zuse in a phone browser.".to_owned()
             });
@@ -1045,7 +843,10 @@ impl DirectAccess {
         };
         let Some(running) = running else { return };
         running.stop.cancel();
-        for mut task in std::iter::once(running.task).chain(running.app.tasks) {
+        for mut task in std::iter::once(running.task)
+            .chain(running.tailnet_task)
+            .chain(running.app.tasks)
+        {
             if tokio::time::timeout(Duration::from_secs(5), &mut task)
                 .await
                 .is_err()
@@ -1055,10 +856,7 @@ impl DirectAccess {
             }
         }
         if let Some(ts) = self.embedded_tailscale() {
-            ts.sync_exposed(None, None).await;
-        }
-        if let Some(https_port) = running.used_system_serve_port {
-            disable_tailscale_serve(https_port).await;
+            ts.sync_exposed(None, None, None).await;
         }
     }
     pub async fn stop(&self) -> Status {
@@ -1154,8 +952,13 @@ impl DirectAccess {
             .clone()
     }
     async fn read_active_tailscale(&self) -> Tailscale {
+        if !zuse_tailnet::is_supported() {
+            return Tailscale {
+                state: TailscaleState::Missing,
+                ..Default::default()
+            };
+        }
         if let Some(ts) = self.embedded_tailscale()
-            && !ts.use_system_tailscale().await
             && let Some(emb) = ts.embedded_self().await
         {
             if emb.running {
@@ -1181,7 +984,7 @@ impl DirectAccess {
                 login_url: st.auth_url,
             };
         }
-        read_tailscale().await
+        Tailscale::default()
     }
     async fn refresh_routes(&self) {
         let serving = self.0.state.lock().await.running.is_some();
@@ -1209,12 +1012,7 @@ impl DirectAccess {
             let state = self.0.state.lock().await;
             match &state.running {
                 Some(running) => {
-                    let addresses = tailscale
-                        .running()
-                        .map(|me| me.addresses.clone())
-                        .unwrap_or_default();
-                    let mut routes =
-                        interface_routes(&local_interfaces(), &addresses, running.port, cloud);
+                    let mut routes = interface_routes(&local_interfaces(), running.port, cloud);
                     // Embedded tsnet nodes do not create an OS interface, so advertise their IPs directly.
                     if let Some(emb) = embedded.as_ref().filter(|e| e.running) {
                         for ip in &emb.addresses {
@@ -1235,12 +1033,11 @@ impl DirectAccess {
                         .saved
                         .as_ref()
                         .filter(|saved| saved.tailscale_serve)
-                        .and_then(|saved| {
-                            if embedded.as_ref().is_some_and(|e| e.running) {
-                                Some(crate::tailscale_access::EMBEDDED_HTTPS_PORT)
-                            } else {
-                                saved.serve_port
-                            }
+                        .and_then(|_| {
+                            embedded
+                                .as_ref()
+                                .filter(|e| e.running)
+                                .map(|_| crate::tailscale_access::EMBEDDED_HTTPS_PORT)
                         });
                     if let Some(https_port) = serve
                         && state.serve_problem.is_none()
@@ -1319,24 +1116,13 @@ mod tests {
     }
 
     #[test]
-    fn shared_address_space_needs_tailscale_evidence() {
-        let other_vpn = interface_routes(&interfaces(&[("warp0", "100.96.0.2")]), &[], 1, false);
+    fn shared_address_space_is_excluded_from_lan_routes() {
+        let other_vpn = interface_routes(&interfaces(&[("warp0", "100.96.0.2")]), 1, false);
         assert!(other_vpn.is_empty());
-        let by_name = interface_routes(&interfaces(&[("tailscale0", "100.96.0.2")]), &[], 1, false);
-        assert_eq!(by_name[0].kind, RouteKind::Tailnet);
-        let by_sibling = interface_routes(
-            &interfaces(&[("utun4", "100.96.0.2"), ("utun4", "fd7a:115c:a1e0::1")]),
-            &[],
-            1,
-            false,
-        );
-        assert_eq!(by_sibling[0].kind, RouteKind::Tailnet);
-        let by_status = interface_routes(
-            &interfaces(&[("utun4", "100.96.0.2")]),
-            &[ip("100.96.0.2")],
-            1,
-            false,
-        );
-        assert_eq!(by_status[0].kind, RouteKind::Tailnet);
+        let tailscale_if = interface_routes(&interfaces(&[("tailscale0", "100.96.0.2")]), 1, false);
+        assert!(tailscale_if.is_empty());
+        let lan = interface_routes(&interfaces(&[("en0", "192.168.1.20")]), 1, false);
+        assert_eq!(lan.len(), 1);
+        assert_eq!(lan[0].kind, RouteKind::Lan);
     }
 }

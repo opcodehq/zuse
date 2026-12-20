@@ -98,7 +98,11 @@ object TailnetRouting {
         return false
     }
 
-    fun resolve(url: String, base: OkHttpClient): Pair<String, OkHttpClient> {
+    fun resolve(
+        url: String,
+        base: OkHttpClient,
+        includeShortNames: Boolean = false,
+    ): Pair<String, OkHttpClient> {
         val uri =
             try {
                 URI(url)
@@ -106,7 +110,8 @@ object TailnetRouting {
                 return url to base
             }
         val host = uri.host ?: return url to base
-        if (!isTailnetHost(host)) return url to base
+        val isShortName = includeShortNames && !host.contains('.') && !host.contains(':')
+        if (!isTailnetHost(host) && !isShortName) return url to base
 
         if (uri.scheme.equals("ws", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
             val fwd = forwarder ?: return url to base

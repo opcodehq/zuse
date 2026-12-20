@@ -148,12 +148,34 @@ async fn serve(
         remote::plain(m::open(l10n, format!("{origin}/#token={token}")))
     );
     if args.tailscale {
+        let auth_key = match &args.tailscale_auth_key_file {
+            Some(path) if path.as_os_str() == "-" => {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .context("Failed to read Tailscale auth key from stdin")?;
+                let key = buf.trim().to_owned();
+                anyhow::ensure!(!key.is_empty(), "Tailscale auth key from stdin is empty");
+                Some(key)
+            }
+            Some(path) => {
+                let key = std::fs::read_to_string(path)
+                    .with_context(|| {
+                        format!("Failed to read Tailscale auth key file {}", path.display())
+                    })?
+                    .trim()
+                    .to_owned();
+                anyhow::ensure!(!key.is_empty(), "Tailscale auth key file is empty");
+                Some(key)
+            }
+            None => args.tailscale_authkey.clone(),
+        };
         let ts = runtime.core().tailscale_access.control();
         match ts
             .start(zuse_engine::tailscale_access::Start {
                 hostname: args.tailscale_hostname.clone(),
-                auth_key: args.tailscale_authkey.clone(),
-                use_system_tailscale: Some(false),
+                auth_key,
             })
             .await
         {
@@ -165,7 +187,7 @@ async fn serve(
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     status = ts.status().await;
                 }
-                println!("Built-in Tailscale: {}", status.state);
+                println!("Tailscale: {}", status.state);
                 let mut printed_auth = false;
                 if let Some(url) = status.auth_url {
                     println!("Sign in to Tailscale: {url}");
@@ -219,7 +241,7 @@ async fn serve(
             .start(
                 zuse_engine::direct_access::Start {
                     port: args.lan_port,
-                    tailscale_serve: Some(args.tailscale_serve),
+                    tailscale_serve: Some(args.tailscale_serve || args.tailscale),
                     // `--lan` offers LAN + tailnet; `--tailscale` alone offers only tailnet.
                     lan: Some(args.lan),
                     tailnet: Some(true),

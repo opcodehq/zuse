@@ -209,7 +209,7 @@ public enum TailnetConnect {
   private static func send(_ request: URLRequest, base: URL) async throws -> (Data, Int) {
     var routed = request
     if let url = request.url {
-      routed.url = TailnetManager.shared.routeHTTPURL(url)
+      routed.url = TailnetManager.shared.routeHTTPURL(url, includeShortNames: true)
     }
     let session = URLSession(
       configuration: .ephemeral, delegate: PairingHTTPDelegate(), delegateQueue: nil)

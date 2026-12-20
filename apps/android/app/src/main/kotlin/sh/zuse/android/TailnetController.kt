@@ -29,7 +29,6 @@ import sh.zuse.core.TailnetStatus
 object TailnetController {
     private const val PREFS = "zuse_tailnet"
     private const val KEY_ENABLED = "enabled"
-    private const val KEY_USE_SYSTEM = "use_system"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -41,8 +40,6 @@ object TailnetController {
     var supported by mutableStateOf(false)
         private set
     var enabled by mutableStateOf(false)
-        private set
-    var useSystemTailscale by mutableStateOf(false)
         private set
     var status by mutableStateOf(TailnetStatus())
         private set
@@ -62,8 +59,7 @@ object TailnetController {
         supported = runCatching { Class.forName("zusetailnet.Zusetailnet") }.isSuccess
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         enabled = prefs.getBoolean(KEY_ENABLED, false)
-        useSystemTailscale = prefs.getBoolean(KEY_USE_SYSTEM, false)
-        if (enabled && !useSystemTailscale && supported) {
+        if (enabled && supported) {
             startEmbedded()
         }
     }
@@ -75,24 +71,10 @@ object TailnetController {
             .edit()
             .putBoolean(KEY_ENABLED, enable)
             .apply()
-        if (enable && !useSystemTailscale) {
+        if (enable) {
             startEmbedded()
         } else {
             stopEmbedded()
-        }
-    }
-
-    fun updateUseSystemTailscale(useSystem: Boolean) {
-        val ctx = appContext ?: return
-        useSystemTailscale = useSystem
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_USE_SYSTEM, useSystem)
-            .apply()
-        if (useSystem) {
-            stopEmbedded()
-        } else if (enabled) {
-            startEmbedded()
         }
     }
 
@@ -210,7 +192,7 @@ object TailnetController {
         val raw = runCatching { invoke(node, "statusJSON") as? String }.getOrNull() ?: return
         val parsed = runCatching { json.decodeFromString<TailnetStatus>(raw) }.getOrNull() ?: return
         val wasRouted = TailnetRouting.activeProxy != null || TailnetRouting.forwarder != null
-        val shouldRoute = !useSystemTailscale && parsed.isRunning
+        val shouldRoute = parsed.isRunning
         if (shouldRoute) {
             TailnetRouting.activeProxy = TailnetProxy.fromStatus(parsed)
             TailnetRouting.forwarder = { target ->

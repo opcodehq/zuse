@@ -209,6 +209,18 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    var connecting by rememberSaveable { mutableStateOf(false) }
+    var autoOpenedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val authUrl = TailnetController.status.authUrl?.takeIf { it.isNotBlank() }
+    LaunchedEffect(connecting, authUrl, TailnetController.status.isRunning, TailnetController.enabled) {
+        if (TailnetController.status.isRunning || !TailnetController.enabled) {
+            connecting = false
+            autoOpenedUrl = null
+        } else if (connecting && authUrl != null && autoOpenedUrl != authUrl) {
+            autoOpenedUrl = authUrl
+            openUri(Uri.parse(authUrl))
+        }
+    }
     Group {
         Row(
             Modifier.fillMaxWidth()
@@ -216,26 +228,29 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
                     value = TailnetController.enabled,
                     enabled = !TailnetController.busy,
                     role = Role.Switch,
-                    onValueChange = { TailnetController.updateEnabled(it) },
+                    onValueChange = { on ->
+                        connecting = on
+                        if (!on) autoOpenedUrl = null
+                        TailnetController.updateEnabled(on)
+                    },
                 )
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Built-in Tailscale", style = MaterialTheme.typography.bodyLarge)
+                Text("Tailscale", style = MaterialTheme.typography.bodyLarge)
                 Text(
                     when {
                         !TailnetController.enabled -> "Off"
-                        TailnetController.useSystemTailscale -> "Using system Tailscale app"
                         TailnetController.status.isRunning ->
                             listOfNotNull(
                                 TailnetController.status.loginName,
                                 TailnetController.status.dnsName
                                     ?: TailnetController.status.ips.firstOrNull(),
                             ).joinToString(" · ").ifBlank { "Connected" }
-                        TailnetController.status.needsLogin -> "Sign in required"
-                        TailnetController.status.state == "needs_approval" -> "Admin approval required"
-                        else -> "Starting…"
+                        TailnetController.status.needsLogin -> "Finish connecting in your browser…"
+                        TailnetController.status.state == "needs_approval" -> "Waiting for admin approval"
+                        else -> "Connecting…"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -247,41 +262,13 @@ internal fun TailscaleSettingsPage(openUri: (Uri) -> Unit) {
                 onCheckedChange = null,
             )
         }
-        if (TailnetController.enabled) {
-            InsetDivider()
-            Row(
-                Modifier.fillMaxWidth()
-                    .toggleable(
-                        value = TailnetController.useSystemTailscale,
-                        enabled = !TailnetController.busy,
-                        role = Role.Switch,
-                        onValueChange = { TailnetController.updateUseSystemTailscale(it) },
-                    )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Use system Tailscale app", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Route through the standalone Tailscale app instead of Zuse's built-in node.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = TailnetController.useSystemTailscale,
-                    enabled = !TailnetController.busy,
-                    onCheckedChange = null,
-                )
-            }
+    }
+    if (TailnetController.enabled && !TailnetController.status.isRunning && authUrl != null) {
+        OutlinedButton(onClick = { openUri(Uri.parse(authUrl)) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Open browser")
         }
     }
-    TailnetController.status.authUrl?.takeIf { it.isNotBlank() }?.let { authUrl ->
-        Button(onClick = { openUri(Uri.parse(authUrl)) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Sign in to Tailscale")
-        }
-    }
-    if (TailnetController.enabled && !TailnetController.useSystemTailscale && TailnetController.status.isRunning) {
+    if (TailnetController.enabled && TailnetController.status.isRunning) {
         OutlinedButton(onClick = { TailnetController.logout() }, modifier = Modifier.fillMaxWidth()) {
             Text("Sign out of Tailscale")
         }
@@ -384,17 +371,16 @@ internal fun SettingsHome(
         InsetDivider()
         NavRow(
             Icons.Outlined.VpnKey,
-            "Built-in Tailscale",
+            "Tailscale",
             when {
-                !TailnetController.enabled -> "Off · no separate app needed"
-                TailnetController.useSystemTailscale -> "Using system Tailscale app"
+                !TailnetController.enabled -> "Off"
                 TailnetController.status.isRunning ->
                     TailnetController.status.dnsName
                         ?: TailnetController.status.ips.firstOrNull()
                         ?: "Connected"
-                TailnetController.status.needsLogin -> "Sign in required"
-                TailnetController.status.state == "needs_approval" -> "Admin approval required"
-                else -> "Starting…"
+                TailnetController.status.needsLogin -> "Finish connecting in browser…"
+                TailnetController.status.state == "needs_approval" -> "Waiting for approval"
+                else -> "Connecting…"
             },
         ) {
             go("tailscale")
