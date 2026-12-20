@@ -3,9 +3,8 @@ use zuse_markdown::{Block, parse_full};
 
 #[test]
 fn parses_inline_dollar_and_paren_math() {
-    let tree = parse_full(
-        r"First $12$-Multiperfect ($\sigma(n) = 12n$) and \(a^2 + b^2 = c^2\) done.",
-    );
+    let tree =
+        parse_full(r"First $12$-Multiperfect ($\sigma(n) = 12n$) and \(a^2 + b^2 = c^2\) done.");
     let Block::Paragraph { runs } = &tree.blocks[0].block else {
         panic!("expected paragraph");
     };
@@ -19,8 +18,7 @@ fn parses_inline_dollar_and_paren_math() {
 
 #[test]
 fn parses_display_dollar_and_bracket_math_blocks() {
-    let src =
-        "Before\n\n$$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$\n\n\\[\nE = mc^2\n\\]\n\nAfter";
+    let src = "Before\n\n$$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$\n\n\\[\nE = mc^2\n\\]\n\nAfter";
     let tree = parse_full(src);
     assert_eq!(tree.blocks.len(), 4);
     assert!(matches!(&tree.blocks[0].block, Block::Paragraph { .. }));
@@ -62,7 +60,10 @@ fn latex_delimiter_rewrite_preserves_top_level_ranges() {
     let src = "Use \\(x + 1\\) here.\n\nSecond paragraph.\n";
     let tree = parse_full(src);
     assert_eq!(tree.blocks.len(), 2);
-    assert_eq!(&src[tree.blocks[0].range.clone()], "Use \\(x + 1\\) here.\n");
+    assert_eq!(
+        &src[tree.blocks[0].range.clone()],
+        "Use \\(x + 1\\) here.\n"
+    );
     assert_eq!(&src[tree.blocks[1].range.clone()], "Second paragraph.\n");
 }
 

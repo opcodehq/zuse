@@ -71,17 +71,12 @@ fn render_node(node: &MathNode, size: f32, theme: &Theme) -> AnyElement {
             .into_any_element(),
         MathNode::Frac { num, den, bar } => {
             let sub_size = (size * 0.84).max(MIN_SCRIPT_SIZE);
-            let mut col = div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .mx(px(3.0))
-                .child(
-                    div()
-                        .px(px(3.0))
-                        .pb(px(1.5))
-                        .child(render_node(num, sub_size, theme)),
-                );
+            let mut col = div().flex().flex_col().items_center().mx(px(3.0)).child(
+                div()
+                    .px(px(3.0))
+                    .pb(px(1.5))
+                    .child(render_node(num, sub_size, theme)),
+            );
             if *bar {
                 col = col.child(div().w_full().h(px(1.0)).bg(theme.text.opacity(0.8)));
             }
@@ -137,11 +132,19 @@ fn render_node(node: &MathNode, size: f32, theme: &Theme) -> AnyElement {
                 let base_size = if is_symbol_op { size * 1.45 } else { size };
                 let mut col = div().flex().flex_col().items_center().mx(px(3.0));
                 if let Some(sup) = sup {
-                    col = col.child(div().mb(px(-1.0)).child(render_node(sup, script_size, theme)));
+                    col = col.child(
+                        div()
+                            .mb(px(-1.0))
+                            .child(render_node(sup, script_size, theme)),
+                    );
                 }
                 col = col.child(render_node(base, base_size, theme));
                 if let Some(sub) = sub {
-                    col = col.child(div().mt(px(-1.0)).child(render_node(sub, script_size, theme)));
+                    col = col.child(
+                        div()
+                            .mt(px(-1.0))
+                            .child(render_node(sub, script_size, theme)),
+                    );
                 }
                 col.into_any_element()
             } else {
@@ -160,20 +163,18 @@ fn render_node(node: &MathNode, size: f32, theme: &Theme) -> AnyElement {
                         );
                     }
                     (Some(sup), None) => {
-                        row = row.child(
-                            div()
-                                .ml(px(0.5))
-                                .mb(px(size * 0.42))
-                                .child(render_node(sup, script_size, theme)),
-                        );
+                        row = row.child(div().ml(px(0.5)).mb(px(size * 0.42)).child(render_node(
+                            sup,
+                            script_size,
+                            theme,
+                        )));
                     }
                     (None, Some(sub)) => {
-                        row = row.child(
-                            div()
-                                .ml(px(0.5))
-                                .mt(px(size * 0.36))
-                                .child(render_node(sub, script_size, theme)),
-                        );
+                        row = row.child(div().ml(px(0.5)).mt(px(size * 0.36)).child(render_node(
+                            sub,
+                            script_size,
+                            theme,
+                        )));
                     }
                     (None, None) => {}
                 }

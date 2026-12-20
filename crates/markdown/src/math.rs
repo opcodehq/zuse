@@ -144,10 +144,7 @@ pub fn format_inline(latex: &str) -> Vec<InlineMathSpan> {
 /// Plain-text Unicode rendering of a LaTeX math expression (for search,
 /// plain-text copy, or surfaces without per-span italic control).
 pub fn format_plain(latex: &str) -> String {
-    format_inline(latex)
-        .into_iter()
-        .map(|s| s.text)
-        .collect()
+    format_inline(latex).into_iter().map(|s| s.text).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +248,9 @@ impl<'a> LatexParser<'a> {
                     self.bump();
                     break;
                 }
-                StopAt::RightDelim if self.starts_with(r"\right") && !is_alpha_after(self.rest(), 6) => {
+                StopAt::RightDelim
+                    if self.starts_with(r"\right") && !is_alpha_after(self.rest(), 6) =>
+                {
                     break;
                 }
                 StopAt::EndEnv => {
@@ -1277,7 +1276,9 @@ fn emit_inline(node: &MathNode, out: &mut Vec<InlineMathSpan>) {
                 let prev_needs_space = out
                     .last()
                     .and_then(|s| s.text.chars().next_back())
-                    .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{' | ',' | ';'));
+                    .is_some_and(|c| {
+                        !c.is_whitespace() && !matches!(c, '(' | '[' | '{' | ',' | ';')
+                    });
                 if prev_needs_space {
                     push_span(out, " ", MathStyle::Normal);
                 }
@@ -1377,9 +1378,7 @@ fn emit_inline(node: &MathNode, out: &mut Vec<InlineMathSpan>) {
                 push_span(out, ")", MathStyle::Normal);
             }
         }
-        MathNode::Scripts {
-            base, sub, sup, ..
-        } => {
+        MathNode::Scripts { base, sub, sup, .. } => {
             emit_inline(base, out);
             trim_trailing_space(out);
             if let Some(sub) = sub {
@@ -1535,8 +1534,7 @@ fn ends_alnum(node: &MathNode) -> bool {
 }
 
 fn needs_function_space(prev: &MathNode, next: &MathNode) -> bool {
-    (is_named_function(prev) && starts_alnum(next))
-        || (is_named_function(next) && ends_alnum(prev))
+    (is_named_function(prev) && starts_alnum(next)) || (is_named_function(next) && ends_alnum(prev))
 }
 
 fn is_simple_atom(node: &MathNode) -> bool {
@@ -1657,12 +1655,17 @@ mod tests {
     fn formats_screenshot_examples_cleanly() {
         assert_eq!(format_plain(r"10^{403}"), "10⁴⁰³");
         assert_eq!(format_plain(r"\sigma(a)/a"), "σ(a)/a");
-        assert_eq!(format_plain(r"2 \cdot 3 \cdot 5 \cdot 7 \cdot 11"), "2 · 3 · 5 · 7 · 11");
+        assert_eq!(
+            format_plain(r"2 \cdot 3 \cdot 5 \cdot 7 \cdot 11"),
+            "2 · 3 · 5 · 7 · 11"
+        );
         assert_eq!(format_plain(r"\ge 13"), "≥ 13");
         assert_eq!(format_plain(r"\sigma(n) = 12n"), "σ(n) = 12n");
         assert_eq!(format_plain(r"\sigma^*(p^k) = 1 + p^k"), "σ∗(pᵏ) = 1 + pᵏ");
         assert_eq!(
-            format_plain(r"198{,}585{,}576{,}189 = 3^2 \cdot 7^2 \cdot 11^2 \cdot 13^2 \cdot 22021"),
+            format_plain(
+                r"198{,}585{,}576{,}189 = 3^2 \cdot 7^2 \cdot 11^2 \cdot 13^2 \cdot 22021"
+            ),
             "198,585,576,189 = 3² · 7² · 11² · 13² · 22021"
         );
         assert_eq!(
