@@ -610,7 +610,10 @@ impl Animator {
     /// Change act from whatever is on screen. The same act again does nothing.
     pub fn set(&mut self, act: Act, now: f64, eyes: (f64, f64), head: (f64, f64)) {
         if act != self.act {
-            self.from = Some(Box::new(self.pose(now, eyes, head)));
+            let mut from = self.pose(now, eyes, head);
+            // Else quick changes would pile up every act's balls and marks.
+            from.prune();
+            self.from = Some(Box::new(from));
             self.act = act;
             self.since = now;
         }

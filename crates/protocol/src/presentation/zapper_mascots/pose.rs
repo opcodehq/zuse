@@ -676,6 +676,15 @@ impl Pose {
         }
     }
 
+    /// Forget what is too small or faint to draw. Blending away from a pose
+    /// only shrinks and fades these, so they cannot come back.
+    pub fn prune(&mut self) {
+        // Nearness makes a ball up to 1.12 times bigger.
+        self.dots.retain(|o| o.r * 112. >= 0.3);
+        self.arcs.retain(|a| a.width >= 0.2);
+        self.marks.retain(|m| m.alpha > 0.01);
+    }
+
     /// The pose `t` of the way to `to`. What cannot blend comes from `to`
     /// once `swapped`.
     pub fn mix(&self, to: &Pose, t: f64, swapped: bool) -> Pose {

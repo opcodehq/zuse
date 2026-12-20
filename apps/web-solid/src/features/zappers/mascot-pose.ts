@@ -130,6 +130,14 @@ export function gaze(p: Pose, x: number, y: number) {
   for (const e of p.eyes) { e.px += x * 12; e.py += y * 12; }
 }
 
+/** Forget what is too small or faint to draw. Blending away from a pose only shrinks and fades these. */
+export function prune(p: Pose) {
+  // Nearness makes a ball up to 1.12 times bigger.
+  p.dots = p.dots.filter(o => o.r * 112 >= 0.3);
+  p.arcs = p.arcs.filter(a => a.width >= 0.2);
+  p.marks = p.marks.filter(m => m.alpha > 0.01);
+}
+
 const numbers = <T extends Record<string, unknown>>(a: T, b: T, t: number): T =>
   Object.fromEntries(Object.entries(b).map(([key, to]) => [key, typeof to === "number" ? lerp(a[key] as number, to, t) : to])) as T;
 /** The pose `t` of the way from `a` to `b`. What cannot blend comes from `b` once `swapped`. */

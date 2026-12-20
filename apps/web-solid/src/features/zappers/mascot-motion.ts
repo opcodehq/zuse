@@ -1,7 +1,7 @@
 // How the Zapper mascots move, ported from zapper_mascots/motion.rs so web and
 // desktop move the same way. mascot-parity.json holds both to the same shapes.
 import type { Activity } from "../transcript/turn-activity";
-import { become, beat, easeOut, gaze, hop, mix, overshoot, part, pose, smooth, squash, toward, widen, type LookId, type Mark, type Pose } from "./mascot-pose";
+import { become, beat, easeOut, gaze, hop, mix, overshoot, part, pose, prune, smooth, squash, toward, widen, type LookId, type Mark, type Pose } from "./mascot-pose";
 import { BAR, ball, clamp, lerp, TAU, type BodyId, type Point } from "./mascot-shapes";
 
 export type Mascot = { id: string; name: string; about: string; body: BodyId; look: LookId };
@@ -362,6 +362,8 @@ export class Animator {
   set(act: Act, now: number, eyes: Point = [0, 0], head: Point = [0, 0]) {
     if (act === this.act) return;
     this.from = this.pose(now, eyes, head);
+    // Else quick changes would pile up every act's balls and marks.
+    prune(this.from);
     this.act = act;
     this.since = now;
   }

@@ -32,8 +32,8 @@ fn bounds(layer: &Layer) -> [f64; 4] {
     )
 }
 
-/// The same text, allowing for the last digit of a number to round either way
-/// on another machine.
+/// The same text, allowing for the last digit of a coordinate to round either
+/// way on another machine. Everything else, like opacity, has to match.
 fn same(a: &str, b: &str) -> bool {
     fn tokens(text: &str) -> Vec<&str> {
         let number = |c: char| c.is_ascii_digit() || c == '.' || c == '-';
@@ -48,12 +48,34 @@ fn same(a: &str, b: &str) -> bool {
         }
         out
     }
-    let (a, b) = (tokens(a), tokens(b));
+    // Between quotes, coordinates are an SVG path or the fixture's layers.
+    let (a, b): (Vec<_>, Vec<_>) = (a.split('"').collect(), b.split('"').collect());
     a.len() == b.len()
         && a.iter().zip(&b).all(|(a, b)| {
-            a == b
-                || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(a), Ok(b)) if (a - b).abs() < 0.11)
+            let near = if a.starts_with('M') || a.starts_with(":[[") {
+                0.11
+            } else {
+                1e-9
+            };
+            let (a, b) = (tokens(a), tokens(b));
+            a.len() == b.len()
+                && a.iter().zip(&b).all(|(a, b)| {
+                    a == b
+                        || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(a), Ok(b)) if (a - b).abs() < near)
+                })
         })
+}
+
+#[test]
+fn only_coordinates_may_round_differently() {
+    let art = r#".init(0xfafafa, 0.6, "M-8.9 41L3 4Z"),"#;
+    assert!(same(art, &art.replace("-8.9", "-9")));
+    assert!(!same(art, &art.replace("-8.9", "-9.1")));
+    assert!(!same(art, &art.replace("0.6", "0.5")));
+    let fixture = r#"{"at":0.1,"layers":[[164,-101.5,9.0]],"look":[0.5,0.0]}"#;
+    assert!(same(fixture, &fixture.replace("101.5", "101.6")));
+    assert!(!same(fixture, &fixture.replace("0.1", "0.2")));
+    assert!(!same(fixture, &fixture.replace("164", "165")));
 }
 
 /// Writes a file another client needs, or checks the one there is current.
@@ -125,9 +147,11 @@ fn the_parity_fixture_is_current() {
                 json!([layer.color, l, t, r, b])
             })
             .collect();
+        // In alphabetical order, as other crates may turn on serde_json's
+        // `preserve_order`, and it sorts without.
         cases.push(json!({
-            "mascot": mascot.id, "color": COLORS[n % 9].id, "from": from.1, "to": to.1,
-            "at": at, "look": [look.0, look.1], "layers": layers,
+            "at": at, "color": COLORS[n % 9].id, "from": from.1, "layers": layers,
+            "look": [look.0, look.1], "mascot": mascot.id, "to": to.1,
         }));
     }
     let lines: Vec<_> = cases.iter().map(|c| c.to_string()).collect();
@@ -289,6 +313,35 @@ fn every_frame_is_drawable() {
                     );
                     assert!((0. ..=1.).contains(&layer.alpha));
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn quick_changes_do_not_pile_up() {
+    let mut animator = Animator::new(&MASCOTS[0], Act::Idle, 0.);
+    let mut most = 0;
+    for step in 0..400 {
+        let now = f64::from(step) * 0.1;
+        animator.set(ACTS[step as usize * 7 % 15].0, now, CENTRE, CENTRE);
+        let pose = animator.pose(now + 0.05, CENTRE, CENTRE);
+        most = most.max(pose.dots.len() + pose.arcs.len() + pose.marks.len());
+    }
+    assert!(most < 60, "{most} things to draw");
+}
+
+#[test]
+fn pruning_changes_nothing_drawn() {
+    for (act, name) in ACTS {
+        for ms in (0..6_000).step_by(50) {
+            let pose = act_pose(&MASCOTS[0], act, f64::from(ms) / 1000.);
+            let mut pruned = pose.clone();
+            pruned.prune();
+            let next = act_pose(&MASCOTS[0], Act::Idle, 0.);
+            for t in [0., 0.1, 0.5, 0.9] {
+                let [a, b] = [&pose, &pruned].map(|p| draw(&p.mix(&next, t, false), 0));
+                assert!(a == b, "{name} at {ms} ms, {t} of the way");
             }
         }
     }

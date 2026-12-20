@@ -11,6 +11,7 @@ use base64::Engine as _;
 use gpui::{prelude::*, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::Location;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zuse_protocol::presentation::zapper_mascots::{
@@ -90,21 +91,26 @@ impl ZapperFace {
 }
 
 /// A Zapper's mascot, `size` logical pixels across.
+#[track_caller]
 pub fn zapper_avatar(avatar: &ZapperAvatar, size: f32) -> Div {
     zapper_face(&ZapperFace::mascot(avatar.clone()), size)
 }
 
 /// A Zapper's picture, `size` logical pixels across: its own image when it
 /// has a readable one, otherwise its mascot.
+#[track_caller]
 pub fn zapper_face(face: &ZapperFace, size: f32) -> Div {
     render_face(face, size, None)
 }
 
+#[track_caller]
 pub fn active_zapper_face(face: &ZapperFace, size: f32, activity: ZapperActivity) -> Div {
     render_face(face, size, Some(activity))
 }
 
+#[track_caller]
 fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -> Div {
+    let caller = Location::caller();
     let radius = px(size * 0.2);
     if activity.is_none()
         && let Some(image) = face.image.as_deref().and_then(decoded)
@@ -126,7 +132,7 @@ fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -
                 let pose = if cx.reduce_motion() {
                     zapper_mascots::still_pose(mascot, act)
                 } else {
-                    live_pose(mascot, act, size, bounds, window, cx)
+                    live_pose(mascot, act, size, caller, bounds, window, cx)
                 };
                 paint(&pose, body, mascot_style(cx), bounds, window);
             },
@@ -337,9 +343,13 @@ const SAME_FRAME: Duration = Duration::from_millis(100);
 /// A mascot painted longer ago than this was painted in an earlier frame.
 const EARLIER_FRAME: Duration = Duration::from_millis(6);
 
-/// One mascot on screen, keyed by its view and where it sits.
+/// One mascot on screen, keyed by its view, its place and where it sits.
+#[derive(Clone)]
 struct Live {
     view: EntityId,
+    /// The elements around it and the code that shows it: the same when it
+    /// moves, different for another face of the same Zapper.
+    place: u64,
     window: AnyWindowHandle,
     centre: Point<Pixels>,
     mascot: &'static Mascot,
@@ -392,13 +402,16 @@ fn live_pose(
     mascot: &'static Mascot,
     act: Act,
     size: f32,
+    caller: &'static Location<'static>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Pose {
     let view = window.current_view();
     let centre = bounds.center();
+    let place = window.with_global_id("zapper-face".into(), |id, _| digest((id, caller)));
     let slot = digest((
+        place,
         mascot.id,
         size.to_bits(),
         f32::from(centre.x).round() as i32,
@@ -410,18 +423,29 @@ fn live_pose(
     let painted = Instant::now();
     let key = (view, slot);
     if !motion.live.contains_key(&key) {
-        // One that moved, as when a reply grows above it, carries on.
-        let moved = motion.live.iter().find(|(_, live)| {
-            live.view == view
-                && live.mascot.id == mascot.id
-                && live.size == size
-                && painted - live.painted > EARLIER_FRAME
-        });
-        let moved = moved.map(|(key, _)| *key);
-        let live = match moved.and_then(|key| motion.live.remove(&key)) {
-            Some(live) => Live { centre, ..live },
+        // One that moved, as when a reply grows above it, carries on. So does
+        // one that takes over from another, as when a tool finishes and the
+        // Zapper thinks again. It copies: the other may still be on screen,
+        // and the sampler forgets it if not.
+        let before = motion
+            .live
+            .values()
+            .filter(|live| {
+                live.view == view
+                    && live.mascot.id == mascot.id
+                    && live.size == size
+                    && painted - live.painted > EARLIER_FRAME
+            })
+            .max_by_key(|live| (live.place == place, live.painted));
+        let live = match before {
+            Some(live) => Live {
+                centre,
+                place,
+                ..live.clone()
+            },
             None => Live {
                 view,
+                place,
                 window: window_handle,
                 centre,
                 mascot,
@@ -592,4 +616,85 @@ pub fn unassigned_avatar(size: f32) -> Div {
         .border_1()
         .border_dashed()
         .border_color(rgb(0x5a5a5a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    /// Faces of one Zapper: an id, how far down it sits, and what it does.
+    struct Faces(Vec<(&'static str, f32, ZapperActivity)>);
+
+    impl Render for Faces {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let face = ZapperFace::mascot(zapper_mascots::default_avatar("one"));
+            div()
+                .size_full()
+                .children(self.0.iter().map(|&(id, top, activity)| {
+                    div()
+                        .id(id)
+                        .absolute()
+                        .top(px(top))
+                        .child(active_zapper_face(&face, 22., activity))
+                }))
+        }
+    }
+
+    /// Paints `faces` in a later frame, and returns the animation each shows.
+    fn show(
+        faces: &[(&'static str, f32, ZapperActivity)],
+        view: &Entity<Faces>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        std::thread::sleep(EARLIER_FRAME * 2);
+        view.update(cx, |view, cx| {
+            view.0 = faces.to_vec();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let motion = cx.default_global::<Motion>();
+            faces
+                .iter()
+                .map(|(_, top, _)| {
+                    let live = motion
+                        .live
+                        .values()
+                        .filter(|live| live.centre.y == px(top + 11.))
+                        .max_by_key(|live| live.painted)
+                        .expect("painted");
+                    format!("{:?}", live.animator)
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_face_that_moves_keeps_its_own_animation(cx: &mut TestAppContext) {
+        use ZapperActivity::{Command, Read, Thinking};
+        let (view, cx) = cx.add_window_view(|_, _| Faces(Vec::new()));
+        show(&[("a", 0., Thinking), ("b", 100., Thinking)], &view, cx);
+        let before = show(&[("a", 0., Read), ("b", 100., Command)], &view, cx);
+        assert_ne!(before[0], before[1]);
+        // Painted first or last, and even where the other one was.
+        for (a, b) in [(0., 130.), (40., 130.), (130., 170.), (170., 130.)] {
+            let after = show(&[("a", a, Read), ("b", b, Command)], &view, cx);
+            assert_eq!(before, after, "a at {a}, b at {b}");
+            let after = show(&[("b", b, Command), ("a", a, Read)], &view, cx);
+            assert_eq!([&before[1], &before[0]], [&after[0], &after[1]]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_face_that_takes_over_carries_on(cx: &mut TestAppContext) {
+        use ZapperActivity::{Read, Thinking};
+        let (view, cx) = cx.add_window_view(|_, _| Faces(Vec::new()));
+        let before = show(&[("tool", 0., Read)], &view, cx);
+        // While both show, the first one keeps its own.
+        let both = show(&[("line", 60., Read), ("tool", 0., Read)], &view, cx);
+        assert_eq!(before[0], both[1]);
+        let after = show(&[("line", 60., Thinking)], &view, cx);
+        assert!(after[0].contains("from: Some"), "{}", after[0]);
+    }
 }

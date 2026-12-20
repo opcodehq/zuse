@@ -23,6 +23,19 @@ test("every frame matches the Rust engine's", () => {
   }
 });
 
+test("quick changes do not pile up", () => {
+  const acts: Act[] = ["building", "delegating", "done", "searching"];
+  const animator = new Animator(mascots[0]!, "idle", 0);
+  let most = 0;
+  for (let step = 0; step < 400; step++) {
+    const now = step * 0.1;
+    animator.set(acts[step % acts.length]!, now);
+    const pose = animator.pose(now + 0.05);
+    most = Math.max(most, pose.dots.length + pose.arcs.length + pose.marks.length);
+  }
+  assert.ok(most < 120, `${most} things to draw`);
+});
+
 test("an idle mascot holds still between its moments", () => {
   for (const mascot of mascots) assert.deepEqual(actPose(mascot, "idle", 3.5), actPose(mascot, "idle", 5.4));
 });
