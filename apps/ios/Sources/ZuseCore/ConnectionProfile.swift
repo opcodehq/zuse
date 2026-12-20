@@ -1,5 +1,17 @@
 import Foundation
 
+public enum ComputerName {
+  /// What computers without a name were once saved and linked as.
+  public static let placeholder = "Computer"
+  /// A name that tells a computer apart, or nil for a missing one or the placeholder.
+  public static func known(_ name: String?) -> String? {
+    guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+      name != placeholder
+    else { return nil }
+    return name
+  }
+}
+
 /// Credentials are encoded only into the device's Keychain by the application.
 public struct RemoteConnection: Codable, Identifiable, Equatable, Sendable {
   public var address: String
@@ -27,8 +39,7 @@ public struct RemoteConnection: Codable, Identifiable, Equatable, Sendable {
     return url.string ?? address
   }
   public var displayName: String {
-    if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return label }
-    return URLComponents(string: address)?.host ?? "Computer"
+    ComputerName.known(label) ?? URLComponents(string: address)?.host ?? ComputerName.placeholder
   }
   public var transportName: String {
     if ssh?.tunnel == true { return "SSH tunnel" }

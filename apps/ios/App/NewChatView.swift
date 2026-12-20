@@ -98,7 +98,7 @@ struct NewChatView: View {
   @State private var mode = NewChatMemory.shared.choices.freshWorktree ? "fresh" : "main"
   @State private var branch = ""
   @State private var worktree = ""
-  @State private var access = NewChatMemory.shared.choices.access ?? AccessLevel.ask
+  @State private var access = NewChatMemory.shared.choices.access
   @State private var catalog: [ModelProvider] = []
   @State private var branches: [GitBranch] = []
   @State private var worktrees: [JSONValue] = []
@@ -122,7 +122,7 @@ struct NewChatView: View {
     scope == workspace.operationScope && workspace.connectionState == "Connected"
   }
   private var runtimeMode: String {
-    AccessLevel.choices(for: provider).contains(access) ? access : AccessLevel.ask
+    AccessLevel.resolved(access, for: provider)
   }
   private var repositories: [RepositoryChoice] {
     RepositoryChoice.projects(workspace.projects)
@@ -170,20 +170,24 @@ struct NewChatView: View {
           text: "Your last message didn’t go through. Send it again?", action: ("Discard", discard))
       }
     } selectors: {
-      destination
-      RepositoryChip(
-        title: "Project", choices: repositories, selected: project,
-        placeholder: "Choose a project", draft: draft
-      )
-      .disabled(intent != nil || creating)
-      if mode == "branch" || mode == "existing" {
-        sourceMenu { SetupChip(icon: "arrow.triangle.branch", title: sourceLabel) }
-          .buttonStyle(.plain)
+      HStack(spacing: 8) {
+        destination
+        RepositoryChip(
+          title: "Project", choices: repositories, selected: project,
+          placeholder: "Choose a project", draft: draft
+        )
+        .disabled(intent != nil || creating)
+      }
+      HStack(spacing: 8) {
+        sourceMenu
+        AccessChip(
+          agent: provider, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) })
+        )
+        .disabled(intent != nil || creating)
       }
     } composer: {
       NewChatComposer(
-        draft: draft, enabled: canCreate, busy: creating, editable: intent == nil,
-        access: runtimeMode
+        draft: draft, enabled: canCreate, busy: creating, editable: intent == nil
       ) {
         modelButton
       } submit: {
@@ -194,16 +198,7 @@ struct NewChatView: View {
       switch sheet {
       case .add:
         AddToMessageSheet(hasRows: true, add: draft.add) {
-          Section {
-            ChatOptionRow(icon: "arrow.triangle.branch", title: "Work in") {
-              sourceMenu { OptionValue(title: sourceLabel) }
-            }
-            ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(
-                agent: provider, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
-            }
-            PlanModeRow(draft: draft)
-          }
+          Section { PlanModeRow(draft: draft) }
         }
       case .model: models.sheet
       case .repository:
@@ -217,8 +212,9 @@ struct NewChatView: View {
     .onChange(of: workspace.modelCatalog) { _, updated in
       if catalog.isEmpty, !updated.isEmpty { applyCatalog(updated) }
     }
-    .task(id: "\(workspace.connectionState == "Connected"):\(workspace.rpc != nil):\(catalogReload)")
-    {
+    .task(
+      id: "\(workspace.connectionState == "Connected"):\(workspace.rpc != nil):\(catalogReload)"
+    ) {
       if workspace.rpc != nil, catalog.isEmpty { await load(force: catalogReload > 0) }
     }
     .task(id: project) { await loadSources() }
@@ -233,43 +229,56 @@ struct NewChatView: View {
     }
   }
   private var modelButton: some View {
-    HStack(spacing: 4) {
+    HStack(spacing: 0) {
       if loadingCatalog && catalog.isEmpty {
-        ProgressView().controlSize(.small)
+        ProgressView().controlSize(.small).padding(.trailing, 4)
       }
       models.button { draft.sheet = .model }
-        .disabled(intent != nil || creating || catalog.isEmpty)
+      models.reasoningMenu
     }
+    .disabled(intent != nil || creating || catalog.isEmpty)
   }
 
   // MARK: Where the chat works
 
+  /// The project's own folder, or a worktree that leaves it alone. Outside a project there is
+  /// nothing to copy.
+  private var local: Bool {
+    mode == "main" || (mode == "fresh" && project == CanonicalWorkspace.projectless)
+  }
   private var sourceLabel: String {
-    switch mode {
-    case "fresh": "New worktree"
+    if local { return "Local" }
+    return switch mode {
     case "branch": branches.first { $0.id == branch }?.name ?? "Choose a branch"
     case "existing":
       worktrees.first { $0["id"].string == worktree }.map(Self.name) ?? "Choose a worktree"
-    default: branches.first { $0.current }?.name ?? "Main checkout"
+    default: "New worktree"
     }
   }
-  private func sourceMenu(@ViewBuilder label: () -> some View) -> some View {
+  private var sourceMenu: some View {
     let current = branches.first { $0.current }?.name
     return Menu {
-      Picker("Work in", selection: source) {
-        Text(current.map { "Main checkout (\($0))" } ?? "Main checkout").tag("main")
-        if project != CanonicalWorkspace.projectless { Text("New worktree").tag("fresh") }
-      }.pickerStyle(.inline).labelsHidden()
+      MenuChoice(
+        title: "Local",
+        detail: current.map { "On \($0)" } ?? "Your project folder",
+        icon: "folder", selected: local
+      ) { source.wrappedValue = "main" }
+      if project != CanonicalWorkspace.projectless {
+        MenuChoice(
+          title: "New worktree", detail: "Own copy and branch",
+          icon: "square.split.2x1", selected: !local && mode == "fresh"
+        ) { source.wrappedValue = "fresh" }
+      }
       let others = branches.filter { !$0.current }
       if !others.isEmpty {
-        Menu("Branch", systemImage: "arrow.triangle.branch") {
+        Menu("From a branch", systemImage: "arrow.triangle.branch") {
           Picker("Branch", selection: source) {
             ForEach(others) { Text($0.name).tag("branch|" + $0.id) }
           }.pickerStyle(.inline).labelsHidden()
         }
       }
       if !worktrees.isEmpty {
-        Menu("Worktree", systemImage: "square.split.2x1") {
+        Menu("Existing worktree", systemImage: "square.stack") {
           Picker("Worktree", selection: source) {
             ForEach(worktrees, id: \.["id"].string) { row in
               Text(Self.name(row)).tag("existing|" + (row["id"].string ?? ""))
@@ -278,8 +287,13 @@ struct NewChatView: View {
         }
       }
     } label: {
-      label()
-    }.disabled(intent != nil || creating || loadingSources)
+      SetupChip(
+        icon: local ? "folder" : mode == "branch" ? "arrow.triangle.branch" : "square.split.2x1",
+        title: sourceLabel)
+    }
+    .buttonStyle(.plain).menuOrder(.fixed)
+    .accessibilityLabel("Work in: " + sourceLabel).accessibilityIdentifier("new-chat-source")
+    .disabled(intent != nil || creating || project.isEmpty)
   }
   private static func name(_ worktree: JSONValue) -> String {
     worktree["branch"].string ?? worktree["name"].string ?? "Worktree"
@@ -573,7 +587,7 @@ struct NewChatSetupView: View {
               }
             } label: {
               Label(
-                environment.label ?? "Computer",
+                workspace.computerName(environment),
                 systemImage: active ? "checkmark" : "desktopcomputer")
             }
           }
@@ -672,29 +686,31 @@ struct NewChatSetupView: View {
             NewChatNotice(text: problem)
           }
         } selectors: {
-          destinationMenu
-          if cloud {
-            Button {
-              Task {
-                do { try await workspace.signIn() } catch {
-                  workspace.error = error.localizedDescription
+          HStack(spacing: 8) {
+            destinationMenu
+            if cloud {
+              Button {
+                Task {
+                  do { try await workspace.signIn() } catch {
+                    workspace.error = error.localizedDescription
+                  }
                 }
+              } label: {
+                SetupChip(icon: "person.crop.circle", title: "Sign in", menu: false)
               }
-            } label: {
-              SetupChip(icon: "person.crop.circle", title: "Sign in", menu: false)
+              .buttonStyle(.plain).accessibilityLabel("Sign in to Zuse")
+            } else if workspace.loading {
+              SetupChip(
+                icon: "folder", title: memory.choices.repositoryName ?? "Connecting…", menu: false
+              )
+              .opacity(0.5)
+            } else if workspace.connectedComputer == nil {
+              Button {
+                method = .add
+              } label: {
+                SetupChip(icon: "plus", title: "Add computer", menu: false)
+              }.buttonStyle(.plain)
             }
-            .buttonStyle(.plain).accessibilityLabel("Sign in to Zuse")
-          } else if workspace.loading {
-            SetupChip(
-              icon: "folder", title: memory.choices.repositoryName ?? "Connecting…", menu: false
-            )
-            .opacity(0.5)
-          } else if workspace.connectedComputer == nil {
-            Button {
-              method = .add
-            } label: {
-              SetupChip(icon: "plus", title: "Add computer", menu: false)
-            }.buttonStyle(.plain)
           }
         } composer: {
           NewChatComposer(draft: draft, enabled: false, busy: false) {
@@ -797,7 +813,8 @@ struct NewChatPage<Notices: View, Selectors: View, Composer: View>: View {
     } else {
       VStack(alignment: .leading, spacing: 8) {
         notices
-        HStack(spacing: 8) { selectors }.padding(.horizontal, 2)
+        // Rows of chips: where the chat runs, then how.
+        VStack(alignment: .leading, spacing: 0) { selectors }.padding(.horizontal, 2)
         composer
       }
     }
@@ -899,15 +916,16 @@ struct SetupChip<Icon: View>: View {
 }
 
 extension SetupChip where Icon == ChipSymbol {
-  init(icon: String, title: String, menu: Bool = true) {
-    self.init(title: title, menu: menu) { ChipSymbol(name: icon) }
+  init(icon: String, title: String, menu: Bool = true, tint: Color = .secondary) {
+    self.init(title: title, menu: menu) { ChipSymbol(name: icon, tint: tint) }
   }
 }
 
 struct ChipSymbol: View {
   let name: String
+  var tint: Color = .secondary
   var body: some View {
-    Image(systemName: name).font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+    Image(systemName: name).font(.system(size: 14, weight: .medium)).foregroundStyle(tint)
   }
 }
 
@@ -948,19 +966,66 @@ struct OptionValue: View {
   }
 }
 
-struct AccessMenu: View {
+/// One choice in a menu, with a line saying what it does.
+struct MenuChoice: View {
+  let title: String
+  let detail: String
+  let icon: String
+  let selected: Bool
+  let choose: () -> Void
+  var body: some View {
+    Toggle(isOn: Binding(get: { selected }, set: { _ in choose() })) {
+      Text(title)
+      Text(detail)
+      Image(systemName: icon)
+    }
+  }
+}
+
+/// How the agent asks before acting.
+struct AccessMenu<Title: View>: View {
+  let agent: String
+  @Binding var access: String
+  @ViewBuilder let label: Title
+  var body: some View {
+    Menu {
+      Section("Permissions") {
+        ForEach(AccessLevel.choices(for: agent), id: \.self) { level in
+          MenuChoice(
+            title: AccessLevel.label(level), detail: AccessLevel.detail(level),
+            icon: AccessLevel.icon(level), selected: level == access
+          ) { access = level }
+        }
+      }
+    } label: {
+      label
+    }
+    .buttonStyle(.plain).menuOrder(.fixed)
+    .accessibilityLabel("Permissions: " + AccessLevel.label(access))
+    .accessibilityIdentifier("permissions-picker")
+  }
+}
+
+/// The permissions of a new chat, above its composer.
+struct AccessChip: View {
   let agent: String
   @Binding var access: String
   var body: some View {
-    Menu {
-      Picker("Permissions", selection: $access) {
-        ForEach(AccessLevel.choices(for: agent), id: \.self) { level in
-          Label(AccessLevel.label(level), systemImage: AccessLevel.icon(level)).tag(level)
-        }
-      }.pickerStyle(.inline).labelsHidden()
-    } label: {
-      OptionValue(title: AccessLevel.label(access))
-    }.accessibilityIdentifier("new-chat-permissions")
+    AccessMenu(agent: agent, access: $access) {
+      SetupChip(
+        icon: AccessLevel.icon(access), title: AccessLevel.label(access),
+        tint: AccessLevel.tint(access))
+    }
+  }
+}
+
+extension AccessLevel {
+  static func tint(_ level: String) -> Color {
+    switch level {
+    case full: .orange
+    case automatic: AppTheme.accent
+    default: .secondary
+    }
   }
 }
 
@@ -977,8 +1042,6 @@ struct NewChatComposer<Models: View>: View {
   let enabled: Bool
   let busy: Bool
   var editable = true
-  /// Shown beside "+" when the chat won't ask before acting.
-  var access = AccessLevel.ask
   @ViewBuilder let models: Models
   let submit: () -> Void
   @FocusState private var focused: Bool
@@ -1060,21 +1123,17 @@ struct NewChatComposer<Models: View>: View {
     }
     .foregroundStyle(.secondary).disabled(busy || !editable || draft.addingFiles)
     .accessibilityLabel("Add files and options").accessibilityIdentifier("new-chat-add")
-    if access != AccessLevel.ask {
-      badge(
-        AccessLevel.icon(access), AccessLevel.label(access), full: access == AccessLevel.full)
-    }
     if draft.plan { badge("list.bullet.clipboard", "Plan first") }
     Spacer(minLength: 4)
     models
     DictationButton(dictation: dictation, text: $draft.text).disabled(busy || !editable)
   }
-  private func badge(_ icon: String, _ label: String, full: Bool = false) -> some View {
+  private func badge(_ icon: String, _ label: String) -> some View {
     Button {
       draft.sheet = .add
     } label: {
       Image(systemName: icon).font(.system(size: 16))
-        .foregroundStyle(full ? AnyShapeStyle(.orange) : AnyShapeStyle(AppTheme.accent))
+        .foregroundStyle(AppTheme.accent)
         .frame(width: 34, height: 44).contentShape(Rectangle())
     }.disabled(busy || !editable).accessibilityLabel(label)
   }

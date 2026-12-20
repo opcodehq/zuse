@@ -31,7 +31,7 @@ struct ModelPicker {
   let modelID: String
   var lockedProvider: String? = nil
   var sample = false
-  /// New chats remember the pick for the next one and name the reasoning on the button.
+  /// New chats remember the pick for the next one.
   var newChat = false
   var modelOptions: Binding<[String: String]> = .constant([:])
   let select: (String, String) -> Void
@@ -46,10 +46,21 @@ struct ModelPicker {
         ? "Model"
         : AgentLabel.label(.object(["harness": .string(providerID), "model": .string(modelID)])))
   }
-  private var reasoning: String? {
-    guard newChat, let descriptor = model?.reasoning else { return nil }
-    let level = modelOptions.wrappedValue[descriptor.id] ?? descriptor.defaultId
-    return descriptor.options?.first { $0.id == level }?.label
+  /// The level in use, beside the model; nothing for models without levels.
+  @MainActor @ViewBuilder var reasoningMenu: some View {
+    if let descriptor = model?.reasoning, let levels = descriptor.options, levels.count > 1 {
+      ReasoningButton(
+        levels: levels,
+        selected: modelOptions.wrappedValue[descriptor.id] ?? descriptor.defaultId ?? ""
+      ) { picked in
+        modelOptions.wrappedValue[descriptor.id] = picked
+        if newChat, !sample {
+          NewChatMemory.shared.choices.pick(
+            options: modelOptions.wrappedValue, agent: providerID, model: modelID)
+        }
+      }
+      .id(providerID + "/" + modelID).layoutPriority(1)
+    }
   }
   @MainActor func button(_ open: @escaping () -> Void) -> some View {
     Button(action: open) {
@@ -57,14 +68,10 @@ struct ModelPicker {
         // Until the chat says which agent it has, there is no logo to show.
         if !providerID.isEmpty { ProviderMark(providerID: providerID, size: 15) }
         Text(label).lineLimit(1)
-        if let reasoning {
-          Text(reasoning).foregroundStyle(.tertiary).lineLimit(1).layoutPriority(1)
-        }
       }.font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
-        .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+        .padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityIdentifier("model-picker")
-      .accessibilityLabel(
-        "Current model: " + [label, reasoning].compactMap { $0 }.joined(separator: ", "))
+      .accessibilityLabel("Current model: " + label)
   }
   @MainActor var sheet: some View {
     ModelSheet(
@@ -77,26 +84,33 @@ struct ModelPicker {
 /// A `ModelPicker` that presents its own sheet.
 struct ModelPickerButton: View {
   let picker: ModelPicker
+  /// Shows the reasoning menu beside the model, where there is room.
+  let showsReasoning: Bool
   @State private var presented = false
   init(
     catalog: [ModelProvider], providerID: String, modelID: String, lockedProvider: String? = nil,
-    sample: Bool = false, modelOptions: Binding<[String: String]> = .constant([:]),
+    sample: Bool = false, showsReasoning: Bool = false,
+    modelOptions: Binding<[String: String]> = .constant([:]),
     select: @escaping (String, String) -> Void
   ) {
+    self.showsReasoning = showsReasoning
     picker = ModelPicker(
       catalog: catalog, providerID: providerID, modelID: modelID, lockedProvider: lockedProvider,
       sample: sample, modelOptions: modelOptions, select: select)
   }
   var body: some View {
-    picker.button { presented = true }
-      .sheet(isPresented: $presented) { picker.sheet }
-      #if DEBUG
-        .task {
-          if ProcessInfo.processInfo.arguments.contains("--model-sheet-preview") {
-            presented = true
+    HStack(spacing: 0) {
+      picker.button { presented = true }
+        .sheet(isPresented: $presented) { picker.sheet }
+        #if DEBUG
+          .task {
+            if ProcessInfo.processInfo.arguments.contains("--model-sheet-preview") {
+              presented = true
+            }
           }
-        }
-      #endif
+        #endif
+      if showsReasoning { picker.reasoningMenu }
+    }
   }
 }
 
@@ -129,6 +143,13 @@ private struct ModelSheet: View {
     let query = search.trimmingCharacters(in: .whitespaces)
     return query.isEmpty ? all : all.filter { $0.label.localizedCaseInsensitiveContains(query) }
   }
+  /// The starred models of every agent here, whichever agent is being looked at.
+  private var favorites: [(provider: ModelProvider, model: ModelProvider.Model)] {
+    let query = search.trimmingCharacters(in: .whitespaces)
+    return memory.choices.favorites(in: catalog).filter {
+      query.isEmpty || $0.model.label.localizedCaseInsensitiveContains(query)
+    }
+  }
   private var reasoning: ModelProvider.Model.OptionDescriptor? {
     provider?.models.first { $0.id == model }?.reasoning
   }
@@ -152,23 +173,17 @@ private struct ModelSheet: View {
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
           }
         }
+        let favorites = favorites
+        if !favorites.isEmpty {
+          Section("Favorites") {
+            ForEach(favorites, id: \.model.id) { row($0.model, of: $0.provider) }
+          }
+        }
         Section {
-          ForEach(models) { row in
-            Button {
-              if let provider { choose(provider, row.id) }
-            } label: {
-              HStack(spacing: 10) {
-                ProviderMark(providerID: agent, size: 16).foregroundStyle(.secondary)
-                Text(row.label).foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                if row.id == model {
-                  Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                }
-              }.contentShape(Rectangle())
+          if let provider {
+            ForEach(models.filter { !memory.choices.isFavorite($0.id, agent: provider.id) }) {
+              row($0, of: provider)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("model-" + row.id)
-            .accessibilityAddTraits(row.id == model ? .isSelected : [])
           }
         } footer: {
           if sample {
@@ -192,20 +207,54 @@ private struct ModelSheet: View {
     .nativeSheetSize(width: 420, height: 480)
     .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
   }
+  /// A swipe either way stars a model, or takes its star back.
+  private func row(_ row: ModelProvider.Model, of provider: ModelProvider) -> some View {
+    let selected = row.id == model && provider.id == agent
+    let favorite = memory.choices.isFavorite(row.id, agent: provider.id)
+    return Button {
+      choose(provider, row.id)
+    } label: {
+      HStack(spacing: 10) {
+        ProviderMark(providerID: provider.id, size: 16).foregroundStyle(.secondary)
+        Text(row.label).foregroundStyle(.primary)
+        Spacer(minLength: 8)
+        if selected {
+          Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(AppTheme.accent)
+        }
+      }.contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).accessibilityIdentifier("model-" + row.id)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+      favoriteButton(row.id, of: provider, favorite)
+    }
+    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+      favoriteButton(row.id, of: provider, favorite)
+    }
+  }
+  private func favoriteButton(_ id: String, of provider: ModelProvider, _ favorite: Bool)
+    -> some View
+  {
+    Button(
+      favorite ? "Remove favorite" : "Favorite", systemImage: favorite ? "star.slash" : "star.fill"
+    ) {
+      withAnimation(.snappy(duration: 0.25)) {
+        memory.choices.toggleFavorite(id, agent: provider.id)
+      }
+    }
+    .labelStyle(.iconOnly).tint(favorite ? .gray : .yellow)
+  }
   @ViewBuilder private var reasoningBar: some View {
     if let descriptor = reasoning, let levels = descriptor.options, levels.count > 1 {
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Reasoning").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-          .padding(.horizontal, 20)
-        PillRow(
-          pills: levels.map { .init(id: $0.id, title: $0.label) },
-          selected: options[descriptor.id] ?? descriptor.defaultId ?? "", inset: 16
-        ) { level in
-          options[descriptor.id] = level
-          if remembers { memory.choices.pick(options: options, agent: agent, model: model) }
-        }
+      ReasoningSlider(
+        levels: levels, selected: options[descriptor.id] ?? descriptor.defaultId ?? ""
+      ) { level in
+        options[descriptor.id] = level
+        if remembers { memory.choices.pick(options: options, agent: agent, model: model) }
       }
-      .padding(.top, 12).padding(.bottom, 8)
+      .id(agent + "/" + model).padding(.horizontal, 20)
+      .padding(.top, 14).padding(.bottom, 12)
       .background(AppTheme.surface)
       .overlay(alignment: .top) { Divider() }
     }
@@ -214,8 +263,13 @@ private struct ModelSheet: View {
     guard provider.id != agent || id != model else { return }
     agent = provider.id
     model = id
-    options = sample ? [:] : memory.choices.options(in: provider, model: id)
-    if remembers { memory.choices.pick(agent: provider.id, model: id) }
+    if sample {
+      options = [:]
+    } else if remembers {
+      options = memory.choices.options(in: provider, model: id)
+      memory.choices.pick(agent: provider.id, model: id)
+    }
+    // An open chat's level follows its model by itself.
     select(provider.id, id)
   }
   private static func name(_ provider: ModelProvider) -> String {
@@ -228,6 +282,34 @@ private struct ModelSearch: ViewModifier {
   @Binding var text: String
   func body(content: Content) -> some View {
     if enabled { content.searchable(text: $text, prompt: "Search models") } else { content }
+  }
+}
+
+/// Names the reasoning level and opens its slider.
+private struct ReasoningButton: View {
+  let levels: [ModelProvider.Model.OptionDescriptor.Option]
+  let selected: String
+  let select: (String) -> Void
+  @State private var presented = false
+  var body: some View {
+    let label = levels.first { $0.id == selected }?.label ?? "Reasoning"
+    Button {
+      presented = true
+    } label: {
+      // Dimmer than the model it belongs to.
+      Text(label).font(.system(size: 15, weight: .medium)).lineLimit(1)
+        .foregroundStyle(.tertiary).padding(.horizontal, 4)
+        .frame(minHeight: 44).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Reasoning: " + label).accessibilityIdentifier("reasoning-picker")
+    .popover(isPresented: $presented) {
+      ReasoningSlider(levels: levels, selected: selected, select: select)
+        .padding(18)
+        // Nearly the width of a phone; narrower ones clamp it.
+        .frame(minWidth: 280, idealWidth: 372, maxWidth: 400)
+        .presentationCompactAdaptation(.popover)
+    }
   }
 }
 

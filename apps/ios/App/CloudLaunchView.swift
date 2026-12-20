@@ -46,7 +46,7 @@ struct CloudLaunchView: View {
   @State private var model = NewChatMemory.shared.choices.model ?? ""
   @State private var modelOptions: [String: String] = [:]
   @State private var branch = ""
-  @State private var access = NewChatMemory.shared.choices.access ?? AccessLevel.ask
+  @State private var access = NewChatMemory.shared.choices.access
   @State private var busy = false
   @State private var loaded = false
   @State private var failure: String?
@@ -58,7 +58,7 @@ struct CloudLaunchView: View {
   @State private var launched: String?
   private var memory: NewChatMemory { .shared }
   private var runtimeMode: String {
-    AccessLevel.choices(for: agent).contains(access) ? access : AccessLevel.ask
+    AccessLevel.resolved(access, for: agent)
   }
   private var selectedProject: CloudProject? { projects.first { $0.projectId == project } }
   private var selectedAgent: CloudAgent? { CloudAgent(harness: agent) }
@@ -99,25 +99,34 @@ struct CloudLaunchView: View {
           action: ("Discard", discardIntent))
       }
     } selectors: {
-      destination
-      RepositoryChip(
-        title: "Repository", choices: repositories, selected: project,
-        placeholder: !loaded
-          ? memory.choices.repositoryName ?? "Loading…"
-          : projects.isEmpty ? "Connect a repository" : "Choose a repository", draft: draft
-      )
-      .disabled(locked || !loaded)
-      if let selectedProject, !branch.isEmpty, branch != selectedProject.defaultBranch {
-        SetupChip(icon: "arrow.triangle.branch", title: branch, menu: false)
+      HStack(spacing: 8) {
+        destination
+        RepositoryChip(
+          title: "Repository", choices: repositories, selected: project,
+          placeholder: !loaded
+            ? memory.choices.repositoryName ?? "Loading…"
+            : projects.isEmpty ? "Connect a repository" : "Choose a repository", draft: draft
+        )
+        .disabled(locked || !loaded)
+      }
+      HStack(spacing: 8) {
+        AccessChip(agent: agent, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
+          .disabled(locked)
+        if let selectedProject, !branch.isEmpty, branch != selectedProject.defaultBranch {
+          SetupChip(icon: "arrow.triangle.branch", title: branch, menu: false)
+        }
       }
     } composer: {
       NewChatComposer(
         draft: draft,
         enabled: !busy && !draft.addingFiles && selectedProject != nil && !provider.isEmpty
           && catalog.contains { $0.id == agent } && !model.isEmpty && blocker == nil,
-        busy: busy && loaded, editable: pendingIntent == nil, access: runtimeMode
+        busy: busy && loaded, editable: pendingIntent == nil
       ) {
-        models.button { draft.sheet = .model }.disabled(locked || catalog.isEmpty)
+        HStack(spacing: 0) {
+          models.button { draft.sheet = .model }
+          models.reasoningMenu
+        }.disabled(locked || catalog.isEmpty)
       } submit: {
         Task { await launch() }
       }
@@ -131,10 +140,6 @@ struct CloudLaunchView: View {
               TextField(selectedProject?.defaultBranch ?? "Default", text: $branch)
                 .verbatimInput().autocorrectionDisabled().multilineTextAlignment(.trailing)
                 .foregroundStyle(.secondary)
-            }
-            ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(
-                agent: agent, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
             }
             if sizeChoices.count > 1 {
               ChatOptionRow(icon: "cpu", title: "Computer") { sizeMenu }

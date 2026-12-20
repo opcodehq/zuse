@@ -145,7 +145,7 @@ struct ComputersView: View {
               } label: {
                 let state = workspace.state(forEnvironment: environment.id)
                 ComputerRow(
-                  name: environment.label ?? "Computer",
+                  name: workspace.computerName(environment),
                   status: ComputerStatusText.line(
                     state, route: state == .connected ? "Zuse account" : nil),
                   state: state, symbol: "desktopcomputer")
@@ -262,7 +262,7 @@ struct ComputerDetailView: View {
     return workspace.environments.first { $0.id == id }
   }
   private var name: String {
-    connection?.displayName ?? environment?.label ?? "Computer"
+    connection?.displayName ?? environment.map(workspace.computerName) ?? "Computer"
   }
   private var state: ComputerState {
     if let connection { return workspace.state(for: connection) }

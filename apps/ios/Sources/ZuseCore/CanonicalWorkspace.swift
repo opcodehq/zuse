@@ -168,6 +168,9 @@ public struct CanonicalWorkspace: Sendable {
       cwd = result["worktree"]["path"]
       branch = result["worktree"]["branch"]
     }
+    // The engine has a field of its own for the reasoning level.
+    var options = creation.modelOptions ?? [:]
+    let reasoning = options.removeValue(forKey: "reasoning")
     _ = try await rpc.call(
       "Mutate",
       [
@@ -175,8 +178,8 @@ public struct CanonicalWorkspace: Sendable {
         "spaceId": space?["id"] ?? .null, "deviceId": host, "cwd": cwd, "branch": branch,
         "config": .object([
           "harness": .string(creation.providerID), "model": .string(creation.model),
-          "reasoning": .null,
-          "modelOptions": .object((creation.modelOptions ?? [:]).mapValues(JSONValue.string)),
+          "reasoning": reasoning.map(JSONValue.string) ?? .null,
+          "modelOptions": .object(options.mapValues(JSONValue.string)),
           "sandbox": .string(AccessLevel.sandbox(creation.runtimeMode)),
           "plan": .bool(creation.permissionMode == "plan"),
         ]),
@@ -235,7 +238,15 @@ public struct CanonicalWorkspace: Sendable {
         group.addTask {
           do {
             let models = try await Self.listModels(rpc, harness: id, timeout: harnessTimeout)
-            return (id, .success(.object(["displayName": harness["name"], "models": models])))
+            // A model without levels of its own has its agent's.
+            let levels = harness["reasoningLevels"]
+            let rows = models.array.map { model in
+              model["reasoningLevels"].array.isEmpty && !levels.array.isEmpty
+                ? model.setting("reasoningLevels", to: levels) : model
+            }
+            return (
+              id, .success(.object(["displayName": harness["name"], "models": .array(rows)]))
+            )
           } catch {
             return (id, .failure(error))
           }
@@ -269,9 +280,15 @@ public struct CanonicalWorkspace: Sendable {
     }
   }
 
-  /// A chat's config on another model, and another agent when that has it.
-  public static func config(_ config: JSONValue, harness: String, model: String) -> JSONValue {
-    let moved = config.setting("model", to: .string(model))
+  /// A chat's config on another model, and another agent when that has it. A level the new model
+  /// doesn't have among its `levels` is dropped.
+  public static func config(
+    _ config: JSONValue, harness: String, model: String, levels: [String]? = nil
+  ) -> JSONValue {
+    var moved = config.setting("model", to: .string(model))
+    if let levels, let level = config["reasoning"].string, !levels.contains(level) {
+      moved = moved.setting("reasoning", to: .null)
+    }
     guard config["harness"].string != harness else { return moved }
     // The last agent's settings mean nothing to this one.
     return moved.setting("harness", to: .string(harness))
@@ -279,10 +296,12 @@ public struct CanonicalWorkspace: Sendable {
   }
   /// Changes the model, and with it the agent, that a chat's next message runs on. The computer
   /// gives a new agent the conversation so far.
-  public func setModel(chatID: String, harness: String, model: String) async throws -> SessionRow {
+  public func setModel(
+    chatID: String, harness: String, model: String, levels: [String]? = nil
+  ) async throws -> SessionRow {
     guard let chat = try await rpc.chats.row(chatID), case .object = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
-    let config = Self.config(chat["config"], harness: harness, model: model)
+    let config = Self.config(chat["config"], harness: harness, model: model, levels: levels)
     guard let session = Self.session(chat.setting("config", to: config)) else {
       throw ClientError("This chat no longer exists.")
     }
@@ -313,10 +332,18 @@ public struct CanonicalWorkspace: Sendable {
   /// Changes the access level of a computer's chat. A cloud chat's is picked with
   /// `CloudChatChoices`.
   public func setAccess(chatID: String, level: String) async throws {
+    try await set("sandbox", to: .string(AccessLevel.sandbox(level)), chatID: chatID)
+  }
+  /// Changes the reasoning level of a computer's chat. A cloud chat's is picked with
+  /// `CloudChatChoices`.
+  public func setReasoning(chatID: String, level: String) async throws {
+    try await set("reasoning", to: .string(level), chatID: chatID)
+  }
+  private func set(_ field: String, to value: JSONValue, chatID: String) async throws {
     guard let chat = try await rpc.chats.row(chatID),
       case .object(var config) = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
-    config["sandbox"] = .string(AccessLevel.sandbox(level))
+    config[field] = value
     _ = try await rpc.call(
       "Mutate",
       [
@@ -333,6 +360,7 @@ public struct CanonicalWorkspace: Sendable {
       rows.first { $0["id"].string == chatID }.map {
         $0["config"]["model"] == config["model"] && $0["config"]["sandbox"] == config["sandbox"]
           && $0["config"]["harness"] == config["harness"]
+          && $0["config"]["reasoning"] == config["reasoning"]
       } ?? true
     }
   }
@@ -476,6 +504,13 @@ public struct ConnectedComputer: Codable, Equatable, Identifiable, Sendable {
     self.label = label
     self.deviceId = deviceId
     self.routes = routes
+  }
+  /// Its name, else where it is reached.
+  public var displayName: String {
+    ComputerName.known(label)
+      ?? routes.lazy.compactMap { ComputerName.known($0.label) }.first
+      ?? reachablePairingLink.flatMap { try? InvitationLink($0).host }
+      ?? ComputerName.placeholder
   }
   /// First paired invitation link reachable from another device (non-loopback).
   public var reachablePairingLink: String? {

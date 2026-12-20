@@ -367,7 +367,8 @@ import ZuseCore
       let client = try await workspace.cloud.connectEnvironment(
         id, proof: workspace.deviceProof(),
         canonicalAccount: environment?.canonicalAccount == true)
-      name = environment?.label ?? "Computer"
+      workspace.learnName(await client.engineInfo["deviceName"].string, of: id)
+      name = workspace.computerName(id, label: environment?.label)
       return client
     case .remote(let connection):
       let client = try await makeClient(for: connection, attempt: attempt)
@@ -384,19 +385,14 @@ import ZuseCore
         guard attempt == self.attempt, !Task.isCancelled else { throw CancellationError() }
         var verified = connection
         verified.environmentID = identity ?? connection.environmentID
-        let nonEmpty: (String?) -> String? = { raw in
-          guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
-          else { return nil }
-          return trimmed
-        }
-        let currentLabel = nonEmpty(connection.label)
-        let isPlaceholder = currentLabel == nil || currentLabel == "Computer"
-        let discoveredName =
-          nonEmpty(descriptor["deviceName"].string)
-          ?? nonEmpty(descriptor["label"].string)
-          ?? nonEmpty(
+        let reported = ComputerName.known(descriptor["deviceName"].string)
+        if let id = verified.environmentID { workspace.learnName(reported, of: id) }
+        // A name given here stays; otherwise the computer's own, then its account's.
+        verified.label =
+          ComputerName.known(connection.label) ?? reported
+          ?? ComputerName.known(descriptor["label"].string)
+          ?? ComputerName.known(
             workspace.environments.first(where: { $0.id == verified.environmentID })?.label)
-        verified.label = isPlaceholder ? (discoveredName ?? currentLabel) : currentLabel
         source = .remote(verified)
         name = verified.displayName
         try workspace.rememberComputer(verified, via: self)
