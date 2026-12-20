@@ -1,7 +1,7 @@
 import SwiftUI
 import ZuseCore
 
-/// A Zapper's picture: its own image when it has one, otherwise its pixel mascot.
+/// A Zapper's picture: its own image when it has one, otherwise its mascot.
 struct ZapperAvatarView: View {
   let zapper: Zapper
   var size: CGFloat = 28
@@ -26,32 +26,40 @@ struct ZapperAvatarView: View {
   }
 }
 
-/// The shared pixel mascot, drawn cell by cell like every other client.
+/// The shared mascot, standing still.
 struct ZapperMascotView: View {
   let avatar: ZapperAvatar
   var resting = false
   var size: CGFloat = 28
   var body: some View {
     let (mascot, color) = ZapperMascots.resolve(avatar)
-    let grid = ZapperMascots.grid(for: Double(size))
-    let cells = ZapperMascots.raster(mascot, grid: grid, blink: resting ? 1 : 0)
     Canvas { context, canvas in
-      let cell = canvas.width / CGFloat(grid)
-      var bodyPath = Path()
-      var eyePath = Path()
-      for (index, kind) in cells.enumerated() {
-        guard let kind else { continue }
-        // A hair of overlap hides seams between cells.
-        let rect = CGRect(
-          x: CGFloat(index % grid) * cell, y: CGFloat(index / grid) * cell, width: cell + 0.3,
-          height: cell + 0.3)
-        if kind == .eye { eyePath.addRect(rect) } else { bodyPath.addRect(rect) }
+      context.translateBy(x: canvas.width / 2, y: canvas.height / 2)
+      context.scaleBy(
+        x: canvas.width / ZapperMascots.side, y: canvas.height / ZapperMascots.side)
+      for layer in resting ? mascot.resting : mascot.awake {
+        let fill = Color(hex: layer.color ?? color.body).opacity(layer.alpha)
+        context.fill(Self.path(layer.path), with: .color(fill))
       }
-      context.fill(bodyPath, with: .color(Color(hex: color.body)))
-      context.fill(eyePath, with: .color(Color(hex: ZapperMascots.eye)))
     }
     .frame(width: size, height: size)
   }
+  private static func path(_ data: String) -> Path {
+    if let known = paths[data] { return known }
+    var path = Path()
+    for step in ZapperMascots.steps(data) {
+      switch step {
+      case .move(let point): path.move(to: point)
+      case .line(let point): path.addLine(to: point)
+      case .curve(let a, let b, let point): path.addCurve(to: point, control1: a, control2: b)
+      case .close: path.closeSubpath()
+      }
+    }
+    paths[data] = path
+    return path
+  }
+  /// Parsed outlines; the art is a fixed, small set.
+  @MainActor private static var paths: [String: Path] = [:]
 }
 
 extension Color {

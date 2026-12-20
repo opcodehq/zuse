@@ -1,20 +1,21 @@
-import { createEffect, createMemo, createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { Zapper, ZapperAvatar } from "@/core/zapper-types";
 import { state } from "@/core/store";
 import { deviceOnline } from "@/core/util";
 import { indicatorFor } from "@/features/sidebar/model";
 import { attach } from "./mascot-clock";
 import type { Activity } from "../transcript/turn-activity";
+import { SIDE } from "./mascot-draw";
 import { hash, type Mood } from "./mascot-motion";
-import { mascots, colors } from "./mascots";
+import { colors, DEFAULT_COLORS, DEFAULT_MASCOTS, mascots } from "./mascots";
 import { moodFor } from "./mood";
-import { mascotOutline } from "./mascot-surface";
 
+/** A stable avatar for a seed, as in the Rust `default_avatar`. */
 export function defaultAvatar(seed: string): ZapperAvatar {
   const value = hash(seed);
   return {
-    mascot: mascots[value % mascots.length]!.id,
-    color: colors[(value >>> 8) % colors.length]!.id,
+    mascot: mascots[value % DEFAULT_MASCOTS]!.id,
+    color: colors[(value >>> 8) % DEFAULT_COLORS]!.id,
   };
 }
 export const avatarOf = (zapper: Zapper) =>
@@ -46,28 +47,13 @@ function Mascot(props: { avatar: ZapperAvatar; size: number; mood: Mood; activit
   let svg!: SVGSVGElement;
   const mascot = createMemo(() => mascots.find(m => m.id === props.avatar.mascot) ?? mascots[0]!);
   const color = createMemo(() => colors.find(c => c.id === props.avatar.color) ?? colors[0]!);
-  const cutout = `zp-eyes-${createUniqueId()}`;
   let face: ReturnType<typeof attach> | undefined;
   onSettled(() => {
-    face = attach(svg, mascot(), props.mood, props.activity);
+    face = attach(svg, mascot(), color().body, props.mood, props.activity);
     return () => face?.detach();
   });
-  createEffect(() => [mascot(), props.mood, props.activity] as const, ([next, mood, activity]) => face?.update(next, mood, activity));
+  createEffect(() => [mascot(), color().body, props.mood, props.activity] as const, args => face?.update(...args));
   return (
-    <svg ref={svg} class="zp-avatar zp-mascot" data-mood={props.mood} data-mascot={mascot().id} viewBox="-21 -21 42 42" width={props.size} height={props.size} aria-hidden="true">
-      <g>
-        <path d={mascotOutline(mascot())} fill={color().body} mask={`url(#${cutout})`} />
-      </g>
-      <g fill={color().body} stroke={color().body}>
-        <circle stroke="none" /><circle stroke="none" /><circle stroke="none" />
-        <circle fill="none" stroke-width=".8" /><circle fill="none" stroke-width=".8" />
-      </g>
-      <defs>
-        <mask id={cutout} maskUnits="userSpaceOnUse" x="-21" y="-21" width="42" height="42">
-          <rect x="-21" y="-21" width="42" height="42" fill="white" />
-          <g class="zp-eyes" fill="black"><path /><path /></g>
-        </mask>
-      </defs>
-    </svg>
+    <svg ref={svg} class="zp-avatar zp-mascot" data-mood={props.mood} data-mascot={mascot().id} viewBox={`${-SIDE / 2} ${-SIDE / 2} ${SIDE} ${SIDE}`} width={props.size} height={props.size} aria-hidden="true" />
   );
 }

@@ -26,9 +26,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -66,24 +69,25 @@ object ZapperTint {
         }
 }
 
-/** The shared pixel mascot, drawn cell by cell like every other client. */
+private val mascotPaths = mutableMapOf<String, Path>()
+
+/** A parsed outline; the art is a fixed, small set. */
+private fun mascotPath(data: String): Path = mascotPaths.getOrPut(data) { PathParser().parsePathString(data).toPath() }
+
+/** The shared mascot, standing still. */
 @Composable
 fun ZapperMascot(avatar: ZapperAvatar, size: Dp = 28.dp, resting: Boolean = false) {
     val (mascot, color) = ZapperMascots.resolve(avatar)
-    val grid = ZapperMascots.grid(size.value.toDouble())
-    val cells = remember(mascot, grid, resting) { ZapperMascots.raster(mascot, grid, blink = if (resting) 1.0 else 0.0) }
-    val body = ZapperTint.hex(color.body)
-    val eye = ZapperTint.hex(ZapperMascots.EYE)
     Canvas(Modifier.size(size)) {
-        val cell = this.size.width / grid
-        cells.forEachIndexed { index, kind ->
-            kind ?: return@forEachIndexed
-            // A hair of overlap hides seams between cells.
-            drawRect(
-                if (kind == ZapperMascots.Cell.Eye) eye else body,
-                Offset((index % grid) * cell, (index / grid) * cell),
-                Size(cell + .3f, cell + .3f),
-            )
+        val unit = this.size.width / ZapperMascots.SIDE
+        val middle = this.size.width / 2
+        withTransform({
+            translate(middle, middle)
+            scale(unit, unit, pivot = Offset.Zero)
+        }) {
+            for (layer in if (resting) mascot.resting else mascot.awake) {
+                drawPath(mascotPath(layer.path), ZapperTint.hex(layer.color ?: color.body), alpha = layer.alpha)
+            }
         }
     }
 }
@@ -101,7 +105,7 @@ private fun picture(url: String?): ImageBitmap? {
     }
 }
 
-/** A Zapper's picture: its own image when it has one, otherwise its pixel mascot. */
+/** A Zapper's picture: its own image when it has one, otherwise its mascot. */
 @Composable
 fun ZapperAvatarView(zapper: Zapper, size: Dp = 28.dp) {
     val image = remember(zapper.config.avatarImage) { picture(zapper.config.avatarImage) }
