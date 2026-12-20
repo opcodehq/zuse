@@ -126,7 +126,11 @@ impl Shell {
     }
 
     pub(super) fn thread_group_collapsed(&self, shelf: ActivityShelf, group_id: &str) -> bool {
-        thread_group_collapsed(shelf, group_id, &self.settings.sidebar_toggled_thread_groups)
+        thread_group_collapsed(
+            shelf,
+            group_id,
+            &self.settings.sidebar_toggled_thread_groups,
+        )
     }
 
     pub(super) fn toggle_thread_group(
@@ -584,26 +588,27 @@ impl Shell {
             theme,
         );
 
-        let right_badge: AnyElement = if let Some(ind) = collapsed.then_some(collapsed_status).flatten() {
-            let dot_color = match ind {
-                ChatIndicator::AwaitingInput => theme.warning,
-                ChatIndicator::Working => theme.accent,
-                ChatIndicator::Errored => theme.danger,
-                ChatIndicator::Completed => theme.success,
-                ChatIndicator::Idle => theme.text_muted,
+        let right_badge: AnyElement =
+            if let Some(ind) = collapsed.then_some(collapsed_status).flatten() {
+                let dot_color = match ind {
+                    ChatIndicator::AwaitingInput => theme.warning,
+                    ChatIndicator::Working => theme.accent,
+                    ChatIndicator::Errored => theme.danger,
+                    ChatIndicator::Completed => theme.success,
+                    ChatIndicator::Idle => theme.text_muted,
+                };
+                div()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(dot_color)
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(member_count.to_string())
+                    .into_any_element()
             };
-            div()
-                .size(px(7.0))
-                .rounded_full()
-                .bg(dot_color)
-                .into_any_element()
-        } else {
-            div()
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text_muted)
-                .child(member_count.to_string())
-                .into_any_element()
-        };
 
         let mut header = div()
             .id(SharedString::from(format!(
@@ -636,7 +641,8 @@ impl Shell {
                 let comp = computer.clone();
                 let gid = group_id.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.thread_group_menu = Some((comp.clone(), shelf, gid.clone(), event.position));
+                    this.thread_group_menu =
+                        Some((comp.clone(), shelf, gid.clone(), event.position));
                     cx.stop_propagation();
                     cx.notify();
                 })
@@ -989,10 +995,7 @@ impl Shell {
                             &theme,
                             if is_edit {
                                 "Edit group"
-                            } else if add_target
-                                .as_ref()
-                                .is_some_and(|(_, cur)| cur.is_some())
-                            {
+                            } else if add_target.as_ref().is_some_and(|(_, cur)| cur.is_some()) {
                                 "Move to group"
                             } else {
                                 "Add to group"
@@ -1102,7 +1105,11 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(icon(icons::CLOSE).size(px(10.0)).text_color(theme.text_muted)),
+                        .child(
+                            icon(icons::CLOSE)
+                                .size(px(10.0))
+                                .text_color(theme.text_muted),
+                        ),
                 );
                 for key in THREAD_GROUP_COLORS {
                     let selected = edit_color.as_deref() == Some(key);
@@ -1166,7 +1173,11 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(icon(icons::CLOSE).size(px(12.0)).text_color(theme.text_muted)),
+                        .child(
+                            icon(icons::CLOSE)
+                                .size(px(12.0))
+                                .text_color(theme.text_muted),
+                        ),
                 );
                 let preview_color =
                     thread_group_accent(edit_color.as_deref()).unwrap_or(theme.text);

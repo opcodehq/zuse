@@ -331,13 +331,11 @@ impl Shell {
 
     /// The rows a jump or cycle reaches, which are the rows drawn.
     fn activity_order(&self, on: &RowComputer, entries: &[ActivityEntry], cx: &App) -> Vec<RowId> {
-        let shown = self.activity_shown_grouped(entries.iter().map(|e| {
-            (
-                e.shelf,
-                e.group_id.as_deref(),
-                e.selected(self, on, cx),
-            )
-        }));
+        let shown = self.activity_shown_grouped(
+            entries
+                .iter()
+                .map(|e| (e.shelf, e.group_id.as_deref(), e.selected(self, on, cx))),
+        );
         entries
             .iter()
             .zip(shown)
@@ -367,8 +365,8 @@ impl Shell {
                 if shelf == ActivityShelf::Settled {
                     settled += 1;
                 }
-                let group_collapsed = group_id
-                    .is_some_and(|gid| self.thread_group_collapsed(shelf, gid));
+                let group_collapsed =
+                    group_id.is_some_and(|gid| self.thread_group_collapsed(shelf, gid));
                 if selected {
                     return true;
                 }
@@ -458,7 +456,10 @@ impl Shell {
             && self.active_sidebar_pin_profile_key(on, cx).as_deref() == Some(&payload.profile_key)
         {
             // Dropping a grouped thread onto a shelf outside any group removes it from its group.
-            if self.thread_group_for_session(on, &payload.chat_id, cx).is_some() {
+            if self
+                .thread_group_for_session(on, &payload.chat_id, cx)
+                .is_some()
+            {
                 self.assign_thread_group(on, &payload.chat_id, None, None, None, cx);
             }
             self.drop_on_activity_shelf(on, &payload.chat_id, shelf, cx);
@@ -807,18 +808,10 @@ impl Shell {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .when_some(accent, |el, c| {
-                                el.rounded(px(7.0)).bg(c.opacity(0.07))
-                            })
+                            .when_some(accent, |el, c| el.rounded(px(7.0)).bg(c.opacity(0.07)))
                             .child(header)
                             .when(!wired_rows.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .children(wired_rows),
-                                )
+                                el.child(div().w_full().flex().flex_col().children(wired_rows))
                             })
                             .into_any_element();
                         body.push(block);
@@ -890,7 +883,8 @@ impl Shell {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
                     + body_items_height
                     + if more { 28.0 } else { 0.0 }
-                    + SIDEBAR_LIST_GAP * (body_item_count + usize::from(more)).saturating_sub(1) as f32
+                    + SIDEBAR_LIST_GAP
+                        * (body_item_count + usize::from(more)).saturating_sub(1) as f32
             };
             // Folded headers sit on one even rhythm (the first one included,
             // under the Activity heading); only a shelf that follows an open

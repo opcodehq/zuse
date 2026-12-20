@@ -315,19 +315,55 @@ mod tests {
     #[test]
     fn collapse_defaults_and_toggle() {
         let mut toggled = Vec::new();
-        assert!(!thread_group_collapsed(ActivityShelf::Active, "g1", &toggled));
-        assert!(!thread_group_collapsed(ActivityShelf::Pinned, "g1", &toggled));
-        assert!(thread_group_collapsed(ActivityShelf::Snoozed, "g1", &toggled));
-        assert!(thread_group_collapsed(ActivityShelf::Settled, "g1", &toggled));
+        assert!(!thread_group_collapsed(
+            ActivityShelf::Active,
+            "g1",
+            &toggled
+        ));
+        assert!(!thread_group_collapsed(
+            ActivityShelf::Pinned,
+            "g1",
+            &toggled
+        ));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Snoozed,
+            "g1",
+            &toggled
+        ));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Settled,
+            "g1",
+            &toggled
+        ));
 
         toggle_thread_group_collapse(&mut toggled, ActivityShelf::Active, "g1");
-        assert!(thread_group_collapsed(ActivityShelf::Active, "g1", &toggled));
-        assert!(thread_group_collapsed(ActivityShelf::Pinned, "g1", &toggled));
-        assert!(thread_group_collapsed(ActivityShelf::Settled, "g1", &toggled));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Active,
+            "g1",
+            &toggled
+        ));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Pinned,
+            "g1",
+            &toggled
+        ));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Settled,
+            "g1",
+            &toggled
+        ));
 
         toggle_thread_group_collapse(&mut toggled, ActivityShelf::Settled, "g1");
-        assert!(!thread_group_collapsed(ActivityShelf::Settled, "g1", &toggled));
-        assert!(thread_group_collapsed(ActivityShelf::Active, "g1", &toggled));
+        assert!(!thread_group_collapsed(
+            ActivityShelf::Settled,
+            "g1",
+            &toggled
+        ));
+        assert!(thread_group_collapsed(
+            ActivityShelf::Active,
+            "g1",
+            &toggled
+        ));
     }
 
     #[test]
