@@ -272,6 +272,7 @@ impl CustomEndpoints {
                     context_window_tokens: Some(m.context_window_tokens),
                     auto_compact_token_limit: None,
                     effective_context_window_percent: None,
+                    unlimited: false,
                 })
             })
             .collect()

@@ -55,6 +55,10 @@ impl ModelConnections {
     pub(crate) fn workspace_models(&self) -> Option<crate::workspace_models::WorkspaceModels> {
         crate::workspace_models::WorkspaceModels::new(self.0.identity.clone())
     }
+    /// The member's session, for this computer's Unlimited models.
+    pub(crate) fn member_session(&self) -> crate::harness_managed::MemberSession {
+        crate::harness_managed::MemberSession(self.0.identity.clone())
+    }
     pub fn new(root: PathBuf, identity: Account) -> Self {
         Self(Arc::new(Inner {
             root,

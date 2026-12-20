@@ -83,6 +83,7 @@ impl Models for ModelFixture {
                 context_window_tokens: Some(100000),
                 auto_compact_token_limit: None,
                 effective_context_window_percent: Some(95.5),
+                unlimited: false,
             })
             .collect())
     }
@@ -1044,6 +1045,7 @@ impl Models for Inventory {
                 context_window_tokens: Some(100000),
                 auto_compact_token_limit: None,
                 effective_context_window_percent: None,
+                unlimited: false,
             })
             .collect())
     }
@@ -1381,6 +1383,7 @@ impl Models for StaleUntilRefreshed {
                 context_window_tokens: Some(100000),
                 auto_compact_token_limit: None,
                 effective_context_window_percent: None,
+                unlimited: false,
             })
             .collect())
     }
@@ -1454,6 +1457,7 @@ impl Models for FailedList {
             context_window_tokens: None,
             auto_compact_token_limit: None,
             effective_context_window_percent: None,
+            unlimited: false,
         }])
     }
     async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {

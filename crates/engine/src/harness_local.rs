@@ -214,6 +214,7 @@ fn local_model(name: &str, model: zuse_protocol::Model, metadata: &[HarnessModel
         ),
         auto_compact_token_limit: limits.and_then(|m| m.auto_compact_token_limit),
         effective_context_window_percent: limits.and_then(|m| m.effective_context_window_percent),
+        unlimited: false,
         id: format!("local/{name}/{}", model.id),
         label: format!("{} · {name} (local)", model.label),
     }
