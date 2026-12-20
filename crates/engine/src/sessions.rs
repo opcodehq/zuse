@@ -2320,11 +2320,12 @@ impl SessionsEngine {
         }
         self.begin_usage_turn(chat_id, &user_id)?;
         // A coordinator reads an owner message steered into its running turn
-        // as the owner's request, whatever that turn was doing.
-        let framed = self
-            .inner
-            .zappers
-            .get()
+        // as the owner's request, whatever that turn was doing. A native
+        // command (`/compact`, `/review`) stays as typed, so its provider
+        // still routes it as a command.
+        let framed = (!native_command(prompt, harness_id))
+            .then(|| self.inner.zappers.get())
+            .flatten()
             .and_then(|zappers| zappers.steered_request(chat_id, &user_id, prompt));
         let agent_prompt = framed.as_deref().unwrap_or(prompt);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;

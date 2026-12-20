@@ -25,8 +25,10 @@ impl Zappers {
     /// turn's input instead of a request to act on. `None` for any other
     /// chat, and for an engine-written update, which keeps its own form.
     pub fn steered_request(&self, chat: &str, message: &str, text: &str) -> Option<String> {
+        // A Zapper's update and another chat's message (`send_message`)
+        // carry their sender's envelope: neither is the owner's.
         if text.trim().is_empty()
-            || zuse_protocol::presentation::zapper_message::parse(text).is_some()
+            || zuse_protocol::presentation::zapper_message::parse_display(text).is_some()
         {
             return None;
         }
@@ -266,6 +268,10 @@ mod tests {
         let report =
             zuse_protocol::presentation::zapper_message::activity_from(&zapper, "Worker", "Done");
         assert_eq!(store.steered_request(&chat, "m2", &report), None);
+        // Another chat's message (`send_message`) is that chat's, not the owner's.
+        let relayed = "[Message from Zuse chat Beta (chat-bet). Reply to it with the Zuse `send_message` tool, chat chat-bet.]\n\nStart a thread";
+        assert!(zuse_protocol::presentation::zapper_message::parse_display(relayed).is_some());
+        assert_eq!(store.steered_request(&chat, "m4", relayed), None);
         assert_eq!(
             store.steered_request("some-other-chat", "m3", "Hello"),
             None

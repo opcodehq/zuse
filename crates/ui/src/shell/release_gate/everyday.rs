@@ -385,8 +385,6 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
     // A thread appears where the user sees it: the strip above the
     // Zapper's composer, read from the same entries it paints.
     let mut last_note = Instant::now();
-    // What the coordinator did with the request, for a failure to name.
-    let mut tools: Vec<String> = Vec::new();
     let worker = gate.wait(
         "a worker thread starts under the Zapper",
         Duration::from_secs(480),
@@ -394,6 +392,11 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
             let strip = shell.read_with(gate.cx, |shell, cx| {
                 shell.chat_surface.read(cx).gate_thread_strip(cx)
             });
+            if let Some((chat, _)) = strip.iter().find(|(_, mark)| {
+                *mark != zuse_protocol::presentation::zapper_threads::ThreadMark::Queued
+            }) {
+                return Ok(chat.clone());
+            }
             let listed = gate.cx.update(|_, cx| {
                 state
                     .read(cx)
@@ -402,26 +405,22 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                     .find(|z| z.id == id)
                     .map_or(0, |z| z.workers.len())
             });
+            // What the coordinator did with the request, read fresh each
+            // time, so a timeout names its latest tool calls.
+            let screen = gate.screen();
             if last_note.elapsed() > Duration::from_secs(60) {
                 last_note = Instant::now();
-                let screen = gate.screen();
                 gate.note(format!(
                     "waiting for a thread: strip {strip:?}; this computer's Zapper row lists {listed}; {}; coordinator tools {:?}",
                     screen.brief(),
                     screen.tools
                 ));
-                tools = screen.tools;
             }
-            strip
-                .iter()
-                .find(|(_, mark)| *mark != zuse_protocol::presentation::zapper_threads::ThreadMark::Queued)
-                .map(|(chat, _)| chat.clone())
-                .ok_or_else(|| {
-                    format!(
-                        "{} threads in the strip, none started (this computer's Zapper row lists {listed}; coordinator tools {tools:?})",
-                        strip.len()
-                    )
-                })
+            Err(format!(
+                "{} threads in the strip, none started (this computer's Zapper row lists {listed}; coordinator tools {:?})",
+                strip.len(),
+                screen.tools
+            ))
         },
     )?;
     let screen = gate.screen();
