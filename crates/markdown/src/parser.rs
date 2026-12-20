@@ -28,6 +28,7 @@ pub struct InlineStyle {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    pub math: bool,
     pub strikethrough: bool,
     /// Destination URL when inside a link.
     pub link: Option<String>,
@@ -81,6 +82,10 @@ pub enum Block {
     CodeBlock {
         language: Option<String>,
         code: String,
+    },
+    /// Display math block (`$$...$$` or `\[...\]`).
+    Math {
+        latex: String,
     },
     BlockQuote {
         children: Vec<Block>,
@@ -440,6 +445,7 @@ fn options() -> Options {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
 }
 
 /// Parse a whole source into a [`BlockTree`].
@@ -448,28 +454,37 @@ pub fn parse_full(source: &str) -> BlockTree {
 }
 
 fn parse_at(source: &str, offset: usize) -> BlockTree {
-    let (text, insertions) = match rewrite_absolute_destinations(source) {
-        Some((text, insertions)) => (Cow::Owned(text), Some(insertions)),
+    let (after_math, math_removals) = match rewrite_latex_delimiters(source) {
+        Some((text, removals)) => (Cow::Owned(text), Some(removals)),
         None => (Cow::Borrowed(source), None),
     };
-    let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&text, options())
+    let (text, insertions) = match rewrite_absolute_destinations(&after_math) {
+        Some((text, insertions)) => (Cow::Owned(text), Some(insertions)),
+        None => (after_math, None),
+    };
+    let events: Vec<(Event, Range<usize>, Range<usize>)> = Parser::new_ext(&text, options())
         .into_offset_iter()
-        .map(|(event, range)| {
-            // Inserted angle brackets shift every following offset; ranges
-            // come from the rewritten text and must point into the original.
+        .map(|(event, raw_range)| {
+            // Inserted angle brackets and shortened `\(`/`\)` math delimiters
+            // shift following offsets; map ranges back into the original source.
             let range = match &insertions {
-                Some(insertions) => insertions.original_range(range),
+                Some(insertions) => insertions.original_range(raw_range.clone()),
+                None => raw_range.clone(),
+            };
+            let range = match &math_removals {
+                Some(removals) => removals.original_range(range),
                 None => range,
             };
-            (event, range.start + offset..range.end + offset)
+            (event, range.start + offset..range.end + offset, raw_range)
         })
         .collect();
     let mut cur = Cursor {
+        source: &text,
         events: &events,
         ix: 0,
     };
     let mut blocks = Vec::new();
-    while let Some((event, range)) = cur.peek() {
+    while let Some((event, range, _)) = cur.peek() {
         let range = range.clone();
         match event {
             Event::Rule => {
@@ -512,6 +527,133 @@ impl Insertions {
     fn original_range(&self, range: Range<usize>) -> Range<usize> {
         self.original(range.start)..self.original(range.end)
     }
+}
+
+/// Byte positions, in the rewritten text, where one byte was removed when
+/// rewriting `\(`/`\)` to `$`. Mapping back adds the number of removals at or
+/// before `offset`.
+#[derive(Debug, Default)]
+struct Removals {
+    positions: Vec<usize>,
+}
+
+impl Removals {
+    fn original(&self, offset: usize) -> usize {
+        offset + self.positions.partition_point(|&at| at <= offset)
+    }
+
+    fn original_range(&self, range: Range<usize>) -> Range<usize> {
+        self.original(range.start)..self.original(range.end)
+    }
+}
+
+/// Rewrite LaTeX `\(...\)` and `\[...\]` delimiters to `$...$` and `$$...$$`
+/// outside fenced code blocks, indented code lines, and inline code spans so
+/// `pulldown-cmark`'s `ENABLE_MATH` parses them identically to dollar math.
+fn rewrite_latex_delimiters(source: &str) -> Option<(String, Removals)> {
+    if !source.contains(r"\(") && !source.contains(r"\[") {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let mut rewritten: Option<String> = None;
+    let mut removals = Removals::default();
+    let mut copied = 0usize;
+    let mut at = 0usize;
+
+    while at < bytes.len() {
+        if at == 0 || bytes[at - 1] == b'\n' {
+            if let Some(fence) = fence_open(&source[at..]) {
+                let end = skip_fenced_block(source, at, fence);
+                skip(&mut rewritten, source, &mut copied, end);
+                at = end;
+                continue;
+            }
+            if line_is_indented_code(&source[at..]) {
+                let end = line_end(source, at);
+                skip(&mut rewritten, source, &mut copied, end);
+                at = end;
+                continue;
+            }
+        }
+        match bytes[at] {
+            b'`' if !is_escaped(bytes, at) => {
+                let run = backtick_run(bytes, at);
+                let end = match closing_backtick_run(bytes, at + run, run) {
+                    Some(close) => close + run,
+                    None => at + run,
+                };
+                skip(&mut rewritten, source, &mut copied, end);
+                at = end;
+            }
+            b'\\' if !is_escaped(bytes, at) && bytes.get(at + 1) == Some(&b'[') => {
+                if let Some(close) = find_latex_close(bytes, at + 2, b']', true) {
+                    let inner = &source[at + 2..close];
+                    if !inner.trim().is_empty() {
+                        let out = rewritten.get_or_insert_with(|| {
+                            let mut out = String::with_capacity(source.len());
+                            out.push_str(&source[..copied]);
+                            out
+                        });
+                        out.push_str(&source[copied..at]);
+                        out.push_str("$$");
+                        out.push_str(inner);
+                        out.push_str("$$");
+                        copied = close + 2;
+                        at = close + 2;
+                        continue;
+                    }
+                }
+                at += 2;
+            }
+            b'\\' if !is_escaped(bytes, at) && bytes.get(at + 1) == Some(&b'(') => {
+                if let Some(close) = find_latex_close(bytes, at + 2, b')', false) {
+                    let inner = &source[at + 2..close];
+                    let trimmed = inner.trim();
+                    if !trimmed.is_empty() && !inner.contains('\n') {
+                        let out = rewritten.get_or_insert_with(|| {
+                            let mut out = String::with_capacity(source.len());
+                            out.push_str(&source[..copied]);
+                            out
+                        });
+                        out.push_str(&source[copied..at]);
+                        let lead_trim = inner.len() - inner.trim_start().len();
+                        let trail_trim = inner.trim_start().len() - trimmed.len();
+                        out.push('$');
+                        for _ in 0..(1 + lead_trim) {
+                            removals.positions.push(out.len());
+                        }
+                        out.push_str(trimmed);
+                        for _ in 0..(1 + trail_trim) {
+                            removals.positions.push(out.len());
+                        }
+                        out.push('$');
+                        copied = close + 2;
+                        at = close + 2;
+                        continue;
+                    }
+                }
+                at += 2;
+            }
+            _ => at += 1,
+        }
+    }
+    let mut out = rewritten?;
+    out.push_str(&source[copied..]);
+    Some((out, removals))
+}
+
+fn find_latex_close(bytes: &[u8], from: usize, close_byte: u8, multiline: bool) -> Option<usize> {
+    let mut at = from;
+    while at + 1 < bytes.len() {
+        if !multiline && bytes[at] == b'\n' && bytes.get(at + 1) == Some(&b'\n') {
+            return None;
+        }
+        if bytes[at] == b'\\' && !is_escaped(bytes, at) && bytes[at + 1] == close_byte {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Wrap inline link and image destinations that spell an absolute path with
@@ -763,17 +905,18 @@ fn destination_close(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 struct Cursor<'a, 'e> {
-    events: &'a [(Event<'e>, Range<usize>)],
+    source: &'a str,
+    events: &'a [(Event<'e>, Range<usize>, Range<usize>)],
     ix: usize,
 }
 
 impl<'a, 'e> Cursor<'a, 'e> {
-    fn peek(&self) -> Option<&(Event<'e>, Range<usize>)> {
+    fn peek(&self) -> Option<&(Event<'e>, Range<usize>, Range<usize>)> {
         self.events.get(self.ix)
     }
 
     fn peek_event(&self) -> Option<&Event<'e>> {
-        self.peek().map(|(e, _)| e)
+        self.peek().map(|(e, _, _)| e)
     }
 
     fn bump(&mut self) {
@@ -781,7 +924,7 @@ impl<'a, 'e> Cursor<'a, 'e> {
     }
 
     fn next_event(&mut self) -> Option<Event<'e>> {
-        let event = self.events.get(self.ix).map(|(e, _)| e.clone());
+        let event = self.events.get(self.ix).map(|(e, _, _)| e.clone());
         if event.is_some() {
             self.ix += 1;
         }
@@ -811,11 +954,7 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
         return Vec::new();
     };
     match tag {
-        Tag::Paragraph => {
-            vec![Block::Paragraph {
-                runs: parse_inline_container(cur, &InlineStyle::default()),
-            }]
-        }
+        Tag::Paragraph => parse_paragraph_blocks(cur),
         Tag::Heading { level, .. } => vec![Block::Heading {
             level: heading_level(level),
             runs: parse_inline_container(cur, &InlineStyle::default()),
@@ -937,6 +1076,14 @@ fn parse_block_sequence(cur: &mut Cursor) -> Vec<Block> {
                 cur.bump();
                 out.push(Block::Rule);
             }
+            Event::DisplayMath(latex) => {
+                let latex = latex.trim().to_string();
+                cur.bump();
+                if !latex.is_empty() {
+                    flush_paragraph(&mut out, &mut inline_acc);
+                    out.push(Block::Math { latex });
+                }
+            }
             _ => parse_inline_event(cur, &mut inline_acc, &InlineStyle::default()),
         }
     }
@@ -945,11 +1092,46 @@ fn parse_block_sequence(cur: &mut Cursor) -> Vec<Block> {
 }
 
 fn flush_paragraph(out: &mut Vec<Block>, acc: &mut Vec<InlineRun>) {
-    if !acc.is_empty() {
-        out.push(Block::Paragraph {
-            runs: merge_runs(std::mem::take(acc)),
-        });
+    let mut runs = autolink_runs(merge_runs(std::mem::take(acc)));
+    while runs
+        .first()
+        .is_some_and(|r| r.style == InlineStyle::default() && r.text.trim().is_empty())
+    {
+        runs.remove(0);
     }
+    while runs
+        .last()
+        .is_some_and(|r| r.style == InlineStyle::default() && r.text.trim().is_empty())
+    {
+        runs.pop();
+    }
+    if !runs.is_empty() {
+        out.push(Block::Paragraph { runs });
+    }
+}
+
+fn parse_paragraph_blocks(cur: &mut Cursor) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut acc = Vec::new();
+    while let Some(event) = cur.peek_event() {
+        match event {
+            Event::End(_) => {
+                cur.bump();
+                break;
+            }
+            Event::DisplayMath(latex) => {
+                let latex = latex.trim().to_string();
+                cur.bump();
+                if !latex.is_empty() {
+                    flush_paragraph(&mut out, &mut acc);
+                    out.push(Block::Math { latex });
+                }
+            }
+            _ => parse_inline_event(cur, &mut acc, &InlineStyle::default()),
+        }
+    }
+    flush_paragraph(&mut out, &mut acc);
+    out
 }
 
 fn parse_table(cur: &mut Cursor, align: Vec<TableAlign>) -> Block {
@@ -1014,7 +1196,10 @@ fn parse_inline_container(cur: &mut Cursor, style: &InlineStyle) -> Vec<InlineRu
 }
 
 fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &InlineStyle) {
-    let range = cur.peek().map(|(_, range)| range.clone());
+    let (range, raw_range) = match cur.peek() {
+        Some((_, range, raw)) => (Some(range.clone()), Some(raw.clone())),
+        None => (None, None),
+    };
     let Some(event) = cur.next_event() else {
         return;
     };
@@ -1029,6 +1214,48 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
             let mut s = style.clone();
             s.code = true;
             push(runs, t.into_string(), s);
+        }
+        Event::InlineMath(t) => {
+            let rejected = raw_range.as_ref().is_some_and(|r| {
+                let slice = cur.source.get(r.clone()).unwrap_or("");
+                let (inner, after_close) =
+                    if slice.starts_with('$') && slice.ends_with('$') && slice.len() >= 2 {
+                        (&slice[1..slice.len() - 1], r.end)
+                    } else {
+                        (slice, r.end.saturating_add(1))
+                    };
+                let followed_by_digit = cur
+                    .source
+                    .as_bytes()
+                    .get(after_close)
+                    .is_some_and(|b| b.is_ascii_digit());
+                inner.is_empty()
+                    || inner.starts_with(char::is_whitespace)
+                    || inner.ends_with(char::is_whitespace)
+                    || followed_by_digit
+            });
+            if t.is_empty() || rejected {
+                let literal = raw_range
+                    .and_then(|r| {
+                        let slice = cur.source.get(r.clone())?;
+                        if slice.starts_with('$') && slice.ends_with('$') {
+                            Some(slice.to_owned())
+                        } else {
+                            Some(format!("${slice}$"))
+                        }
+                    })
+                    .unwrap_or_else(|| format!("${t}$"));
+                push(runs, literal, style.clone());
+            } else {
+                let mut s = style.clone();
+                s.math = true;
+                push(runs, t.into_string(), s);
+            }
+        }
+        Event::DisplayMath(t) => {
+            let mut s = style.clone();
+            s.math = true;
+            push(runs, t.trim().to_string(), s);
         }
         Event::SoftBreak => push(runs, " ".into(), style.clone()),
         Event::HardBreak => push(runs, "\n".into(), style.clone()),
@@ -1096,7 +1323,7 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
 fn autolink_runs(runs: Vec<InlineRun>) -> Vec<InlineRun> {
     let mut out = Vec::with_capacity(runs.len());
     for run in runs {
-        if run.style.link.is_some() || run.style.code {
+        if run.style.link.is_some() || run.style.code || run.style.math {
             out.push(run);
         } else {
             push_text_autolinked(&mut out, &run.text, &run.style);
@@ -1204,7 +1431,9 @@ fn merge_runs(runs: Vec<InlineRun>) -> Vec<InlineRun> {
     let mut out: Vec<InlineRun> = Vec::with_capacity(runs.len());
     for run in runs {
         match out.last_mut() {
-            Some(last) if last.style == run.style && run.style.image.is_none() => {
+            Some(last)
+                if last.style == run.style && run.style.image.is_none() && !run.style.math =>
+            {
                 last.text.push_str(&run.text)
             }
             _ => out.push(run),
@@ -1377,7 +1606,7 @@ impl IncrementalParser {
         // rules and tables have no inline tail to mend.
         if matches!(
             last.block,
-            Block::CodeBlock { .. } | Block::Rule | Block::Table { .. }
+            Block::CodeBlock { .. } | Block::Math { .. } | Block::Rule | Block::Table { .. }
         ) {
             return;
         }

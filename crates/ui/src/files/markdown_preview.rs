@@ -121,7 +121,7 @@ fn strip_outside_links(block: &mut Block) {
             header.iter_mut().for_each(|runs| strip_runs(runs));
             rows.iter_mut().flatten().for_each(|runs| strip_runs(runs));
         }
-        Block::CodeBlock { .. } | Block::Rule => {}
+        Block::CodeBlock { .. } | Block::Math { .. } | Block::Rule => {}
     }
 }
 

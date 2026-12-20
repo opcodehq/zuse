@@ -66,6 +66,9 @@ pub fn close_hanging(text: &str) -> Option<String> {
     let mut brackets: Vec<usize> = Vec::new();
     // Open inline code span: (backtick run length, content char index).
     let mut code: Option<(usize, usize)> = None;
+    // Open math span: `1` for `$...$`, `2` for `$$...$$`, `3` for `\(...\)`, `4` for `\[...\]`.
+    // Shields `*` and `_` inside LaTeX (e.g. `$\sigma^*(p^k)$`, `$n_1$`) from emphasis mending.
+    let mut math: Option<u8> = None;
     // Char index of the last substantive character — content that justifies
     // closing an opener (not whitespace, not a bare marker).
     let mut last_content: Option<usize> = None;
@@ -76,11 +79,67 @@ pub fn close_hanging(text: &str) -> Option<String> {
     while i < n {
         let c = cs[i].1;
         if code.is_none() && c == '\\' {
+            // Check `\(` / `\[` math openers and `\)` / `\]` closers.
+            if math.is_none() && at(i + 1) == Some('(') {
+                math = Some(3);
+                i += 2;
+                continue;
+            }
+            if math.is_none() && at(i + 1) == Some('[') {
+                math = Some(4);
+                i += 2;
+                continue;
+            }
+            if math == Some(3) && at(i + 1) == Some(')') {
+                math = None;
+                last_content = Some(i + 1);
+                i += 2;
+                continue;
+            }
+            if math == Some(4) && at(i + 1) == Some(']') {
+                math = None;
+                last_content = Some(i + 1);
+                i += 2;
+                continue;
+            }
             // Escaped char: both literal; the escapee still counts as content.
             if i + 1 < n {
                 last_content = Some(i + 1);
             }
             i += 2;
+            continue;
+        }
+        if code.is_none() && c == '$' {
+            let run = run_len(&cs, i);
+            match (math, run) {
+                (Some(2), r) if r >= 2 => {
+                    math = None;
+                    last_content = Some(i + 1);
+                    i += 2;
+                    continue;
+                }
+                (Some(1), 1) => {
+                    math = None;
+                    last_content = Some(i);
+                    i += 1;
+                    continue;
+                }
+                (None, 2) => {
+                    math = Some(2);
+                    i += 2;
+                    continue;
+                }
+                (None, 1) if at(i + 1).is_some_and(|next| !next.is_whitespace()) => {
+                    math = Some(1);
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if math.is_some() {
+            last_content = Some(i);
+            i += 1;
             continue;
         }
         if c == '`' {

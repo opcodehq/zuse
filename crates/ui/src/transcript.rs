@@ -770,6 +770,16 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
+        Block::Math { latex } => {
+            let runs = vec![InlineRun {
+                text: latex.clone(),
+                style: InlineStyle {
+                    math: true,
+                    ..InlineStyle::default()
+                },
+            }];
+            wrap_styled_runs(&runs, indent, out);
+        }
         Block::List {
             ordered_start,
             items,

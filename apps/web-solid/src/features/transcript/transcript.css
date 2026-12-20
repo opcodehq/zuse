@@ -297,6 +297,9 @@
 }
 .t-root .md li > pre:first-child { margin-top: 0; }
 .t-root .md li > pre:last-child { margin-bottom: 0; }
+.t-root .md-math-block { overflow-x: auto; overflow-y: hidden; padding: 6px 8px; text-align: center; }
+.t-root .md-math-block .katex-display { margin: 0; }
+.t-root .md .katex { font-size: 1.04em; }
 .t-root .md-table { overflow-x: auto; }
 .t-root .md table { border-collapse: collapse; font-size: var(--text-md); line-height: 22px; }
 .t-root .md th { font-weight: 700; text-align: left; color: var(--text-strong); }
