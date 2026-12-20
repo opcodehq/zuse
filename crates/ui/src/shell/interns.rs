@@ -3797,7 +3797,8 @@ fn a_new_cloud_intern_opens_the_conversation_its_computer_creates() {
             false,
             None
         ),
-        Some(("intern-computer".into(), "intern-seo-0".into()))
+        // Coordinator ids keep their pre-rename prefix on the wire.
+        Some(("intern-computer".into(), "zapper-seo-0".into()))
     );
 }
 
