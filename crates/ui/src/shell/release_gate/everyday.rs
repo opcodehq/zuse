@@ -424,7 +424,11 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 })
         },
     )?;
-    gate.note(format!("worker thread {worker}"));
+    let screen = gate.screen();
+    gate.note(format!(
+        "worker thread {worker}; coordinator tools {:?}",
+        screen.tools
+    ));
     // Click the thread's row until its conversation opens with content.
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let mut seen_running = false;
