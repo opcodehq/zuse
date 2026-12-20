@@ -18,18 +18,15 @@ fn find_go() -> Option<PathBuf> {
     {
         return Some(PathBuf::from("go"));
     }
+    let mut candidates = vec![
+        PathBuf::from("/opt/homebrew/bin/go"),
+        PathBuf::from("/usr/local/bin/go"),
+        PathBuf::from("/usr/local/go/bin/go"),
+    ];
     if let Ok(home) = env::var("HOME") {
-        for candidate in [
-            Path::new(&home).join(".local/go/bin/go"),
-            PathBuf::from("/usr/local/go/bin/go"),
-            PathBuf::from("/opt/homebrew/bin/go"),
-        ] {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+        candidates.insert(0, Path::new(&home).join(".local/go/bin/go"));
     }
-    None
+    candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
 fn go_target(target_os: &str, target_arch: &str) -> Option<(&'static str, &'static str)> {
@@ -55,12 +52,14 @@ fn main() {
     let go_dir = workspace_root.join("packages/tailnet-go");
 
     println!("cargo:rerun-if-env-changed=ZUSE_DISABLE_TSNET");
+    println!("cargo:rerun-if-env-changed=ZUSE_REQUIRE_TSNET");
     println!("cargo:rerun-if-env-changed=ZUSE_TAILNET_LIB_DIR");
     println!("cargo:rerun-if-env-changed=ZUSE_GO_BIN");
     for rel in ["go.mod", "go.sum", "pkg/tailnet/node.go", "cabi/main.go"] {
         println!("cargo:rerun-if-changed={}", go_dir.join(rel).display());
     }
 
+    let require_tsnet = env::var("ZUSE_REQUIRE_TSNET").ok().as_deref() == Some("1");
     if env::var("ZUSE_DISABLE_TSNET").ok().as_deref() == Some("1") {
         return;
     }
@@ -103,6 +102,11 @@ fn main() {
             return;
         }
         let Some(go) = find_go() else {
+            if require_tsnet {
+                panic!(
+                    "ZUSE_REQUIRE_TSNET=1 but no Go toolchain was found; install Go 1.24+ or set ZUSE_GO_BIN"
+                );
+            }
             println!("cargo:warning=go toolchain not found; building without embedded tsnet");
             return;
         };
@@ -120,15 +124,27 @@ fn main() {
             let clang_arch = if goarch == "arm64" { "arm64" } else { "x86_64" };
             cmd.env("CC", format!("clang -arch {clang_arch}"));
         }
-        match cmd.status() {
-            Ok(s) if s.success() && out_lib.is_file() => out_dir,
-            Ok(s) => {
+        match cmd.output() {
+            Ok(out) if out.status.success() && out_lib.is_file() => out_dir,
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if require_tsnet {
+                    panic!(
+                        "ZUSE_REQUIRE_TSNET=1 and go build for zuse-tailnet exited with {}:\n{stderr}",
+                        out.status
+                    );
+                }
                 println!(
-                    "cargo:warning=go build for zuse-tailnet exited with {s}; building without embedded tsnet"
+                    "cargo:warning=go build for zuse-tailnet exited with {}; building without embedded tsnet ({})",
+                    out.status,
+                    stderr.trim()
                 );
                 return;
             }
             Err(err) => {
+                if require_tsnet {
+                    panic!("ZUSE_REQUIRE_TSNET=1 and failed to invoke go for zuse-tailnet: {err}");
+                }
                 println!(
                     "cargo:warning=failed to invoke go for zuse-tailnet ({err}); building without embedded tsnet"
                 );

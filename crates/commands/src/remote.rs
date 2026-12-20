@@ -46,12 +46,7 @@ async fn execute(client: &RpcClient, action: Action, l10n: &Localizer) -> anyhow
             tailscale,
         } => {
             if tailscale {
-                client
-                    .call(
-                        methods::START_DIRECT_ACCESS,
-                        json!({"tailnet": true, "tailscaleServe": true}),
-                    )
-                    .await?;
+                client.call(methods::START_TAILSCALE, json!({})).await?;
             }
             invite(client, label, app, json, l10n).await
         }

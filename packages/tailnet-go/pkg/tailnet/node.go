@@ -283,6 +283,49 @@ func (n *Node) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 	return n.server.Dial(ctx, network, addr)
 }
 
+// PeerInfo is a summary of an online peer on the tailnet, for discovery.
+type PeerInfo struct {
+	HostName string   `json:"hostName"`
+	DNSName  string   `json:"dnsName,omitempty"`
+	OS       string   `json:"os,omitempty"`
+	IPs      []string `json:"ips"`
+}
+
+// PeersJSON returns a JSON array of online peers on this tailnet.
+func (n *Node) PeersJSON() (string, error) {
+	lc, err := n.server.LocalClient()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 3*time.Second)
+	defer cancel()
+	st, err := lc.Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	peers := make([]PeerInfo, 0, len(st.Peer))
+	for _, p := range st.Peer {
+		if p == nil || !p.Online {
+			continue
+		}
+		ips := make([]string, 0, len(p.TailscaleIPs))
+		for _, ip := range p.TailscaleIPs {
+			ips = append(ips, ip.String())
+		}
+		peers = append(peers, PeerInfo{
+			HostName: p.HostName,
+			DNSName:  strings.TrimSuffix(p.DNSName, "."),
+			OS:       p.OS,
+			IPs:      ips,
+		})
+	}
+	b, err := json.Marshal(peers)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // WhoIsJSON queries Tailscale's LocalClient WhoIs for a tailnet peer IP/addr
 // and returns the JSON-encoded WhoIsResponse.
 func (n *Node) WhoIsJSON(addr string) (string, error) {
@@ -368,6 +411,13 @@ func (n *Node) pipeToTailnet(client net.Conn, targetAddr string) {
 // forwards accepted connections to localTarget (e.g. "127.0.0.1:27657").
 // Never blocks waiting for login.
 func (n *Node) ExposeTCP(tailnetPort uint16, localTarget string) error {
+	return n.ExposeTCPWithPeerHeader(tailnetPort, localTarget, "")
+}
+
+// ExposeTCPWithPeerHeader is like ExposeTCP, and when headerToken is non-empty
+// writes a single authenticated preamble line (`ZUSE-PEER <token> <remoteAddr>\n`)
+// to localTarget before splicing so the local listener knows the real tailnet peer IP.
+func (n *Node) ExposeTCPWithPeerHeader(tailnetPort uint16, localTarget string, headerToken string) error {
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -413,7 +463,7 @@ func (n *Node) ExposeTCP(tailnetPort uint16, localTarget string) error {
 		n.status.TCPPort = tailnetPort
 		n.exposeErr = ""
 		n.mu.Unlock()
-		n.acceptForwardLoop(ln, localTarget)
+		n.acceptForwardLoop(ln, localTarget, headerToken)
 	}()
 	return nil
 }
@@ -463,7 +513,7 @@ func (n *Node) ExposeHTTPS(tailnetPort uint16, localTarget string) error {
 		n.status.HTTPSPort = tailnetPort
 		n.exposeErr = ""
 		n.mu.Unlock()
-		n.acceptForwardLoop(ln, localTarget)
+		n.acceptForwardLoop(ln, localTarget, "")
 	}()
 	return nil
 }
@@ -490,7 +540,7 @@ func (n *Node) StopExpose() {
 	}
 }
 
-func (n *Node) acceptForwardLoop(ln net.Listener, localTarget string) {
+func (n *Node) acceptForwardLoop(ln net.Listener, localTarget string, headerToken string) {
 	for {
 		peer, err := ln.Accept()
 		if err != nil {
@@ -503,6 +553,15 @@ func (n *Node) acceptForwardLoop(ln net.Listener, localTarget string) {
 				return
 			}
 			defer local.Close()
+			if headerToken != "" {
+				remote := ""
+				if addr := c.RemoteAddr(); addr != nil {
+					remote = addr.String()
+				}
+				if _, err := io.WriteString(local, "ZUSE-PEER "+headerToken+" "+remote+"\n"); err != nil {
+					return
+				}
+			}
 			splice(c, local)
 		}(peer)
 	}

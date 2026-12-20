@@ -18,7 +18,9 @@ use zuse_tailnet::{TailnetConfig, TailnetNode, TailnetStatus};
 
 const FILE: &str = "tailscale-access.json";
 const STATE_DIR: &str = "tailscale";
-pub const EMBEDDED_HTTPS_PORT: u16 = 27658;
+/// Userspace `tsnet` owns its own virtual network stack, so standard port 443
+/// is always free without root privileges and yields clean `https://host.tailnet.ts.net` URLs.
+pub const EMBEDDED_HTTPS_PORT: u16 = 443;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,8 +29,6 @@ pub struct Start {
     pub hostname: Option<String>,
     #[serde(default)]
     pub auth_key: Option<String>,
-    #[serde(default)]
-    pub use_system_tailscale: Option<bool>,
 }
 
 /// Public status returned over RPC. Never includes proxy credentials or auth keys.
@@ -37,7 +37,6 @@ pub struct Start {
 pub struct Status {
     pub supported: bool,
     pub enabled: bool,
-    pub use_system_tailscale: bool,
     pub state: String,
     pub auth_url: Option<String>,
     pub dns_name: Option<String>,
@@ -52,7 +51,6 @@ impl Default for Status {
         Self {
             supported: zuse_tailnet::is_supported(),
             enabled: false,
-            use_system_tailscale: false,
             state: "stopped".to_owned(),
             auth_url: None,
             dns_name: None,
@@ -73,13 +71,11 @@ pub struct EmbeddedSelf {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Saved {
     version: u32,
     device_id: String,
     enabled: bool,
-    #[serde(default)]
-    use_system_tailscale: bool,
     #[serde(default)]
     hostname: Option<String>,
 }
@@ -115,9 +111,10 @@ fn write_saved(profile: &Path, saved: &Saved) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct ExposedPorts {
-    tcp_port: Option<u16>,
+    tcp_tailnet_port: Option<u16>,
+    tcp_local_target: Option<(u16, String)>,
     https_local_port: Option<u16>,
 }
 
@@ -133,13 +130,11 @@ impl State {
     fn status(&self) -> Status {
         let supported = zuse_tailnet::is_supported();
         let enabled = self.saved.as_ref().is_some_and(|s| s.enabled);
-        let use_system = self.saved.as_ref().is_some_and(|s| s.use_system_tailscale);
         if let Some(node) = &self.node {
             let raw: TailnetStatus = node.status();
             Status {
                 supported,
                 enabled,
-                use_system_tailscale: use_system,
                 state: raw.state,
                 auth_url: raw.auth_url.filter(|s| !s.is_empty()),
                 dns_name: raw.dns_name.filter(|s| !s.is_empty()),
@@ -152,7 +147,6 @@ impl State {
             Status {
                 supported,
                 enabled,
-                use_system_tailscale: use_system,
                 state: "stopped".to_owned(),
                 error: self.error.clone(),
                 ..Default::default()
@@ -220,8 +214,8 @@ impl Owner {
     }
 }
 
-fn sync_proxy_for_status(profile_id: &str, st: &TailnetStatus, use_system: bool) {
-    if use_system || !st.is_running() {
+fn sync_proxy_for_status(profile_id: &str, st: &TailnetStatus) {
+    if !st.is_running() {
         zuse_sync::dial::set_profile_tailnet_proxy(profile_id, None);
         return;
     }
@@ -243,15 +237,17 @@ fn sync_proxy_for_status(profile_id: &str, st: &TailnetStatus, use_system: bool)
     }
 }
 
-fn apply_exposed(node: &TailnetNode, exposed: ExposedPorts) -> Option<String> {
+fn apply_exposed(node: &TailnetNode, exposed: &ExposedPorts) -> Option<String> {
     node.stop_expose();
-    if let Some(port) = exposed.tcp_port {
-        let target = format!("127.0.0.1:{port}");
-        if let Err(err) = node.expose_tcp(port, &target) {
+    if let Some(port) = exposed.tcp_tailnet_port {
+        let (local_port, header_token) = match &exposed.tcp_local_target {
+            Some((lp, token)) => (*lp, token.as_str()),
+            None => (port, ""),
+        };
+        let target = format!("127.0.0.1:{local_port}");
+        if let Err(err) = node.expose_tcp_with_peer_header(port, &target, header_token) {
             tracing::warn!(%err, port, "embedded tsnet TCP expose failed");
-            return Some(format!(
-                "Built-in Tailscale could not listen on port {port}."
-            ));
+            return Some(format!("Tailscale could not listen on port {port}."));
         }
     }
     if let Some(local_port) = exposed.https_local_port {
@@ -259,7 +255,7 @@ fn apply_exposed(node: &TailnetNode, exposed: ExposedPorts) -> Option<String> {
         if let Err(err) = node.expose_https(EMBEDDED_HTTPS_PORT, &target) {
             tracing::warn!(%err, "embedded tsnet HTTPS expose failed");
             return Some(
-                "Built-in Tailscale HTTPS could not start. Check that HTTPS is enabled in your tailnet admin settings.".to_owned(),
+                "Tailscale HTTPS could not start. Check that HTTPS is enabled in your tailnet admin settings.".to_owned(),
             );
         }
     }
@@ -272,19 +268,15 @@ impl TailscaleAccess {
             return Status::default();
         }
         let state = self.0.state.lock().await;
-        let use_system = state.saved.as_ref().is_some_and(|s| s.use_system_tailscale);
         if let Some(node) = &state.node {
             let raw = node.status();
-            sync_proxy_for_status(&self.0.device, &raw, use_system);
+            sync_proxy_for_status(&self.0.device, &raw);
         }
         state.status()
     }
 
     pub async fn proxy_config(&self) -> Option<zuse_sync::dial::TailnetProxyConfig> {
         let state = self.0.state.lock().await;
-        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
-            return None;
-        }
         let st = state.node.as_ref()?.status();
         if !st.is_running() {
             return None;
@@ -296,24 +288,11 @@ impl TailscaleAccess {
         })
     }
 
-    pub async fn use_system_tailscale(&self) -> bool {
-        self.0
-            .state
-            .lock()
-            .await
-            .saved
-            .as_ref()
-            .is_some_and(|s| s.use_system_tailscale)
-    }
-
     pub async fn embedded_self(&self) -> Option<EmbeddedSelf> {
         let state = self.0.state.lock().await;
-        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
-            return None;
-        }
         let node = state.node.as_ref()?;
         let st = node.status();
-        sync_proxy_for_status(&self.0.device, &st, false);
+        sync_proxy_for_status(&self.0.device, &st);
         let addresses = st
             .ips
             .iter()
@@ -327,12 +306,16 @@ impl TailscaleAccess {
         })
     }
 
+    /// Lists online peers on this tailnet from the embedded `tsnet` node.
+    pub async fn peers(&self) -> Option<Vec<zuse_tailnet::TailnetPeer>> {
+        let state = self.0.state.lock().await;
+        let node = state.node.as_ref()?;
+        node.peers().ok()
+    }
+
     /// Queries the embedded `tsnet` node's `WhoIs` for a tailnet peer IP.
     pub async fn whois(&self, peer_ip: std::net::IpAddr) -> Option<serde_json::Value> {
         let state = self.0.state.lock().await;
-        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
-            return None;
-        }
         let node = state.node.as_ref()?;
         node.whois_json(&peer_ip.to_string()).ok()
     }
@@ -340,9 +323,6 @@ impl TailscaleAccess {
     /// Returns this embedded node's Tailscale person `UserID` (None if tagged or stopped).
     pub async fn own_person_id(&self) -> Option<u64> {
         let state = self.0.state.lock().await;
-        if state.saved.as_ref().is_some_and(|s| s.use_system_tailscale) {
-            return None;
-        }
         let st = state.node.as_ref()?.status();
         if !st.is_running() || st.tagged {
             return None;
@@ -352,14 +332,21 @@ impl TailscaleAccess {
 
     /// Called by `DirectAccess` whenever the local paired RPC / browser
     /// listeners start or stop, so the embedded `tsnet` node mirrors them.
-    pub async fn sync_exposed(&self, tcp_port: Option<u16>, https_local_port: Option<u16>) {
+    pub async fn sync_exposed(
+        &self,
+        tcp_tailnet_port: Option<u16>,
+        tcp_local_target: Option<(u16, String)>,
+        https_local_port: Option<u16>,
+    ) {
         let mut state = self.0.state.lock().await;
         state.exposed = ExposedPorts {
-            tcp_port,
+            tcp_tailnet_port,
+            tcp_local_target,
             https_local_port,
         };
+        let exposed = state.exposed.clone();
         if let Some(node) = &state.node {
-            state.error = apply_exposed(node, state.exposed);
+            state.error = apply_exposed(node, &exposed);
         }
     }
 
@@ -367,9 +354,6 @@ impl TailscaleAccess {
         let mut state = self.0.state.lock().await;
         anyhow::ensure!(!self.0.closed.is_cancelled(), "The engine is shutting down");
 
-        let use_system = options
-            .use_system_tailscale
-            .unwrap_or_else(|| state.saved.as_ref().is_some_and(|s| s.use_system_tailscale));
         let hostname = options
             .hostname
             .or_else(|| state.saved.as_ref().and_then(|s| s.hostname.clone()));
@@ -377,20 +361,11 @@ impl TailscaleAccess {
             version: 1,
             device_id: self.0.device.clone(),
             enabled: true,
-            use_system_tailscale: use_system,
             hostname: hostname.clone(),
         };
         write_saved(&self.0.profile, &saved)?;
         state.saved = Some(saved);
         state.error = None;
-
-        if use_system {
-            if let Some(node) = state.node.take() {
-                node.stop();
-            }
-            zuse_sync::dial::set_profile_tailnet_proxy(&self.0.device, None);
-            return Ok(state.status());
-        }
 
         if let Some(node) = state.node.take() {
             node.stop();
@@ -407,8 +382,9 @@ impl TailscaleAccess {
         match TailnetNode::start(cfg) {
             Ok(node) => {
                 let raw = node.status();
-                sync_proxy_for_status(&self.0.device, &raw, false);
-                state.error = apply_exposed(&node, state.exposed);
+                sync_proxy_for_status(&self.0.device, &raw);
+                let exposed = state.exposed.clone();
+                state.error = apply_exposed(&node, &exposed);
                 state.node = Some(node);
             }
             Err(err) => {
@@ -432,7 +408,7 @@ impl TailscaleAccess {
                 Ok(()) => state.saved = Some(saved),
                 Err(err) => {
                     state.error = Some(format!(
-                        "Built-in Tailscale stopped, but settings could not be saved: {err}"
+                        "Tailscale stopped, but settings could not be saved: {err}"
                     ));
                 }
             }
@@ -466,7 +442,7 @@ impl TailscaleAccess {
 
     pub async fn restore_on_startup(&self) {
         let saved = self.0.state.lock().await.saved.clone();
-        let Some(saved) = saved.filter(|s| s.enabled && !s.use_system_tailscale) else {
+        let Some(saved) = saved.filter(|s| s.enabled) else {
             return;
         };
         if !zuse_tailnet::is_supported() {
@@ -475,10 +451,9 @@ impl TailscaleAccess {
         let options = Start {
             hostname: saved.hostname,
             auth_key: None,
-            use_system_tailscale: Some(false),
         };
         if let Err(err) = self.start(options).await {
-            tracing::warn!(%err, "failed to restore built-in Tailscale on startup");
+            tracing::warn!(%err, "failed to restore Tailscale on startup");
         }
     }
 }

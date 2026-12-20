@@ -117,12 +117,9 @@ public final class TailnetManager: @unchecked Sendable {
   public static let shared = TailnetManager()
 
   private static let enabledKey = "zuse.tailnet.enabled"
-  private static let useSystemKey = "zuse.tailnet.useSystem"
-
   private let lock = NSLock()
   private let lifecycleLock = NSLock()
   private var enabledFlag: Bool
-  private var useSystemFlag: Bool
   private var stateDir: String?
   private var loginWatcher: Task<Void, Never>?
   #if !os(Linux)
@@ -135,7 +132,6 @@ public final class TailnetManager: @unchecked Sendable {
 
   private init() {
     enabledFlag = UserDefaults.standard.bool(forKey: Self.enabledKey)
-    useSystemFlag = UserDefaults.standard.bool(forKey: Self.useSystemKey)
   }
 
   public static var isSupported: Bool {
@@ -147,7 +143,6 @@ public final class TailnetManager: @unchecked Sendable {
   }
 
   public var enabled: Bool { lock.withLock { enabledFlag } }
-  public var useSystemTailscale: Bool { lock.withLock { useSystemFlag } }
 
   public func setStateDirectory(_ path: String) {
     lock.withLock { stateDir = path }
@@ -156,31 +151,10 @@ public final class TailnetManager: @unchecked Sendable {
   /// Restores the embedded Tailscale node on app launch if it was previously enabled.
   public func restoreIfEnabled(stateDirectory: String) {
     setStateDirectory(stateDirectory)
-    guard enabled && !useSystemTailscale && Self.isSupported else { return }
+    guard enabled && Self.isSupported else { return }
     Task.detached(priority: .utility) { [self] in
       try? self.start()
     }
-  }
-
-  public func setUseSystemTailscale(_ value: Bool) {
-    let shouldStart = lifecycleLock.withLock { () -> Bool in
-      let shouldStop = lock.withLock { () -> Bool in
-        useSystemFlag = value
-        UserDefaults.standard.set(value, forKey: Self.useSystemKey)
-        return value
-      }
-      if shouldStop {
-        stopNodeOnlyLocked()
-        return false
-      }
-      return lock.withLock { enabledFlag }
-    }
-    if shouldStart {
-      Task.detached(priority: .userInitiated) { [self] in
-        try? self.start()
-      }
-    }
-    PairedNetwork.changed()
   }
 
   public func start(hostname: String = "", authKey: String = "") throws {
@@ -188,7 +162,6 @@ public final class TailnetManager: @unchecked Sendable {
       let dir = lock.withLock { () -> String? in
         enabledFlag = true
         UserDefaults.standard.set(true, forKey: Self.enabledKey)
-        if useSystemFlag { return nil }
         return stateDir
       }
       guard let dir else { return }
@@ -292,7 +265,7 @@ public final class TailnetManager: @unchecked Sendable {
   ///   `URLSession` configured with `tsnet`'s authenticated loopback HTTP CONNECT proxy.
   public func webSocketSession(for url: URL, fallback: URLSession) -> (URL, URLSession) {
     guard let host = url.host, TailnetRouting.isTailnetHost(host) else { return (url, fallback) }
-    let active = lock.withLock { enabledFlag && !useSystemFlag }
+    let active = lock.withLock { enabledFlag }
     let st = status()
     guard active && st.isRunning else { return (url, fallback) }
 
@@ -330,14 +303,21 @@ public final class TailnetManager: @unchecked Sendable {
 
   /// Rewrites an `http://` tailnet URL to a local loopback TCP forwarder backed
   /// by `tsnet.Server.Dial` when the embedded node is running.
-  public func routeHTTPURL(_ url: URL) -> URL {
-    routeLoopbackURL(url, allowedSchemes: ["http"])
+  /// Rewrites a tailnet `http://` URL (including MagicDNS short names when
+  /// `includeShortNames` is true) to a loopback forwarder port backed by the
+  /// embedded `tsnet` node.
+  public func routeHTTPURL(_ url: URL, includeShortNames: Bool = false) -> URL {
+    routeLoopbackURL(url, allowedSchemes: ["http"], includeShortNames: includeShortNames)
   }
 
-  private func routeLoopbackURL(_ url: URL, allowedSchemes: Set<String>) -> URL {
-    guard let host = url.host, TailnetRouting.isTailnetHost(host) else { return url }
+  private func routeLoopbackURL(
+    _ url: URL, allowedSchemes: Set<String>, includeShortNames: Bool = false
+  ) -> URL {
+    guard let host = url.host else { return url }
+    let isShortName = includeShortNames && !host.contains(".") && !host.contains(":")
+    guard TailnetRouting.isTailnetHost(host) || isShortName else { return url }
     guard let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme) else { return url }
-    let active = lock.withLock { enabledFlag && !useSystemFlag }
+    let active = lock.withLock { enabledFlag }
     guard active && status().isRunning else { return url }
 
     #if canImport(ZuseTailnet)
@@ -403,7 +383,7 @@ public final class TailnetManager: @unchecked Sendable {
     let task = Task.detached(priority: .utility) { [weak self] in
       while !Task.isCancelled {
         guard let self else { return }
-        if !self.enabled || self.useSystemTailscale { return }
+        if !self.enabled { return }
         if self.status().isRunning {
           PairedNetwork.changed()
           return

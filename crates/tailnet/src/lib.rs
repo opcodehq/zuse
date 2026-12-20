@@ -90,6 +90,18 @@ impl TailnetStatus {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetPeer {
+    pub host_name: String,
+    #[serde(default)]
+    pub dns_name: Option<String>,
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
+    pub ips: Vec<String>,
+}
+
 /// Returns `true` when this binary was compiled with the embedded Go `tsnet`
 /// static library.
 pub fn is_supported() -> bool {
@@ -103,10 +115,11 @@ mod ffi {
     unsafe extern "C" {
         pub fn zuse_tailnet_start(config_json: *const c_char, err_out: *mut *mut c_char) -> u64;
         pub fn zuse_tailnet_status(handle: u64) -> *mut c_char;
-        pub fn zuse_tailnet_expose_tcp(
+        pub fn zuse_tailnet_expose_tcp_with_header(
             handle: u64,
             tailnet_port: u16,
             local_target: *const c_char,
+            header_token: *const c_char,
             err_out: *mut *mut c_char,
         ) -> c_int;
         pub fn zuse_tailnet_expose_https(
@@ -121,6 +134,7 @@ mod ffi {
             target_addr: *const c_char,
             err_out: *mut *mut c_char,
         ) -> c_int;
+        pub fn zuse_tailnet_peers(handle: u64, err_out: *mut *mut c_char) -> *mut c_char;
         pub fn zuse_tailnet_whois(
             handle: u64,
             addr: *const c_char,
@@ -198,14 +212,30 @@ impl TailnetNode {
     }
 
     pub fn expose_tcp(&self, tailnet_port: u16, local_target: &str) -> anyhow::Result<()> {
+        self.expose_tcp_with_peer_header(tailnet_port, local_target, "")
+    }
+
+    pub fn expose_tcp_with_peer_header(
+        &self,
+        tailnet_port: u16,
+        local_target: &str,
+        header_token: &str,
+    ) -> anyhow::Result<()> {
         #[cfg(has_tsnet)]
         {
             let handle = self.handle.load(std::sync::atomic::Ordering::Acquire);
             anyhow::ensure!(handle != 0, "tailnet node is stopped");
             let c_target = ffi::cstring(local_target)?;
+            let c_token = ffi::cstring(header_token)?;
             let mut err_ptr = std::ptr::null_mut();
             let rc = unsafe {
-                ffi::zuse_tailnet_expose_tcp(handle, tailnet_port, c_target.as_ptr(), &mut err_ptr)
+                ffi::zuse_tailnet_expose_tcp_with_header(
+                    handle,
+                    tailnet_port,
+                    c_target.as_ptr(),
+                    c_token.as_ptr(),
+                    &mut err_ptr,
+                )
             };
             if rc != 0 {
                 let msg = ffi::take_string(err_ptr)
@@ -216,7 +246,7 @@ impl TailnetNode {
         }
         #[cfg(not(has_tsnet))]
         {
-            let _ = (tailnet_port, local_target);
+            let _ = (tailnet_port, local_target, header_token);
             anyhow::bail!("Built-in Tailscale (tsnet) is not compiled into this binary")
         }
     }
@@ -279,6 +309,26 @@ impl TailnetNode {
         #[cfg(not(has_tsnet))]
         {
             let _ = target_addr;
+            anyhow::bail!("Built-in Tailscale (tsnet) is not compiled into this binary")
+        }
+    }
+
+    pub fn peers(&self) -> anyhow::Result<Vec<TailnetPeer>> {
+        #[cfg(has_tsnet)]
+        {
+            let handle = self.handle.load(std::sync::atomic::Ordering::Acquire);
+            anyhow::ensure!(handle != 0, "tailnet node is stopped");
+            let mut err_ptr = std::ptr::null_mut();
+            let ptr = unsafe { ffi::zuse_tailnet_peers(handle, &mut err_ptr) };
+            let Some(json) = ffi::take_string(ptr) else {
+                let msg = ffi::take_string(err_ptr)
+                    .unwrap_or_else(|| "tailnet peer listing failed".to_owned());
+                anyhow::bail!("{msg}");
+            };
+            Ok(serde_json::from_str(&json)?)
+        }
+        #[cfg(not(has_tsnet))]
+        {
             anyhow::bail!("Built-in Tailscale (tsnet) is not compiled into this binary")
         }
     }
