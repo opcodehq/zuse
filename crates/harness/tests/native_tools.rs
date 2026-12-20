@@ -693,7 +693,12 @@ async fn apply_patch_supports_multi_file_add_update_move_delete_and_preflight_va
 *** Delete File: gone.txt
 *** End Patch";
 
-    let res = value(fixture.call("apply_patch", json!({"patch": patch})).await.unwrap());
+    let res = value(
+        fixture
+            .call("apply_patch", json!({"patch": patch}))
+            .await
+            .unwrap(),
+    );
     assert_eq!(res["applied"], 4);
     assert_eq!(
         std::fs::read_to_string(fixture.checkout.join("sub/new.txt")).unwrap(),

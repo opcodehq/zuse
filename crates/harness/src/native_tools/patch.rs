@@ -429,7 +429,9 @@ pub(super) fn apply(
                     Some(target) => {
                         let dest_resolved = files.resolve(&target)?;
                         if !files.in_checkout(&dest_resolved) {
-                            return Err(error("Patch Move to target must stay inside the checkout"));
+                            return Err(error(
+                                "Patch Move to target must stay inside the checkout",
+                            ));
                         }
                         if dest_resolved != resolved && !seen_targets.insert(dest_resolved.clone())
                         {
@@ -498,8 +500,7 @@ pub(super) fn apply(
                 Some(dest) if dest != path => {
                     let outcome = files.change(&dest, None, |_| Ok(next_content), cancel)?;
                     files.delete(&path, &expected_hash, cancel)?;
-                    if let (Some(p), Some(h)) =
-                        (outcome["path"].as_str(), outcome["hash"].as_str())
+                    if let (Some(p), Some(h)) = (outcome["path"].as_str(), outcome["hash"].as_str())
                     {
                         changed.push((p.to_owned(), h.to_owned()));
                     }
@@ -514,8 +515,7 @@ pub(super) fn apply(
                 _ => {
                     let outcome =
                         files.change(&path, Some(&expected_hash), |_| Ok(next_content), cancel)?;
-                    if let (Some(p), Some(h)) =
-                        (outcome["path"].as_str(), outcome["hash"].as_str())
+                    if let (Some(p), Some(h)) = (outcome["path"].as_str(), outcome["hash"].as_str())
                     {
                         changed.push((p.to_owned(), h.to_owned()));
                     }

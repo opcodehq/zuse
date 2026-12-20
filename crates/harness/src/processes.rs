@@ -1,11 +1,11 @@
 //! Supervised commands, bounded artifacts and a durable notification outbox.
 pub mod sandbox;
 pub mod supervisor;
-pub use sandbox::{SandboxMode, SandboxPolicy};
 use crate::{Error, ToolContext};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::StreamExt;
+pub use sandbox::{SandboxMode, SandboxPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

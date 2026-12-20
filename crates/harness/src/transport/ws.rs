@@ -249,12 +249,7 @@ impl WsPool {
             .dispatched
             .store(true, std::sync::atomic::Ordering::Release);
         let dispatch_started = Instant::now();
-        if session
-            .socket
-            .send(WsMessage::Text(payload))
-            .await
-            .is_err()
-        {
+        if session.socket.send(WsMessage::Text(payload)).await.is_err() {
             return Err(failed("model_connection_failed"));
         }
         audit
@@ -266,8 +261,7 @@ impl WsPool {
         let stream_started = Instant::now();
         let mut assembly = stream::Assembly::new(audit.started);
         while !assembly.done {
-            let next =
-                tokio::time::timeout(Duration::from_secs(120), session.socket.next()).await;
+            let next = tokio::time::timeout(Duration::from_secs(120), session.socket.next()).await;
             let frame = match next {
                 Ok(Some(Ok(msg))) => msg,
                 Ok(None) | Ok(Some(Err(_))) => return Err(failed("stream_interrupted")),
@@ -275,8 +269,8 @@ impl WsPool {
             };
             match frame {
                 WsMessage::Text(text) => {
-                    let value: Value = serde_json::from_str(&text)
-                        .map_err(|_| failed("invalid_stream_json"))?;
+                    let value: Value =
+                        serde_json::from_str(&text).map_err(|_| failed("invalid_stream_json"))?;
                     let result = assembly.event(input, Protocol::Responses, value);
                     *audit.partial.lock().unwrap_or_else(|e| e.into_inner()) =
                         assembly.partial_usage(Protocol::Responses);

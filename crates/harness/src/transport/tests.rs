@@ -733,7 +733,9 @@ async fn responses_websocket_falls_back_to_http_sse_when_upgrade_is_rejected() {
         let mut buf = [0u8; 2048];
         let _ = ws_attempt.read(&mut buf).await;
         ws_attempt
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
             .await
             .unwrap();
         drop(ws_attempt);

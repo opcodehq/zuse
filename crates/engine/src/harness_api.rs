@@ -292,7 +292,7 @@ impl ApiModels {
                     allowed_reasoning: c.allowed_reasoning.clone(),
                     tool_namespace: c.tool_namespace.clone(),
                     include_encrypted_reasoning: c.include_encrypted_reasoning,
-                websocket: false,
+                    websocket: false,
                     client_version: None,
                 },
             },
