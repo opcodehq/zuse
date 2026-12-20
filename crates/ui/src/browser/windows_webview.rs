@@ -387,7 +387,7 @@ impl NativePage {
     pub fn set_shortcuts(&self, shortcuts: Vec<String>) {
         *self.0.shortcuts.borrow_mut() = shortcuts
             .iter()
-            .filter_map(|s| Keystroke::parse(s).ok())
+            .filter_map(|s| crate::settings::keybindings::parse_keystroke(s).ok())
             .collect();
     }
 
@@ -1336,5 +1336,5 @@ fn accelerator(key: u32) -> Option<Keystroke> {
         }
     }
     combo.push_str(&name);
-    Keystroke::parse(&combo).ok()
+    crate::settings::keybindings::parse_keystroke(&combo).ok()
 }
