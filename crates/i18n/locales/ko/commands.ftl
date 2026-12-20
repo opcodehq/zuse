@@ -163,7 +163,6 @@ commands-commands_stopping_background_tasks =
        *[other] 백그라운드 작업 { $count }개를 중지하는 중
     }
 commands-shortcuts_panel_title = 키보드 단축키
-commands-shortcuts_panel_description = 빈 작성기에 ?를 입력하면 언제든지 이 패널을 열 수 있습니다.
 commands-shortcuts_panel_chat = 채팅
 commands-shortcuts_panel_triggers = 작성기에 입력
 commands-shortcuts_panel_trigger_command = 명령 실행

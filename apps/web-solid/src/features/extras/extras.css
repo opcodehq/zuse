@@ -117,7 +117,6 @@
 
 /* Keyboard shortcuts (shell/chat_shortcuts.rs) */
 .x-dialog.x-shortcuts { width: min(672px, calc(100vw - 32px)); max-height: 80vh; overflow-y: auto; gap: 0; }
-.x-shortcuts-description { margin-top: 4px; }
 .x-shortcuts-columns { margin-top: 16px; display: flex; gap: 32px; }
 .x-shortcuts-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 @media (max-width: 639px) { .x-shortcuts-columns { flex-direction: column; gap: 16px; } }
