@@ -7,8 +7,7 @@ publish.workspace = true
 
 [features]
 default = ["gpui-fast"]
-gpui-fast = ["dep:gpui", "gpui-base/gpui-fast"]
-zkit-renderer = ["dep:zkit_core", "gpui-base/zkit-renderer"]
+gpui-fast = []
 
 [dependencies]
 zuse-i18n.workspace = true
@@ -20,8 +19,7 @@ zuse-protocol.workspace = true
 zuse-model.workspace = true
 zuse-ui-block.workspace = true
 uuid = { workspace = true, features = ["js"] }
-zkit_core = { workspace = true, optional = true }
-gpui = { workspace = true, optional = true }
+gpui.workspace = true
 gpui-base.workspace = true
 futures.workspace = true
 serde.workspace = true

@@ -104,7 +104,6 @@ impl Element for Frosted {
         let blur = self.always || theme.is_frost() || (self.floating && theme.floating_glass());
         if blur {
             window.paint_layer(bounds, |window| {
-                #[cfg(not(feature = "gpui-fast"))]
                 window.paint_backdrop_blur(
                     bounds,
                     Corners::all(px(self.corner_radius)),
@@ -115,15 +114,6 @@ impl Element for Frosted {
         } else {
             self.child.paint(window, cx);
         }
-    }
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for Frosted {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -190,14 +180,5 @@ impl Element for Layered {
         cx: &mut App,
     ) {
         window.paint_layer(bounds, |window| self.child.paint(window, cx));
-    }
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for Layered {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }

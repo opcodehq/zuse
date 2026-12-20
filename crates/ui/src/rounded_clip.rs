@@ -1,12 +1,12 @@
 //! [`rounded_clip`] — clips a child's whole subtree to its own bounds with
-//! rounded corners: quads, text and images
+//! rounded corners ([`Window::with_rounded_clip`]): quads, text and images
 //! are cut per pixel along the arcs, with an antialiased edge. Built for
 //! scrolling content inside a rounded card on glass, where no painted
 //! corner cover can hide what scrolls past the corners.
 
 use gpui::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Window,
+    Pixels, Window, px,
 };
 
 /// Clip `child` to its own bounds with `radius` corners. Takes the child's
@@ -70,39 +70,8 @@ impl Element for RoundedClip {
         window: &mut Window,
         cx: &mut App,
     ) {
-        #[cfg(feature = "gpui-fast")]
-        {
-            // Style::paint records Fast's rounded overflow scope only when both
-            // axes clip. Use the original bounds for the arcs, not the rectangle
-            // intersected with an ancestor's mask. No extra layout node needed.
-            let clip = gpui::Style {
-                overflow: gpui::point(gpui::Overflow::Hidden, gpui::Overflow::Hidden),
-                corner_radii: gpui::Corners {
-                    top_left: gpui::px(self.radius).into(),
-                    top_right: gpui::px(self.radius).into(),
-                    bottom_left: gpui::px(self.radius).into(),
-                    bottom_right: gpui::px(self.radius).into(),
-                },
-                ..Default::default()
-            };
-            clip.paint(bounds, window, cx, |window, cx| {
-                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                    self.child.paint(window, cx)
-                });
-            });
-        }
-        #[cfg(not(feature = "gpui-fast"))]
-        window.with_rounded_clip(bounds, gpui::px(self.radius), |window| {
+        window.with_rounded_clip(bounds, px(self.radius), |window| {
             self.child.paint(window, cx)
         });
-    }
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for RoundedClip {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }

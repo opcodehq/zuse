@@ -114,10 +114,22 @@ impl WorkspaceView {
                     Some("Workspace"),
                 )]);
             }
+            fn intern_key(key: &str) -> &'static str {
+                static KEYS: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::HashSet<&'static str>>,
+                > = std::sync::OnceLock::new();
+                let mut guard = KEYS.get_or_init(Default::default).lock().unwrap();
+                if let Some(&existing) = guard.get(key) {
+                    return existing;
+                }
+                let leaked: &'static str = Box::leak(key.to_owned().into_boxed_str());
+                guard.insert(leaked);
+                leaked
+            }
             let action = BrowserShortcut(Command::NewChat).name();
             for key in self.installed_shortcut_keys.drain(..) {
                 cx.bind_keys([KeyBinding::new(
-                    &key,
+                    intern_key(&key),
                     gpui::Unbind(action.into()),
                     Some("Workspace"),
                 )]);
@@ -129,7 +141,7 @@ impl WorkspaceView {
                 }
                 for key in keys(combo) {
                     cx.bind_keys([KeyBinding::new(
-                        &key,
+                        intern_key(&key),
                         BrowserShortcut(command),
                         Some("Workspace"),
                     )]);

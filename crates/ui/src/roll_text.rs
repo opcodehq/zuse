@@ -21,11 +21,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, ParentElement as _, Pixels, ShapedLine, SharedString, Style, Styled as _, TextRun,
-    Window, div, point, px,
+    LayoutId, ParentElement as _, Pixels, Radians, ScaledPixels, ShapedLine, SharedString, Style,
+    Styled as _, TextRun, TransformationMatrix, Window, div, point, px,
 };
-#[cfg(not(feature = "gpui-fast"))]
-use gpui::{Radians, ScaledPixels, TransformationMatrix};
 
 use crate::motion::{CubicBezier, EASE_OUT_QUINT, RESIZE, lerp, speed_scale};
 
@@ -36,7 +34,6 @@ const DURATION: Duration = Duration::from_millis(550);
 /// `{y: .35, scale: .6, rotate: 2, blur: .1, stagger: .3}`.
 const TRAVEL_EM: f32 = 0.35;
 const REST_SCALE: f32 = 0.6;
-#[cfg(not(feature = "gpui-fast"))]
 const TILT_DEG: f32 = 2.0;
 const BLUR_EM: f32 = 0.1;
 const STAGGER: f32 = 0.3;
@@ -176,15 +173,6 @@ struct Shaped {
     to: ShapedLine,
     font_size: Pixels,
     line_height: Pixels,
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for RollText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl RollText {
@@ -359,7 +347,6 @@ impl Element for RollText {
         let padding_top = (shaped.line_height - shaped.to.ascent - shaped.to.descent) / 2.0;
         let baseline = bounds.origin.y + padding_top + shaped.to.ascent;
         let center_y = f32::from(bounds.origin.y + shaped.line_height / 2.0);
-        #[cfg(not(feature = "gpui-fast"))]
         let scale_factor = window.scale_factor();
         // Vertical room for glyphs rolling past the line box, and a small
         // horizontal allowance for the blur halo; the width otherwise clips.
@@ -421,42 +408,23 @@ impl Element for RollText {
                 );
                 return;
             }
-            // Fast has no transformed glyph primitive. Scale around the same
-            // center via font size and origin, without the tilt or blur.
-            #[cfg(feature = "gpui-fast")]
-            {
-                let origin = point(
-                    px(center_x + dx + (left - center_x) * scale),
-                    px(center_y + dy + (f32::from(rest_origin.y) - center_y) * scale),
-                );
-                let _ = window.paint_glyph(
-                    origin,
-                    glyph.font,
-                    glyph.id,
-                    font_size * scale,
-                    color.opacity(alpha.min(1.0)),
-                );
-            }
-            #[cfg(not(feature = "gpui-fast"))]
-            {
-                // Mid-roll: one full-size raster, scaled and tilted about the
-                // glyph's center at composite time, softened by Scritto's blur.
-                let dev = |value: f32| ScaledPixels(value * scale_factor);
-                let transformation = TransformationMatrix::unit()
-                    .translate(point(dev(center_x + dx), dev(center_y + dy)))
-                    .rotate(Radians((TILT_DEG * motion).to_radians()))
-                    .scale(gpui::size(scale, scale))
-                    .translate(point(dev(-center_x), dev(-center_y)));
-                let _ = window.paint_glyph_transformed(
-                    rest_origin,
-                    glyph.font,
-                    glyph.id,
-                    font_size,
-                    color.opacity(alpha.min(1.0)),
-                    transformation,
-                    px(f32::from(font_size) * BLUR_EM * motion),
-                );
-            }
+            // Mid-roll: one full-size raster, scaled and tilted about the
+            // glyph's center at composite time, softened by Scritto's blur.
+            let dev = |value: f32| ScaledPixels(value * scale_factor);
+            let transformation = TransformationMatrix::unit()
+                .translate(point(dev(center_x + dx), dev(center_y + dy)))
+                .rotate(Radians((TILT_DEG * motion).to_radians()))
+                .scale(gpui::size(scale, scale))
+                .translate(point(dev(-center_x), dev(-center_y)));
+            let _ = window.paint_glyph_transformed(
+                rest_origin,
+                glyph.font,
+                glyph.id,
+                font_size,
+                color.opacity(alpha.min(1.0)),
+                transformation,
+                px(f32::from(font_size) * BLUR_EM * motion),
+            );
         };
         window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
             for glyph in &from_glyphs {

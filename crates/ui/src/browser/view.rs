@@ -8,16 +8,6 @@ use gpui::{
 };
 use zuse_i18n::messages as msg;
 
-// Fast has no presentation callback. Defer native updates until paint has
-// unwound without requesting another frame. Only zkit commits with presentation.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn sync_after_paint(window: &mut Window, _cx: &mut gpui::App, sync: impl Fn() + 'static) {
-    #[cfg(feature = "gpui-fast")]
-    window.defer(_cx, move |_, _| sync());
-    #[cfg(not(feature = "gpui-fast"))]
-    window.on_present(sync);
-}
-
 fn button(
     id: &'static str,
     label: &'static str,
@@ -187,11 +177,7 @@ impl BrowserSurface {
             match keystroke.key.as_str() {
                 "escape" => self.close_markup(window, cx),
                 "enter" => self.save_markup(window, cx),
-                "z" if keystroke.modifiers.secondary(
-                    #[cfg(feature = "gpui-fast")]
-                    cx,
-                ) =>
-                {
+                "z" if keystroke.modifiers.secondary(cx) => {
                     if let Some(markup) = &mut self.markup {
                         markup.undo();
                         cx.notify();
@@ -763,24 +749,17 @@ impl BrowserSurface {
         let mut body = body.cursor(self.page_cursor).child(
             gpui::canvas(
                 |_, _, _| (),
-                move |bounds, _, window, cx| {
+                move |bounds, _, window, _| {
                     // The Files panel slides over the page from the right.
                     let mut mask = window.content_mask().bounds;
                     let right = (window.viewport_size().width - right_occlusion).max(mask.left());
                     mask.size.width = mask.size.width.min(right - mask.left());
                     let scale = window.scale_factor();
-                    #[cfg(not(feature = "gpui-fast"))]
                     let composition = window.native_composition();
                     let page = std::rc::Rc::downgrade(&host);
-                    sync_after_paint(window, cx, move || {
+                    window.on_present(move || {
                         if let Some(page) = page.upgrade() {
-                            page.sync(
-                                bounds,
-                                mask,
-                                scale,
-                                #[cfg(not(feature = "gpui-fast"))]
-                                composition,
-                            );
+                            page.sync(bounds, mask, scale, composition);
                         }
                     });
                     // A drag that began in the page keeps extending its
@@ -1544,7 +1523,7 @@ impl BrowserSurface {
                                 (window.viewport_size().width - right_occlusion).max(mask.left());
                             mask.size.width = mask.size.width.min(right - mask.left());
                             let dragging = cx.has_active_drag();
-                            sync_after_paint(window, cx, move || {
+                            window.on_present(move || {
                                 if let Some(native) = native.upgrade() {
                                     native.borrow_mut().sync(
                                         bounds,
@@ -1602,7 +1581,7 @@ impl BrowserSurface {
                         // Keep the previous frame at its original scale while
                         // WebKit reflows; clipping never stretches the page.
                         let viewport=gpui::Bounds::new(bounds.origin,gpui::size(px(dimensions.width.0 as f32/image_scale),px(dimensions.height.0 as f32/image_scale)));
-                        let _=zuse_viewport::assets::paint_image(window,viewport,gpui::Corners::default(),image.clone());
+                        let _=window.paint_image(viewport,viewport,gpui::Corners::default(),image.clone(),0,false);
                     }
                 }).absolute().inset_0())
                 .on_mouse_down(MouseButton::Left,cx.listener(|this,event: &gpui::MouseDownEvent,w,cx| {

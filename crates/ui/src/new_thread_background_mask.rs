@@ -1,19 +1,11 @@
 //! Paint-time source-alpha feather. Resizing changes only GPU parameters, not
 //! the image identity, pixels, atlas entry, or an asynchronous raster job.
 use crate::settings::{NewThreadBackgroundAdjustment, WallpaperLook};
-#[cfg(not(feature = "gpui-fast"))]
-use gpui::ImageAlphaMask;
-use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, div, point, prelude::*, px, size};
+use gpui::{
+    App, Bounds, Corners, ImageAlphaMask, Pixels, RenderImage, Window, div, point, prelude::*, px,
+    size,
+};
 use std::{cell::Cell, rc::Rc, sync::Arc};
-
-// Fast supports rectangular clips, not source-alpha shaders. Approximate
-// the feather at half opacity and keep the reveal pass under the composer.
-#[cfg(feature = "gpui-fast")]
-#[derive(Clone, Copy)]
-pub(crate) struct ImageAlphaMask {
-    bottom: Pixels,
-    cutout: Option<Bounds<Pixels>>,
-}
 
 pub(crate) const CUTOUT_REVEAL_OPACITY: f32 = 0.68;
 
@@ -130,31 +122,6 @@ pub(crate) fn crop_for_adjustment(
     ]
 }
 
-#[cfg(feature = "gpui-fast")]
-fn mask(
-    bounds: Bounds<Pixels>,
-    composer: Bounds<Pixels>,
-    cutout: bool,
-    look: WallpaperLook,
-) -> ImageAlphaMask {
-    let height = f32::from(bounds.size.height);
-    let padding = px(3.0 + (height * f32::from(look.soft_edge) / 100.0).clamp(1.0, 180.0) / 2.0);
-    let bottom = bounds.bottom() - px(height * f32::from(look.bottom_fade) / 200.0);
-    ImageAlphaMask {
-        bottom,
-        cutout: cutout.then(|| {
-            Bounds::new(
-                point(composer.left() - padding, composer.top() - padding),
-                size(
-                    composer.size.width + padding * 2.0,
-                    (bottom - composer.top() + padding).max(px(0.0)),
-                ),
-            )
-        }),
-    }
-}
-
-#[cfg(not(feature = "gpui-fast"))]
 fn mask(
     bounds: Bounds<Pixels>,
     composer: Bounds<Pixels>,
@@ -199,17 +166,7 @@ fn mask(
     }
 }
 
-#[cfg(feature = "gpui-fast")]
-pub(crate) fn sample_mask(mask: ImageAlphaMask, point: gpui::Point<Pixels>) -> f32 {
-    if point.y >= mask.bottom || mask.cutout.is_some_and(|cutout| cutout.contains(&point)) {
-        0.0
-    } else {
-        1.0
-    }
-}
-
 /// Match the shader's rounded cutout and bottom fade at one window position.
-#[cfg(not(feature = "gpui-fast"))]
 pub(crate) fn sample_mask(mask: ImageAlphaMask, point: gpui::Point<Pixels>) -> f32 {
     let width = f32::from(mask.bounds.size.width).max(0.0);
     let height = f32::from(mask.bounds.size.height).max(0.0);
@@ -271,32 +228,6 @@ fn paint_adjusted_with_mask(
     else {
         return;
     };
-    #[cfg(feature = "gpui-fast")]
-    {
-        // Clip the full fitted image rather than refitting each strip: this
-        // keeps the source coordinates and outer corner radii continuous.
-        let mut paint = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels| {
-            if right <= left || bottom <= top {
-                return;
-            }
-            let bounds = Bounds::new(point(left, top), size(right - left, bottom - top));
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                let _ =
-                    window.paint_image(visible, fitted, corner_radii, source.clone(), frame, false);
-            });
-        };
-        let bottom = mask.map_or(visible.bottom(), |mask| mask.bottom);
-        let (left, right, top) = (visible.left(), visible.right(), visible.top());
-        if let Some(cutout) = mask.and_then(|mask| mask.cutout) {
-            let split = cutout.top().max(top).min(bottom);
-            paint(left, top, right, split);
-            paint(left, split, cutout.left().min(right), bottom);
-            paint(cutout.right().max(left), split, right, bottom);
-        } else {
-            paint(left, top, right, bottom);
-        }
-    }
-    #[cfg(not(feature = "gpui-fast"))]
     let _ =
         window.paint_image_fitted_masked(visible, fitted, corner_radii, source, frame, false, mask);
 }

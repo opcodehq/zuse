@@ -1,9 +1,4 @@
 #[cfg(target_family = "wasm")]
-extern crate zkit_core as gpui;
-#[cfg(target_family = "wasm")]
-extern crate zkit_platform as gpui_platform;
-
-#[cfg(target_family = "wasm")]
 mod account_connection;
 #[cfg(target_family = "wasm")]
 mod attachments;

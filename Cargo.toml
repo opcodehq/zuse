@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/zkit"]
 members = [
     "crates/revyl",
     "crates/handoff",
@@ -91,7 +90,7 @@ zuse-browser-page = { path = "crates/browser-page" }
 zuse-engine = { path = "crates/engine" }
 zuse-rpc = { path = "crates/rpc" }
 zuse-update = { path = "crates/update" }
-zuse-ui = { path = "crates/ui", default-features = false }
+zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
 zuse-theme = { path = "crates/theme" }
@@ -101,7 +100,7 @@ zuse-visual-gpu = { path = "crates/visual-gpu" }
 zuse-ui-block = { path = "crates/ui-block" }
 zuse-serve = { path = "crates/serve" }
 zuse-commands = { path = "crates/commands" }
-zuse-viewport = { path = "crates/viewport", default-features = false }
+zuse-viewport = { path = "crates/viewport" }
 zuse-model = { path = "crates/model" }
 zuse-plugins = { path = "crates/plugins" }
 axum = { version = "0.8", features = ["ws"] }
@@ -116,18 +115,16 @@ loro = "1.13"
 loro-protocol = "0.3"
 
 # Pinned native and browser rendering platform; provenance is in THIRD_PARTY_NOTICES.md.
-gpui = { package = "gpui-fast", version = "=0.1.16" }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.16", features = ["wayland", "x11", "font-kit", "runtime_shaders"] }
-zkit_core = { package = "gpui", git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
-zkit_platform = { package = "gpui_platform", git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509", features = [
+gpui = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
+gpui_platform = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3", features = [
     "wayland",
     "x11",
     "font-kit",
     "runtime_shaders",
 ] }
-gpui_tokio = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
-gpui-base = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
-zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
+gpui_tokio = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
+gpui-base = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
+zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
 
 # diffs
 similar = "2"
