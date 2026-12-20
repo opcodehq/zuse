@@ -77,6 +77,7 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
                 | zuse_protocol::handoff::WORKSPACE_PURPOSE
                 | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
                 | zuse_protocol::interns::COMPUTER_PURPOSE
+                | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
         )
     }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
@@ -347,14 +348,20 @@ impl RuntimeControl {
         // An Intern computer's launch carries its Intern: checked once here,
         // sealed with the computer, created by the computer when it starts.
         let intern_launch = intern_launch(&body, intern)?;
+        // Runtimes from before the rename advertise the legacy capability.
         if intern_launch.is_some()
+            && !crate::model_catalog::runtime_capability_available(
+                &self.pool,
+                zuse_protocol::interns::legacy::LAUNCH_CAPABILITY,
+            )
+            .await?
             && !crate::model_catalog::runtime_capability_available(
                 &self.pool,
                 zuse_protocol::interns::LAUNCH_CAPABILITY,
             )
             .await?
         {
-            return Err(ApiError::conflict("intern_launch_runtime_required"));
+            return Err(ApiError::conflict("zapper_launch_runtime_required"));
         }
         let staged_checkpoint =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
@@ -484,7 +491,7 @@ impl RuntimeControl {
             .and_then(|fence| fence.intern_thread)
             .map(serde_json::to_value)
             .transpose()
-            .map_err(|_| ApiError::bad_request("intern_thread_invalid"))?;
+            .map_err(|_| ApiError::bad_request("zapper_thread_invalid"))?;
         let batched = self.authority.is_some() && self.admission_batch_available().await?;
         let mut tx = self
             .pool
@@ -1258,20 +1265,23 @@ impl RuntimeControl {
                 .collect();
             config["automationAuthor"] = json!(format!("{name} (automation)"));
         }
+        // Stored names stay the pre-rename ones: older servers, runtimes and
+        // apps read them from this row and its bootstrap.
         if intern {
-            config["computerPurpose"] = json!(zuse_protocol::interns::COMPUTER_PURPOSE);
+            config["computerPurpose"] = json!(zuse_protocol::interns::legacy::COMPUTER_PURPOSE);
         }
         // An Intern's thread computer is its Intern's from the first listing.
         if let Some(link) = intern_thread {
-            config["computerPurpose"] = json!(zuse_protocol::interns::THREAD_COMPUTER_PURPOSE);
+            config["computerPurpose"] =
+                json!(zuse_protocol::interns::legacy::THREAD_COMPUTER_PURPOSE);
             // Named for its task, not the attributed first message.
             if let Some(name) = link["name"].as_str().filter(|n| !n.trim().is_empty()) {
                 config["title"] = json!(name.chars().take(160).collect::<String>());
             }
-            config[zuse_protocol::interns::THREAD_FIELD] = link;
+            config[zuse_protocol::interns::legacy::THREAD_FIELD] = link;
         }
         if let Some(command) = intern_launch {
-            config[zuse_protocol::interns::LAUNCH_KEY] = command;
+            config[zuse_protocol::interns::legacy::LAUNCH_KEY] = command;
         }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
@@ -1702,7 +1712,7 @@ fn intern_launch(body: &CreateWorkspace, intern: bool) -> Result<Option<Value>, 
     };
     if !intern {
         return Err(ApiError::bad_request(
-            "intern_launch_requires_intern_computer",
+            "zapper_launch_requires_zapper_computer",
         ));
     }
     let agent = agent_id(&body.agent)
@@ -1712,7 +1722,10 @@ fn intern_launch(body: &CreateWorkspace, intern: bool) -> Result<Option<Value>, 
     if let Some(code) = zuse_protocol::interns::launch_refusal(command, &coordinator) {
         return Err(ApiError::bad_request(code));
     }
-    Ok(Some(json!(command)))
+    // Older runtimes parse the sealed command with its pre-rename fields.
+    Ok(Some(zuse_protocol::interns::legacy::to_legacy_params(
+        json!(command),
+    )))
 }
 
 /// The harness a request's agent key names (`claude` is Claude Code).

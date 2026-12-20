@@ -31,8 +31,18 @@ pub struct InternReaction {
     pub on_reply: bool,
 }
 
-/// Prefix of a coordinator conversation's id: `intern-<intern>-<n>`.
-pub const COORDINATOR_CHAT_PREFIX: &str = "intern-";
+/// Prefix of a coordinator conversation's id: `zapper-<intern>-<n>`. Chat
+/// ids are stored and older desktops, servers, computers and phones only
+/// recognise this pre-rename prefix, so new ids keep it.
+pub const COORDINATOR_CHAT_PREFIX: &str = legacy::COORDINATOR_CHAT_PREFIX;
+/// Every coordinator id prefix a reader accepts: the minted one, the one a
+/// pre-release build of the rename minted, and the one from before Zots
+/// were renamed Zappers.
+pub const COORDINATOR_CHAT_PREFIXES: [&str; 3] = [
+    COORDINATOR_CHAT_PREFIX,
+    legacy::RENAMED_COORDINATOR_CHAT_PREFIX,
+    legacy::ZOT_COORDINATOR_CHAT_PREFIX,
+];
 /// The coordinator conversation a new Intern starts with. The engine that
 /// creates the Intern names it this way, so a cloud Intern's first
 /// conversation is known from its launch before its computer publishes it.
@@ -40,18 +50,21 @@ pub fn first_coordinator_chat(intern_id: &str) -> String {
     format!("{COORDINATOR_CHAT_PREFIX}{intern_id}-0")
 }
 
-/// Prefix of a thread an Intern delegated: `intern-worker-<commandId>`.
-pub const WORKER_CHAT_PREFIX: &str = "intern-worker-";
+/// Prefix of a thread an Intern delegated: `zapper-worker-<commandId>`, kept
+/// from before the rename for the same reason as [`COORDINATOR_CHAT_PREFIX`].
+pub const WORKER_CHAT_PREFIX: &str = legacy::WORKER_CHAT_PREFIX;
+/// Every thread id prefix a reader accepts (see [`COORDINATOR_CHAT_PREFIXES`]).
+pub const WORKER_CHAT_PREFIXES: [&str; 3] = [
+    WORKER_CHAT_PREFIX,
+    legacy::RENAMED_WORKER_CHAT_PREFIX,
+    legacy::ZOT_WORKER_CHAT_PREFIX,
+];
 
 /// Whether `chat_id` is the id a delegate command must give its thread.
 pub fn worker_chat_id_for(chat_id: &str, command_id: &str) -> bool {
-    [
-        WORKER_CHAT_PREFIX,
-        legacy::WORKER_CHAT_PREFIX,
-        legacy::ZOT_WORKER_CHAT_PREFIX,
-    ]
-    .iter()
-    .any(|prefix| chat_id.strip_prefix(prefix) == Some(command_id))
+    WORKER_CHAT_PREFIXES
+        .iter()
+        .any(|prefix| chat_id.strip_prefix(prefix) == Some(command_id))
 }
 
 /// Names from before Zappers were renamed Interns (plus older Zot names).
@@ -74,6 +87,9 @@ pub mod legacy {
     pub const WORKER_CHAT_PREFIX: &str = "zapper-worker-";
     /// Thread chat ids minted before Zots were renamed: `zot-worker-<commandId>`.
     pub const ZOT_WORKER_CHAT_PREFIX: &str = "zot-worker-";
+    /// Chat id prefixes a pre-release build of the rename minted; read only.
+    pub const RENAMED_COORDINATOR_CHAT_PREFIX: &str = "intern-";
+    pub const RENAMED_WORKER_CHAT_PREFIX: &str = "intern-worker-";
     /// Profile folder holding Intern state before the rename.
     pub const DATA_DIR: &str = "zappers";
     /// Profile folder holding state before Zots were renamed Zappers.
@@ -159,12 +175,65 @@ pub mod legacy {
                 .filter(|action| action["type"] == "delegate")
                 .and_then(|action| action.get_mut("worker"))
                 && let Some(id) = worker["chatId"].as_str()
-                && let Some(rest) = id.strip_prefix(super::WORKER_CHAT_PREFIX)
+                && let Some(rest) = id.strip_prefix(RENAMED_WORKER_CHAT_PREFIX)
             {
                 worker["chatId"] = format!("{WORKER_CHAT_PREFIX}{rest}").into();
             }
         }
         params
+    }
+
+    /// Method names from before Zots were renamed Zappers, with their
+    /// current names. Hosted web tabs and engines from before this rename
+    /// (forwarding to a peer) still send them.
+    pub const ZOT_METHODS: &[(&str, &str)] = &[
+        ("ZotCommand", crate::control::INTERN_COMMAND),
+        ("WatchZots", crate::control::WATCH_INTERNS),
+        ("ZotFiles", crate::control::INTERN_FILES),
+        ("ZotEvents", crate::control::INTERN_EVENTS),
+        ("ZotIssue", crate::control::INTERN_ISSUE),
+        ("AckZotEvents", crate::control::ACK_INTERN_EVENTS),
+        ("BindZotWorker", crate::control::BIND_INTERN_WORKER),
+    ];
+
+    /// A reply to a call made under a pre-rename method name, in the shape a
+    /// caller from before the rename reads: `zapperId` on events, and
+    /// `zappers`/`zapperComputers` with `zapper`/`zapperId` on cloud lists.
+    pub fn reply_to_legacy(current: &str, reply: serde_json::Value) -> serde_json::Value {
+        use crate::{control, methods};
+        match current {
+            control::INTERN_EVENTS => events_to_legacy(reply),
+            methods::CLOUD_INTERNS => rename_list(reply, "interns", "zappers", |snapshot| {
+                if let Some(object) = snapshot.as_object_mut()
+                    && let Some(intern) = object.remove("intern")
+                {
+                    object.entry(LAUNCH_FIELD).or_insert(intern);
+                }
+            }),
+            methods::CLOUD_INTERN_COMPUTERS => {
+                rename_list(reply, "internComputers", "zapperComputers", |computer| {
+                    if let Some(launch) = computer.get_mut("launch") {
+                        *launch = to_legacy_params(launch.take());
+                    }
+                    *computer = to_legacy_params(computer.take());
+                })
+            }
+            _ => reply,
+        }
+    }
+    fn rename_list(
+        mut reply: serde_json::Value,
+        from: &str,
+        to: &str,
+        item: impl Fn(&mut serde_json::Value),
+    ) -> serde_json::Value {
+        if let Some(object) = reply.as_object_mut()
+            && let Some(mut list) = object.remove(from)
+        {
+            list.as_array_mut().into_iter().flatten().for_each(item);
+            object.insert(to.to_owned(), list);
+        }
+        reply
     }
 
     /// Events as a client from before the rename reads them (`zapperId`).
@@ -218,7 +287,9 @@ pub struct InternModel {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InternSnapshot {
-    #[serde(alias = "zapper")]
+    /// Published under its pre-rename name: servers from before Zappers were
+    /// renamed Interns refuse a copy without it.
+    #[serde(rename = "zapper", alias = "intern")]
     pub intern: Intern,
     pub files: Vec<InternFile>,
     /// Events not yet acknowledged.
@@ -296,9 +367,12 @@ pub fn intern_owned_row(row: &serde_json::Value) -> bool {
 /// either as a plain chat.
 pub const CHATS_ONLY_QUERY: &str = "chats";
 
-/// The launch key of an Intern's computer: one computer per Intern.
+/// The launch key of an Intern's computer: one computer per Intern. The
+/// server stores it as the creation's idempotency key, so it keeps its name
+/// from before Zappers were renamed Interns: a retry from any app version
+/// finds the same computer.
 pub fn computer_key(intern_id: &str) -> String {
-    format!("intern:{intern_id}")
+    format!("zapper:{intern_id}")
 }
 
 /// Where a desktop's call to a cloud Intern goes: a new computer created
@@ -1556,8 +1630,9 @@ impl InternIssueDetails {
     rename_all_fields = "camelCase"
 )]
 pub enum InternIssueOwner {
-    /// The Intern itself, while it plans or decides.
-    #[serde(alias = "zapper")]
+    /// The Intern itself, while it plans or decides. Stored in issues and
+    /// read by older engines and clients under its pre-rename tag `zapper`.
+    #[serde(rename = "zapper", alias = "intern")]
     Intern,
     /// The person the Intern works for.
     User,
@@ -1788,7 +1863,7 @@ mod tests {
             &json!({"workspaceId": "w", "computerPurpose": "intern", "internId": "captain"})
         ));
         assert!(!is_computer_row(&json!({"workspaceId": "w"})));
-        assert_eq!(computer_key("captain"), "intern:captain");
+        assert_eq!(computer_key("captain"), "zapper:captain");
         let status = |state: &str, desired: &str| {
             ComputerStatus::of(&json!({"state": state, "desiredState": desired}))
         };
@@ -1813,7 +1888,7 @@ mod tests {
         assert_eq!(placeholder.config.name, "Captain");
         // Opening it before its computer publishes reaches the conversation
         // the computer creates, never an unnamed one.
-        assert_eq!(placeholder.coordinator_chat_id, "intern-captain-0");
+        assert_eq!(placeholder.coordinator_chat_id, "zapper-captain-0");
         assert!(
             launch_placeholder(&json!({"internId": "captain", "action": {"type": "delete"}}))
                 .is_none()
@@ -1852,7 +1927,7 @@ mod tests {
             Some("intern_launch_requires_create")
         );
         let wire = serde_json::to_value(&request).unwrap();
-        assert_eq!(wire[LAUNCH_FIELD]["internId"], "captain");
+        assert_eq!(wire[legacy::LAUNCH_FIELD]["internId"], "captain");
     }
 
     #[test]

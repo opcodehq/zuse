@@ -6,6 +6,7 @@ import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { RpcError } from "@/core/rpc";
+import { targetToWire } from "@/core/intern-legacy";
 import {
   ATTENTION_CAPABILITY, ATTENTION_CONFLICT, alertGate, alerts, label, nextDeadline, policyIn, policyState, quietSource, sidebarRow,
   snoozeError, stateOf, targetFor, targetKey, timerDelay, toPolicy, tomorrowMorning,
@@ -170,7 +171,9 @@ function send(change: AttentionChange, request: AttentionRequest) {
   const id = change.policy.changeId;
   // The attachment and scope this request belongs to.
   const token = preferencesToken();
-  return rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "changeAttention", change }).then(
+  // Intern targets go out under their pre-rename names, which every engine reads.
+  const wire = { ...change, target: targetToWire(change.target) };
+  return rpc.call<{ sidebarPreferences: unknown }>(M.MUTATE, { op: "changeAttention", change: wire }).then(
     reply => finish(id, change.target, token, "applied", reply.sidebarPreferences, request, null),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);

@@ -393,7 +393,7 @@ impl RuntimeControl {
         // An Intern's computer lives and goes with its Intern: it sleeps and
         // wakes, and deleting the Intern deletes it, but it is no chat to archive.
         if !administrative && action == Action::Archive && archive_refused(&row) {
-            return Err(ApiError::conflict("intern_computer_not_archivable"));
+            return Err(ApiError::conflict("zapper_computer_not_archivable"));
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
@@ -1131,9 +1131,9 @@ mod resume_failure_tests {
     use super::*;
     #[test]
     fn a_intern_computer_is_not_archived_like_a_chat() {
-        let launched = json!({"request_config": {"computerPurpose": "intern",
-            "internLaunch": {"internId": "captain"}}, "idempotency_key": "intern:captain"});
-        let older = json!({"request_config": {}, "idempotency_key": "intern:captain"});
+        let launched = json!({"request_config": {"computerPurpose": "zapper",
+            "zapperLaunch": {"zapperId": "captain"}}, "idempotency_key": "zapper:captain"});
+        let older = json!({"request_config": {}, "idempotency_key": "zapper:captain"});
         let chat = json!({"request_config": {}, "idempotency_key": "chat-1"});
         assert!(archive_refused(&launched) && archive_refused(&older));
         assert!(!archive_refused(&chat));

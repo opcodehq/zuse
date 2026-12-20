@@ -1622,7 +1622,11 @@ async fn run() -> Result<()> {
             )));
         // Intern files live on the scope Drive when the server offers it;
         // files from before move there once.
-        if updates.borrow().extra.get("internFilesOnDrive") == Some(&serde_json::json!(true)) {
+        // Servers send the pre-rename key; accept either.
+        if ["zapperFilesOnDrive", "internFilesOnDrive"]
+            .iter()
+            .any(|key| updates.borrow().extra.get(*key) == Some(&serde_json::json!(true)))
+        {
             let drive: Arc<dyn zuse_engine::interns::RemoteFiles> = Arc::new(
                 zuse_cloud_runtime::interns::DriveFiles::new(authority.clone(), updates.clone()),
             );
@@ -1652,7 +1656,11 @@ async fn run() -> Result<()> {
                 }
             });
         }
-        if updates.borrow().extra.get("internThreads") == Some(&serde_json::json!(true)) {
+        // Servers send the pre-rename key; accept either.
+        if ["zapperThreads", "internThreads"]
+            .iter()
+            .any(|key| updates.borrow().extra.get(*key) == Some(&serde_json::json!(true)))
+        {
             core.interns
                 .set_remote_threads(Arc::new(zuse_cloud_runtime::interns::OrchestrationThreads::new(
                     authority.clone(),

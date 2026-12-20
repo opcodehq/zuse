@@ -37,8 +37,12 @@ pub enum AttentionTarget {
     /// The root conversation of a thread; every tab shares it.
     Thread { thread_id: String },
     /// An Intern captain, independent of its current coordinator conversation.
+    /// Stored (as part of its registry key) and sent under its pre-rename
+    /// names, `zapper` and `zapperId`, which every synced device reads.
+    #[serde(rename = "zapper", alias = "intern")]
     Intern {
         home_device_id: String,
+        #[serde(rename = "zapperId", alias = "internId")]
         intern_id: String,
     },
     /// A cloud workspace catalog entry (never a synthetic local chat).
@@ -291,12 +295,16 @@ pub enum InternRole {
 pub struct InternBinding {
     pub chat_id: String,
     pub home_device_id: String,
+    /// `zapperId` in the synced registry row, as before the rename.
+    #[serde(rename = "zapperId", alias = "internId")]
     pub intern_id: String,
     pub role: InternRole,
 }
 
 impl InternBinding {
-    pub const REGISTRY_PREFIX: &str = "internBinding:";
+    /// Registry row ids, unchanged by the rename: devices on older versions
+    /// share the same rows.
+    pub const REGISTRY_PREFIX: &str = "zapperBinding:";
 
     pub fn registry_id(chat_id: &str) -> String {
         format!("{}{chat_id}", Self::REGISTRY_PREFIX)
@@ -408,15 +416,13 @@ pub fn stored_captain_target<'a>(
     root: &Chat,
     entries: &'a [AttentionEntry],
 ) -> Option<&'a AttentionTarget> {
-    use crate::interns::{COORDINATOR_CHAT_PREFIX, legacy};
     use crate::presentation::intern_panel::intern_thread_chat_id;
     if intern_thread_chat_id(&root.id) {
         return None;
     }
-    let rest = root
-        .id
-        .strip_prefix(COORDINATOR_CHAT_PREFIX)
-        .or_else(|| root.id.strip_prefix(legacy::COORDINATOR_CHAT_PREFIX))?;
+    let rest = crate::interns::COORDINATOR_CHAT_PREFIXES
+        .iter()
+        .find_map(|prefix| root.id.strip_prefix(prefix))?;
     entries.iter().map(|e| &e.target).find(|t| match t {
         AttentionTarget::Intern {
             home_device_id,

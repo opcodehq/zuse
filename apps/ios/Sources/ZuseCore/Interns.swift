@@ -5,10 +5,30 @@ import Foundation
 public enum InternProtocol {
   /// Advertised in `ControlInfo.capabilities` when the engine hosts Interns.
   public static let capability = "interns.v1"
-  /// Coordinator chats are `intern-<intern>-<n>`; `zot-` ids predate the rename.
-  public static let coordinatorPrefixes = ["intern-", "zot-"]
-  /// Delegated threads are `intern-worker-<commandId>`; `zot-worker-` predates the rename.
-  public static let workerPrefixes = ["intern-worker-", "zot-worker-"]
+  /// Every name an engine may advertise Interns under: engines from before Zappers were
+  /// renamed Interns only advertise `zappers.v1`.
+  public static let capabilities = [capability, Legacy.capability]
+  /// Coordinator chats are `intern-<intern>-<n>`; `zapper-` and `zot-` ids predate the renames.
+  public static let coordinatorPrefixes = ["intern-", "zapper-", "zot-"]
+  /// Delegated threads are `intern-worker-<commandId>`; `zapper-worker-` and `zot-worker-`
+  /// predate the renames.
+  public static let workerPrefixes = ["intern-worker-", "zapper-worker-", "zot-worker-"]
+
+  /// Names from before Zappers were renamed Interns. This app can reach an engine that
+  /// predates the rename, and every engine accepts the old names, so calls and request
+  /// fields go out under them. Mirrors `zuse_protocol::interns::legacy`.
+  /// Legacy, remove after one release.
+  public enum Legacy {
+    public static let capability = "zappers.v1"
+    public static let idField = "zapperId"
+    public static let watch = "WatchZappers"
+    public static let command = "ZapperCommand"
+    public static let files = "ZapperFiles"
+    public static let events = "ZapperEvents"
+    public static let ackEvents = "AckZapperEvents"
+    /// Issue owner tag for the Intern itself.
+    public static let ownerType = "zapper"
+  }
 }
 
 public enum InternStatus: String, Codable, Sendable, CaseIterable {
@@ -157,7 +177,7 @@ public enum InternIssueOwner: Codable, Sendable, Hashable {
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: Keys.self)
     switch try container.decode(String.self, forKey: .type) {
-    case "intern": self = .intern
+    case "intern", InternProtocol.Legacy.ownerType: self = .intern
     case "user": self = .user
     case "thread": self = .thread(chatId: try container.decode(String.self, forKey: .chatId))
     case let other:
@@ -168,7 +188,8 @@ public enum InternIssueOwner: Codable, Sendable, Hashable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: Keys.self)
     switch self {
-    case .intern: try container.encode("intern", forKey: .type)
+    // Engines from before the rename only read the old tag; newer ones read both.
+    case .intern: try container.encode(InternProtocol.Legacy.ownerType, forKey: .type)
     case .user: try container.encode("user", forKey: .type)
     case .thread(let chatId):
       try container.encode("thread", forKey: .type)
@@ -385,14 +406,15 @@ public struct InternEvent: Codable, Sendable, Hashable, Identifiable {
     self.acknowledged = acknowledged
   }
   private enum Keys: String, CodingKey {
-    case id, internId, zotId, workerChatId, kind, summary, acknowledged
+    case id, internId, zapperId, zotId, workerChatId, kind, summary, acknowledged
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     id = try c.decode(String.self, forKey: .id)
-    // Engines from before the rename send `zotId`.
+    // Engines answer the old method names with `zapperId`; older ones send `zotId`.
     internId =
       try c.decodeIfPresent(String.self, forKey: .internId)
+      ?? c.decodeIfPresent(String.self, forKey: .zapperId)
       ?? c.decode(String.self, forKey: .zotId)
     workerChatId = try c.decode(String.self, forKey: .workerChatId)
     kind = try c.decode(String.self, forKey: .kind)

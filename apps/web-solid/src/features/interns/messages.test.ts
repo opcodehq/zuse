@@ -42,3 +42,8 @@ test("a lone emoji answers the person's message", () => {
   assert.equal(reactionReply({ ...reply, status: "streaming" } as SessionMessageEntry, entry({})), null);
   assert.equal(reactionReply(reply, undefined), null);
 });
+
+test("reads messages saved before Zappers were renamed Interns", () => {
+  const text = '[Message from Zapper {"zapperId":"z","chatId":"c","name":"Bruno"}]\n\nhi\n\n[Zapper execution context]\nbrief';
+  assert.deepEqual(internMessage(text), { sender: { internId: "z", chatId: "c", name: "Bruno" }, text: "hi" });
+});

@@ -14,7 +14,7 @@ import { loadWorkspaces } from "@/features/plugins-cloud/cloud/state";
 import type { CloudContextProject } from "@/features/plugins-cloud/cloud/types";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore, reconcile, snapshot } from "solid-js";
-import { computerStatus, createBody, mergeInterns, type CloudIntern, type ComputerRow, type ComputerStatus, type LaunchModel, type InternSnapshot } from "./cloud-model";
+import { computerStatus, computersFromWire, createBody, launchFromWire, mergeInterns, snapshotsFromWire, type CloudIntern, type ComputerRow, type ComputerStatus, type LaunchModel } from "./cloud-model";
 
 const POLL = 15_000;
 export const inCloudComputer = () => location.hash.startsWith("#cloud=");
@@ -57,11 +57,10 @@ export async function refreshCloudInterns() {
   reading = true;
   clearTimeout(timer);
   try {
-    const reply = await rpc.call<{ internComputers?: ComputerRow[] }>(M.CLOUD_INTERN_COMPUTERS, bound(who));
+    const reply = await rpc.call<unknown>(M.CLOUD_INTERN_COMPUTERS, bound(who));
     if (mine !== generation) return;
     if (!boundReply(reply, who)) throw new Error("Your workspace changed. Refresh to continue.");
-    const listed = (reply as { internComputers?: ComputerRow[] }).internComputers;
-    const computers = (Array.isArray(listed) ? listed : []).filter(row => row?.internId && row.workspace?.workspaceId && !deleted.has(row.internId));
+    const computers = computersFromWire(reply).filter(row => row?.internId && row.workspace?.workspaceId && !deleted.has(row.internId));
     // Inside a computer's frame its own engine streams the Intern; only the computer's state comes from here.
     const snapshots = hostedInterns() ? await readSnapshots(computers, who) : {};
     if (mine !== generation) return;
@@ -89,8 +88,8 @@ async function readSnapshots(computers: ComputerRow[], who: Owner) {
   const entries = await Promise.all(computers.filter(row => computerStatus(row.workspace)).map(async row => {
     const id = row.workspace.workspaceId;
     try {
-      const reply = await rpc.call<{ accountId?: string; interns?: InternSnapshot[] }>(M.CLOUD_INTERNS, bound(who, { workspaceId: id }));
-      return [id, reply?.accountId === who.accountId && Array.isArray(reply.interns) ? reply.interns : null] as const;
+      const reply = await rpc.call<{ accountId?: string }>(M.CLOUD_INTERNS, bound(who, { workspaceId: id }));
+      return [id, reply?.accountId === who.accountId ? snapshotsFromWire(reply) : null] as const;
     } catch { return [id, null] as const; }
   }));
   return Object.fromEntries(entries);
@@ -133,7 +132,7 @@ export async function createCloudIntern(id: string, config: InternConfig, projec
     const workspace = reply.workspace?.workspace ?? reply.workspace;
     setCloudInterns(draft => { draft.creating = false; });
     if (workspace?.workspaceId) {
-      const row: ComputerRow = { internId: id, workspace: { workspaceId: workspace.workspaceId, state: workspace.state ?? "starting", desiredState: workspace.desiredState ?? "running" }, launch: body.intern as ComputerRow["launch"] };
+      const row: ComputerRow = { internId: id, workspace: { workspaceId: workspace.workspaceId, state: workspace.state ?? "starting", desiredState: workspace.desiredState ?? "running" }, launch: launchFromWire(body.zapper) };
       show([...(snapshot(cloudInterns.computers) as ComputerRow[]).filter(item => item.internId !== id), row], {});
     }
     void refreshCloudInterns();
@@ -156,7 +155,7 @@ export async function deleteCloudIntern(id: string) {
   const mine = generation;
   setCloudInterns(draft => { draft.deleting = id; draft.deleteError = null; });
   try {
-    const reply = await rpc.call<unknown>(M.CLOUD_INTERN_COMPUTER_DELETE, bound(who, { internId: id }));
+    const reply = await rpc.call<unknown>(M.CLOUD_INTERN_COMPUTER_DELETE, bound(who, { internId: id, zapperId: id }));
     if (mine !== generation) return false;
     if (!boundReply(reply, who)) throw new Error("Your workspace changed. Refresh to continue.");
     forget(id);
@@ -193,13 +192,19 @@ export async function openCloudThread(internId: string, chatId: string) {
 
 // ── A computer's frame and the app around it ─────────────────────────────
 type HostMessage = { kind: "deleted"; internId: string } | { kind: "thread"; internId: string; chatId: string };
-const CHANNEL = "zuse.cloud-intern";
+// The pre-rename channel and id field (`zapperId`), sent beside the current one: a frame and the app
+// around it may come from builds on either side of the rename.
+const CHANNEL = "zuse.cloud-zapper";
+const CHANNELS = [CHANNEL, "zuse.cloud-intern"];
 export function tellHost(message: HostMessage) {
-  if (inCloudComputer() && window.parent !== window) window.parent.postMessage({ channel: CHANNEL, ...message }, location.origin);
+  if (inCloudComputer() && window.parent !== window) window.parent.postMessage({ channel: CHANNEL, ...message, zapperId: message.internId }, location.origin);
 }
 if (typeof window !== "undefined") window.addEventListener("message", event => {
-  const message = event.data as (HostMessage & { channel?: string }) | null;
-  if (event.origin !== location.origin || message?.channel !== CHANNEL || !hostedInterns() || !cloudIntern(message.internId)) return;
+  const raw = event.data as (Partial<HostMessage> & { channel?: string; zapperId?: string }) | null;
+  const internId = raw?.internId ?? raw?.zapperId;
+  if (event.origin !== location.origin || !CHANNELS.includes(raw?.channel ?? "") || typeof internId !== "string") return;
+  const message = { ...raw, internId } as HostMessage;
+  if (!hostedInterns() || !cloudIntern(message.internId)) return;
   if (message.kind === "thread" && typeof message.chatId === "string") void openCloudThread(message.internId, message.chatId);
   if (message.kind === "deleted") {
     forget(message.internId);

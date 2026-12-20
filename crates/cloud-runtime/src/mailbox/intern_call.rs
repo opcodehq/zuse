@@ -18,7 +18,7 @@ pub(super) fn decode(
     envelope: &CommandEnvelope,
     bytes: &[u8],
 ) -> std::result::Result<Call, &'static str> {
-    let call: Call = serde_json::from_slice(bytes).map_err(|_| "command-payload-invalid")?;
+    let mut call: Call = serde_json::from_slice(bytes).map_err(|_| "command-payload-invalid")?;
     if call.command_id != envelope.command_id || call.session_id != envelope.session_id {
         return Err("command-payload-identity-mismatch");
     }
@@ -36,9 +36,15 @@ pub(super) fn decode(
         return Err("intern-call-params-invalid");
     }
     // The session of an Intern call is the Intern it is for.
-    if params.get("internId").and_then(Value::as_str) != Some(call.session_id.as_str()) {
+    let intern = params
+        .get("internId")
+        .or_else(|| params.get(zuse_protocol::interns::legacy::ID_FIELD));
+    if intern.and_then(Value::as_str) != Some(call.session_id.as_str()) {
         return Err("intern-call-scope-mismatch");
     }
+    // Senders use the names from before Zappers were renamed Interns; this
+    // engine runs the call under its current names.
+    (call.method, call.params) = relay::current_call(&call.method, call.params);
     Ok(call)
 }
 
@@ -233,6 +239,30 @@ mod tests {
         ] {
             assert_eq!(decode(&envelope, &call(method, params)).err(), Some(code));
         }
+    }
+
+    /// Clients and servers send pre-rename names; the engine runs the call
+    /// under its current ones.
+    #[test]
+    fn a_call_under_pre_rename_names_runs_under_current_ones() {
+        let envelope = envelope(relay::KIND);
+        let decoded = decode(
+            &envelope,
+            &call("ZapperCommand", json!({"zapperId":"intern"})),
+        )
+        .unwrap();
+        assert_eq!(decoded.method, zuse_protocol::control::INTERN_COMMAND);
+        assert_eq!(decoded.params, json!({"internId":"intern"}));
+        assert_eq!(
+            decode(&envelope, &call("ZapperFiles", json!({"zapperId":"other"}))).err(),
+            Some("intern-call-scope-mismatch")
+        );
+        let page = decode(
+            &envelope,
+            &call("ZapperReplyPage", json!({"zapperId":"intern","cursor":"c"})),
+        )
+        .unwrap();
+        assert_eq!(page.method, relay::PAGE_METHOD);
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub(crate) const ACCESS_CHANGED: &str = "Your Zuse access to this workspace chan
 pub(crate) const TRY_AGAIN: &str = "Zuse couldn't start this task. Try again in a moment.";
 
 fn unavailable() -> ApiError {
-    ApiError::unavailable("intern_chat_unavailable")
+    ApiError::unavailable("zapper_chat_unavailable")
 }
 
 /// Look up one cloud Intern visible to `access` on `workspace`.
@@ -32,7 +32,7 @@ pub(crate) async fn cloud_intern(
         .into_iter()
         .find(|s| s.intern.id == intern)
         .map(|s| s.intern)
-        .ok_or_else(|| ApiError::not_found("cloud_intern_not_found"))
+        .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
 }
 
 /// Verify workspace billing and team-computer sender admission before creating
@@ -111,19 +111,19 @@ pub(crate) async fn wake_channel_joined(
     now: i64,
 ) {
     let tool = if platform == "Discord" {
-        "intern_discord"
+        "zapper_discord"
     } else {
-        "intern_slack"
+        "zapper_slack"
     };
     let text = format!(
         "You were just added to {platform} ({place_name}, id: {place_id}).\n\n\
          1. Read the recent messages there using `{tool}` (and inspect your linked repositories/GitHub status if relevant to your job).\n\
-         2. Make sure you have an active hourly check-in automation via `intern_automation` (`cron: \"0 * * * *\"`, `onlyWhenNew: true`) if you don't already have one.\n\
+         2. Make sure you have an active hourly check-in automation via `zapper_automation` (`cron: \"0 * * * *\"`, `onlyWhenNew: true`) if you don't already have one.\n\
          3. Post a short, natural greeting to {platform} using `{tool}` `post` that immediately adds value based on what people are actually discussing or working on right now, through the lens of your purpose and INSTRUCTIONS.md. Keep it concise and concrete — never a generic \"Hi, I'm a bot\" message. If the channel is completely empty, a one-line hello naming what you're here to help with is enough."
     );
     // Deterministic IDs make retries idempotent for the same channel binding.
     let command = format!("channel-joined-{platform}-{place_id}");
-    let message = format!("intern-join-{platform}-{place_id}");
+    let message = format!("zapper-join-{platform}-{place_id}");
     // Mark as an unprompted system wake (`typed: false`) so `post_turn` enforces
     // the unanswered-post hold on Slack and Discord.
     let source = Some(MessageSource::Intern {

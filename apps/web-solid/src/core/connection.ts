@@ -8,7 +8,6 @@ import { RpcClient, type Subscription } from "./rpc";
 import { applyListUpdate, isResetListFrame, ListDesync, setState, state, type ConnectionStatus, type ListDomain } from "./store";
 import { OwnerTransport, type Transport } from "./transport";
 import type { Intern } from "./intern-types";
-import { wireMethod } from "./intern-legacy";
 import { reconcile } from "solid-js";
 
 export const rpc = new RpcClient();
@@ -209,7 +208,7 @@ onConnected(() => {
   const hosted = hostedBrowser() && !location.hash.startsWith("#cloud=");
   setState(draft => { draft.internsReady = hosted; draft.internsError = null; });
   if (hosted) return;
-  return rpc.subscribe<Intern[]>(wireMethod(M.CONTROL_WATCH_INTERNS), {}, rows => {
+  return rpc.subscribe<Intern[]>(M.CONTROL_WATCH_INTERNS, {}, rows => {
     setState(draft => {
       reconcile(rows, "id")(draft.interns);
       draft.internsReady = true;

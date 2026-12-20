@@ -10,7 +10,7 @@ import { uuid, errorText } from "@/core/util";
 import { openChat, view } from "@/core/view";
 import { internForChat } from "@/core/interns";
 import { internsEnabled } from "@/core/experiments";
-import { eventsFromWire, wireMethod, wireParams } from "@/core/intern-legacy";
+import { eventsFromWire } from "@/core/intern-legacy";
 import type {
   Intern,
   InternAction,
@@ -62,8 +62,8 @@ async function execute(request: NonNullable<typeof retry>) {
   });
   try {
     const result = await rpc.call<Intern | null>(
-      wireMethod(M.CONTROL_INTERN_COMMAND),
-      wireParams({ ...request.command, targetDeviceId: request.targetDeviceId }),
+      M.CONTROL_INTERN_COMMAND,
+      { ...request.command, targetDeviceId: request.targetDeviceId },
     );
     accept(result, request.command.internId);
     retry = null;
@@ -184,8 +184,8 @@ async function fetchResources(intern: Intern) {
   });
   try {
     const [files, events] = await Promise.all([
-      rpc.call<InternFile[]>(wireMethod(M.CONTROL_INTERN_FILES), wireParams({ ...target, history: true })),
-      rpc.call<InternEvent[]>(wireMethod(M.CONTROL_INTERN_EVENTS), wireParams(target)).then(eventsFromWire),
+      rpc.call<InternFile[]>(M.CONTROL_INTERN_FILES, { ...target, history: true }),
+      rpc.call<InternEvent[]>(M.CONTROL_INTERN_EVENTS, target).then(eventsFromWire),
     ]);
     if (mine !== requestNumber || displayedInternId !== id) return;
     setResources((draft) => {

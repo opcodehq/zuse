@@ -59,9 +59,9 @@ Object.assign(rpc, {
     if (method === M.LIST_BRANCHES) return ["web-parity", "main"];
     if (method === M.GET_CHANGE_REQUEST_REPOSITORY) return "opcodehq/zuse";
     if (method === M.LIST_CHANGE_REQUEST_PAGE) return { items: [{ number: 42, title: "Match the desktop workspace", url: "https://github.com/opcodehq/zuse/pull/42", repository: "opcodehq/zuse", state: "open", isDraft: false, author: { login: "developer" }, additions: 24, deletions: 8, updatedAt: new Date().toISOString() }], totalCount: 1, nextCursor: null };
-    if (method === "ZotEvents") return [];
-    if (method === "ZotFiles") return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Intern panel."}];
-    if (method === "ZotCommand") {
+    if (method === M.CONTROL_INTERN_EVENTS) return [];
+    if (method === M.CONTROL_INTERN_FILES) return [{path:"INSTRUCTIONS.md",version:1,content:"Generated instructions"},{path:"notes/plan.md",version:1,content:"# First version"},{path:"notes/plan.md",version:2,content:"# Current plan\n\nShip the desktop-aligned Intern panel."}];
+    if (method === M.CONTROL_INTERN_COMMAND) {
       const request = params as {action:{type:string;issueId:string;details:Intern["issues"][number]["details"]}};
       const next = structuredClone(sampleIntern);
       if (request.action.type === "configure") next.config = (request.action as unknown as {config:Intern["config"]}).config;

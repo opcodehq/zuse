@@ -870,7 +870,7 @@ fn intern_badge(call: &ToolCall) -> Option<serde_json::Value> {
     else {
         return None;
     };
-    if server != "zuse" || tool != "intern_command" {
+    if server != "zuse" || current_tool(tool) != "intern_command" {
         return None;
     }
     let action = input.get("action")?;
@@ -889,17 +889,23 @@ fn intern_badge(call: &ToolCall) -> Option<serde_json::Value> {
     }
 }
 
+/// A Zuse tool's current name: transcripts saved before Zappers were renamed
+/// Interns, and agents on older engines, name Intern tools `zapper_*`.
+fn current_tool(tool: &str) -> &str {
+    zuse_protocol::interns::legacy::current_tool(tool).unwrap_or(tool)
+}
+
 /// Whether `call` is an Intern's `intern_automation` tool, under any
-/// harness's naming.
+/// harness's naming and either name.
 fn is_automation_call(call: &ToolCall) -> bool {
     match call {
         ToolCall::Mcp { server, tool, .. } => {
-            server == "zuse" && tool.rsplit("__").next() == Some("intern_automation")
+            server == "zuse"
+                && tool.rsplit("__").next().map(current_tool) == Some("intern_automation")
         }
-        ToolCall::Unknown { name, .. } => matches!(
-            name.as_str(),
-            "mcp__zuse__intern_automation" | "zuse_intern_automation"
-        ),
+        ToolCall::Unknown { name, .. } => ["mcp__zuse__", "zuse_"]
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).map(current_tool) == Some("intern_automation")),
         _ => false,
     }
 }
@@ -1507,6 +1513,26 @@ mod tests {
             sanitize_tool_call(&call(serde_json::json!({"type":"private"}))),
             ToolCall::Mcp { input: None, .. }
         ));
+    }
+
+    /// Agents on older engines, and transcripts saved before the rename,
+    /// name the Intern tools `zapper_*`.
+    #[test]
+    fn intern_tools_keep_their_badges_under_pre_rename_names() {
+        let command = ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "zapper_command".into(),
+            input: Some(serde_json::json!({"action":{"type":"delegate"},"commandId":"private"})),
+        };
+        assert!(
+            matches!(sanitize_tool_call(&command), ToolCall::Mcp { input: Some(v), .. } if v == serde_json::json!({"action":{"type":"delegate"}}))
+        );
+        for name in ["mcp__zuse__zapper_automation", "zuse_zapper_automation"] {
+            assert!(is_automation_call(&ToolCall::Unknown {
+                name: name.into(),
+                input: None,
+            }));
+        }
     }
 
     #[test]

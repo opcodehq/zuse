@@ -33,7 +33,14 @@ pub enum InternDiscordAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InternDiscordRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapperId")]
+    /// Sent as `zapperId`, the only name servers from before Zappers were
+    /// renamed Interns read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapperId",
+        alias = "internId"
+    )]
     pub intern_id: Option<String>,
     pub request: InternDiscordAction,
     #[serde(default)]

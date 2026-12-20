@@ -58,7 +58,7 @@ impl WorkspaceView {
     /// client can reach an engine that predates the rename, and every engine
     /// accepts the old names. Replies are still matched under the current
     /// name. Legacy, remove after one release.
-    fn intern_call(&mut self, method: &'static str, params: Value) -> u64 {
+    pub(crate) fn intern_call(&mut self, method: &'static str, params: Value) -> u64 {
         let wire = zuse_protocol::methods::spec(method)
             .legacy
             .unwrap_or(method);
@@ -510,14 +510,22 @@ impl WorkspaceView {
             action,
         };
         if let InternAction::Delegate { worker, .. } = &mut command.action {
-            worker.chat_id = format!("intern-worker-{}", command.command_id);
+            worker.chat_id = format!(
+                "{}{}",
+                zuse_protocol::interns::WORKER_CHAT_PREFIX,
+                command.command_id
+            );
         }
         if let Some(previous) = &self.interns.retry {
             let mut comparison = command.clone();
             comparison.command_id = previous.command_id.clone();
             comparison.expected_revision = previous.expected_revision;
             if let InternAction::Delegate { worker, .. } = &mut comparison.action {
-                worker.chat_id = format!("intern-worker-{}", previous.command_id);
+                worker.chat_id = format!(
+                    "{}{}",
+                    zuse_protocol::interns::WORKER_CHAT_PREFIX,
+                    previous.command_id
+                );
             }
             if serde_json::to_value(comparison).ok() == serde_json::to_value(previous).ok() {
                 command = previous.clone();

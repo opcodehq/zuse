@@ -1,6 +1,7 @@
 // Request admission and stream lifetime over one transport. Mirrors crates/rpc framing.
 import { M, retryableRead } from "./methods";
 import type { Transport } from "./transport";
+import { wireRequest } from "./intern-legacy";
 
 interface ServerFrame {
   id: number;
@@ -153,10 +154,12 @@ export class RpcClient {
     }
     const id = this.nextId++;
     try {
-      const bound = this.profileBinding && params && typeof params === "object" && !Array.isArray(params)
-        ? { ...params, _zuseProfile: this.profileBinding }
-        : params;
-      this.transport.send(JSON.stringify({ id, method, params: bound }));
+      // Renamed Intern methods go out under their old names, which every engine accepts.
+      const wire = wireRequest(method, params);
+      const bound = this.profileBinding && wire.params && typeof wire.params === "object" && !Array.isArray(wire.params)
+        ? { ...wire.params, _zuseProfile: this.profileBinding }
+        : wire.params;
+      this.transport.send(JSON.stringify({ id, method: wire.method, params: bound }));
     } catch {
       fail(new RpcError("The engine is not connected. This request was not sent."));
       return null;

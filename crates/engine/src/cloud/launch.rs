@@ -195,7 +195,7 @@ impl CloudApi {
             .request_scoped(
                 token,
                 &["v1", "cloud", "workspaces"],
-                Some(serde_json::to_value(request)?),
+                Some(request.to_wire()?),
                 organization,
                 &[],
             )

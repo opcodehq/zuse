@@ -31,7 +31,7 @@ fn command_id(value: &str) -> bool {
 
 /// The lane of an Intern's calls: in order, apart from its chats.
 fn lane(intern: &str) -> String {
-    format!("intern:{intern}")
+    format!("zapper:{intern}")
 }
 
 impl RuntimeControl {
@@ -45,18 +45,20 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         if !command_id(&request.command_id) {
-            return Err(ApiError::bad_request("intern_call_identity_invalid"));
+            return Err(ApiError::bad_request("zapper_call_identity_invalid"));
         }
         if !relay::METHODS.contains(&request.method.as_str()) {
-            return Err(ApiError::bad_request("intern_call_method_invalid"));
+            return Err(ApiError::bad_request("zapper_call_method_invalid"));
         }
         let Value::Object(mut params) = request.params else {
-            return Err(ApiError::bad_request("intern_call_invalid"));
+            return Err(ApiError::bad_request("zapper_call_invalid"));
         };
         params.retain(|key, _| !client_only(key));
-        let params = Value::Object(params);
+        // Relayed under the pre-rename method and field names (`zapperId`),
+        // which runtimes of every version read; clients may send either.
+        let (method, params) = relay::wire_call(&request.method, Value::Object(params));
         if serde_json::to_vec(&params).map_or(true, |bytes| bytes.len() > relay::PARAMS_BYTES) {
-            return Err(ApiError::bad_request("intern_call_too_large"));
+            return Err(ApiError::bad_request("zapper_call_too_large"));
         }
         self.require_workspace_plan(&access.owner_id, now).await?;
         let fresh = self
@@ -72,13 +74,13 @@ impl RuntimeControl {
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         self.authorize_task_command_row(&row, authorized, true)?;
         let intern = intern_of(&row)?;
-        if params["internId"].as_str() != Some(intern) {
-            return Err(ApiError::bad_request("intern_call_scope_mismatch"));
+        if params["zapperId"].as_str() != Some(intern) {
+            return Err(ApiError::bad_request("zapper_call_scope_mismatch"));
         }
-        if relay::manages(&request.method, &params) {
+        if relay::manages(&method, &params) {
             WorkspaceChat::from_row(&row)?
                 .authorize(authorized, ChatOperation::ManageIntern)
-                .map_err(|_| ApiError::forbidden("intern_owner_required"))?;
+                .map_err(|_| ApiError::forbidden("zapper_owner_required"))?;
         }
         if !task_commands::command_mode(&row) || row["wrapped_transcript_key"].is_null() {
             return Err(ApiError::conflict("cloud_command_runtime_update_required"));
@@ -105,11 +107,11 @@ impl RuntimeControl {
         let call = Call {
             command_id: request.command_id.clone(),
             session_id: intern.to_owned(),
-            method: request.method,
+            method,
             params,
         };
         let bytes = zeroize::Zeroizing::new(
-            serde_json::to_vec(&call).map_err(|_| ApiError::bad_request("intern_call_invalid"))?,
+            serde_json::to_vec(&call).map_err(|_| ApiError::bad_request("zapper_call_invalid"))?,
         );
         let envelope = self.seal_command(
             &row,
@@ -166,7 +168,7 @@ impl RuntimeControl {
         command: &str,
     ) -> Result<Value, ApiError> {
         if !command_id(command) {
-            return Err(ApiError::bad_request("intern_call_identity_invalid"));
+            return Err(ApiError::bad_request("zapper_call_identity_invalid"));
         }
         let fresh = self
             .scope_chat_actor(id, access, ChatOperation::Write)
@@ -186,7 +188,7 @@ impl RuntimeControl {
                 .bind(command)
                 .fetch_optional(&self.pool)
                 .await?;
-        let not_found = || ApiError::not_found("intern_call_not_found");
+        let not_found = || ApiError::not_found("zapper_call_not_found");
         let (state, category, iv, ciphertext, envelope) = found.ok_or_else(not_found)?;
         if envelope["kind"] != relay::KIND
             || zuse_protocol::cloud_commands::command_principal(envelope.get("actor"))
@@ -249,5 +251,5 @@ impl RuntimeControl {
 /// The Intern an Intern computer is for; any other computer has none.
 fn intern_of(row: &Value) -> Result<&str, ApiError> {
     crate::store::Workspace::intern_id(row)
-        .ok_or_else(|| ApiError::not_found("intern_computer_not_found"))
+        .ok_or_else(|| ApiError::not_found("zapper_computer_not_found"))
 }

@@ -288,7 +288,7 @@ impl<'a> Drive<'a> {
             .bind(&access.owner_id).bind(item).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
         self.authorized(tx, access, item, true).await?;
         if expected.is_some_and(|expected| current != Some(expected as i64)) {
-            return Err(ApiError::conflict("intern_file_version_conflict"));
+            return Err(ApiError::conflict("zapper_file_version_conflict"));
         }
         Ok(())
     }
@@ -343,7 +343,7 @@ impl<'a> Drive<'a> {
                 path,
                 item_id: Some(id),
                 version: u32::try_from(version)
-                    .map_err(|_| ApiError::conflict("intern_file_version_overflow"))?,
+                    .map_err(|_| ApiError::conflict("zapper_file_version_overflow"))?,
             });
         }
         Ok(files)
@@ -750,7 +750,7 @@ impl<'a> Drive<'a> {
     ) -> Result<ResolvedVersion, ApiError> {
         let (chain, _) = self.authorized(connection, access, item, false).await?;
         if root.is_some_and(|root| !chain.iter().any(|row| row.item_id == root)) {
-            return Err(ApiError::not_found("intern_file_not_found"));
+            return Err(ApiError::not_found("zapper_file_not_found"));
         }
         let version = version
             .map(|v| v as i64)

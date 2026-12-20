@@ -49,7 +49,7 @@ test("Interns require an explicit opt-in for each account and do not expose disa
     openChat("worker");
     flush();
     assert.deepEqual({ ...view.route }, { kind: "interns", internId: "one" });
-    assert.equal(values.get("zuse.web.experimental.interns:user:test-first"), "true");
+    assert.equal(values.get("zuse.web.experimental.zappers:user:test-first"), "true");
     account("test-second");
     assert.equal(internsEnabled(), false);
     account("test-first");
@@ -58,7 +58,7 @@ test("Interns require an explicit opt-in for each account and do not expose disa
     flush();
     assert.equal(internsEnabled(), false);
     assert.equal(hiddenInternChat("captain"), true);
-    assert.equal(values.has("zuse.web.experimental.interns:user:test-first"), false);
+    assert.equal(values.has("zuse.web.experimental.zappers:user:test-first"), false);
   } finally {
     openChat(null);
     setState(draft => { draft.account = null; draft.accountEpoch = -1; draft.interns = []; });
