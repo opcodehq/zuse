@@ -137,6 +137,111 @@ pub struct InferenceReply {
 pub const INFERENCE_REQUEST: &str = "inference.request";
 pub const INFERENCE_REPLY: &str = "inference.reply";
 
+/// Magic prefix for raw binary stream multiplexing over the cloud gateway
+/// (distinct from `ZD` deflate frames and `ZUSE` outer gateway envelopes).
+pub const BINARY_TUNNEL_MAGIC: &[u8; 2] = b"ZP";
+pub const BINARY_TUNNEL_MAX_CHUNK: usize = 64 * 1024;
+
+/// Explicit loopback targets permitted over the binary gateway tunnel.
+/// Clients can never dial arbitrary hosts or ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BinaryTunnelTarget {
+    /// Poof interactive HTTP/WebSocket control proxy (`control.py`).
+    PoofControl = 1,
+    /// Poof direct video stream server (`zuse-display`), bypassing Python.
+    PoofDisplay = 2,
+}
+
+impl BinaryTunnelTarget {
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            1 => Some(Self::PoofControl),
+            2 => Some(Self::PoofDisplay),
+            _ => None,
+        }
+    }
+
+    pub fn loopback_port(self) -> u16 {
+        match self {
+            Self::PoofControl => 6912,
+            Self::PoofDisplay => 6901,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BinaryTunnelFrame {
+    Open {
+        stream_id: u32,
+        target: BinaryTunnelTarget,
+    },
+    Data {
+        stream_id: u32,
+        payload: Vec<u8>,
+    },
+    Close {
+        stream_id: u32,
+    },
+}
+
+impl BinaryTunnelFrame {
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Open { stream_id, target } => {
+                let mut out = Vec::with_capacity(9);
+                out.extend_from_slice(BINARY_TUNNEL_MAGIC);
+                out.push(1); // version
+                out.push(1); // op = Open
+                out.extend_from_slice(&stream_id.to_be_bytes());
+                out.push(*target as u8);
+                Some(out)
+            }
+            Self::Data { stream_id, payload } => {
+                if payload.len() > BINARY_TUNNEL_MAX_CHUNK {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(8 + payload.len());
+                out.extend_from_slice(BINARY_TUNNEL_MAGIC);
+                out.push(1); // version
+                out.push(2); // op = Data
+                out.extend_from_slice(&stream_id.to_be_bytes());
+                out.extend_from_slice(payload);
+                Some(out)
+            }
+            Self::Close { stream_id } => {
+                let mut out = Vec::with_capacity(8);
+                out.extend_from_slice(BINARY_TUNNEL_MAGIC);
+                out.push(1); // version
+                out.push(3); // op = Close
+                out.extend_from_slice(&stream_id.to_be_bytes());
+                Some(out)
+            }
+        }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 8 || &bytes[..2] != BINARY_TUNNEL_MAGIC || bytes[2] != 1 {
+            return None;
+        }
+        let op = bytes[3];
+        let stream_id = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let body = &bytes[8..];
+        match op {
+            1 if body.len() == 1 => Some(Self::Open {
+                stream_id,
+                target: BinaryTunnelTarget::from_byte(body[0])?,
+            }),
+            2 if body.len() <= BINARY_TUNNEL_MAX_CHUNK => Some(Self::Data {
+                stream_id,
+                payload: body.to_vec(),
+            }),
+            3 if body.is_empty() => Some(Self::Close { stream_id }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod keepalive_tests {
     use super::*;
@@ -149,5 +254,38 @@ mod keepalive_tests {
         // The edge proxy (Caddy) has no websocket idle limit configured; any
         // hop that adds one must allow at least two pings.
         assert!(PING_EVERY <= std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn binary_tunnel_frame_round_trips_and_rejects_invalid_inputs() {
+        for frame in [
+            BinaryTunnelFrame::Open {
+                stream_id: 7,
+                target: BinaryTunnelTarget::PoofControl,
+            },
+            BinaryTunnelFrame::Open {
+                stream_id: 8,
+                target: BinaryTunnelTarget::PoofDisplay,
+            },
+            BinaryTunnelFrame::Data {
+                stream_id: 7,
+                payload: vec![0, 1, 2, 255],
+            },
+            BinaryTunnelFrame::Close { stream_id: 7 },
+        ] {
+            let wire = frame.encode().unwrap();
+            assert!(wire.starts_with(BINARY_TUNNEL_MAGIC));
+            assert_eq!(BinaryTunnelFrame::decode(&wire), Some(frame));
+        }
+        assert!(BinaryTunnelFrame::decode(b"ZD\x01\x01\x00\x00\x00\x01\x01").is_none());
+        assert!(BinaryTunnelFrame::decode(b"ZP\x01\x01\x00\x00\x00\x01\x99").is_none());
+        assert!(
+            BinaryTunnelFrame::Data {
+                stream_id: 1,
+                payload: vec![0; BINARY_TUNNEL_MAX_CHUNK + 1],
+            }
+            .encode()
+            .is_none()
+        );
     }
 }

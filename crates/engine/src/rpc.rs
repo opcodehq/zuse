@@ -2333,7 +2333,10 @@ impl RpcService for AuthRpc {
         }
         if matches!(
             method,
-            methods::CLOUD_ENVIRONMENT | methods::CLOUD_ENVIRONMENT_RETRY | methods::CLOUD_RPC
+            methods::CLOUD_ENVIRONMENT
+                | methods::CLOUD_ENVIRONMENT_RETRY
+                | methods::CLOUD_RPC
+                | methods::CLOUD_POOF_OPEN
         ) {
             return crate::cloud::environment::handle(&self.cloud, method, params).await;
         }
@@ -4381,6 +4384,7 @@ impl EngineRpc {
                 crate::ssh_access::write_tunnel(
                     params["tunnel"].as_str().unwrap_or_default(),
                     params["data"].as_str().unwrap_or_default(),
+                    params["seq"].as_u64(),
                 )
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -4390,6 +4394,10 @@ impl EngineRpc {
                 crate::ssh_access::close_tunnel(params["tunnel"].as_str().unwrap_or_default())
                     .await;
                 RpcReply::value(&serde_json::json!({"ok": true}))
+            }
+            methods::POOF_ATTACH => {
+                let attached = crate::cloud::poof_proxy::guest_attach().await?;
+                RpcReply::value(&attached)
             }
             methods::MACHINE_RESOURCES => {
                 let root = std::env::current_dir().unwrap_or_else(|_| "/".into());

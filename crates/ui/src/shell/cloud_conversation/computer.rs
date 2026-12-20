@@ -1175,6 +1175,8 @@ impl CloudConversation {
             return;
         };
         let workspace = self.target.workspace.clone();
+        let subject = self.target.subject.clone();
+        let organization = self.target.organization.clone();
         let port = self.boot.ipc_port;
         self.computer.ssh_error = None;
         self.computer.monitor_connecting = action == SshAction::Monitor;
@@ -1183,6 +1185,58 @@ impl CloudConversation {
             self.computer.desktop_wake = false;
         }
         self.computer.ssh_task = Some(cx.spawn(async move |this, cx| {
+            // For Desktop (Poof), prefer the direct raw-binary gateway proxy
+            // (no ssh/sshd/ssh-proxy/Base64/JSON/Python video hop). Fall back
+            // to SSH only if the guest runtime predates `PoofAttach`.
+            if action == SshAction::Monitor {
+                let direct_ws = workspace.clone();
+                let direct_subject = subject.clone();
+                let direct_org = organization.clone();
+                let direct = gpui_tokio::Tokio::spawn(cx, async move {
+                    super::monitor::Connection::open_direct(
+                        port,
+                        &direct_ws,
+                        &direct_subject,
+                        direct_org.as_deref(),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or(Err(super::monitor::DirectError::Unsupported));
+                match direct {
+                    Ok(connection) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.computer.ssh_task = None;
+                            this.computer.monitor_connecting = false;
+                            this.computer.monitor = Some(connection);
+                            this.close_computer(cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(super::monitor::DirectError::Missing) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.computer.ssh_task = None;
+                            this.computer.monitor_connecting = false;
+                            this.computer.monitor_missing = true;
+                            this.computer.ssh_error =
+                                Some(super::monitor::AttachError::Missing.message().into());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(super::monitor::DirectError::Failed(error)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.computer.ssh_task = None;
+                            this.computer.monitor_connecting = false;
+                            this.computer.ssh_error = Some(error.message().into());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(super::monitor::DirectError::Unsupported) => {}
+                }
+            }
             let result: Result<crate::cloud_ssh::Prepared, String> = async {
                 let key = cx
                     .background_executor()

@@ -11,8 +11,29 @@ use tokio::{
 const ATTACH: &str = "/usr/local/bin/zuse-monitor attach-control";
 
 pub(super) struct Connection {
-    _ssh: Child,
+    _transport: Transport,
     pub(super) url: String,
+}
+
+enum Transport {
+    /// Direct raw-binary proxy over the existing cloud gateway WebSocket.
+    Direct {
+        _client: zuse_rpc::RpcClient,
+        _subscription: zuse_rpc::RpcSubscription,
+    },
+    /// Legacy fallback over `ssh -L` -> `zuse ssh-proxy`.
+    Ssh(Child),
+}
+
+/// Outcome of attempting the direct binary Poof transport before falling back to SSH.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DirectError {
+    /// Guest has no `zuse-monitor` installed.
+    Missing,
+    /// Guest runtime predates direct binary Poof (`PoofAttach`); fall back to SSH.
+    Unsupported,
+    /// Direct binary Poof failed on a capable guest.
+    Failed(AttachError),
 }
 
 /// Why the desktop did not attach.
@@ -57,6 +78,65 @@ pub(in crate::shell) fn classify(exit: Option<i32>, stderr: &str) -> AttachError
 }
 
 impl Connection {
+    /// Try opening Poof directly over the cloud gateway's raw binary channel,
+    /// bypassing `ssh`, `sshd`, `zuse ssh-proxy`, Base64/JSON, and Python
+    /// `control.py` on video frames.
+    pub(super) async fn open_direct(
+        ipc_port: u16,
+        workspace: &str,
+        subject: &str,
+        organization: Option<&str>,
+    ) -> Result<Self, DirectError> {
+        let client = zuse_rpc::connect_ws(&format!("ws://127.0.0.1:{ipc_port}"))
+            .await
+            .map_err(|_| DirectError::Unsupported)?;
+        let params = serde_json::json!({
+            "workspaceId": workspace,
+            "expectedAccountId": subject,
+            "expectedOrganizationId": organization,
+        });
+        let mut subscription = match tokio::time::timeout(
+            Duration::from_secs(45),
+            client.subscribe_checked(zuse_rpc::methods::CLOUD_POOF_OPEN, params),
+        )
+        .await
+        {
+            Err(_) => return Err(DirectError::Failed(AttachError::Timeout)),
+            Ok(Ok(sub)) => sub,
+            Ok(Err(zuse_rpc::RpcError::Capability(code))) if code == "poof_missing" => {
+                return Err(DirectError::Missing);
+            }
+            Ok(Err(zuse_rpc::RpcError::Capability(code))) if code == "poof_direct_unsupported" => {
+                return Err(DirectError::Unsupported);
+            }
+            Ok(Err(zuse_rpc::RpcError::UnknownMethod(_))) => {
+                return Err(DirectError::Unsupported);
+            }
+            Ok(Err(zuse_rpc::RpcError::Failed(msg)))
+                if msg.contains("Unknown method") || msg.contains("PoofAttach") =>
+            {
+                return Err(DirectError::Unsupported);
+            }
+            Ok(Err(_)) => return Err(DirectError::Unsupported),
+        };
+        let first = tokio::time::timeout(Duration::from_secs(5), subscription.recv())
+            .await
+            .map_err(|_| DirectError::Failed(AttachError::Timeout))?
+            .ok_or(DirectError::Failed(AttachError::Failed))?;
+        let url = first["url"]
+            .as_str()
+            .filter(|u| u.starts_with("http://127.0.0.1:"))
+            .ok_or(DirectError::Failed(AttachError::Failed))?
+            .to_owned();
+        Ok(Self {
+            _transport: Transport::Direct {
+                _client: client,
+                _subscription: subscription,
+            },
+            url,
+        })
+    }
+
     pub(super) async fn open(host: &str) -> Result<Self, AttachError> {
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|listener| listener.local_addr())
@@ -129,7 +209,7 @@ impl Connection {
             });
         }
         Ok(Self {
-            _ssh: ssh,
+            _transport: Transport::Ssh(ssh),
             url: format!("http://127.0.0.1:{port}/#{token}"),
         })
     }

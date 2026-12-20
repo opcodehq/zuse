@@ -82,6 +82,7 @@ pub enum Fault {
 }
 pub struct Environment {
     client: Arc<RpcClient>,
+    binary_mux: Arc<super::poof_proxy::BinaryMux>,
     status: watch::Receiver<Status>,
     status_send: watch::Sender<Status>,
     retry: Arc<Notify>,
@@ -113,6 +114,9 @@ impl Environment {
     }
     pub(super) fn ready_client(&self) -> Option<Arc<RpcClient>> {
         (self.status.borrow().state == "ready").then(|| self.client.clone())
+    }
+    pub(super) fn binary_mux(&self) -> Arc<super::poof_proxy::BinaryMux> {
+        self.binary_mux.clone()
     }
     /// Try now. A waiting connection skips the rest of its backoff. A ready
     /// one is shared by every link to this computer, so it is replaced only
@@ -278,6 +282,7 @@ impl Manager {
             reason: None,
             fault: None,
         });
+        let binary_mux = Arc::new(super::poof_proxy::BinaryMux::new());
         let task = tokio::spawn(run(
             api,
             auth,
@@ -285,6 +290,7 @@ impl Manager {
             organization,
             workspace,
             control.clone(),
+            binary_mux.clone(),
             cancel.clone(),
             retry.clone(),
             resume_requested.clone(),
@@ -292,6 +298,7 @@ impl Manager {
         ));
         let environment = Arc::new(Environment {
             client: Arc::new(client),
+            binary_mux,
             control,
             cancel,
             retry,
@@ -518,6 +525,7 @@ async fn grant(
     }
     Ok((grant, runtime_offline))
 }
+#[allow(clippy::too_many_arguments)]
 async fn run(
     api: Arc<CloudApi>,
     auth: Auth,
@@ -525,6 +533,7 @@ async fn run(
     organization: Option<String>,
     workspace: String,
     control: Control,
+    binary_mux: Arc<super::poof_proxy::BinaryMux>,
     cancel: CancellationToken,
     retry: Arc<Notify>,
     resume_requested: Arc<AtomicBool>,
@@ -559,10 +568,12 @@ async fn run(
                     });
                 }
                 let channel =
-                    zuse_rpc::cloud::connect_channel(grant, &workspace, link.clone()).await;
+                    zuse_rpc::cloud::connect_channel_with_binary(grant, &workspace, link.clone())
+                        .await;
                 match channel {
-                    Ok(channel) => match control.attach(channel) {
+                    Ok((channel, binary_link)) => match control.attach(channel) {
                         Ok(closed) => {
+                            binary_mux.attach(binary_link);
                             if failures > 0 {
                                 tracing::info!(%workspace, failures, "cloud connection ready");
                             }
@@ -585,6 +596,7 @@ async fn run(
                                     || auth.state().org_id() != organization.as_deref()
                             })
                             .await;
+                            binary_mux.detach();
                             link.cancel();
                             closed.cancelled().await;
                             // Only a connection that lasted forgets earlier
@@ -870,6 +882,48 @@ pub(crate) async fn handle_with_api(
             &json!({"retrying": outcome == Retry::Retrying, "outcome": outcome}),
         );
     }
+    if method == zuse_protocol::methods::CLOUD_POOF_OPEN {
+        let environment = api
+            .environments
+            .get_scoped(&account, organization.as_deref(), &workspace)
+            .ok_or_else(|| {
+                RpcError::Failed("Connect to the computer before opening Desktop.".into())
+            })?;
+        let client = environment.ready_client().ok_or_else(|| {
+            RpcError::Failed("Connecting to the computer. Try again in a moment.".into())
+        })?;
+        let attached = client
+            .call(zuse_protocol::methods::POOF_ATTACH, json!({}))
+            .await?;
+        let token = attached["token"]
+            .as_str()
+            .filter(|t| t.len() == 43)
+            .ok_or_else(|| RpcError::Capability("poof_direct_unsupported".into()))?
+            .to_owned();
+        if attached["directBinary"] != true {
+            return Err(RpcError::Capability("poof_direct_unsupported".into()));
+        }
+        let display_token = attached["displayToken"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let (port, cancel) = super::poof_proxy::open_local_proxy(
+            environment.binary_mux(),
+            token.clone(),
+            display_token,
+        )
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let url = format!("http://127.0.0.1:{port}/#{token}");
+        let guard = cancel.drop_guard();
+        let stream = futures::stream::once(async move { json!({"url": url}) }).chain(
+            futures::stream::unfold(Some((guard, environment)), |state| async move {
+                let _held = state;
+                std::future::pending::<Option<(Value, _)>>().await
+            }),
+        );
+        return Ok(RpcReply::Stream(stream.boxed()));
+    }
     let name = params["method"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
@@ -1062,6 +1116,7 @@ mod tests {
         });
         let environment = Arc::new(Environment {
             client: Arc::new(client),
+            binary_mux: Arc::new(super::poof_proxy::BinaryMux::new()),
             control,
             status,
             status_send,
@@ -1342,6 +1397,7 @@ mod tests {
         });
         Arc::new(Environment {
             client: Arc::new(client),
+            binary_mux: Arc::new(super::poof_proxy::BinaryMux::new()),
             status,
             status_send,
             retry: Arc::new(Notify::new()),
@@ -1428,7 +1484,9 @@ mod tests {
                     walk(&path, found);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    if text.contains("cloud::connect_channel(") || text.contains("cloud::connect(")
+                    if text.contains("cloud::connect_channel(")
+                        || text.contains("cloud::connect_channel_with_binary(")
+                        || text.contains("cloud::connect(")
                     {
                         found.push(path.display().to_string());
                     }

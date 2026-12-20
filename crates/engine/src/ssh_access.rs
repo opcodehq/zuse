@@ -27,8 +27,54 @@ const SSHD: &str = "/usr/sbin/sshd";
 pub const PORT: u16 = 2222;
 /// Largest chunk one write or stream item carries.
 const CHUNK: usize = 32 * 1024;
+/// Maximum out-of-order pipelined writes buffered per tunnel.
+const MAX_PENDING_WRITES: usize = 64;
 
-type Writer = Arc<Mutex<tokio::net::tcp::OwnedWriteHalf>>;
+struct TunnelWriter {
+    write: tokio::net::tcp::OwnedWriteHalf,
+    next_seq: u64,
+    pending: std::collections::BTreeMap<u64, Vec<u8>>,
+}
+
+impl TunnelWriter {
+    fn new(write: tokio::net::tcp::OwnedWriteHalf) -> Self {
+        Self {
+            write,
+            next_seq: 0,
+            pending: std::collections::BTreeMap::new(),
+        }
+    }
+
+    async fn write_ordered(&mut self, bytes: Vec<u8>, seq: Option<u64>) -> Result<()> {
+        let Some(seq) = seq else {
+            self.write.write_all(&bytes).await?;
+            return Ok(());
+        };
+        if seq < self.next_seq {
+            bail!("Duplicate or stale tunnel write sequence.");
+        }
+        if seq > self.next_seq {
+            ensure!(
+                self.pending.len() < MAX_PENDING_WRITES,
+                "Too many out-of-order tunnel writes."
+            );
+            ensure!(
+                self.pending.insert(seq, bytes).is_none(),
+                "Duplicate tunnel write sequence."
+            );
+            return Ok(());
+        }
+        self.write.write_all(&bytes).await?;
+        self.next_seq += 1;
+        while let Some(next_bytes) = self.pending.remove(&self.next_seq) {
+            self.write.write_all(&next_bytes).await?;
+            self.next_seq += 1;
+        }
+        Ok(())
+    }
+}
+
+type Writer = Arc<Mutex<TunnelWriter>>;
 static TUNNELS: LazyLock<std::sync::Mutex<HashMap<String, Writer>>> =
     LazyLock::new(Default::default);
 
@@ -300,10 +346,10 @@ pub async fn open_tunnel() -> Result<futures::stream::BoxStream<'static, Value>>
     TUNNELS
         .lock()
         .unwrap()
-        .insert(id.clone(), Arc::new(Mutex::new(write)));
+        .insert(id.clone(), Arc::new(Mutex::new(TunnelWriter::new(write))));
     let first = futures::stream::once({
         let id = id.clone();
-        async move { json!({"tunnel": id}) }
+        async move { json!({"tunnel": id, "pipelined": true}) }
     });
     let data = futures::stream::unfold((read, id), |(mut read, id)| async move {
         let mut buffer = vec![0u8; CHUNK];
@@ -319,7 +365,9 @@ pub async fn open_tunnel() -> Result<futures::stream::BoxStream<'static, Value>>
 }
 
 /// Send bytes (base64) from the client into a tunnel, in order.
-pub async fn write_tunnel(tunnel: &str, data: &str) -> Result<()> {
+/// When `seq` is provided, concurrent pipelined writes are reordered strictly
+/// by sequence number before writing to sshd.
+pub async fn write_tunnel(tunnel: &str, data: &str, seq: Option<u64>) -> Result<()> {
     let bytes = STANDARD.decode(data).context("Invalid tunnel data.")?;
     ensure!(bytes.len() <= CHUNK * 2, "Tunnel write too large.");
     let writer = TUNNELS
@@ -328,15 +376,14 @@ pub async fn write_tunnel(tunnel: &str, data: &str) -> Result<()> {
         .get(tunnel)
         .cloned()
         .context("That SSH connection has closed.")?;
-    writer.lock().await.write_all(&bytes).await?;
-    Ok(())
+    writer.lock().await.write_ordered(bytes, seq).await
 }
 
 /// Close a tunnel's write side; sshd then ends the connection.
 pub async fn close_tunnel(tunnel: &str) {
     let writer = TUNNELS.lock().unwrap().remove(tunnel);
     if let Some(writer) = writer {
-        let _ = writer.lock().await.shutdown().await;
+        let _ = writer.lock().await.write.shutdown().await;
     }
 }
 
@@ -369,5 +416,43 @@ mod tests {
         assert!(config.contains("PasswordAuthentication no"));
         assert!(config.contains("AllowUsers zuse"));
         assert!(config.contains("AuthorizedKeysFile /home/zuse/.zuse-ssh/authorized_keys"));
+    }
+
+    #[tokio::test]
+    async fn pipelined_tunnel_writes_arrive_in_sequence_order() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut out = Vec::new();
+            sock.read_to_end(&mut out).await.unwrap();
+            out
+        });
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (_read, write) = stream.into_split();
+        let mut writer = TunnelWriter::new(write);
+        // Deliver out of order: 2, 0, 1.
+        writer
+            .write_ordered(b"third".to_vec(), Some(2))
+            .await
+            .unwrap();
+        writer
+            .write_ordered(b"first-".to_vec(), Some(0))
+            .await
+            .unwrap();
+        writer
+            .write_ordered(b"second-".to_vec(), Some(1))
+            .await
+            .unwrap();
+        // Stale sequence is rejected.
+        assert!(
+            writer
+                .write_ordered(b"dup".to_vec(), Some(1))
+                .await
+                .is_err()
+        );
+        writer.write.shutdown().await.unwrap();
+        let received = accept.await.unwrap();
+        assert_eq!(received, b"first-second-third");
     }
 }

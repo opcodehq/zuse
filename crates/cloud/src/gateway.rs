@@ -1389,6 +1389,13 @@ fn encode_compressed_ws_message(
 ) -> Result<Message, ()> {
     let (kind, payload): (u8, &[u8]) = match &message {
         Message::Text(text) if text.len() >= MIN_COMPRESS_BYTES => (KIND_TEXT, text.as_bytes()),
+        // Raw binary tunnel frames (e.g. Poof H.264/video) bypass deflate so
+        // the gateway does not waste CPU re-compressing video payloads.
+        Message::Binary(bytes)
+            if bytes.starts_with(zuse_protocol::cloud_gateway::BINARY_TUNNEL_MAGIC) =>
+        {
+            return Ok(message);
+        }
         Message::Binary(bytes) if bytes.len() >= MIN_COMPRESS_BYTES => {
             (KIND_BINARY, bytes.as_ref())
         }
