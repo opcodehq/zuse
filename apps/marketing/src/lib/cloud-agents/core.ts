@@ -58,6 +58,16 @@ const FACTORY_DOCS = "https://docs.factory.ai";
 const LEMON = "https://lemonlime.dev/";
 const LEMON_GH = "https://github.com/hamedgitty/lemonlime";
 const ONA_OPENAI = "https://ona.com/stories/ona-joins-openai";
+const REPLICAS_PRICING = "https://replicas.dev/pricing";
+const REPLICAS_INFO = "https://replicas.dev/llm-info";
+const REPLICAS_WORKSPACES =
+	"https://docs.replicas.dev/features/workspaces/overview";
+const REPLICAS_BYOC = "https://replicas.dev/enterprise/byoc";
+const REPLICAS_MOBILE = "https://replicas.dev/mobile";
+const REPLICAS_MANAGERS =
+	"https://docs.replicas.dev/features/workspaces/managers";
+const REPLICAS_MCP = "https://docs.replicas.dev/features/mcp";
+const REPLICAS_PLUGINS = "https://docs.replicas.dev/features/plugins";
 
 export const CORE_ROWS: AgentRow[] = [
 	{
@@ -1103,6 +1113,86 @@ export const CORE_ROWS: AgentRow[] = [
 		notes:
 			"Joined OpenAI's Codex team: announced June 11, 2026, closed Aug 10, 2026.",
 		compare: null,
+		verification: "hand",
+	},
+	{
+		id: "replicas",
+		name: "Replicas",
+		url: "https://replicas.dev",
+		category: "Cloud agent",
+		status: null,
+		description:
+			"Hosted cloud coding-agent platform that runs Claude Code, Codex, Cursor, Gemini, Muse Code, OpenCode, and Pi in isolated Linux VMs.",
+		descriptionSource: REPLICAS_INFO,
+		since: null,
+		pricing: {
+			headline: "$50/mo Developer ($100 trial)",
+			detail:
+				"New organizations get a $100 free trial with no time limit. Developer is $50/month ($50 usage included) and Team starts at $200/month, billed per active VM minute ($0.004 small, $0.008 large, $0.016 ultra; 1.5x overage). Idle workspaces cost nothing after 15 minutes, with no per-seat charge. Model usage stays on your own accounts.",
+			src: REPLICAS_PRICING,
+		},
+		freeTier: yes(
+			REPLICAS_PRICING,
+			"Every new organization starts on a free trial with $100 of usage and no time limit.",
+		),
+		license: "Proprietary",
+		openSource: no(REPLICAS_BYOC, "Closed source commercial product."),
+		agents: {
+			names: [
+				"Claude Code",
+				"Codex",
+				"Cursor",
+				"Gemini",
+				"Muse Code",
+				"OpenCode",
+				"Pi",
+			],
+			acp: false,
+			src: REPLICAS_INFO,
+		},
+		integrations: {
+			names: ["GitHub", "GitLab", "Slack", "Linear", "Sentry", "CLI", "API"],
+			src: REPLICAS_WORKSPACES,
+		},
+		features: {
+			cloud: yes(REPLICAS_WORKSPACES, "Isolated Linux cloud VMs per task."),
+			remote: yes(
+				REPLICAS_BYOC,
+				"Enterprise BYOC deploys the full stack in your AWS, GCP, or Azure VPC.",
+			),
+			orchestration: yes(
+				REPLICAS_MANAGERS,
+				"Parallel cloud workspaces and long-lived Managers that delegate tasks.",
+			),
+			byo: yes(
+				REPLICAS_PRICING,
+				"Agents run on your own Claude, ChatGPT, API, AWS Bedrock, or Microsoft Foundry accounts.",
+			),
+			mcp: yes(REPLICAS_MCP, "Remote MCP server and environment MCP servers."),
+			plugins: yes(
+				REPLICAS_PLUGINS,
+				"Built-in plugin catalog for workspace agents.",
+			),
+		},
+		platforms: {
+			macos: unknown(),
+			windows: unknown(),
+			linux: unknown(),
+			web: yes(REPLICAS_INFO, "Web dashboard at app.replicas.dev."),
+			ios: yes(REPLICAS_MOBILE, "iOS app on the App Store."),
+			android: yes(REPLICAS_MOBILE, "Android app on Google Play."),
+		},
+		reputation: {
+			score: null,
+			stars: null,
+			hnStories: 2,
+			hnQueries: ["replicas.dev"],
+		},
+		notes: null,
+		compare: {
+			href: "/blog/best-cloud-coding-agents#replicas",
+			label: "Replicas in our roundup",
+		},
 		verification: "hand",
 	},
 ];

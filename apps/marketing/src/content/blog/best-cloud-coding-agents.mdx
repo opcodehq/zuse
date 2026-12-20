@@ -1,11 +1,11 @@
 ---
 title: "Best cloud coding agents in 2026"
-description: "A sourced comparison of the best cloud coding agents in 2026: Codex, Claude Code, Cursor, Copilot, Devin, Amp, Capy, OpenHands, LemonLime and Zuse."
+description: "A sourced comparison of the best cloud coding agents in 2026: Codex, Claude Code, Cursor, Copilot, Devin, Amp, Capy, Replicas, OpenHands, LemonLime and Zuse."
 date: "2026-11-15"
-updated: "2026-12-03"
+updated: "2026-12-20"
 category: "Guide"
 related: ["open-source-cloud-agents", "amp-vs-zuse", "cursor-cloud-agents-vs-zuse"]
-timeToRead: "12 min read"
+timeToRead: "13 min read"
 authorName: "Zuse team"
 authorRole: "Product and engineering"
 authorAvatar: "/app-icon.png"
@@ -20,7 +20,7 @@ That makes "which is best" a less useful question than "which trade-offs fit my 
 3. **Where the machine lives.** Vendor cloud, your cloud, your own server, or your laptop.
 4. **Whether you can read the code.** Open source changes what you can audit, fork, and self-host.
 
-We build [Zuse](/), so treat our section with appropriate skepticism. Updated December 3, 2026. Everything below links to the vendor's own documentation, pricing page, or repository. We have not run a controlled benchmark across these products, so this article contains no success rates or speed rankings. Prices change often; follow the links before you buy.
+We build [Zuse](/), so treat our section with appropriate skepticism. Updated December 20, 2026. Everything below links to the vendor's own documentation, pricing page, or repository. We have not run a controlled benchmark across these products, so this article contains no success rates or speed rankings. Prices change often; follow the links before you buy.
 
 ## The short version
 
@@ -33,13 +33,14 @@ We build [Zuse](/), so treat our section with appropriate skepticism. Updated De
 | [Devin](#devin) | Devin, with models from several labs | No | Cognition cloud, VPC on Enterprise | $20/month Pro |
 | [Amp](#amp) | Amp | No | Amp-hosted or self-hosted orbs | Free Hobby tier, pay as you go |
 | [Capy](#capy) | Capy, many models | No | Capy cloud, your computers and servers, or your own cloud | $20/month Lite |
+| [Replicas](#replicas) | Claude Code, Codex, Cursor, Gemini, Muse Code, OpenCode, Pi | No | Replicas cloud, dedicated single-tenant, or Enterprise VPC | $100 trial, then $50/month Developer |
 | [OpenHands Agent Canvas](#openhands-agent-canvas) | OpenHands, Claude Code, Codex, Gemini, any ACP agent | Yes (MIT) | Wherever you deploy it | Free to self-host |
 | [LemonLime](#lemonlime) | Claude Code, Codex, OpenCode, any ACP agent | Yes (MIT) | Your computer, LemonLime cloud sandboxes, or self-hosted | $5/month plus your AI plan |
 | [Zuse](#zuse) | Locally: twelve built-in integrations plus the Zuse agent, and ACP agents such as Gemini CLI. Cloud: Codex, Claude, or Grok | Yes (AGPL-3.0) | Zuse Cloud, or locally | Free locally; Cloud $1 then $20/month, or $50 Cloud Max |
 
 [Conductor](#conductor-and-sculptor-mac-first-parallel-agents) and [Sculptor](#conductor-and-sculptor-mac-first-parallel-agents) come up in the same searches. Conductor offers both local and cloud workspaces from its Mac app and joined Meta in November 2026; Sculptor runs agents on your own machine. Both are covered at the end, along with Google Jules, which is shutting down.
 
-Looking past these ten? The [cloud coding agents comparison](/cloud-coding-agents) covers hundreds of tools, including agent workspaces, terminal agents and task runners, with filters for open source, self-hosting, bring-your-own plans and platforms.
+Looking past these eleven? The [cloud coding agents comparison](/cloud-coding-agents) covers hundreds of tools, including agent workspaces, terminal agents and task runners, with filters for open source, self-hosting, bring-your-own plans and platforms.
 
 ## Vendor clouds: one company's agent, one company's machines
 
@@ -103,6 +104,18 @@ On models, Capy's [pricing page](https://capy.ai/pricing) lets every plan use yo
 
 It is a hosted, commercial product. If your bottleneck is orchestrating dozens of parallel tasks across web and mobile, it is one of the more ambitious options.
 
+## Hosted multi-agent clouds
+
+### Replicas
+
+[Replicas](https://replicas.dev) is a hosted cloud coding-agent platform for engineering teams. Instead of locking you to a single vendor harness, it runs [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code), [Codex](https://docs.replicas.dev/features/coding-agents/codex), Cursor, Gemini (Antigravity CLI), Muse Code, OpenCode, and Pi inside isolated Linux cloud VMs. It does not support the Agent Client Protocol (ACP).
+
+Each task gets its own [workspace](https://docs.replicas.dev/features/workspaces/overview) with your GitHub or GitLab repositories, environment setup, [MCP servers](https://docs.replicas.dev/features/mcp), and [plugins](https://docs.replicas.dev/features/plugins). You can start tasks from Slack, Linear, GitHub, GitLab, Sentry, the web dashboard, the [iOS and Android apps](https://replicas.dev/mobile), the [CLI](https://docs.replicas.dev/features/cli), or the API, and steer active turns or fork chats to another agent harness. Long-lived [Managers](https://docs.replicas.dev/features/workspaces/managers) can coordinate and delegate tasks across multiple workspaces.
+
+Billing is per active workspace minute with no per-seat fee. Per the [pricing page](https://replicas.dev/pricing), new organizations start with a $100 free trial and no time limit, Developer is $50/month ($50 of usage included), and Team starts at $200/month. VM sizes run from small (2 vCPU / 8 GB at $0.004/minute included) through large (4 vCPU / 16 GB at $0.008/minute) to ultra (8 vCPU / 32 GB at $0.016/minute), with overage at 1.5x and idle workspaces pausing after 15 quiet minutes at zero cost. Model usage stays on your own Claude, ChatGPT, API, AWS Bedrock, or Microsoft Foundry accounts.
+
+Replicas is closed source. Dedicated single-tenant deployments and [BYOC (bring your own cloud)](https://replicas.dev/enterprise/byoc) in your own AWS, GCP, or Azure VPC are offered on Enterprise contracts rather than as a self-serve install.
+
 ## Open source cloud agents
 
 This is the category Zuse is in, and the one where reading the fine print matters most. "Open source" can mean the client, the agent, the control plane, or all three.
@@ -165,10 +178,10 @@ Older roundups still list Google's Jules, so a note: Google [announced on Octobe
 
 Skip the feature checklist and answer these in order:
 
-1. **Do you want to keep your current agent?** If you are happy with Claude Code or Codex and want them in the cloud, look at the first-party option (Claude Code cloud sessions, Codex cloud) or a multi-agent workspace (Zuse, LemonLime, OpenHands, Conductor locally). GitHub can also run Claude and Codex agents on a paid Copilot plan, in preview. If you are open to a new harness, Cursor, Devin, Amp, and Capy are in play.
-2. **Who should pay for tokens?** Products that let you use an existing subscription or API key (Zuse, LemonLime, Amp, Capy, Conductor, OpenHands, and Devin with a ChatGPT plan) keep inference on bills you already have. Cursor and Copilot bill model usage through their own plans.
-3. **Where must the code run?** Regulated teams should check VPC or self-hosted options first: Devin Enterprise, Cursor self-hosted machines, Claude Code self-hosted environments, Copilot on self-hosted Actions runners, Amp self-hosted orbs, or fully self-hosted OpenHands and LemonLime.
-4. **Which forge?** Codex supports GitHub and GitLab. Cursor and Devin cover the most forges. Copilot, Conductor Cloud, and Zuse cloud chats are GitHub only, and Claude Code cloud sessions need GitHub to clone and open pull requests.
+1. **Do you want to keep your current agent?** If you are happy with Claude Code or Codex and want them in the cloud, look at the first-party option (Claude Code cloud sessions, Codex cloud) or a multi-agent workspace (Zuse, Replicas, LemonLime, OpenHands, Conductor locally). GitHub can also run Claude and Codex agents on a paid Copilot plan, in preview. If you are open to a new harness, Cursor, Devin, Amp, and Capy are in play.
+2. **Who should pay for tokens?** Products that let you use an existing subscription or API key (Zuse, Replicas, LemonLime, Amp, Capy, Conductor, OpenHands, and Devin with a ChatGPT plan) keep inference on bills you already have. Cursor and Copilot bill model usage through their own plans.
+3. **Where must the code run?** Regulated teams should check VPC or self-hosted options first: Devin Enterprise, Replicas Enterprise BYOC, Cursor self-hosted machines, Claude Code self-hosted environments, Copilot on self-hosted Actions runners, Amp self-hosted orbs, or fully self-hosted OpenHands and LemonLime.
+4. **Which forge?** Codex and Replicas support GitHub and GitLab. Cursor and Devin cover the most forges. Copilot, Conductor Cloud, and Zuse cloud chats are GitHub only, and Claude Code cloud sessions need GitHub to clone and open pull requests.
 5. **Can you read it?** If auditing the orchestration code matters, your shortlist is OpenHands, LemonLime, Sculptor, the Codex CLI, and Zuse.
 
 Then run one bounded, reviewable task on two candidates with the same repository and the same prompt. Measure setup time, manual interventions, and how long the review took. Our [open source cloud agents guide](/blog/open-source-cloud-agents) has a checklist for that first task, and [local versus cloud coding agents](/blog/choose-where-agents-run) covers when to keep work on your machine. For head-to-head write-ups, see [Amp vs Zuse](/blog/amp-vs-zuse), [Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse), [Zuse vs Devin](/blog/zuse-vs-devin) and [OpenHands vs Zuse](/blog/openhands-vs-zuse).
