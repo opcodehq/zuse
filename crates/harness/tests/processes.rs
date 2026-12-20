@@ -205,3 +205,71 @@ async fn only_returned_commands_outlive_turn_cancellation_and_explicit_stop_stil
         ProcessStatus::Cancelled
     );
 }
+
+#[tokio::test]
+async fn os_sandbox_blocks_writes_in_read_only_mode_and_allows_reads_and_workspace_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("hello.txt"), "sandbox-ok").unwrap();
+
+    // 1. ReadOnly mode: reading works, writing fails at the OS level.
+    let mut ro_opts = options(root.path(), Arc::new(Notices::default()));
+    ro_opts.sandbox = SandboxPolicy::read_only();
+    let ro_manager = Processes::open(ro_opts).await.unwrap();
+    let owner = context("root");
+
+    let read_proc = ro_manager
+        .start(command("cat hello.txt", workspace.clone()), &owner)
+        .await
+        .unwrap();
+    let read_done = completed(&ro_manager, &read_proc.id).await;
+    // Exit code 126 indicates the host kernel lacks Landlock LSM support.
+    if read_done.exit_code == Some(126) {
+        ro_manager.close().await;
+        return;
+    }
+    assert_eq!(read_done.status, ProcessStatus::Exited);
+    assert_eq!(read_done.exit_code, Some(0));
+    assert_eq!(
+        ro_manager
+            .output(&read_proc.id, "root", 0, 100)
+            .await
+            .unwrap()
+            .text,
+        "sandbox-ok"
+    );
+
+    let write_proc = ro_manager
+        .start(
+            command("echo blocked > forbidden.txt", workspace.clone()),
+            &owner,
+        )
+        .await
+        .unwrap();
+    let write_done = completed(&ro_manager, &write_proc.id).await;
+    assert_eq!(write_done.status, ProcessStatus::Exited);
+    assert_ne!(write_done.exit_code, Some(0));
+    assert!(!workspace.join("forbidden.txt").exists());
+    ro_manager.close().await;
+
+    // 2. WorkspaceWrite mode: writing inside workspace succeeds.
+    let mut ws_opts = options(root.path(), Arc::new(Notices::default()));
+    ws_opts.sandbox = SandboxPolicy::workspace_write(workspace.clone());
+    let ws_manager = Processes::open(ws_opts).await.unwrap();
+    let ok_write = ws_manager
+        .start(
+            command("printf 'written' > allowed.txt", workspace.clone()),
+            &owner,
+        )
+        .await
+        .unwrap();
+    let ok_done = completed(&ws_manager, &ok_write.id).await;
+    assert_eq!(ok_done.status, ProcessStatus::Exited);
+    assert_eq!(ok_done.exit_code, Some(0));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("allowed.txt")).unwrap(),
+        "written"
+    );
+    ws_manager.close().await;
+}
