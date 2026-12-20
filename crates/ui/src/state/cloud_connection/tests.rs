@@ -575,6 +575,104 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
     assert!(retries.iter().all(|retry| retry["failedEpoch"] == 1));
 }
 
+/// 0.28.6 on prod, a new cloud Zapper: the computer's runtime enrolled
+/// ("serving workspace gateway") while the desktop checked its identity,
+/// and the check came back as an error frame rather than a closed
+/// connection. The first connection gave up and the Zapper showed
+/// "Couldn't connect: Computer identity unavailable" with Retry. It now
+/// follows the controller to its next connection here too.
+#[tokio::test]
+async fn a_first_connection_follows_the_controller_when_the_identity_check_fails_during_enrollment() {
+    struct Starting {
+        status: watch::Sender<Value>,
+        identity_checks: std::sync::atomic::AtomicUsize,
+        retries: std::sync::Mutex<Vec<Value>>,
+    }
+    #[async_trait]
+    impl RpcService for Starting {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"user":{"id":"owner"}}) }).chain(stream::pending()),
+                ))),
+                methods::CLOUD_ENVIRONMENT => {
+                    let rx = self.status.subscribe();
+                    let initial = rx.borrow().clone();
+                    Ok(RpcReply::Stream(Box::pin(
+                        stream::once(async move { initial }).chain(stream::unfold(
+                            rx,
+                            |mut rx| async move {
+                                rx.changed().await.ok()?;
+                                let value = rx.borrow().clone();
+                                Some((value, rx))
+                            },
+                        )),
+                    )))
+                }
+                methods::CLOUD_RPC => {
+                    assert_eq!(params["method"], methods::ENGINE_INFO);
+                    let check = self
+                        .identity_checks
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    if check == 0 {
+                        // The runtime comes up: the gateway ends the first
+                        // connection before it answers, and the controller
+                        // opens the next one.
+                        self.status.send_replace(json!({"state":"reconnecting","epoch":1,
+                            "message":"Cloud connection interrupted. Accepted work continues in the runtime."}));
+                        self.status.send_replace(json!({"state":"ready","epoch":2}));
+                        let id = params["requestId"].clone();
+                        return Ok(RpcReply::Stream(Box::pin(stream::iter([
+                            json!({"id":id,"err":"cloud runtime connection was replaced"}),
+                        ]))));
+                    }
+                    let id = params["requestId"].clone();
+                    Ok(RpcReply::Stream(Box::pin(stream::iter([
+                        json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}),
+                    ]))))
+                }
+                methods::CLOUD_ENVIRONMENT_RETRY => {
+                    self.retries.lock().unwrap().push(params);
+                    RpcReply::value(&json!({"retrying": false}))
+                }
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let (status, _) = watch::channel(json!({"state":"ready","epoch":1}));
+    let controller = Arc::new(Starting {
+        status,
+        identity_checks: Default::default(),
+        retries: Default::default(),
+    });
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "zapper-seo-0".into(),
+    };
+    let engine = tokio::time::timeout(std::time::Duration::from_secs(5), bootstrap(target))
+        .await
+        .expect("the first connection does not hang")
+        .expect("the controller's next connection is used");
+    assert_eq!(engine.engine_info().device_id, "computer");
+    assert_eq!(
+        *engine.inner.remote_status().unwrap().borrow(),
+        super::super::remote_connection::Status::Ready
+    );
+    assert_eq!(
+        controller
+            .identity_checks
+            .load(std::sync::atomic::Ordering::Acquire),
+        2
+    );
+    // It told the controller which connection it lost; the controller
+    // replaces only that one, never the newer one.
+    let retries = controller.retries.lock().unwrap();
+    assert!(retries.iter().all(|retry| retry["failedEpoch"] == 1));
+}
+
 /// A typed stop during the first connection still ends it at once.
 #[tokio::test]
 async fn a_first_connection_ends_on_the_controllers_stop() {
