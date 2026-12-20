@@ -73,6 +73,9 @@ private val dark =
 internal data class NativeAppearance(
     val value: String = "system",
     val select: (String) -> Unit = {},
+    /** "flat" or "solid": how Intern characters are drawn. */
+    val mascots: String = "flat",
+    val selectMascots: (String) -> Unit = {},
 )
 
 internal val LocalNativeAppearance = staticCompositionLocalOf { NativeAppearance() }
@@ -105,12 +108,23 @@ fun ZuseTheme(content: @Composable () -> Unit) {
     var appearance by remember {
         mutableStateOf(preferences.getString("appearance", "system") ?: "system")
     }
+    var mascots by remember {
+        mutableStateOf(preferences.getString("mascots", "flat") ?: "flat")
+    }
     CompositionLocalProvider(
         LocalNativeAppearance provides
-            NativeAppearance(appearance) {
-                appearance = it
-                preferences.edit().putString("appearance", it).apply()
-            }
+            NativeAppearance(
+                appearance,
+                {
+                    appearance = it
+                    preferences.edit().putString("appearance", it).apply()
+                },
+                mascots,
+                {
+                    mascots = it
+                    preferences.edit().putString("mascots", it).apply()
+                },
+            )
     ) {
         MaterialTheme(
             colorScheme = if (isZuseDarkTheme()) dark else light,

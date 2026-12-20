@@ -53,6 +53,8 @@ jobs:
       # Cross-crate thin LTO adds ~13m on Linux and ~23m on Windows 4-core
       # runners; macOS builds keep Cargo.toml's thin LTO.
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.platform != 'macos' && 'false' || 'thin' }}
+      # macOS and Linux releases must ship with built-in Tailscale (tsnet) compiled in.
+      ZUSE_REQUIRE_TSNET: ${{ inputs.platform != 'windows' && '1' || '0' }}
     steps:
       # The maintainer's Mac (see mac-runner.yml) keeps its target directory
       # between releases instead of restoring the GitHub cache.
@@ -70,6 +72,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - if: inputs.os != 'zuse-mac' && inputs.platform != 'windows'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/tailnet-go/go.mod
+      - if: inputs.os == 'zuse-mac'
+        name: Use the Mac's Go toolchain
+        run: |
+          go_bin=$(command -v go || [ -x /opt/homebrew/bin/go ] && echo /opt/homebrew/bin/go || [ -x /usr/local/go/bin/go ] && echo /usr/local/go/bin/go || true)
+          if [ -z "$go_bin" ]; then
+            echo "::error::Install Go 1.26+ on this Mac (for example: brew install go)"
+            exit 1
+          fi
+          echo "ZUSE_GO_BIN=$go_bin" >> "$GITHUB_ENV"
+          "$go_bin" version
       # setup-python's macOS builds install under /Users/runner, which only
       # exists on GitHub's runners; the maintainer's Mac uses its own Python.
       - if: inputs.os != 'zuse-mac'

@@ -604,8 +604,11 @@ pub(crate) fn code_block_indices(block: &Block, ix: usize) -> Vec<usize> {
                     }
                 }
             }
-            Block::Paragraph { .. } | Block::Heading { .. } | Block::Table { .. } | Block::Rule => {
-            }
+            Block::Paragraph { .. }
+            | Block::Heading { .. }
+            | Block::Math { .. }
+            | Block::Table { .. }
+            | Block::Rule => {}
         }
     }
 
@@ -659,6 +662,7 @@ pub fn render_block(
             theme,
             highlight,
         ),
+        Block::Math { latex } => super::math::render_math_block(latex, theme),
         Block::BlockQuote { children } => div()
             // Accent-tinted quote: indigo rail + a whisper of the same hue
             // behind it (the inline-code treatment, dialed down).
@@ -1356,12 +1360,91 @@ fn flatten_runs_weighted(
             .map(|(_, label)| label)
     };
     let site_labels: Vec<Option<String>> = runs.iter().map(site_label).collect();
-    let relabeled = runs.iter().any(|run| run.style.file_label.is_some())
+    let relabeled = runs
+        .iter()
+        .any(|run| run.style.file_label.is_some() || run.style.math)
         || site_labels.iter().any(Option::is_some);
     let mut source = String::new();
     let mut omissions: Vec<(Range<usize>, Range<usize>)> = Vec::new();
     for (run, site_label) in runs.iter().zip(&site_labels) {
         if run.text.is_empty() {
+            continue;
+        }
+        if run.style.math {
+            let spans = zuse_markdown::math::format_inline(&run.text);
+            let shown_start = text.len();
+            for span in spans {
+                if span.text.is_empty() {
+                    continue;
+                }
+                let mut f = if span.style == zuse_markdown::MathStyle::Mono {
+                    font(theme.font_mono.clone())
+                } else {
+                    font(theme.font_sans.clone())
+                };
+                f.weight = match span.style {
+                    zuse_markdown::MathStyle::Bold | zuse_markdown::MathStyle::BoldItalic => {
+                        FontWeight::SEMIBOLD
+                    }
+                    _ if run.style.bold && base_weight.0 < FontWeight::SEMIBOLD.0 => {
+                        FontWeight::SEMIBOLD
+                    }
+                    _ => base_weight,
+                };
+                f.style = match span.style {
+                    zuse_markdown::MathStyle::Italic | zuse_markdown::MathStyle::BoldItalic => {
+                        FontStyle::Italic
+                    }
+                    _ => FontStyle::Normal,
+                };
+                let is_link = run.style.link.is_some();
+                let web = run.style.link.as_deref().is_some_and(is_web_link);
+                let color = if web {
+                    crate::site_links::link_color(theme)
+                } else {
+                    theme.text
+                };
+                text.push_str(&span.text);
+                out.push(TextRun {
+                    len: span.text.len(),
+                    font: f,
+                    color,
+                    background_color: None,
+                    underline: is_link.then_some(UnderlineStyle {
+                        color: Some(if web {
+                            crate::site_links::link_underline(theme)
+                        } else {
+                            theme.text_muted
+                        }),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    strikethrough: run.style.strikethrough.then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.text_muted),
+                    }),
+                });
+            }
+            if let Some(url) = &run.style.link
+                && url != super::mend::PENDING_LINK_URL
+                && text.len() > shown_start
+            {
+                match links.last_mut() {
+                    Some((range, last_url)) if range.end == shown_start && last_url == url => {
+                        range.end = text.len();
+                    }
+                    _ => links.push((shown_start..text.len(), url.clone())),
+                }
+            }
+            if relabeled {
+                let source_start = source.len();
+                source.push('$');
+                source.push_str(&run.text);
+                source.push('$');
+                if &text[shown_start..] != &source[source_start..] {
+                    omissions.push((source_start..source.len(), shown_start..text.len()));
+                }
+            }
             continue;
         }
         let shown = run

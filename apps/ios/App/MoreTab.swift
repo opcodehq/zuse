@@ -265,6 +265,7 @@ struct WorkspaceSwitcher: View {
 /// Light, dark or following the system.
 struct AppearanceSettingsView: View {
   @AppStorage("native.appearance") private var appearance = "system"
+  @AppStorage("native.mascotStyle") private var mascotStyle = "flat"
   var body: some View {
     List {
       Picker("Theme", selection: $appearance) {
@@ -272,6 +273,12 @@ struct AppearanceSettingsView: View {
         Text("Light").tag("light")
         Text("Dark").tag("dark")
       }.pickerStyle(.inline).labelsHidden()
+      Section("Intern characters") {
+        Picker("Intern characters", selection: $mascotStyle) {
+          Text("Flat").tag("flat")
+          Text("3D").tag("solid")
+        }.pickerStyle(.inline).labelsHidden()
+      }
     }
     .settingsList().navigationTitle("Appearance").compactNavigationTitle()
   }

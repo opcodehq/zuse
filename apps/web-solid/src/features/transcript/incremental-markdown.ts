@@ -1,12 +1,12 @@
 // Incremental markdown: a streamed append re-lexes only the open tail block, settled blocks keep identity.
 import { Marked, type Token, type Tokens } from "marked";
-import { purify, untrustedRenderer } from "@/ui/markdown";
+import { mathExtension, purify, untrustedRenderer } from "@/ui/markdown";
 
 const md = new Marked({ gfm: true, breaks: false });
-md.use(untrustedRenderer);
+md.use(untrustedRenderer, mathExtension);
 // Text that a person typed keeps its single line breaks. Only the lexer reads `breaks`, so the parser helpers below serve both.
 const mdBreaks = new Marked({ gfm: true, breaks: true });
-mdBreaks.use(untrustedRenderer);
+mdBreaks.use(untrustedRenderer, mathExtension);
 
 export interface Block {
   /** Stable while the block's source is unchanged. */

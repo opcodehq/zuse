@@ -6,6 +6,7 @@ use zuse_protocol::interns::Intern;
 pub(super) use zuse_viewport::intern_avatar::InternFace;
 
 /// An Intern's profile picture, `size` logical pixels across.
+#[track_caller]
 pub(super) fn intern_mascot(face: &InternFace, size: f32) -> gpui::Div {
     zuse_viewport::intern_avatar::intern_face(face, size)
 }
@@ -98,10 +99,32 @@ pub(super) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
         .iter()
         .filter_map(|w| status(&w.chat_id))
         .collect();
+    // A new Intern about to speak (its computer still starting included)
+    // works, as its chat's thinking line says, and a computer still coming
+    // up is not offline: starting is never a state of its own.
+    let coordinator = match status(&intern.coordinator_chat_id) {
+        Some(
+            status @ (zuse_protocol::ChatIndicator::AwaitingInput
+            | zuse_protocol::ChatIndicator::Errored),
+        ) => Some(status),
+        status => {
+            let thinking = matches!(
+                crate::turn_activity::TurnActivity::local(state, &intern.coordinator_chat_id, now)
+                    .line,
+                crate::turn_activity::Line::Working { .. }
+                    | crate::turn_activity::Line::Sending { .. }
+            );
+            if thinking {
+                Some(zuse_protocol::ChatIndicator::Working)
+            } else {
+                status
+            }
+        }
+    };
     InternFace::of(intern).with_mood(mood_of(
         intern,
-        state.device_online(&intern.config.home_device_id, now),
-        status(&intern.coordinator_chat_id),
+        state.device_online(&intern.config.home_device_id, now) || state.computer_starting(),
+        coordinator,
         &workers,
     ))
 }
@@ -123,9 +146,10 @@ pub(super) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
 ///
 /// A message just sent already reads as working (see
 /// `AppState::display_status_for`), so the mascot greets it with the hop
-/// that starts work. There is no separate loading mood on purpose: nothing
-/// marks an Intern as starting, and a thread's "Starting" label only means no
-/// data has arrived yet, which a stuck thread looks the same as.
+/// that starts work. There is no separate loading mood on purpose: a new
+/// Intern before its first reply reads as working (its chat shows the
+/// thinking line), and a thread's "Starting" label only means no data has
+/// arrived yet, which a stuck thread looks the same as.
 pub(super) fn mood_of(
     intern: &Intern,
     home_online: bool,

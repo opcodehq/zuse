@@ -2174,13 +2174,13 @@ mod tests {
     /// A new cloud Intern's conversation is its computer's chat, opened in
     /// the same views as this computer's (another computer, read through its
     /// relayed engine). Fed the same session events, it reads exactly like a
-    /// local Intern's state: "Starting your Intern…" from the moment it opens
-    /// on a computer still starting, its question still up when the owner
+    /// local Intern's state: the plain thinking line from the moment it opens
+    /// on a computer still starting (never a starting banner or word), its question still up when the owner
     /// types instead of answering, and the Intern working line while a turn
     /// runs. (ZAP-9)
     #[gpui::test]
     fn a_new_cloud_intern_opens_on_its_computer_and_reads_starting(cx: &mut TestAppContext) {
-        use crate::turn_activity::{Line, TurnActivity, INTERN_STARTING};
+        use crate::turn_activity::{Line, TurnActivity};
         let controller = std::sync::Arc::new(CloudController::default());
         let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
@@ -2230,7 +2230,7 @@ mod tests {
         });
         let starting = Line::Working {
             since: None,
-            notice: Some(INTERN_STARTING.into()),
+            notice: None,
         };
         assert_eq!(line(&client, cx), starting, "never an empty chat");
         assert_eq!(
@@ -2261,7 +2261,7 @@ mod tests {
         assert_eq!(
             line(&client, cx),
             Line::None,
-            "its first reply ends Starting"
+            "its first reply ends the thinking line"
         );
         assert_eq!(line(&local, cx), line(&client, cx));
         for state in [&client, &local] {

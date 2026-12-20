@@ -3,6 +3,7 @@ import type { InternConfig } from "@/core/intern-types";
 import { Button, Toggle } from "@/ui/primitives";
 import { For, Show } from "solid-js";
 import { Avatar, defaultAvatar } from "./Avatar";
+import { cssColor } from "./mascot-draw";
 import { colors, mascots } from "./mascots";
 
 type Patch = Partial<InternConfig>;
@@ -53,7 +54,7 @@ export function CharacterPicker(props: { id: string; config: InternConfig; onCha
       <div class="zp-color-options">
         <For each={colors}>
           {color => (
-            <button type="button" aria-label={`${color.id} character`} aria-pressed={avatar().color === color.id ? "true" : "false"} style={{ "background-color": color.body }} onClick={() => props.onChange({ avatar: { ...avatar(), color: color.id } })} />
+            <button type="button" aria-label={`${color.id} character`} aria-pressed={avatar().color === color.id ? "true" : "false"} style={{ "background-color": cssColor(color.body) }} onClick={() => props.onChange({ avatar: { ...avatar(), color: color.id } })} />
           )}
         </For>
       </div>

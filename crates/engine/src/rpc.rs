@@ -2856,9 +2856,11 @@ impl EngineRpc {
                 object.remove("targetDeviceId");
             }
             let direct = self.direct_access.clone();
+            let service: std::sync::Arc<dyn RpcService> = std::sync::Arc::new(self.clone());
             let start = (method == methods::START_TAILSCALE)
                 .then(|| parse_params::<crate::tailscale_access::Start>(params))
                 .transpose()?;
+            let is_start = start.is_some();
             let is_logout = method == methods::LOGOUT_TAILSCALE;
             return tokio::spawn(async move {
                 let status = if let Some(start) = start {
@@ -2875,7 +2877,45 @@ impl EngineRpc {
                     access.stop().await
                 };
                 if let Some(direct) = direct {
-                    direct.notify_tailscale_changed().await;
+                    let current = direct.status().await;
+                    if is_start {
+                        // Ensure DirectAccess is serving over the tailnet so the
+                        // embedded tsnet node immediately exposes TCP + HTTPS.
+                        if !current.running || !current.tailnet {
+                            let lan = if current.running { current.lan } else { false };
+                            let _ = direct
+                                .start(
+                                    crate::direct_access::Start {
+                                        port: current.port,
+                                        tailscale_serve: Some(true),
+                                        lan: Some(lan),
+                                        tailnet: Some(true),
+                                    },
+                                    service,
+                                )
+                                .await;
+                        } else {
+                            direct.notify_tailscale_changed().await;
+                        }
+                    } else if current.running && current.tailnet {
+                        if current.lan {
+                            let _ = direct
+                                .start(
+                                    crate::direct_access::Start {
+                                        port: current.port,
+                                        tailscale_serve: Some(false),
+                                        lan: Some(true),
+                                        tailnet: Some(false),
+                                    },
+                                    service,
+                                )
+                                .await;
+                        } else {
+                            let _ = direct.stop().await;
+                        }
+                    } else {
+                        direct.notify_tailscale_changed().await;
+                    }
                 }
                 RpcReply::value(&status)
             })

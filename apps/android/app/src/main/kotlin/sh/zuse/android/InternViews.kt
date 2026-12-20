@@ -24,11 +24,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -66,24 +71,43 @@ object InternTint {
         }
 }
 
-/** The shared pixel mascot, drawn cell by cell like every other client. */
+private val mascotPaths = mutableMapOf<String, Path>()
+
+/** A parsed outline; the art is a fixed, small set. */
+private fun mascotPath(data: String): Path = mascotPaths.getOrPut(data) { PathParser().parsePathString(data).toPath() }
+
+/** The 3D style's shading, as `Layer::shaded` in the Rust engine does it. */
+private fun mascotLight(path: Path, color: Color): Brush {
+    val box = path.getBounds()
+    val shadow = InternTint.hex(0x12061f)
+    return Brush.radialGradient(
+        0f to lerp(color, Color.White, .62f),
+        .2f to lerp(color, Color.White, .28f),
+        .45f to color,
+        1f to lerp(color, shadow, .45f),
+        center = Offset(box.left + box.width * .35f, box.top + box.height * .27f),
+        radius = (box.width + box.height) * .43f,
+    )
+}
+
+/** The shared mascot, standing still. */
 @Composable
 fun InternMascot(avatar: InternAvatar, size: Dp = 28.dp, resting: Boolean = false) {
     val (mascot, color) = InternMascots.resolve(avatar)
-    val grid = InternMascots.grid(size.value.toDouble())
-    val cells = remember(mascot, grid, resting) { InternMascots.raster(mascot, grid, blink = if (resting) 1.0 else 0.0) }
-    val body = InternTint.hex(color.body)
-    val eye = InternTint.hex(InternMascots.EYE)
+    val solid = LocalNativeAppearance.current.mascots == "solid"
     Canvas(Modifier.size(size)) {
-        val cell = this.size.width / grid
-        cells.forEachIndexed { index, kind ->
-            kind ?: return@forEachIndexed
-            // A hair of overlap hides seams between cells.
-            drawRect(
-                if (kind == InternMascots.Cell.Eye) eye else body,
-                Offset((index % grid) * cell, (index / grid) * cell),
-                Size(cell + .3f, cell + .3f),
-            )
+        val unit = this.size.width / InternMascots.SIDE
+        val middle = this.size.width / 2
+        withTransform({
+            translate(middle, middle)
+            scale(unit, unit, pivot = Offset.Zero)
+        }) {
+            for (layer in if (resting) mascot.resting else mascot.awake) {
+                val path = mascotPath(layer.path)
+                val fill = InternTint.hex(layer.color ?: color.body)
+                if (layer.color == null && solid) drawPath(path, mascotLight(path, fill))
+                else drawPath(path, fill, alpha = layer.alpha)
+            }
         }
     }
 }
@@ -101,7 +125,7 @@ private fun picture(url: String?): ImageBitmap? {
     }
 }
 
-/** An Intern's picture: its own image when it has one, otherwise its pixel mascot. */
+/** An Intern's picture: its own image when it has one, otherwise its mascot. */
 @Composable
 fun InternAvatarView(intern: Intern, size: Dp = 28.dp) {
     val image = remember(intern.config.avatarImage) { picture(intern.config.avatarImage) }

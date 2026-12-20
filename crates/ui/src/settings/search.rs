@@ -194,6 +194,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::Appearance,
+        group: "Interns",
+        title: "Character style",
+        description: "Draw Intern characters flat, or shaded in 3D.",
+        keywords: &["mascot", "intern", "avatar", "3d", "flat"],
+    },
+    SettingEntry {
+        section: SettingsSection::Appearance,
         group: "Motion",
         title: "Reduce motion",
         description: "Minimize UI transitions and animations.",

@@ -1469,6 +1469,9 @@ pub struct AppState {
     /// Changes only when transcript/optimistic content changes. Presence,
     /// catalogs and other app-state notifications need no row derivation.
     pub(crate) transcript_revision: u64,
+    /// An answer the composer is moving into the transcript: the transcript
+    /// lays out its landing row from the click (`crate::question_card`).
+    pub(crate) answer_in_flight: Option<crate::question_card::AnswerInFlight>,
     /// Changes whenever an input of [`Self::file_link_roots`] does — chat
     /// rows, projects, this device's id — so views can memoize the roots.
     pub(crate) link_roots_revision: u64,
@@ -1703,6 +1706,7 @@ impl AppState {
             transcript_cache: Default::default(),
             prepared_transcripts: HashMap::new(),
             transcript_revision: 0,
+            answer_in_flight: None,
             link_roots_revision: 0,
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
@@ -5744,7 +5748,7 @@ impl AppState {
     /// Intern's computer allocating, booting, its runtime joining) or woken,
     /// and not up yet. It is not connected, asleep or refused, and it reads
     /// as starting, as a local Intern does while it starts: the Intern's
-    /// "Starting your Intern…" line, never an offline row. Sends wait for
+    /// plain thinking line, never an offline row or a starting banner. Sends wait for
     /// it. It reads offline only once it has been up (a connection lasted
     /// [`UP_AFTER`]), or after [`STARTING_LIMIT`]. Presentation only: it is
     /// still [`Self::computer_offline`] for what is shown from cache, what
@@ -8345,6 +8349,64 @@ mod tests {
         paired.connection = ConnectionStatus::Failed("connection closed".into());
         assert!(!paired.computer_starting());
         assert_eq!(Health::of(&paired), Health::Offline);
+    }
+
+    /// A new cloud Intern on a computer still starting (or enrolling: its
+    /// first connection the gateway ended as its runtime joined) shows what
+    /// a local Intern shows: the plain thinking line, never a starting word
+    /// or banner, never offline or refused.
+    #[tokio::test]
+    async fn a_new_intern_on_a_starting_computer_reads_as_thinking() {
+        use crate::turn_activity::{Line, TurnActivity};
+        let Some(RemoteTarget::Cloud(target)) = cloud_boot_config().target else {
+            unreachable!()
+        };
+        let launch = serde_json::json!({"internId": "gtm", "commandId": "intern-launch-gtm",
+            "action": {"type": "create", "config": {"name": "gtm engineer", "purpose": "",
+                "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
+                "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let intern = zuse_protocol::interns::launch_placeholder(&launch).unwrap();
+        let chat = intern.coordinator_chat_id.clone();
+        let opened = || {
+            let mut state = AppState::new();
+            state.open_test_cloud_computer(target.clone());
+            state.interns = vec![intern.clone()];
+            state.selected_chat = Some(chat.clone());
+            state
+        };
+        let thinking = Line::Working {
+            since: None,
+            notice: None,
+        };
+        let mut local = AppState::new();
+        local.interns = vec![intern.clone()];
+        local.selected_chat = Some(chat.clone());
+        let local_line = TurnActivity::local(&local, &chat, Utc::now()).line;
+        assert_eq!(local_line, thinking);
+
+        // Starting: its first connection is opening.
+        let starting = opened();
+        assert!(starting.computer_starting());
+        assert_eq!(starting.computer_refusal(), None);
+        assert_eq!(
+            TurnActivity::local(&starting, &chat, Utc::now()).line,
+            local_line
+        );
+
+        // Enrolling: the gateway ended its first connection as the runtime
+        // joined.
+        let mut enrolling = opened();
+        enrolling.remote_reconnecting = true;
+        enrolling.boot_attempt.unreachable = true;
+        enrolling.connection = ConnectionStatus::Failed("Reconnecting…".into());
+        assert!(enrolling.computer_starting());
+        assert_eq!(enrolling.computer_refusal(), None);
+        assert_eq!(
+            TurnActivity::local(&enrolling, &chat, Utc::now()).line,
+            local_line
+        );
     }
 
     /// Retries after a failed start back off and never stop.

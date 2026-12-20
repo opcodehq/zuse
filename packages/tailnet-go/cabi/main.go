@@ -79,6 +79,24 @@ func zuse_tailnet_expose_tcp(handle C.uint64_t, tailnetPort C.uint16_t, localTar
 	return 0
 }
 
+//export zuse_tailnet_expose_tcp_with_header
+func zuse_tailnet_expose_tcp_with_header(handle C.uint64_t, tailnetPort C.uint16_t, localTarget *C.char, headerToken *C.char, errOut **C.char) C.int {
+	node := getNode(uint64(handle))
+	if node == nil {
+		setErr(errOut, errMsg("tailnet node not found"))
+		return -1
+	}
+	token := ""
+	if headerToken != nil {
+		token = C.GoString(headerToken)
+	}
+	if err := node.ExposeTCPWithPeerHeader(uint16(tailnetPort), C.GoString(localTarget), token); err != nil {
+		setErr(errOut, err)
+		return -1
+	}
+	return 0
+}
+
 //export zuse_tailnet_expose_https
 func zuse_tailnet_expose_https(handle C.uint64_t, tailnetPort C.uint16_t, localTarget *C.char, errOut **C.char) C.int {
 	node := getNode(uint64(handle))
@@ -113,6 +131,21 @@ func zuse_tailnet_forward(handle C.uint64_t, targetAddr *C.char, errOut **C.char
 		return -1
 	}
 	return C.int(port)
+}
+
+//export zuse_tailnet_peers
+func zuse_tailnet_peers(handle C.uint64_t, errOut **C.char) *C.char {
+	node := getNode(uint64(handle))
+	if node == nil {
+		setErr(errOut, errMsg("tailnet node not found"))
+		return nil
+	}
+	raw, err := node.PeersJSON()
+	if err != nil {
+		setErr(errOut, err)
+		return nil
+	}
+	return C.CString(raw)
 }
 
 //export zuse_tailnet_whois

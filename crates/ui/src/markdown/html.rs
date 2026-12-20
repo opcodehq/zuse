@@ -691,7 +691,7 @@ fn visit_runs(block: &mut Block, f: &mut dyn FnMut(&mut [InlineRun])) {
             .iter_mut()
             .flatten()
             .for_each(|child| visit_runs(child, f)),
-        Block::CodeBlock { .. } | Block::Rule => {}
+        Block::CodeBlock { .. } | Block::Math { .. } | Block::Rule => {}
     }
 }
 

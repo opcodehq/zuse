@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/native-assets.mjs --check && node scripts/build-link.mjs && vite build",
+    "build": "node scripts/native-assets.mjs --check && node scripts/build-mascot-page.mjs --check && node scripts/build-link.mjs && vite build",
     "build:link": "node scripts/build-link.mjs",
     "build:workers": "bash scripts/cloudflare-build.sh",
     "build:cloudflare": "VITE_ZUSE_HOSTED=1 ZUSE_WEB_BASE=/ ZUSE_WEB_OUT=../../dist/web-solid bun run build && cp cloudflare/_headers ../../dist/web-solid/_headers",
@@ -43,6 +43,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.17",
     "fflate": "^0.8.4",
+    "katex": "^0.19.1",
     "marked": "^18.2.0",
     "pdfjs-dist": "^6.5.438",
     "pdfmake": "^0.3.16",
@@ -53,8 +54,10 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/dompurify": "^3.2.0",
+    "@types/katex": "^0.16.8",
     "@types/node": "^26.6.6",
     "@typescript-eslint/parser": "^8.72.2",
+    "esbuild": "0.28.2",
     "eslint": "^10.14.0",
     "eslint-plugin-solid": "^0.19.0",
     "playwright-core": "^1.62.1",

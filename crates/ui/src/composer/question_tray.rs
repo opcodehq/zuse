@@ -2,6 +2,7 @@
 //! the typed answer.
 use super::*;
 use crate::localization::message as tr;
+use crate::question_card;
 use zuse_i18n::messages as msg;
 impl Composer {
     pub(super) fn render_question_composer(
@@ -56,172 +57,106 @@ impl Composer {
         let picks = question.options.len();
         let accent = crate::popover::action_fill(&theme);
         let count = wizard.questions.len();
+        let multi_hint = question
+            .multi_select
+            .then(|| SharedString::from(tr(cx, msg::chat::question_card_multiple_choice_hint)));
 
         // Header: a quiet eyebrow with step dots, then the question itself.
+        // Drawn from the same pieces as the answered card, so answering can
+        // move this tray into it in place (`question_card`).
         let label = question.header.trim().to_owned();
         let show_label = !label.is_empty() && label != question.question.trim();
-        let paged = count > 1;
-        let eyebrow = (show_label || paged).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(theme.text_muted)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(show_label, |d| d.child(label.clone())),
-                )
-                .when(paged, |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(4.))
-                            .children((0..count).map(|step| {
-                                div()
-                                    .h(px(4.))
-                                    .w(px(if step == wizard.page { 14. } else { 4. }))
-                                    .rounded_full()
-                                    .bg(if step <= wizard.page {
-                                        accent
-                                    } else {
-                                        crate::theme::ink(0.14)
-                                    })
-                            })),
-                    )
-                    .child(div().flex_none().child(wizard.counter()))
-                })
-        });
+        let eyebrow = question_card::eyebrow(
+            show_label.then(|| SharedString::from(label.clone())),
+            wizard.page,
+            count,
+            &theme,
+        );
 
-        let prompt = div()
+        let look = question_card::Look::tray(CONTEXT_TRAY_TUCK, &theme);
+        let prompt = question_card::prompt(&look, question.question.clone().into())
             .id("question-tray-description")
-            .min_w_0()
-            .max_h(px(220.))
-            .overflow_y_scroll()
-            .text_size(px(14.))
-            .line_height(px(21.))
-            .text_color(theme.text_strong)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(question.question.clone());
+            .overflow_y_scroll();
 
         // Options: plain rows on the tray; the pick gets an accent tint and
-        // check. The fixed key column starts every label on the same x.
+        // check. The fixed key column starts every label on the same x. Their
+        // laid-out heights are kept so an answer can collapse them.
+        let heights = self.question_row_heights.clone();
         let mut options = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                *heights.borrow_mut() = bounds.iter().map(|b| f32::from(b.size.height)).collect();
+            })
             .id("question-options")
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .max_h(px(240.))
+            .max_h(px(question_card::OPTIONS_MAX_H))
             .overflow_y_scroll();
         for (index, option) in question.options.iter().enumerate() {
             let picked = wizard.is_picked(index);
-            let badge = div()
-                .flex_none()
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .text_size(px(11.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_faint)
-                .map(|badge| {
-                    if picked {
-                        badge.bg(accent).child(
-                            crate::icons::icon(crate::icons::CHECK)
-                                .size(px(13.))
-                                .text_color(crate::popover::action_text(&theme)),
-                        )
-                    } else {
-                        badge.child((index + 1).to_string())
-                    }
-                });
-            options = options.child(
-                div()
-                    .id(("question-option", index))
-                    .debug_selector(move || format!("question-option-{index}"))
-                    .role(if question.multi_select {
-                        Role::CheckBox
-                    } else {
-                        Role::RadioButton
-                    })
-                    .aria_label(SharedString::from(option.clone()))
-                    .aria_selected(picked)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_h(px(36.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .map(|row| {
-                        if picked {
-                            row.bg(accent.opacity(0.14))
-                                .hover(move |d| d.bg(accent.opacity(0.2)))
-                        } else {
-                            row.hover(|d| d.bg(crate::theme::ink(0.05)))
-                        }
-                    })
-                    .child(badge)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(if picked {
-                                theme.text_strong
-                            } else {
-                                theme.text
-                            })
-                            .when(picked, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(option.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.wizard_select(index, cx))),
+            let badge = question_card::badge(
+                if picked {
+                    question_card::Badge::Picked(index)
+                } else {
+                    question_card::Badge::Key(index)
+                },
+                &look,
             );
+            let row = question_card::option_row(
+                &look,
+                badge,
+                option.clone().into(),
+                if picked {
+                    theme.text_strong
+                } else {
+                    look.label_color
+                },
+            )
+            .when(picked, |row| row.font_weight(gpui::FontWeight::MEDIUM))
+            .id(("question-option", index))
+            .debug_selector(move || format!("question-option-{index}"))
+            .role(if question.multi_select {
+                Role::CheckBox
+            } else {
+                Role::RadioButton
+            })
+            .aria_label(SharedString::from(option.clone()))
+            .aria_selected(picked)
+            .cursor_pointer()
+            .map(|row| {
+                if picked {
+                    row.bg(accent.opacity(0.14))
+                        .hover(move |d| d.bg(accent.opacity(0.2)))
+                } else {
+                    row.hover(|d| d.bg(crate::theme::ink(0.05)))
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.wizard_select(index, cx)));
+            options = options.child(div().when(index > 0, |d| d.pt(px(look.row_gap))).child(row));
         }
 
         // The tray runs under the composer's rounded top edge, like the
         // context and queue trays.
-        let tray = div()
+        let tray = question_card::card_frame(&look)
             .mx(px(tray_inset(
                 self.last_available_width.unwrap_or(COMPOSER_MAX_WIDTH) - 2. * COMPOSER_OUTER_PAD,
             )))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .px(px(12.))
-            .pt(px(12.))
-            .pb(px(10. + CONTEXT_TRAY_TUCK))
-            .rounded_t(px(COMPOSER_RADIUS))
-            .bg(context_tray_fill(&theme))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
                     // Labels share the option badges' left edge.
-                    .px(px(10.))
-                    .children(eyebrow)
+                    .pl(px(look.text_inset))
+                    .children(eyebrow.map(|row| row.pb(px(question_card::NOTE_GAP))))
                     .child(prompt)
-                    .when(question.multi_select, |section| {
+                    .when_some(multi_hint.clone(), |section, hint| {
                         section.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(16.))
-                                .text_color(theme.text_muted)
-                                .child(tr(cx, msg::chat::question_card_multiple_choice_hint)),
+                            question_card::note(hint, &theme).pt(px(question_card::NOTE_GAP)),
                         )
                     }),
             )
-            .when(picks > 0, |tray| tray.child(options));
+            .when(picks > 0, |tray| {
+                tray.child(div().pt(px(look.section_gap)).child(options))
+            });
 
         let title = if secret {
             "Approve and use"
@@ -320,7 +255,10 @@ impl Composer {
                     .child(editor),
             )
             .child(footer);
+        // Where the tray is drawn: an answer's move starts there.
+        let open_card = self.open_card_bounds.clone();
         div()
+            .on_children_prepainted(move |bounds, _, _| open_card.set(bounds.first().copied()))
             .track_focus(&self.wizard_focus)
             .on_key_down(
                 cx.listener(|this, event, window, cx| this.on_wizard_key(event, window, cx)),

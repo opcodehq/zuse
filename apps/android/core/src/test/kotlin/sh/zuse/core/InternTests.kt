@@ -284,7 +284,7 @@ class InternTests {
     }
 
     @Test
-    fun mascotsAreStableAndDrawEyes() {
+    fun mascotsAreStableAndDrawFaces() {
         assertEquals(InternMascots.defaultAvatar("release"), InternMascots.defaultAvatar("release"))
         // FNV-1a of the empty string is the offset basis.
         assertEquals(0x811c9dc5u, InternMascots.hash(""))
@@ -294,18 +294,12 @@ class InternTests {
         val (mascot, color) = InternMascots.resolve(InternAvatar("unknown", "nope"))
         assertEquals("bolt", mascot.id)
         assertEquals("coral", color.id)
-        assertEquals(16, InternMascots.grid(10.0))
-        assertEquals(44, InternMascots.grid(200.0))
-        assertEquals(18, InternMascots.grid(28.0))
+        val ids = InternMascots.mascots.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
         for (m in InternMascots.mascots) {
-            val cells = InternMascots.raster(m, 24)
-            assertEquals(24 * 24, cells.size)
-            assertTrue(cells.count { it == InternMascots.Cell.Body } > 100, m.id)
-            assertTrue(cells.any { it == InternMascots.Cell.Eye }, m.id)
-            // Left-right symmetric bodies.
-            for (y in 0 until 24) for (x in 0 until 12) {
-                assertEquals(cells[y * 24 + x] != null, cells[y * 24 + 23 - x] != null, "${m.id} $x,$y")
-            }
+            assertNotEquals(m.awake, m.resting, m.id)
+            assertTrue(m.awake.any { it.color == null }, m.id)
+            for (layer in m.awake + m.resting) assertTrue(Regex("M[-0-9. LCZM]+Z").matches(layer.path), m.id)
         }
     }
 

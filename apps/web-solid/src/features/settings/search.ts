@@ -111,6 +111,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "appearance",
+    group: "Interns",
+    title: "Character style",
+    description: "Draw Intern characters flat, or shaded in 3D.",
+    keywords: ["mascot", "intern", "avatar", "3d", "flat"],
+  },
+  {
+    section: "appearance",
     group: "Motion",
     title: "Reduce motion",
     description: "Minimize transitions and animations in the interface.",

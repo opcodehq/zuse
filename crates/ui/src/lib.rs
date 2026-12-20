@@ -87,6 +87,7 @@ mod pull_request_skeleton;
 #[cfg(test)]
 mod pull_request_test_support;
 pub mod pull_requests;
+mod question_card;
 pub mod queue;
 pub mod rail;
 mod recovery;
@@ -277,6 +278,7 @@ pub fn run_app(config: UiConfig) {
             ui_settings.git_history_author_display,
             cx,
         );
+        zuse_viewport::intern_avatar::set_mascot_style(ui_settings.mascot_style, cx);
         motion::init(
             ui_settings.reduce_motion,
             ui_settings.pause_animations_in_background,

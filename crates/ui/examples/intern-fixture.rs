@@ -188,7 +188,7 @@ impl Render for Board {
                 .text_color(rgb(0x9a9a9a))
                 .child(text.to_owned())
         };
-        let mut faces = div().flex().gap(px(18.)).items_end();
+        let mut faces = div().flex().flex_wrap().gap(px(18.)).items_end();
         let mut sidebar = div().flex().flex_col().gap(px(6.)).w(px(190.));
         for (index, mascot) in intern_mascots::MASCOTS.iter().enumerate() {
             let color = &intern_mascots::COLORS[(index * 3 + 4) % intern_mascots::COLORS.len()];

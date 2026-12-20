@@ -11,10 +11,12 @@ struct ServeSettingsView: View {
   @State private var status: String?
   @State private var notice: String?
   @State private var failure: String?
+  @Environment(\.openURL) private var openURL
   @State private var tsEnabled = TailnetManager.shared.enabled
-  @State private var tsUseSystem = TailnetManager.shared.useSystemTailscale
   @State private var tsStatus = TailnetManager.shared.status()
   @State private var tsError: String?
+  @State private var tsConnecting = false
+  @State private var tsAutoOpenedUrl: String?
   @AppStorage("native.serveExecutable") private var executable = "zuse"
 
   var body: some View {
@@ -95,15 +97,15 @@ struct ServeSettingsView: View {
           Text("Reach it from anywhere")
         }
       #endif
-      Section("Built-in Tailscale") {
-        Text(
-          "Connect over your tailnet without installing the standalone Tailscale app. Runs in-app so your normal VPN can stay on."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-        Toggle("Built-in Tailscale", isOn: $tsEnabled)
+      Section("Tailscale") {
+        Text("Reach your computers from anywhere on your tailnet.")
+          .font(.callout).foregroundStyle(.secondary)
+        Toggle("Tailscale", isOn: $tsEnabled)
           .onChange(of: tsEnabled) { _, on in
             if on {
               tsError = nil
+              tsConnecting = true
+              tsAutoOpenedUrl = nil
               let dir = FileManager.default.urls(
                 for: .applicationSupportDirectory, in: .userDomainMask
               ).first?.appendingPathComponent("zuse-tailscale").path
@@ -117,11 +119,14 @@ struct ServeSettingsView: View {
                   await MainActor.run {
                     tsError = error.localizedDescription
                     tsEnabled = false
+                    tsConnecting = false
                     tsStatus = TailnetManager.shared.status()
                   }
                 }
               }
             } else {
+              tsConnecting = false
+              tsAutoOpenedUrl = nil
               Task.detached(priority: .userInitiated) {
                 TailnetManager.shared.stop()
                 let next = TailnetManager.shared.status()
@@ -130,32 +135,27 @@ struct ServeSettingsView: View {
             }
           }
         if tsEnabled {
-          Toggle("Use system Tailscale app", isOn: $tsUseSystem)
-            .onChange(of: tsUseSystem) { _, value in
-              TailnetManager.shared.setUseSystemTailscale(value)
-              tsStatus = TailnetManager.shared.status()
-            }
           LabeledContent("Status") {
-            if tsUseSystem {
-              Text("Using system Tailscale app")
-            } else if tsStatus.isRunning {
+            if tsStatus.isRunning {
               Text(tsStatus.dnsName ?? tsStatus.ips.first ?? "Connected")
             } else if tsStatus.needsLogin {
-              Text("Sign in required")
+              Text("Finish connecting in your browser…")
             } else if tsStatus.state == "needs_approval" {
-              Text("Admin approval required")
+              Text("Waiting for admin approval")
             } else {
-              Text("Starting…")
+              Text("Connecting…")
             }
           }
           if let login = tsStatus.loginName, !login.isEmpty {
             LabeledContent("Account", value: login)
           }
-          if let authUrl = tsStatus.authUrl, let url = URL(string: authUrl) {
-            Link("Sign in to Tailscale", destination: url)
+          if let authUrl = tsStatus.authUrl, let url = URL(string: authUrl), !tsStatus.isRunning {
+            Link("Open browser", destination: url)
           }
-          if !tsUseSystem && tsStatus.isRunning {
+          if tsStatus.isRunning {
             Button("Sign out of Tailscale", role: .destructive) {
+              tsConnecting = false
+              tsAutoOpenedUrl = nil
               Task.detached(priority: .userInitiated) {
                 do {
                   try TailnetManager.shared.logout()
@@ -182,7 +182,19 @@ struct ServeSettingsView: View {
     .settingsList()
     .task {
       while !Task.isCancelled {
-        tsStatus = TailnetManager.shared.status()
+        let next = TailnetManager.shared.status()
+        tsStatus = next
+        if next.isRunning || !tsEnabled {
+          tsConnecting = false
+          tsAutoOpenedUrl = nil
+        } else if tsConnecting,
+          let authUrl = next.authUrl, !authUrl.isEmpty,
+          tsAutoOpenedUrl != authUrl,
+          let url = URL(string: authUrl)
+        {
+          tsAutoOpenedUrl = authUrl
+          openURL(url)
+        }
         try? await Task.sleep(for: .seconds(2))
       }
     }

@@ -12,9 +12,6 @@ use crate::state::{AppState, Indicator};
 
 pub(crate) mod cloud;
 
-/// The working line of a new Intern's coordinator before its first reply.
-pub(crate) const INTERN_STARTING: &str = "Starting your Intern…";
-
 /// A chat's turn activity.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TurnActivity {
@@ -79,26 +76,30 @@ impl TurnActivity {
             .intern_starting(state, chat)
     }
 
-    /// A new Intern speaks first: its coordinator reads as working, with
-    /// [`INTERN_STARTING`], from the moment it is created until its first
-    /// reply, on this computer or another (a cloud computer still starting
-    /// included), never as an empty chat. Only the line changes: nothing
-    /// runs yet that the composer could stop. A turn already running, or one
-    /// waiting on the user, keeps its own line.
+    /// A new Intern speaks first: its coordinator shows the same thinking
+    /// line a running turn does, from the moment it is created until its
+    /// first reply has finished (below that reply while it streams), on this
+    /// computer or another (a cloud computer still
+    /// starting or enrolling included). Starting is never its own state on
+    /// screen: no banner, no "Starting" word, never an empty chat. Only the
+    /// line changes: nothing runs yet that the composer could stop. A turn
+    /// already running, or one waiting on the user, keeps its own line.
     fn intern_starting(mut self, state: &AppState, chat: &str) -> Self {
         let quiet = self.turn == Turn::Idle && self.line == Line::None;
         let new_intern = state
             .coordinator_for_chat(chat)
             .is_some_and(|intern| intern.coordinator_chat_id == chat);
+        // A first reply still streaming has not ended the start: the line
+        // moves below it and stays while the agent keeps going.
         let replied = state.selected_chat.as_deref() != Some(chat)
-            || state
-                .transcript
-                .iter()
-                .any(|entry| entry.role == zuse_model::MessageRole::Assistant);
+            || state.transcript.iter().any(|entry| {
+                entry.role == zuse_model::MessageRole::Assistant
+                    && entry.status != Some(zuse_model::MessageStatus::Streaming)
+            });
         if quiet && new_intern && !replied {
             self.line = Line::Working {
                 since: None,
-                notice: Some(INTERN_STARTING.into()),
+                notice: None,
             };
         }
         self
@@ -332,6 +333,63 @@ mod tests {
         );
         chat.indicator = Indicator::Errored;
         assert_eq!(chat.activity(), TurnActivity::default());
+    }
+
+    /// A new Intern (made from its create command, as the app makes it).
+    fn new_intern() -> zuse_protocol::interns::Intern {
+        let launch = serde_json::json!({"internId": "gtm", "commandId": "intern-launch-gtm",
+            "action": {"type": "create", "config": {"name": "gtm engineer", "purpose": "",
+                "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
+                "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        zuse_protocol::interns::launch_placeholder(&launch).unwrap()
+    }
+
+    /// A new Intern before its first reply shows the thinking line a running
+    /// turn shows (no notice: no "Starting" word, no banner) and nothing the
+    /// composer could stop; its first reply ends it, and a chat that is not
+    /// a new Intern's stays quiet.
+    #[test]
+    fn a_new_intern_reads_as_thinking_until_its_first_reply() {
+        let intern = new_intern();
+        let chat = intern.coordinator_chat_id.clone();
+        let mut state = AppState::new();
+        state.interns = vec![intern];
+        state.selected_chat = Some(chat.clone());
+        let thinking = TurnActivity::local(&state, &chat, Utc::now());
+        assert_eq!(
+            thinking.line,
+            Line::Working {
+                since: None,
+                notice: None,
+            }
+        );
+        assert!(!thinking.running(), "nothing runs yet to stop");
+
+        let mut hello: zuse_model::SessionMessageEntry =
+            serde_json::from_value(serde_json::json!({
+                "id": "hello", "role": "assistant", "parts": [], "createdAt": 0,
+                "deviceId": "cloud-device", "status": "streaming"}))
+            .unwrap();
+        state.apply_transcript(vec![hello.clone()]);
+        assert_eq!(
+            TurnActivity::local(&state, &chat, Utc::now()).line,
+            thinking.line,
+            "the line moves below a first reply still streaming"
+        );
+        hello.status = Some(zuse_model::MessageStatus::Complete);
+        state.apply_transcript(vec![hello]);
+        assert_eq!(
+            TurnActivity::local(&state, &chat, Utc::now()).line,
+            Line::None
+        );
+
+        let other = AppState::new();
+        assert_eq!(
+            TurnActivity::local(&other, "chat", Utc::now()).line,
+            Line::None
+        );
     }
 
     /// The adapter reads the app state's own clocks: a send fresh inside its

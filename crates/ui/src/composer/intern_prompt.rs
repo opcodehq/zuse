@@ -1,4 +1,5 @@
 use super::*;
+use crate::question_card;
 use zuse_protocol::interns::InternDecision;
 use zuse_viewport::input::{Changed, Submitted, TextInput};
 
@@ -191,8 +192,8 @@ impl Composer {
         }
         match step {
             WizardStep::Done(answers) => {
-                let request_id = wizard.request_id.clone();
-                self.queue_input_answers(request_id, answers, cx);
+                let wizard = wizard.clone();
+                self.answer_with_morph(&wizard, question_card::Source::Inline, answers, cx);
             }
             _ => self.intern_prompt.reset_editor(),
         }
@@ -309,6 +310,13 @@ impl Composer {
                 // The approval is already a complete card with its own actions.
                 return Some(self.render_permission_prompt(window, cx));
             } else {
+                // Its rows' laid-out heights let an answer collapse them in
+                // place (`crate::question_card`).
+                let heights = self.inline_question_heights.clone();
+                card = card.on_children_prepainted(move |bounds, _, _| {
+                    *heights.borrow_mut() =
+                        bounds.iter().map(|b| f32::from(b.size.height)).collect();
+                });
                 if wizard.questions.len() > 1 {
                     card = card.child(
                         div()
@@ -357,7 +365,10 @@ impl Composer {
                             }),
                     );
                 }
-                card = card.child(heading(&question.question));
+                card = card.child(question_card::prompt(
+                    &question_card::Look::inline(&theme),
+                    question.question.clone().into(),
+                ));
                 let custom = self.intern_prompt.custom
                     || question.options.is_empty()
                     || question.multiline
@@ -457,8 +468,11 @@ impl Composer {
             }
             card.into_any_element()
         };
+        // Where the card is drawn: an answer's move starts there.
+        let open_card = self.open_card_bounds.clone();
         Some(
             div()
+                .on_children_prepainted(move |bounds, _, _| open_card.set(bounds.first().copied()))
                 .id("intern-inline-prompt")
                 .w_full()
                 .child(content)
@@ -488,48 +502,29 @@ pub(super) fn send_button(theme: &Theme, label: impl Into<SharedString>) -> gpui
         .child(label.into())
 }
 
+/// An option row on the inline card, from the same pieces the answered card
+/// draws with, so an answer can move it in place.
 fn choice(theme: &Theme, index: usize, label: &str, picked: bool, custom: bool) -> gpui::Div {
-    let badge = if index < 26 {
-        char::from(b'A' + index as u8).to_string()
-    } else {
-        (index + 1).to_string()
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|d| d.bg(crate::theme::ink(0.05)))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(24.))
-                .rounded_full()
-                .bg(if picked {
-                    theme.text_strong
-                } else {
-                    theme.muted_fill()
-                })
-                .text_color(if picked {
-                    theme.surface_card
-                } else {
-                    theme.text_muted
-                })
-                .text_size(px(12.))
-                .child(badge),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when(custom, |d| d.text_color(theme.text_muted))
-                .child(label.to_owned()),
-        )
+    let look = question_card::Look::inline(theme);
+    question_card::option_row(
+        &look,
+        question_card::badge(
+            if picked {
+                question_card::Badge::Picked(index)
+            } else {
+                question_card::Badge::Key(index)
+            },
+            &look,
+        ),
+        label.to_owned().into(),
+        if custom {
+            theme.text_muted
+        } else {
+            look.label_color
+        },
+    )
+    .cursor_pointer()
+    .hover(|d| d.bg(crate::theme::ink(0.05)))
 }
 
 /// The question card as the desktop release gate (`crate::shell::release_gate`)

@@ -4435,11 +4435,17 @@ fn natural_field_key(key: &str) -> (String, u64, String) {
 }
 
 #[derive(Debug, Clone)]
+struct ElicitationOption {
+    label: String,
+    value: Value,
+}
+
+#[derive(Debug, Clone)]
 struct ElicitationField {
     key: String,
     other_key: Option<String>,
     kind: ElicitationKind,
-    options: Vec<String>,
+    options: Vec<ElicitationOption>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4449,6 +4455,66 @@ enum ElicitationKind {
     Boolean,
     Integer,
     Number,
+}
+
+fn json_scalar_label(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_elicitation_options(schema: &Value) -> Vec<ElicitationOption> {
+    if let Some(arr) = schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        return arr
+            .iter()
+            .filter_map(|o| {
+                let title = o
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let const_val = o.get("const");
+                let label = title.or_else(|| const_val.and_then(json_scalar_label))?;
+                let value = const_val
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(label.clone()));
+                Some(ElicitationOption { label, value })
+            })
+            .collect();
+    }
+    if let Some(arr) = schema.get("enum").and_then(Value::as_array) {
+        let names = schema.get("enumNames").and_then(Value::as_array);
+        return arr
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, val)| {
+                let fallback = json_scalar_label(val)?;
+                let label = names
+                    .and_then(|n| n.get(idx))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(fallback);
+                Some(ElicitationOption {
+                    label,
+                    value: val.clone(),
+                })
+            })
+            .collect();
+    }
+    Vec::new()
 }
 
 fn parse_elicitation_questions(
@@ -4510,66 +4576,27 @@ fn parse_elicitation_questions(
         let (kind, options) = match prop_type {
             "boolean" => (
                 ElicitationKind::Boolean,
-                vec!["Yes".to_owned(), "No".to_owned()],
+                vec![
+                    ElicitationOption {
+                        label: "Yes".to_owned(),
+                        value: Value::Bool(true),
+                    },
+                    ElicitationOption {
+                        label: "No".to_owned(),
+                        value: Value::Bool(false),
+                    },
+                ],
             ),
             "array" => {
                 let opts = schema
                     .get("items")
-                    .and_then(|i| {
-                        i.get("enum")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect::<Vec<_>>()
-                            })
-                            .or_else(|| {
-                                i.get("anyOf")
-                                    .or_else(|| i.get("oneOf"))
-                                    .and_then(Value::as_array)
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|o| {
-                                                o.get("const")
-                                                    .or_else(|| o.get("title"))
-                                                    .and_then(Value::as_str)
-                                                    .map(str::to_owned)
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
-                            })
-                    })
+                    .map(parse_elicitation_options)
                     .unwrap_or_default();
                 (ElicitationKind::MultiSelect, opts)
             }
             "integer" => (ElicitationKind::Integer, Vec::new()),
             "number" => (ElicitationKind::Number, Vec::new()),
-            _ => {
-                let opts = schema
-                    .get("enum")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
-                    })
-                    .or_else(|| {
-                        schema.get("oneOf").and_then(Value::as_array).map(|arr| {
-                            arr.iter()
-                                .filter_map(|o| {
-                                    o.get("const")
-                                        .or_else(|| o.get("title"))
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .unwrap_or_default();
-                (ElicitationKind::String, opts)
-            }
+            _ => (ElicitationKind::String, parse_elicitation_options(schema)),
         };
 
         let header = title.unwrap_or(key).to_owned();
@@ -4578,18 +4605,24 @@ fn parse_elicitation_questions(
             .or(top_message)
             .unwrap_or("The agent needs your input.")
             .to_owned();
-        let prefill = schema.get("default").and_then(|value| match value {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.to_owned()),
-            _ => None,
+        let prefill = schema.get("default").and_then(|value| {
+            if let Some(opt) = options.iter().find(|o| &o.value == value) {
+                return Some(opt.label.clone());
+            }
+            match value {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.to_owned()),
+                _ => None,
+            }
         });
+        let option_labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
 
         questions.push(UserInputQuestion {
             id: key.clone(),
             header,
             question: question_text,
-            options: options.clone(),
+            options: option_labels,
             prefill,
             multiline: false,
             multi_select: kind == ElicitationKind::MultiSelect,
@@ -4651,10 +4684,9 @@ fn build_elicitation_content(
                 let mut selected = Vec::new();
                 let mut custom = Vec::new();
                 for label in &ans.labels {
-                    if field.other_key.is_some()
-                        && !field.options.is_empty()
-                        && !field.options.iter().any(|o| o == label)
-                    {
+                    if let Some(opt) = field.options.iter().find(|o| o.label == *label) {
+                        selected.push(opt.value.clone());
+                    } else if field.other_key.is_some() && !field.options.is_empty() {
                         custom.push(label.clone());
                     } else {
                         selected.push(Value::String(label.clone()));
@@ -4671,9 +4703,10 @@ fn build_elicitation_content(
             }
             ElicitationKind::String => {
                 let first = &ans.labels[0];
-                if let Some(ref other_key) = field.other_key
+                if let Some(opt) = field.options.iter().find(|o| o.label == *first) {
+                    content.insert(field.key.clone(), opt.value.clone());
+                } else if let Some(ref other_key) = field.other_key
                     && !field.options.is_empty()
-                    && !field.options.iter().any(|o| o == first)
                 {
                     content.insert(other_key.clone(), Value::String(first.clone()));
                 } else {
@@ -8043,6 +8076,105 @@ for line in sys.stdin:
             labels: vec!["not-a-number".into()],
         }];
         assert!(build_elicitation_content(&fields, &bad_num).is_none());
+    }
+
+    #[test]
+    fn antigravity_elicitation_prefers_titles_and_maps_back_to_const() {
+        let params = json!({
+            "message": "Clarify rename scope",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "How deep should this rename go?",
+                        "default": "1",
+                        "oneOf": [
+                            { "const": "1", "title": "Full rename everywhere (Recommended)" },
+                            { "const": "2", "title": "User-facing copy only" }
+                        ]
+                    },
+                    "q1_other": { "type": "string", "title": "Other" },
+                    "q2": {
+                        "type": "array",
+                        "title": "Which targets?",
+                        "items": {
+                            "anyOf": [
+                                { "const": "1", "title": "Rust & Cloud" },
+                                { "const": "2", "title": "Web & Mobile" },
+                                { "const": "3" }
+                            ]
+                        }
+                    },
+                    "q2_other": { "type": "string", "title": "Other targets" },
+                    "q3": {
+                        "type": "string",
+                        "title": "Legacy enumNames",
+                        "enum": ["opt_a", "opt_b"],
+                        "enumNames": ["Option A", "Option B"]
+                    }
+                }
+            }
+        });
+
+        let (questions, fields) = parse_elicitation_questions(&params).unwrap();
+        assert_eq!(questions.len(), 3);
+        assert_eq!(
+            questions[0].options,
+            vec![
+                "Full rename everywhere (Recommended)".to_owned(),
+                "User-facing copy only".to_owned(),
+            ]
+        );
+        assert_eq!(
+            questions[0].prefill.as_deref(),
+            Some("Full rename everywhere (Recommended)")
+        );
+        assert_eq!(
+            questions[1].options,
+            vec![
+                "Rust & Cloud".to_owned(),
+                "Web & Mobile".to_owned(),
+                "3".to_owned(),
+            ]
+        );
+        assert_eq!(
+            questions[2].options,
+            vec!["Option A".to_owned(), "Option B".to_owned()]
+        );
+
+        let answers = vec![
+            UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["User-facing copy only".into()],
+            },
+            UserInputAnswer {
+                question_id: "q2".into(),
+                labels: vec!["Rust & Cloud".into(), "Docs only".into()],
+            },
+            UserInputAnswer {
+                question_id: "q3".into(),
+                labels: vec!["Option B".into()],
+            },
+        ];
+        let content = build_elicitation_content(&fields, &answers).unwrap();
+        assert_eq!(content.get("q1"), Some(&json!("2")));
+        assert_eq!(content.get("q1_other"), None);
+        assert_eq!(content.get("q2"), Some(&json!(["1"])));
+        assert_eq!(content.get("q2_other"), Some(&json!("Docs only")));
+        assert_eq!(content.get("q3"), Some(&json!("opt_b")));
+
+        // Custom write-in answer on single-select oneOf still routes to q1_other.
+        let custom_q1 = vec![UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["Only Rust crates".into()],
+        }];
+        let custom_content = build_elicitation_content(&fields, &custom_q1).unwrap();
+        assert_eq!(custom_content.get("q1"), None);
+        assert_eq!(
+            custom_content.get("q1_other"),
+            Some(&json!("Only Rust crates"))
+        );
     }
 
     #[test]

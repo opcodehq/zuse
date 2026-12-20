@@ -45,8 +45,8 @@ function apply(next: rules.Flow) {
   if (next.finished) finishOnboarding();
 }
 
-/** Enough has answered to tell a new account from one that was set up elsewhere. */
-const known = () => teamReady() && (!hasWorkspace() || (cloud.billing.subscribed !== null && cloud.repos.loaded && !cloud.repos.listing) || !!cloud.billing.error || !!cloud.repos.error);
+/** Enough has answered to tell a new account from one that already has a workspace. */
+const known = () => teamReady();
 export const onboardingReady = () => !signedIn() || state.started;
 
 createRoot(() => {
@@ -58,7 +58,9 @@ createRoot(() => {
   createEffect(() => (hostedBrowser() && account() === state.account && signedIn() && !state.started ? known() : false), ready => {
     if (!ready) return;
     const now = facts();
-    setState(draft => { draft.started = true; draft.elsewhere = now.hasWorkspace && now.subscribed === true && now.repositories > 0; });
+    // Existing users who already belong to a workspace skip first-run onboarding
+    // and land directly in their workspace; only brand-new accounts go through it.
+    setState(draft => { draft.started = true; draft.elsewhere = now.hasWorkspace; });
   });
   // Steps the account already did are walked past as their answers arrive.
   createEffect(() => [state.started, snapshot(state.flow), facts()] as const, ([started, current, now]) => {

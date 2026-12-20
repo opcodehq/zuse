@@ -119,3 +119,25 @@ private func decodeSnapshot() throws -> [Intern] {
   #expect(unpinned["expectedRevision"] == nil)
   #expect(InternCommand(internId: "z", expectedRevision: 1, action: .delete).commandId.count == 36)
 }
+
+@Test func mascotsAreStableAndDrawFaces() {
+  #expect(InternMascots.hash("") == 0x811c_9dc5)
+  let seeded = InternMascots.defaultAvatar(seed: "")
+  #expect(seeded.mascot == InternMascots.mascots[Int(UInt32(0x811c_9dc5) % 9)].id)
+  #expect(seeded.color == InternMascots.colors[Int((UInt32(0x811c_9dc5) >> 8) % 8)].id)
+  let (mascot, color) = InternMascots.resolve(InternAvatar(mascot: "unknown", color: "nope"))
+  #expect(mascot.id == "bolt" && color.id == "coral")
+  #expect(
+    InternMascots.steps("M0 -1.5L2 3C1 2 3 4 5 6Z") == [
+      .move(CGPoint(x: 0, y: -1.5)), .line(CGPoint(x: 2, y: 3)),
+      .curve(CGPoint(x: 1, y: 2), CGPoint(x: 3, y: 4), to: CGPoint(x: 5, y: 6)), .close,
+    ])
+  for mascot in InternMascots.mascots {
+    #expect(mascot.awake != mascot.resting)
+    #expect(mascot.awake.contains { $0.color == nil })
+    for layer in mascot.awake + mascot.resting {
+      let commands = layer.path.filter(\.isLetter).count
+      #expect(InternMascots.steps(layer.path).count == commands, "\(mascot.id)")
+    }
+  }
+}

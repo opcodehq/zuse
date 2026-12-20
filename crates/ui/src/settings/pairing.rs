@@ -45,9 +45,12 @@ pub struct PairingCard {
     epoch: u64,
     load: Option<Task<()>>,
     action: Option<Task<()>>,
-    /// Looks for Tailscale coming up after the user starts setting it up.
-    tailscale_watch: Option<Task<()>>,
     tailscale_poll: Option<Task<()>>,
+    /// True while the user is actively turning Tailscale on, so we auto-open
+    /// the Tailscale sign-in page once if needed instead of making them click twice.
+    tailscale_connecting: bool,
+    /// Last Tailscale auth URL auto-opened in this session, so polling never opens it twice.
+    tailscale_auto_opened_url: Option<String>,
     /// Devices on the tailnet waiting for this computer to allow them.
     requests: Vec<Value>,
     /// Other Zuse computers on the tailnet; null until the first look.
@@ -84,8 +87,9 @@ impl PairingCard {
             this.epoch = this.epoch.wrapping_add(1);
             this.load = None;
             this.action = None;
-            this.tailscale_watch = None;
             this.tailscale_poll = None;
+            this.tailscale_connecting = false;
+            this.tailscale_auto_opened_url = None;
             this.ask = None;
             this.ask_task = None;
             this.requests.clear();
@@ -147,8 +151,9 @@ impl PairingCard {
             epoch: 0,
             load: None,
             action: None,
-            tailscale_watch: None,
             tailscale_poll: None,
+            tailscale_connecting: false,
+            tailscale_auto_opened_url: None,
             requests: vec![],
             tailnet_hosts: Value::Null,
             ask: None,
@@ -188,9 +193,18 @@ impl PairingCard {
                     card.direct_status = status;
                 }
                 if let Ok(status) = tailscale {
-                    let should_poll = status["enabled"] == true
-                        && status["useSystemTailscale"] != true
-                        && status["state"].as_str() != Some("running");
+                    let should_poll =
+                        status["enabled"] == true && status["state"].as_str() != Some("running");
+                    if status["state"].as_str() == Some("running") || status["enabled"] != true {
+                        card.tailscale_connecting = false;
+                        card.tailscale_auto_opened_url = None;
+                    } else if card.tailscale_connecting
+                        && let Some(url) = status["authUrl"].as_str().filter(|s| !s.is_empty())
+                        && card.tailscale_auto_opened_url.as_deref() != Some(url)
+                    {
+                        card.tailscale_auto_opened_url = Some(url.to_owned());
+                        cx.open_url(url);
+                    }
                     card.tailscale_status = status;
                     if should_poll && card.tailscale_poll.is_none() {
                         card.schedule_tailscale_poll(cx);
@@ -241,10 +255,20 @@ impl PairingCard {
                             return false;
                         }
                         let should_poll = status["enabled"] == true
-                            && status["useSystemTailscale"] != true
                             && status["state"].as_str() != Some("running");
                         let became_running = status["state"].as_str() == Some("running")
                             && card.tailscale_status["state"].as_str() != Some("running");
+                        if status["state"].as_str() == Some("running") || status["enabled"] != true
+                        {
+                            card.tailscale_connecting = false;
+                            card.tailscale_auto_opened_url = None;
+                        } else if card.tailscale_connecting
+                            && let Some(url) = status["authUrl"].as_str().filter(|s| !s.is_empty())
+                            && card.tailscale_auto_opened_url.as_deref() != Some(url)
+                        {
+                            card.tailscale_auto_opened_url = Some(url.to_owned());
+                            cx.open_url(url);
+                        }
                         card.tailscale_status = status;
                         if !should_poll {
                             card.tailscale_poll = None;
@@ -485,34 +509,6 @@ impl PairingCard {
         }
         cx.notify();
     }
-    /// Opens a Tailscale setup page, then refreshes until Tailscale is up so the row
-    /// moves on without the user leaving and coming back.
-    fn set_up_tailscale(&mut self, url: Option<String>, cx: &mut Context<Self>) {
-        if let Some(url) = url {
-            cx.open_url(&url);
-        }
-        self.tailscale_watch = Some(cx.spawn(async move |this, cx| {
-            // Installing and signing in can take a while; stop after ten minutes.
-            for _ in 0..200 {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(3))
-                    .await;
-                let waiting = this
-                    .update(cx, |card, cx| {
-                        let up = card.direct_status["tailscaleState"] == "running";
-                        if !up {
-                            card.refresh(cx);
-                        }
-                        !up
-                    })
-                    .unwrap_or(false);
-                if !waiting {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
     /// A fresh code for the next device. Devices are named after the day they joined; the
     /// list shows when each one connected, which is what tells them apart.
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -707,15 +703,8 @@ fn qr_code(link: &str, side: f32) -> AnyElement {
         .into_any_element()
 }
 
-const TAILSCALE_DOWNLOAD: &str = "https://tailscale.com/download";
 const TAILSCALE_MACHINES: &str = "https://login.tailscale.com/admin/machines";
 const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
-const TAILSCALE_MAC_APP: &str = "file:///Applications/Tailscale.app";
-/// Starts the service and signs in. `--operator` lets Zuse publish Tailscale HTTPS
-/// without root later.
-const TAILSCALE_LINUX_START: &str =
-    "sudo systemctl enable --now tailscaled && sudo tailscale up --operator=$USER";
-const TAILSCALE_LINUX_UP: &str = "sudo tailscale up --operator=$USER";
 
 /// A small filled dot; a soft ring around it when live.
 /// The leading column of a Remote access row, wide enough for a glyph or the status dot.
@@ -999,139 +988,129 @@ impl PairingCard {
                 this.request(method, params, cx)
             })),
         );
-        let tailscale_state = self.direct_status["tailscaleState"].as_str();
-        let tailscale_running = tailscale_available || tailscale_state == Some("running");
-        let login_url = self.direct_status["tailscaleLoginUrl"]
+        let ts_supported = self.tailscale_status["supported"] != false;
+        let ts_enabled = self.tailscale_status["enabled"] == true;
+        let ts_state = self.tailscale_status["state"].as_str().unwrap_or("stopped");
+        let ts_auth_url = self.tailscale_status["authUrl"]
             .as_str()
+            .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let host_os = self.direct_status["hostOs"].as_str().unwrap_or("");
-        // What the user does next to get Tailscale going on this computer.
-        enum Next {
-            Open(&'static str, Option<String>),
-            Copy(&'static str, &'static str),
-        }
-        let (setup_hint, next): (&str, Option<Next>) = match tailscale_state {
-            _ if tailscale_running => ("", None),
-            Some("missing") => (
-                "Install Tailscale here and on your phone, signed in to the same account.",
-                Some(Next::Open("Get Tailscale", Some(TAILSCALE_DOWNLOAD.into()))),
-            ),
-            Some("needsApproval") => (
-                "Approve this computer in your Tailscale admin console.",
-                Some(Next::Open("Approve", Some(TAILSCALE_MACHINES.into()))),
-            ),
-            Some("signedOut") if login_url.is_some() => (
-                "Tailscale is waiting for you to sign in.",
-                Some(Next::Open("Sign in", login_url.clone())),
-            ),
-            Some(state) => {
-                let signed_out = state == "signedOut";
-                match host_os {
-                    "macos" => (
-                        if signed_out {
-                            "Open Tailscale from the menu bar and sign in."
-                        } else {
-                            "Tailscale is installed. Open it and sign in."
-                        },
-                        Some(Next::Open("Open Tailscale", Some(TAILSCALE_MAC_APP.into()))),
-                    ),
-                    "linux" => (
-                        if signed_out {
-                            "Run the copied command in a terminal and sign in."
-                        } else {
-                            "Tailscale is installed but not running. Run the copied command in a terminal."
-                        },
-                        Some(Next::Copy(
-                            "Copy command",
-                            if signed_out {
-                                TAILSCALE_LINUX_UP
-                            } else {
-                                TAILSCALE_LINUX_START
-                            },
-                        )),
-                    ),
-                    _ => (
-                        "Open Tailscale from the Start menu or system tray and sign in.",
-                        None,
-                    ),
-                }
+        let ts_dns = self.tailscale_status["dnsName"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        let ts_ip = self.tailscale_status["ips"]
+            .as_array()
+            .and_then(|ips| ips.first())
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let ts_login = self.tailscale_status["loginName"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        let ts_running = ts_enabled && ts_state == "running";
+        let tailscale_running = ts_running || tailscale_available;
+        let ts_summary = if !ts_supported {
+            "Tailscale is unavailable in this build.".to_owned()
+        } else if !ts_enabled {
+            "Reach this computer from your devices anywhere on your tailnet.".to_owned()
+        } else if ts_state == "running" {
+            match (ts_login, ts_dns, ts_ip) {
+                (Some(login), Some(dns), _) => format!("On · {dns} · {login}"),
+                (None, Some(dns), _) => format!("On · {dns}"),
+                (Some(login), None, Some(ip)) => format!("On · {ip} · {login}"),
+                (None, None, Some(ip)) => format!("On · {ip}"),
+                _ => address("tailnet")
+                    .map(|a| format!("On · {a}"))
+                    .unwrap_or_else(|| "On".to_owned()),
             }
-            // Older hosts only say whether Tailscale is up.
-            None => (
-                "Start Tailscale or Headscale on this computer to use it.",
-                None,
-            ),
+        } else if ts_state == "needs_approval" {
+            "Waiting for admin approval in your Tailscale console.".to_owned()
+        } else if ts_auth_url.is_some() || ts_state == "needs_login" {
+            "Finish connecting Tailscale in your browser…".to_owned()
+        } else {
+            "Connecting to Tailscale…".to_owned()
         };
-        let tailscale = way(
-            "globe",
-            "Tailscale",
-            if tailnet_on && tailscale_running {
-                address("tailnet")
-                    .map(|a| {
-                        format!("On · {a} · Your phone needs Tailscale too, on the same account.")
+        let tailscale = div()
+            .flex()
+            .flex_col()
+            .child(
+                way("globe", "Tailscale", ts_summary)
+                    .when(ts_enabled && ts_state == "needs_approval", |row| {
+                        row.child(
+                            row_button(
+                                &theme,
+                                widgets::ActionTone::Outlined,
+                                "native-tailscale-approve",
+                            )
+                            .child("Approve")
+                            .on_click(|_, _, cx| cx.open_url(TAILSCALE_MACHINES)),
+                        )
                     })
-                    .unwrap_or_else(|| "On · waiting for Tailscale".into())
-            } else if tailnet_on {
-                format!("On · waiting for Tailscale. {setup_hint}")
-            } else if tailscale_running {
-                "Your tailnet, at home or away. Headscale works too.".into()
-            } else {
-                setup_hint.to_owned()
-            },
-        )
-        .when_some(next, |row, next| {
-            let (label, button) = match next {
-                Next::Open(label, url) => (
-                    label,
-                    row_button(
-                        &theme,
-                        widgets::ActionTone::Outlined,
-                        "native-tailscale-setup",
+                    .when_some(
+                        ts_enabled
+                            .then_some(ts_auth_url)
+                            .flatten()
+                            .filter(|_| ts_state != "running"),
+                        |row, url| {
+                            row.child(
+                                row_button(
+                                    &theme,
+                                    widgets::ActionTone::Quiet,
+                                    "native-tailscale-login",
+                                )
+                                .child("Open browser")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.open_url(&url);
+                                        this.refresh(cx);
+                                    },
+                                )),
+                            )
+                        },
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_up_tailscale(url.clone(), cx)),
+                    .when(ts_running, |row| {
+                        row.child(
+                            row_button(
+                                &theme,
+                                widgets::ActionTone::Quiet,
+                                "native-tailscale-logout",
+                            )
+                            .child("Sign out")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tailscale_connecting = false;
+                                this.tailscale_auto_opened_url = None;
+                                this.request(methods::LOGOUT_TAILSCALE, json!({}), cx);
+                            })),
+                        )
+                    })
+                    .child(
+                        switch(
+                            "native-route-tailnet",
+                            ts_enabled,
+                            "Allow connections over Tailscale",
+                            !busy && ts_supported,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !ts_supported {
+                                return;
+                            }
+                            if ts_enabled {
+                                this.tailscale_connecting = false;
+                                this.tailscale_auto_opened_url = None;
+                                this.request(methods::STOP_TAILSCALE, json!({}), cx);
+                            } else {
+                                this.tailscale_connecting = true;
+                                this.tailscale_auto_opened_url = None;
+                                this.request(methods::START_TAILSCALE, json!({}), cx);
+                            }
+                        })),
                     ),
-                ),
-                Next::Copy(label, command) => (
-                    label,
-                    row_button(
-                        &theme,
-                        widgets::ActionTone::Outlined,
-                        "native-tailscale-setup",
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()));
-                        this.set_up_tailscale(None, cx)
-                    })),
-                ),
-            };
-            row.child(
-                button
-                    .aria_label(label)
-                    .when(self.tailscale_watch.is_some(), |b| {
-                        b.child(if label == "Copy command" {
-                            "Copied · waiting…"
-                        } else {
-                            "Waiting…"
-                        })
-                    })
-                    .when(self.tailscale_watch.is_none(), |b| b.child(label)),
             )
-        })
-        .when(tailscale_running || tailnet_on, |row| {
-            row.child(
-                switch(
-                    "native-route-tailnet",
-                    tailnet_on,
-                    "Allow connections over Tailscale",
-                    !busy,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let (method, params) = choose(lan_on, !tailnet_on);
-                    this.request(method, params, cx)
-                })),
-            )
-        });
+            .when_some(
+                self.tailscale_status["error"]
+                    .as_str()
+                    .filter(|error| self.error.as_deref() != Some(*error)),
+                |v, error| v.child(widgets::error_strip(&theme, error.to_owned())),
+            );
         // Once the tailnet is on: where a phone browser opens Zuse, and who may connect unasked.
         let tailnet_live = tailnet_on && tailscale_running;
         let trusted_browser = self.direct_status["browserOrigin"]
@@ -1233,127 +1212,6 @@ impl PairingCard {
                     .child(row)
             }))
             .child(relay)
-            .child({
-                let ts_enabled = self.tailscale_status["enabled"] == true;
-                let ts_use_system = self.tailscale_status["useSystemTailscale"] == true;
-                let ts_state = self.tailscale_status["state"].as_str().unwrap_or("stopped");
-                let ts_auth_url = self.tailscale_status["authUrl"].as_str().map(str::to_owned);
-                let ts_summary = if !ts_enabled {
-                    "Off · no separate Tailscale app needed".to_owned()
-                } else if ts_use_system {
-                    "Using system Tailscale app".to_owned()
-                } else if ts_state == "running" {
-                    let dns = self.tailscale_status["dnsName"].as_str().unwrap_or("");
-                    let ip = self.tailscale_status["ips"]
-                        .as_array()
-                        .and_then(|ips| ips.first())
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let login = self.tailscale_status["loginName"].as_str().unwrap_or("");
-                    match (login.is_empty(), dns.is_empty(), ip.is_empty()) {
-                        (false, false, _) => format!("Connected as {login} · {dns}"),
-                        (_, false, _) => format!("Connected · {dns}"),
-                        (_, _, false) => format!("Connected · {ip}"),
-                        _ => "Connected".to_owned(),
-                    }
-                } else if ts_state == "needs_login" {
-                    "Sign in required".to_owned()
-                } else {
-                    format!("Starting ({ts_state})…")
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        way("shield", "Built-in Tailscale", ts_summary)
-                            .when_some(ts_auth_url, |v, url| {
-                                v.child(
-                                    row_button(
-                                        &theme,
-                                        widgets::ActionTone::Solid,
-                                        "native-tailscale-login",
-                                    )
-                                    .child("Sign in")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.open_url(&url);
-                                        this.refresh(cx);
-                                    })),
-                                )
-                            })
-                            .when(ts_enabled && !ts_use_system && ts_state == "running", |v| {
-                                v.child(
-                                    row_button(
-                                        &theme,
-                                        widgets::ActionTone::Quiet,
-                                        "native-tailscale-logout",
-                                    )
-                                    .child("Sign out")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.request(methods::LOGOUT_TAILSCALE, json!({}), cx);
-                                    })),
-                                )
-                            })
-                            .child(
-                                widgets::toggle_switch(&theme, ts_enabled, "native-tailscale-enabled")
-                                    .id("native-tailscale-enabled")
-                                    .role(Role::Switch)
-                                    .aria_label("Enable built-in Tailscale")
-                                    .aria_toggled(if ts_enabled {
-                                        gpui::Toggled::True
-                                    } else {
-                                        gpui::Toggled::False
-                                    })
-                                    .tab_index(0)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if ts_enabled {
-                                            this.request(methods::STOP_TAILSCALE, json!({}), cx);
-                                        } else {
-                                            this.request(
-                                                methods::START_TAILSCALE,
-                                                json!({"useSystemTailscale": ts_use_system}),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            ),
-                    )
-                    .when(ts_enabled, |v| {
-                        v.child(
-                            widgets::card_row(&theme, false)
-                                .child(widgets::row_copy(
-                                    &theme,
-                                    "Use system Tailscale app",
-                                    "Route through the standalone Tailscale app instead of Zuse's built-in node.",
-                                ))
-                                .child(
-                                    widgets::toggle_switch(
-                                        &theme,
-                                        ts_use_system,
-                                        "native-tailscale-system",
-                                    )
-                                    .id("native-tailscale-system")
-                                    .role(Role::Switch)
-                                    .aria_label("Use system Tailscale app")
-                                    .aria_toggled(if ts_use_system {
-                                        gpui::Toggled::True
-                                    } else {
-                                        gpui::Toggled::False
-                                    })
-                                    .tab_index(0)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.request(
-                                            methods::START_TAILSCALE,
-                                            json!({"useSystemTailscale": !ts_use_system}),
-                                            cx,
-                                        );
-                                    })),
-                                ),
-                        )
-                    })
-                    .when_some(self.tailscale_status["error"].as_str(), |v, error| {
-                        v.child(widgets::error_strip(&theme, error.to_owned()))
-                    })
-            })
             .child(
                 way("link", "Connect external apps", "Let another assistant use Zuse through MCP. Local access starts on this computer only.".into())
                     .child(row_button(&theme, widgets::ActionTone::Outlined, "native-open-mcp-connections")

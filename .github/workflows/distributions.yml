@@ -123,6 +123,10 @@ jobs:
           path: source
       - if: steps.existing.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@stable
+      - if: steps.existing.outputs.found != 'true' && matrix.platform != 'windows'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/packages/tailnet-go/go.mod
       - if: steps.existing.outputs.found != 'true' && runner.os == 'Linux'
         name: Install native build dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev

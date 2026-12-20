@@ -5,7 +5,7 @@
 //! every packet, so the request and the link it returns travel over plain
 //! HTTP. Being on the tailnet is not permission: the host owner allows every
 //! request, and the app alerts them wherever they are.
-use super::{DEFAULT_PORT, DirectAccess, TailscaleState, read_tailscale, tailscale};
+use super::{DEFAULT_PORT, DirectAccess, TailscaleState};
 use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -114,40 +114,19 @@ fn person(whois: &Value) -> Option<(u64, String)> {
     let login = profile["LoginName"].as_str()?.chars().take(128).collect();
     Some((profile["ID"].as_u64()?, login))
 }
-fn own_person(status: &Value) -> Option<u64> {
-    let me = &status["Self"];
-    let id = me["UserID"].as_u64()?;
-    let tagged = me["Tags"].as_array().is_some_and(|tags| !tags.is_empty())
-        || status["User"][id.to_string()]["LoginName"] == "tagged-devices";
-    (!tagged).then_some(id)
-}
-/// Who is asking, and whether it is this computer's own Tailscale account.
-async fn asking_account_system(peer: IpAddr) -> (Option<String>, bool) {
-    let peer = peer.to_string();
-    let whois_args = ["whois", "--json", peer.as_str()];
-    let (whois, status) = futures::join!(tailscale(&whois_args), tailscale(&["status", "--json"]));
-    let parse = |bytes: Option<Vec<u8>>| {
-        bytes.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    };
-    let mine = parse(status).as_ref().and_then(own_person);
-    match parse(whois).as_ref().and_then(person) {
-        Some((id, login)) => (Some(login), mine == Some(id)),
-        None => (None, false),
-    }
-}
-
 impl DirectAccess {
     async fn asking_account(&self, peer: IpAddr) -> (Option<String>, bool) {
-        if let Some(ts) = self.embedded_tailscale()
-            && let Some(whois) = ts.whois(peer).await
-        {
-            let mine = ts.own_person_id().await;
-            return match person(&whois) {
-                Some((id, login)) => (Some(login), mine == Some(id)),
-                None => (None, false),
-            };
+        let Some(ts) = self.embedded_tailscale() else {
+            return (None, false);
+        };
+        let Some(whois) = ts.whois(peer).await else {
+            return (None, false);
+        };
+        let mine = ts.own_person_id().await;
+        match person(&whois) {
+            Some((id, login)) => (Some(login), mine == Some(id)),
+            None => (None, false),
         }
-        asking_account_system(peer).await
     }
     fn prune(requests: &mut Vec<Request>) {
         requests.retain(|request| request.created.elapsed() < REQUEST_LIFETIME);
@@ -412,41 +391,46 @@ impl DirectAccess {
 
     // ---- This host asking another computer ----
 
-    fn client() -> reqwest::Client {
+    async fn tailnet_client(&self) -> Option<reqwest::Client> {
+        let cfg = self.embedded_tailscale()?.proxy_config().await?;
+        let proxy = reqwest::Proxy::all(format!("http://{}", cfg.addr))
+            .ok()?
+            .basic_auth(&cfg.user, &cfg.pass);
         reqwest::Client::builder()
-            .no_proxy()
+            .proxy(proxy)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(ASK_TIMEOUT)
             .build()
-            .unwrap_or_default()
+            .ok()
     }
 
     /// Zuse computers on this tailnet that answer on the usual port.
     pub async fn discover_tailnet(&self) -> Value {
-        let tailscale_state = read_tailscale().await;
+        let tailscale_state = self.read_active_tailscale().await;
         if tailscale_state.state != TailscaleState::Running {
             return json!({"tailscale": tailscale_state.state, "hosts": []});
         }
-        let status = tailscale(&["status", "--json"])
+        let Some(ts) = self.embedded_tailscale() else {
+            return json!({"tailscale": TailscaleState::Stopped, "hosts": []});
+        };
+        let Some(client) = self.tailnet_client().await else {
+            return json!({"tailscale": TailscaleState::Stopped, "hosts": []});
+        };
+        let peers: Vec<(IpAddr, zuse_tailnet::TailnetPeer)> = ts
+            .peers()
             .await
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_default();
-        let peers: Vec<(IpAddr, Value)> = status["Peer"]
-            .as_object()
+            .unwrap_or_default()
             .into_iter()
-            .flat_map(|peers| peers.values())
-            .filter(|peer| peer["Online"] == true)
             .filter_map(|peer| {
-                let ip = peer["TailscaleIPs"]
-                    .as_array()?
+                let ip = peer
+                    .ips
                     .iter()
-                    .filter_map(|ip| ip.as_str()?.parse::<IpAddr>().ok())
+                    .filter_map(|ip| ip.parse::<IpAddr>().ok())
                     .find(IpAddr::is_ipv4)?;
-                Some((ip, peer.clone()))
+                Some((ip, peer))
             })
             .take(MAX_PEERS)
             .collect();
-        let client = Self::client();
         let probes = peers.into_iter().map(|(ip, peer)| {
             let client = client.clone();
             async move {
@@ -461,11 +445,16 @@ impl DirectAccess {
                     .await
                     .ok()?;
                 (info["service"] == "zuse").then(|| {
+                    let fallback = if peer.host_name.is_empty() {
+                        "Computer"
+                    } else {
+                        peer.host_name.as_str()
+                    };
                     json!({
-                        "name": clean(&info["name"], 64, peer["HostName"].as_str().unwrap_or("Computer")),
+                        "name": clean(&info["name"], 64, fallback),
                         "address": ip.to_string(),
-                        "dnsName": peer["DNSName"].as_str().map(|n| n.trim_end_matches('.')),
-                        "os": peer["OS"],
+                        "dnsName": peer.dns_name.as_deref().map(|n| n.trim_end_matches('.')),
+                        "os": peer.os,
                         "deviceId": info["deviceId"],
                     })
                 })
@@ -486,7 +475,11 @@ impl DirectAccess {
         let base = tailnet_base(address).ok_or_else(|| {
             "Enter a Tailscale name or address, like my-mac or 100.101.102.103.".to_owned()
         })?;
-        let reply = Self::client()
+        let client = self
+            .tailnet_client()
+            .await
+            .ok_or_else(|| "Turn on Tailscale in Settings → Devices first.".to_owned())?;
+        let reply = client
             .post(format!("{base}/api/pair-requests"))
             .json(&json!({"name": this_computer(), "platform": std::env::consts::OS}))
             .send()
@@ -531,8 +524,10 @@ impl DirectAccess {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
-        if let Some(outgoing) = outgoing {
-            let _ = Self::client()
+        if let Some(outgoing) = outgoing
+            && let Some(client) = self.tailnet_client().await
+        {
+            let _ = client
                 .delete(format!("{}/api/pair-requests/{id}", outgoing.base))
                 .bearer_auth(&outgoing.secret)
                 .send()
@@ -551,7 +546,11 @@ impl DirectAccess {
         else {
             return Ok(json!({"status": "expired"}));
         };
-        let reply = Self::client()
+        let client = self
+            .tailnet_client()
+            .await
+            .ok_or_else(|| "Tailscale is disconnected.".to_owned())?;
+        let reply = client
             .get(format!("{}/api/pair-requests/{id}", outgoing.base))
             .bearer_auth(&outgoing.secret)
             .send()
@@ -623,8 +622,6 @@ mod tests {
 
     #[test]
     fn only_people_count_as_the_same_tailscale_user() {
-        let mine = json!({"Self":{"UserID":7},"User":{"7":{"LoginName":"me@example.com"}}});
-        assert_eq!(own_person(&mine), Some(7));
         assert_eq!(
             person(&json!({"UserProfile":{"ID":7,"LoginName":"me@example.com"},"Node":{}})),
             Some((7, "me@example.com".to_owned()))
@@ -637,8 +634,6 @@ mod tests {
             person(&json!({"UserProfile":{"ID":7,"LoginName":"x"},"Node":{"Tags":["tag:server"]}})),
             None
         );
-        let tagged_host = json!({"Self":{"UserID":9,"Tags":["tag:server"]}});
-        assert_eq!(own_person(&tagged_host), None);
     }
 
     fn host_with_tailnet(root: &std::path::Path) -> (super::super::Owner, DirectAccess) {
