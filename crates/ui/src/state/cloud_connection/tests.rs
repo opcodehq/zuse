@@ -582,7 +582,8 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
 /// "Couldn't connect: Computer identity unavailable" with Retry. It now
 /// follows the controller to its next connection here too.
 #[tokio::test]
-async fn a_first_connection_follows_the_controller_when_the_identity_check_fails_during_enrollment() {
+async fn a_first_connection_follows_the_controller_when_the_identity_check_fails_during_enrollment()
+{
     struct Starting {
         status: watch::Sender<Value>,
         identity_checks: std::sync::atomic::AtomicUsize,

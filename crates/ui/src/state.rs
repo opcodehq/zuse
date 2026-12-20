@@ -8196,7 +8196,10 @@ mod tests {
             zuse_engine::cloud::environment::DELETED_MESSAGE.into(),
         ));
         assert!(!boot_unreachable(BootTarget::Cloud, &refused));
-        assert_eq!(format!("{refused:#}"), zuse_engine::cloud::environment::DELETED_MESSAGE);
+        assert_eq!(
+            format!("{refused:#}"),
+            zuse_engine::cloud::environment::DELETED_MESSAGE
+        );
         // Paired and account computers keep their rule.
         assert!(!boot_unreachable(BootTarget::Other, &identity));
         assert!(boot_unreachable(
