@@ -20,6 +20,7 @@ mod link_destination;
 mod link_interaction;
 mod link_presentation;
 pub mod links;
+pub mod math;
 pub use zuse_markdown::{mend, parser};
 pub mod render;
 pub mod selection;

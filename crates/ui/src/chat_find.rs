@@ -73,7 +73,15 @@ pub fn count_matches(texts: &[String], needle: &[char]) -> usize {
 }
 
 fn runs_text(runs: &[InlineRun]) -> String {
-    runs.iter().map(|run| run.text.as_str()).collect()
+    let mut out = String::new();
+    for run in runs {
+        if run.style.math {
+            out.push_str(&zuse_markdown::math::format_plain(&run.text));
+        } else {
+            out.push_str(&run.text);
+        }
+    }
+    out
 }
 
 /// The text elements a markdown block paints, in document order: one per
@@ -82,6 +90,7 @@ pub fn block_texts(block: &Block, out: &mut Vec<String>) {
     match block {
         Block::Paragraph { runs } | Block::Heading { runs, .. } => out.push(runs_text(runs)),
         Block::CodeBlock { code, .. } => out.extend(code.lines().map(str::to_owned)),
+        Block::Math { latex } => out.push(zuse_markdown::math::format_plain(latex)),
         Block::BlockQuote { children } | Block::Callout { children, .. } => {
             for child in children {
                 block_texts(child, out);

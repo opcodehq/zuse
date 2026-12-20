@@ -1750,6 +1750,34 @@ fn inline(runs: &[InlineRun]) -> AnyElement {
     let mut text = String::new();
     let mut highlights = vec![];
     for run in runs {
+        if run.style.math {
+            for span in zuse_markdown::math::format_inline(&run.text) {
+                if span.text.is_empty() {
+                    continue;
+                }
+                let start = text.len();
+                text.push_str(&span.text);
+                let mut style = HighlightStyle::default();
+                if matches!(
+                    span.style,
+                    zuse_markdown::MathStyle::Bold | zuse_markdown::MathStyle::BoldItalic
+                ) || run.style.bold
+                {
+                    style.font_weight = Some(FontWeight::SEMIBOLD);
+                }
+                if matches!(
+                    span.style,
+                    zuse_markdown::MathStyle::Italic | zuse_markdown::MathStyle::BoldItalic
+                ) {
+                    style.font_style = Some(FontStyle::Italic);
+                }
+                if run.style.link.is_some() {
+                    style.color = Some(rgb(0x9eb8dd).into());
+                }
+                highlights.push((start..text.len(), style));
+            }
+            continue;
+        }
         let start = text.len();
         text.push_str(&run.text);
         let mut style = HighlightStyle::default();
@@ -1879,6 +1907,22 @@ pub(super) fn markdown_block(block: &Block) -> AnyElement {
                         .map(|c| div().flex_1().min_w_0().p_2().child(inline(c))),
                 )
             }))
+            .into_any_element(),
+        Block::Math { latex } => div()
+            .w_full()
+            .rounded_md()
+            .bg(rgb(RAISED))
+            .px_3()
+            .py_2()
+            .flex()
+            .justify_center()
+            .child(inline(&[InlineRun {
+                text: latex.clone(),
+                style: zuse_markdown::InlineStyle {
+                    math: true,
+                    ..Default::default()
+                },
+            }]))
             .into_any_element(),
         Block::Rule => div().h(px(1.)).bg(rgb(BORDER)).my_2().into_any_element(),
     }

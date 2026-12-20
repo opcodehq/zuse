@@ -43,6 +43,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.17",
     "fflate": "^0.8.4",
+    "katex": "^0.19.1",
     "marked": "^18.2.0",
     "pdfjs-dist": "^6.5.438",
     "pdfmake": "^0.3.16",
@@ -53,6 +54,7 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/dompurify": "^3.2.0",
+    "@types/katex": "^0.16.8",
     "@types/node": "^26.6.6",
     "@typescript-eslint/parser": "^8.72.2",
     "eslint": "^10.14.0",
