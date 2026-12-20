@@ -477,6 +477,9 @@
 .ws-markdown code { font: 0.92em var(--font-mono); padding: 1px 4px; border-radius: 4px; background: var(--code-bg); }
 .ws-markdown pre { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--code-bg); overflow-x: auto; }
 .ws-markdown pre code { padding: 0; background: none; }
+.ws-markdown .md-math-block { overflow-x: auto; overflow-y: hidden; margin: 0 0 8px; padding: 6px 8px; text-align: center; }
+.ws-markdown .md-math-block .katex-display { margin: 0; }
+.ws-markdown .katex { font-size: 1.04em; }
 .ws-markdown blockquote { padding-left: 10px; border-left: 2px solid var(--border-strong); color: var(--text-muted); }
 .ws-markdown img { max-width: 100%; height: auto; border-radius: var(--radius-sm); }
 .ws-markdown table { border-collapse: collapse; margin: 0 0 8px; font-size: var(--text-xs); display: block; overflow-x: auto; }
