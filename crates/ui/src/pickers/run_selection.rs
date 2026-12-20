@@ -970,10 +970,10 @@ mod tests {
 
     #[test]
     fn managed_models_without_reasoning_do_not_inherit_the_harness_ladder() {
-        let mut world = World::local(&[HarnessId::Zuse]).models(
-            HarnessId::Zuse,
-            vec![bare_model("managed/fixture", "Fixture")],
-        );
+        // Locally only an Unlimited credit model is ever listed.
+        let mut fixture = bare_model("managed/fixture", "Fixture");
+        fixture.unlimited = true;
+        let mut world = World::local(&[HarnessId::Zuse]).models(HarnessId::Zuse, vec![fixture]);
         if let Loadable::Ready(ref mut descriptors) = world.harnesses {
             descriptors[0].reasoning_levels = vec![ReasoningLevel::High];
         }

@@ -1776,10 +1776,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
+                // Locally only Unlimited credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
                     &format!("managed/gpt-{index}"),
                     &format!("GPT {index}"),
-                )
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
@@ -1857,10 +1860,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
+                // Locally only Unlimited credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
                     &format!("managed/gpt-{index}"),
                     &format!("GPT {index}"),
-                )
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
@@ -1920,10 +1926,13 @@ mod tests {
         });
         let models: Vec<_> = (0..300)
             .map(|index| {
-                super::super::tests::bare_model(
+                // Locally only Unlimited credit models are ever listed.
+                let mut model = super::super::tests::bare_model(
                     &format!("managed/gpt-{index}"),
                     &format!("GPT {index}"),
-                )
+                );
+                model.unlimited = true;
+                model
             })
             .collect();
         let (picker, cx) = cx.add_window_view(|_, cx| {
