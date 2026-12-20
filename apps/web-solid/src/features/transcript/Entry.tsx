@@ -35,6 +35,7 @@ export interface EntryContext {
   /** The device that owns the chat's files. */
   device: () => string | null;
   harness: () => string | undefined;
+  model?: () => string | undefined;
   /** True for the newest entry of the transcript. */
   last: () => boolean;
   references?: () => ReferenceCatalog;
@@ -143,7 +144,7 @@ function ItemList(props: { items: Item[]; entry: SessionMessageEntry; ctx: Entry
 }
 
 function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryContext }) {
-  const group: GroupContext = { harness: () => props.ctx.harness() };
+  const group: GroupContext = { harness: () => props.ctx.harness(), model: () => props.ctx.model?.() };
   const streaming = () => props.entry.status === "streaming";
   return (
     <div class="t-item" data-kind={props.item.kind}>

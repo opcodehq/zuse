@@ -66,7 +66,7 @@ struct ModelPicker {
     Button(action: open) {
       HStack(spacing: 5) {
         // Until the chat says which agent it has, there is no logo to show.
-        if !providerID.isEmpty { ProviderMark(providerID: providerID, size: 15) }
+        if !providerID.isEmpty { ProviderMark(providerID: providerID, model: label, size: 15) }
         Text(label).lineLimit(1)
       }.font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
         .padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
@@ -215,7 +215,7 @@ private struct ModelSheet: View {
       choose(provider, row.id)
     } label: {
       HStack(spacing: 10) {
-        ProviderMark(providerID: provider.id, size: 16).foregroundStyle(.secondary)
+        ProviderMark(providerID: provider.id, model: row.id, size: 16).foregroundStyle(.secondary)
         Text(row.label).foregroundStyle(.primary)
         Spacer(minLength: 8)
         if selected {

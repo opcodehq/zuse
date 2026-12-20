@@ -668,12 +668,13 @@ pub fn preview<T: 'static>(
                 .text_color(if current { rgb(TEXT) } else { rgb(MUTED) })
                 .cursor_pointer()
                 .child(
-                    icon(crate::shell::provider_icon(
+                    icon(crate::shell::agent_icon(
                         &session
                             .config
                             .as_ref()
                             .map(|c| String::from(c.harness))
                             .unwrap_or_default(),
+                        session.config.as_ref().and_then(|c| c.model.as_deref()),
                     ))
                     .size(px(14.)),
                 )

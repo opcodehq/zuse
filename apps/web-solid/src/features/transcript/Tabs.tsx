@@ -3,13 +3,12 @@
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { openChat } from "@/core/view";
-import { chatProvider, harnessTint } from "@/ui/harness";
+import { agentIcon, agentTint, chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import { addConversation, closeConversation, conversationTabs, restoreConversation } from "./actions";
-import { harnessIcon } from "./model";
 
 function timeAgo(iso: string | null | undefined) {
   const at = iso ? Date.parse(iso) : NaN;
@@ -104,7 +103,7 @@ function History(props: { chats: Chat[] }) {
             <For each={props.chats}>
               {(chat) => (
                 <DropdownMenu.Item class="menu-item t-history-row" onSelect={() => restoreConversation(chat.id)}>
-                  <Icon name={harnessIcon(chatProvider(chat.config), "chat-round-line")} size={14} style={{ color: harnessTint(chatProvider(chat.config)) }} />
+                  <Icon name={agentIcon(chatProvider(chat.config), chat.config?.model, "chat-round-line")} size={14} style={{ color: agentTint(chatProvider(chat.config), chat.config?.model) }} />
                   <span class="t-history-title">{fallbackTitle(chat, "Untitled chat")}</span>
                   <span class="t-history-time">{timeAgo(chat.lastMessageAt ?? chat.createdAt)}</span>
                   <Icon name="restore" size={13} />
@@ -150,7 +149,7 @@ function Tab(props: { chat: Chat; title: string; active: boolean; closable: bool
         if (e.button === 1 && props.closable) closeConversation(props.chat.id);
       }}
     >
-      <Show when={working()} fallback={<Icon name={harnessIcon(chatProvider(props.chat.config), "chat-round-line")} size={14} style={{ color: harnessTint(chatProvider(props.chat.config)) }} />}>
+      <Show when={working()} fallback={<Icon name={agentIcon(chatProvider(props.chat.config), props.chat.config?.model, "chat-round-line")} size={14} style={{ color: agentTint(chatProvider(props.chat.config), props.chat.config?.model) }} />}>
         <GlyphSpinner label="Working" cell={2} box={14} />
       </Show>
       <span class="t-tab-title">{props.title}</span>

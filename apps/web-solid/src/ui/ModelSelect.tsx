@@ -2,7 +2,7 @@
 import { Popover } from "@kobalte/core/popover";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon } from "./Icon";
-import { harnessIcon, harnessTint } from "./harness";
+import { agentIcon, agentTint, harnessIcon, harnessTint } from "./harness";
 import "./model-select.css";
 export interface ModelChoice { key: string; label: string; provider: string; providerLabel: string; description?: string; disabled?: boolean }
 export function ModelSelect(props: { options: ModelChoice[]; value: string; onChange: (key: string) => void; label: string; disabled?: boolean; placeholder?: string; width?: number; modal?: boolean }) {
@@ -16,7 +16,7 @@ export function ModelSelect(props: { options: ModelChoice[]; value: string; onCh
   const pick = (row: ModelChoice) => { if (row.disabled) return; props.onChange(row.key); setOpen(false); };
   return <Popover modal={props.modal ?? false} open={open()} onOpenChange={value => { setOpen(value); if (value) { setQuery(""); setProvider(""); } }} placement="bottom-start" gutter={6}>
     <Popover.Trigger class="model-select-trigger" aria-label={props.label} disabled={props.disabled} style={{ width: props.width ? `${props.width}px` : undefined }}>
-      <Icon name={harnessIcon(selected()?.provider, "tool-agent")} size={14} style={{ color: harnessTint(selected()?.provider) }} /><span>{selected()?.label ?? props.placeholder ?? "Choose a model"}</span><Icon name="alt-arrow-down" size={12} />
+      <Icon name={agentIcon(selected()?.provider, selected()?.label, "tool-agent")} size={14} style={{ color: agentTint(selected()?.provider, selected()?.label) }} /><span>{selected()?.label ?? props.placeholder ?? "Choose a model"}</span><Icon name="alt-arrow-down" size={12} />
     </Popover.Trigger>
     <Popover.Portal><Popover.Content class="model-select-popover" aria-label={props.label} onOpenAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => search?.focus()); }}>
       <div class="model-select-rail" aria-label="Filter by provider">
