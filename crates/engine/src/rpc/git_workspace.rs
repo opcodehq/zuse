@@ -270,8 +270,33 @@ impl EngineRpc {
                                     "This checkout has no supported GitHub remote.".into(),
                                 )
                             })?;
-                        Some(
-                            this.github
+                        let base_repo = base_repository.as_deref().filter(|s| !s.trim().is_empty());
+                        let is_same_repo =
+                            base_repo.is_none_or(|b| b.eq_ignore_ascii_case(&repository));
+                        // Prefer Zuse Cloud's GitHub App endpoint for connected same-repo PRs
+                        // (gives `-- with Zuse` attribution + isolated App rate-limit bucket),
+                        // falling back seamlessly to direct GitHub HTTP / `gh`.
+                        let cloud_url = if is_same_repo
+                            && !base.trim().is_empty()
+                            && let Some(links) = &this.pull_request_links
+                        {
+                            links
+                                .try_create_pull_request(
+                                    &repository,
+                                    title,
+                                    &source.branch.head_branch,
+                                    base,
+                                    body,
+                                    *draft,
+                                )
+                                .await
+                        } else {
+                            None
+                        };
+                        let url = match cloud_url {
+                            Some(url) => url,
+                            None => this
+                                .github
                                 .create_pull_request(
                                     &repository,
                                     &source.branch.head_branch,
@@ -279,12 +304,13 @@ impl EngineRpc {
                                     title,
                                     body,
                                     base,
-                                    base_repository.as_deref().filter(|s| !s.trim().is_empty()),
+                                    base_repo,
                                     *draft,
                                 )
                                 .await
                                 .map_err(change_request_rpc_error)?,
-                        )
+                        };
+                        Some(url)
                     } else {
                         let result = crate::git_workspace::apply(
                             &this.repos,

@@ -3,6 +3,15 @@ use super::*;
 use serde_json::{Value, json};
 impl GitHubCli {
     async fn creation_read(&self, endpoint: String) -> Result<Value, ChangeRequestError> {
+        if let Some(client) = self.direct_http() {
+            let path = endpoint
+                .strip_prefix("https://api.github.com/")
+                .unwrap_or(&endpoint);
+            let resp = client
+                .rest_get_conditional(path, "application/vnd.github+json", true)
+                .await?;
+            return serde_json::from_str(&resp.body).map_err(|_| ChangeRequestError::Decode);
+        }
         let result = self
             .runner
             .run(ProcessRequest {
@@ -111,36 +120,57 @@ impl GitHubCli {
                 "draft": draft,
             })
         };
-        let result = self
-            .runner
-            .run(ProcessRequest {
-                args: vec![
-                    "api".into(),
-                    "--method".into(),
-                    "POST".into(),
-                    format!("repos/{target_repo}/pulls"),
-                    "--input".into(),
-                    "-".into(),
-                ],
-                stdin: Some(serde_json::to_vec(&payload).map_err(|_| ChangeRequestError::Decode)?),
-                ..github_request()
-            })
-            .await;
-        // The attempt may have succeeded despite an unreadable receipt. Do not
-        // leave an older detail read available as evidence that nothing happened.
-        let mut cache = self.pr_cache.lock().await;
-        cache.entries.clear();
-        cache.in_flight.clear();
-        drop(cache);
-        let result = result.map_err(classify_run_error)?;
-        if !result.success {
-            return Err(classify_github_failure(&result.stderr));
-        }
-        if result.stdout_truncated {
-            return Err(ChangeRequestError::Decode);
-        }
-        let result: Value =
-            serde_json::from_slice(&result.stdout).map_err(|_| ChangeRequestError::Decode)?;
+        let result: Value = if let Some(client) = self.direct_http() {
+            let resp = client
+                .rest_write_json(
+                    reqwest::Method::POST,
+                    &format!("repos/{target_repo}/pulls"),
+                    &payload,
+                    true,
+                )
+                .await;
+            client
+                .invalidate_etags(&format!("repos/{target_repo}/pulls"))
+                .await;
+            let mut cache = self.pr_cache.lock().await;
+            cache.entries.clear();
+            cache.in_flight.clear();
+            drop(cache);
+            let resp = resp?;
+            serde_json::from_str(&resp.body).map_err(|_| ChangeRequestError::Decode)?
+        } else {
+            let result = self
+                .runner
+                .run(ProcessRequest {
+                    args: vec![
+                        "api".into(),
+                        "--method".into(),
+                        "POST".into(),
+                        format!("repos/{target_repo}/pulls"),
+                        "--input".into(),
+                        "-".into(),
+                    ],
+                    stdin: Some(
+                        serde_json::to_vec(&payload).map_err(|_| ChangeRequestError::Decode)?,
+                    ),
+                    ..github_request()
+                })
+                .await;
+            // The attempt may have succeeded despite an unreadable receipt. Do not
+            // leave an older detail read available as evidence that nothing happened.
+            let mut cache = self.pr_cache.lock().await;
+            cache.entries.clear();
+            cache.in_flight.clear();
+            drop(cache);
+            let result = result.map_err(classify_run_error)?;
+            if !result.success {
+                return Err(classify_github_failure(&result.stderr));
+            }
+            if result.stdout_truncated {
+                return Err(ChangeRequestError::Decode);
+            }
+            serde_json::from_slice(&result.stdout).map_err(|_| ChangeRequestError::Decode)?
+        };
         let url = validated_pull_request_url(
             result["html_url"]
                 .as_str()

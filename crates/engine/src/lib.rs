@@ -131,6 +131,8 @@ pub mod sessions;
 #[cfg(test)]
 mod signed_in_execution_tests;
 pub mod slack_links;
+pub mod github_graphql;
+pub mod github_http;
 pub mod source_control;
 mod source_control_refresh;
 pub mod spaces;
