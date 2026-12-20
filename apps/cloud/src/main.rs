@@ -140,6 +140,8 @@ enum Command {
         state: String,
     },
     /// Move a registered runtime release to another channel state.
+    /// `stable` is refused until a verified managed base boots the release
+    /// (`runtime_release_stable_requires_base`): register the base first.
     SetRuntimeReleaseState {
         #[arg(long)]
         sha256: String,
