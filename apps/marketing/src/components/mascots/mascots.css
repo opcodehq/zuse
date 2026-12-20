@@ -1,0 +1,27 @@
+/* Intern mascots sitting on things: the hero window and the final call. */
+
+.perch {
+	position: relative;
+	z-index: 1;
+	height: 0;
+	pointer-events: none;
+}
+.perch-seat {
+	position: absolute;
+	bottom: 0;
+	/* The blob's body sits a little above its box's bottom; tuck it onto the edge. */
+	transform: translate(-50%, 24%);
+	transform-origin: bottom center;
+}
+.perch-seat svg {
+	display: block;
+	overflow: visible;
+}
+@media (max-width: 767px) {
+	.perch-seat[data-hide-small] {
+		display: none;
+	}
+	.perch-seat {
+		transform: translate(-50%, 24%) scale(0.75);
+	}
+}

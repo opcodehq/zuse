@@ -1,7 +1,7 @@
 {
-	"meta_title": "Zuse : agents cloud open source pour coder",
+	"meta_title": "Zuse : Interns IA open source pour les équipes d'ingénierie",
 	"schema_tools": "Examen des différences, du terminal, du navigateur et des demandes d'extraction intégrés",
-	"meta_description": "Zuse est un espace de travail open source pour vos agents de code, en local ou dans le cloud. Utilisez vos abonnements aux modèles, isolez chaque tâche et relisez chaque modification.",
+	"meta_description": "Zuse donne à votre équipe des Interns IA. Assignez des tickets dans Slack, Linear ou GitHub : des agents de code travaillent sur leurs propres ordinateurs cloud et rendent des pull requests à relire. Open source, avec vos propres forfaits de modèles.",
 	"schema_worktrees": "Arbres de travail Git isolés pour les exécutions d'agents parallèles",
 	"schema_environments": "Environnements d'exécution locaux et cloud",
 	"schema_subscriptions": "Utilisez vos abonnements existants aux modèles",

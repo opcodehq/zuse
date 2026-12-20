@@ -11,6 +11,11 @@ export interface LandingCopy {
 	title: string;
 	subtitle: string;
 	docs: string;
+	talkEyebrow: string;
+	talkTitle: string;
+	talkBody: string;
+	/** Recurring work, memory, and the Intern's own computer, in that order. */
+	stories: { title: string; body: string }[];
 	delegateEyebrow: string;
 	delegateTitle: string;
 	delegateBody: string;
@@ -38,59 +43,76 @@ export interface LandingCopy {
 }
 
 export const LANDING_EN: LandingCopy = {
-	badge: "Zuse Cloud is in beta",
-	title: "The workspace for your coding agents.",
+	badge: "Zappers are now Interns",
+	title: "AI interns for your engineering team.",
 	subtitle:
-		"Run {agents} in parallel. Build locally or in the cloud, review every change, and ship from anywhere.",
+		"Hand them tickets in Slack, Linear or GitHub. They work on {agents} on their own cloud computers and come back with pull requests for you to review.",
 	docs: "Read the docs",
-	delegateEyebrow: "Zuse Cloud",
-	delegateTitle: "Delegate from anywhere. Ship from everywhere.",
+	talkEyebrow: "Interns in Slack",
+	talkTitle: "Ask a question. Get it fixed.",
+	talkBody: "Mention an Intern by name in Slack. It finds the cause in your code, answers in the thread, and opens the pull request when you say go.",
+	stories: [
+		{
+			title: "Ask once. It happens every week.",
+			body: "Tell an Intern what you want and when. It sets up the automation itself, does the work each time, and stays quiet when there's nothing to say.",
+		},
+		{
+			title: "Tell one Intern once. It remembers.",
+			body: "Each Intern writes down your decisions and how your team works, then uses them weeks later. Its notes are files you can read, and earlier versions are kept.",
+		},
+		{
+			title: "It tries the change before you do.",
+			body: "In the cloud, an Intern's work runs on its own Linux computer. It can start your app, click through the change in a browser, and you can watch the screen live.",
+		},
+	],
+	delegateEyebrow: "How it works",
+	delegateTitle: "Hand off a ticket. Get back a pull request.",
 	delegateBody:
-		"Tag @zuse in Slack, Linear, or GitHub. Your coding agents take it from there — running in the cloud and delivering changes ready for review, even when your laptop is closed.",
+		"Tag @zuse in Slack, Linear or GitHub the way you'd brief a new hire. An Intern reads the thread, picks the right agent, and keeps working in the cloud after you close your laptop.",
 	delegateCards: [
 		{
-			title: "Assign from anywhere",
-			body: "Slack, Linear, GitHub, GitLab or your phone. Ask where the work already lives.",
+			title: "Brief them where you work",
+			body: "Slack, Linear, GitHub, GitLab or your phone. Write the task where it already lives.",
 		},
 		{
-			title: "Any agent, in the cloud",
-			body: "Claude Code, Codex, Gemini or OpenCode, each on a fresh Linux computer.",
+			title: "They get their own computer",
+			body: "Every task runs on a fresh Linux computer, in Claude Code, Codex, Gemini or OpenCode.",
 		},
 		{
-			title: "Review what comes back",
-			body: "A pull request with a summary and passing checks. Merge it, comment, or send it back.",
+			title: "You review, they revise",
+			body: "A pull request with a summary and passing checks. Merge it, comment, or send it back for another pass.",
 		},
 	],
-	platformEyebrow: "Platform",
-	platformTitle: "Everything around your agents, built in.",
-	platformBody: "Put work on a schedule, connect the tools your team already uses, and keep going from the cloud or your phone.",
+	platformEyebrow: "Always on",
+	platformTitle: "Interns that don't wait to be asked.",
+	platformBody: "Put them on a schedule, let them watch your team's channels, and check in from your phone.",
 	platformTiles: [
 		{
-			title: "Automations",
-			body: "Run agents on a schedule, a webhook or a new issue. Zuse sets up the workspace, does the work and reports back.",
+			title: "Started by anything",
+			body: "A schedule, a new Sentry issue, a webhook or a release branch. An Intern sets up the workspace, does the work and reports back.",
 		},
 		{
-			title: "Plugins",
-			body: "Slack, Linear, GitHub, Notion, Sentry and more. Agents read the ticket, the thread and the error before they start.",
+			title: "Plugged into your tools",
+			body: "Slack, Discord, Linear, GitHub, Notion, Sentry and more. They read the ticket, the thread and the error before they start.",
 		},
 		{
-			title: "Interns",
-			body: "Orchestrators that split a goal into threads across your agents and ping you only when they need you.",
+			title: "Goals, not just tickets",
+			body: "Give an Intern a whole goal. It splits the work into threads across your agents and pings you only when it needs you.",
 		},
 		{
-			title: "iOS and Android",
-			body: "Follow every run from your phone. Get notified when it's ready, approve what needs you, and merge from anywhere.",
+			title: "In your pocket",
+			body: "Check on your interns from iPhone or Android. Get notified when work is ready, answer their questions, and merge from anywhere.",
 		},
 	],
-	workflowTitle: "Get days of work done in an afternoon.",
+	workflowTitle: "Days of work, done in an afternoon.",
 	workflowBody:
-		"One prompt in, a reviewed pull request out. Zuse splits the work across your agents, keeps each one in its own worktree, and checks the result before it reaches you.",
+		"One brief in, a reviewed pull request out. The work is split across agents, each in its own worktree, and checked before it reaches you.",
 	quickstart: "Read the quickstart",
-	tabsTitle: "One repo, many agents, no lost context.",
-	tabsBody: "Watch the parts that make it work. Pick any of them to replay it.",
+	tabsTitle: "Watch them work. Step in any time.",
+	tabsBody: "Every Intern works on its own branch in the Zuse app. Pick any part to replay it.",
 	tabs: [
 		{
-			title: "Run agents in parallel",
+			title: "Many at once",
 			body: "Every task gets its own branch and Git worktree, so several agents can work on one repository without stepping on each other.",
 		},
 		{
@@ -115,7 +137,7 @@ export const LANDING_EN: LandingCopy = {
 		],
 	},
 	pillarsTitle: "Yours, end to end.",
-	pillarsBody: "Your agents, your subscriptions, your code. Zuse is the open source layer that keeps them organized.",
+	pillarsBody: "Your interns run on the model plans you already pay for, against code you control. Zuse is the open source layer that manages them.",
 	pillars: [
 		{ title: "Open source", body: "AGPL-3.0 and built in the open. Read every line, run it yourself, send a patch." },
 		{
@@ -133,8 +155,8 @@ export const LANDING_EN: LandingCopy = {
 	],
 	faqTitle: "Questions.",
 	faqMore: ["More in the ", "docs", " or on ", "."],
-	finalTitle: "Your next pull request starts here.",
-	finalBody: "Free on your machine. Zuse Cloud is $1 for the first week.",
+	finalTitle: "Your first intern starts today.",
+	finalBody: "Free on your own computer. Zuse Cloud is $1 for the first week.",
 	pricing: "See pricing",
 };
 

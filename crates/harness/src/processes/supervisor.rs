@@ -16,7 +16,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
     sync::{Mutex, mpsc, oneshot},
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -31,6 +30,8 @@ pub(crate) struct Specification {
     pub env: Option<BTreeMap<String, String>>,
     pub timeout_ms: u64,
     pub lease: PathBuf,
+    #[serde(default)]
+    pub sandbox: super::sandbox::SandboxPolicy,
 }
 pub fn requested() -> bool {
     std::env::args_os().nth(1).is_some_and(|arg| arg == FLAG)
@@ -201,9 +202,14 @@ pub async fn run() -> io::Result<()> {
         // Recovery can safely probe the lease even if the parent dies mid-launch.
         frame(serde_json::json!({"kind":"ready"})).await?;
         tokio::select! {biased;_=stop_rx.recv()=>return Ok(()),result=launch_rx=>result.map_err(|_|invalid())?,}
-        let mut command = Command::new(spec.file);
+        let mut command = match super::sandbox::build_command(spec.file, spec.args, &spec.sandbox) {
+            Ok(command) => command,
+            Err(_) => {
+                frame(serde_json::json!({"kind":"exit","status":"failed","code":126})).await?;
+                return Ok(());
+            }
+        };
         command
-            .args(spec.args)
             .current_dir(spec.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

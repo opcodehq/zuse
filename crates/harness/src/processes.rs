@@ -1,9 +1,11 @@
 //! Supervised commands, bounded artifacts and a durable notification outbox.
+pub mod sandbox;
 pub mod supervisor;
 use crate::{Error, ToolContext};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::StreamExt;
+pub use sandbox::{SandboxMode, SandboxPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -90,6 +92,7 @@ pub struct ProcessOptions {
     pub max_running: usize,
     pub max_retained: usize,
     pub max_output_bytes: u64,
+    pub sandbox: SandboxPolicy,
 }
 impl ProcessOptions {
     pub fn new(
@@ -106,6 +109,7 @@ impl ProcessOptions {
             max_running: 8,
             max_retained: 128,
             max_output_bytes: 64 * 1024 * 1024,
+            sandbox: SandboxPolicy::default(),
         })
     }
 }
@@ -491,6 +495,7 @@ impl Processes {
             env: self.0.options.env.clone(),
             timeout_ms: input.timeout_ms,
             lease: self.0.options.directory.join(format!("{id}.lease")),
+            sandbox: self.0.options.sandbox.clone(),
         };
         let mut entries = lock(&self.0.entries);
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {

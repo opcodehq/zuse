@@ -665,3 +665,101 @@ async fn external_tools_cannot_bypass_plan_or_runtime_permissions() {
     fixture.call("mcp_call", args("write")).await.unwrap();
     assert_eq!(extensions.0.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn apply_patch_supports_multi_file_add_update_move_delete_and_preflight_validation() {
+    let fixture = Fixture::new(None).await;
+    std::fs::write(fixture.checkout.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(fixture.checkout.join("old.txt"), "keep\nremove\n").unwrap();
+    std::fs::write(fixture.checkout.join("gone.txt"), "bye\n").unwrap();
+
+    let patch = "\
+*** Begin Patch
+*** Add File: sub/new.txt
++hello
++world
+*** Update File: a.txt
+@@
+ one
+-two
++TWO
+ three
+*** Update File: old.txt
+*** Move to: moved.txt
+@@
+ keep
+-remove
++kept
+*** Delete File: gone.txt
+*** End Patch";
+
+    let res = value(
+        fixture
+            .call("apply_patch", json!({"patch": patch}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(res["applied"], 4);
+    assert_eq!(
+        std::fs::read_to_string(fixture.checkout.join("sub/new.txt")).unwrap(),
+        "hello\nworld\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.checkout.join("a.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert!(!fixture.checkout.join("old.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.checkout.join("moved.txt")).unwrap(),
+        "keep\nkept\n"
+    );
+    assert!(!fixture.checkout.join("gone.txt").exists());
+
+    // Preflight failure on a later file must not mutate earlier files.
+    let bad_patch = "\
+*** Begin Patch
+*** Add File: should_not_exist.txt
++nope
+*** Update File: a.txt
+@@
+ nonexistent_line
+-TWO
++THREE
+*** End Patch";
+    assert!(
+        fixture
+            .call("apply_patch", json!({"patch": bad_patch}))
+            .await
+            .is_err()
+    );
+    assert!(!fixture.checkout.join("should_not_exist.txt").exists());
+
+    // Traversal outside checkout is rejected.
+    let escape_patch = "\
+*** Begin Patch
+*** Add File: ../escape.txt
++bad
+*** End Patch";
+    assert!(
+        fixture
+            .call("apply_patch", json!({"patch": escape_patch}))
+            .await
+            .is_err()
+    );
+
+    // Sensitive files inside a patch still require approval even in FullAccess.
+    let sensitive_patch = "\
+*** Begin Patch
+*** Add File: .env
++SECRET=1
+*** End Patch";
+    assert!(
+        fixture
+            .call("apply_patch", json!({"patch": sensitive_patch}))
+            .await
+            .is_err()
+    );
+    assert!(!fixture.checkout.join(".env").exists());
+
+    fixture.tools.close().await;
+}

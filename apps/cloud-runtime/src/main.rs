@@ -1671,18 +1671,15 @@ async fn run() -> Result<()> {
             }))
         };
         // An Intern computer creates the Intern its launch carries.
-        let launched_intern = updates
-            .borrow()
-            .extra
-            .get(zuse_protocol::interns::LAUNCH_KEY)
-            .or_else(|| {
-                updates
-                    .borrow()
-                    .extra
-                    .get(zuse_protocol::interns::legacy::LAUNCH_KEY)
-            })
-            .filter(|command| command.is_object())
-            .cloned();
+        let launched_intern = {
+            let launch = updates.borrow();
+            launch
+                .extra
+                .get(zuse_protocol::interns::LAUNCH_KEY)
+                .or_else(|| launch.extra.get(zuse_protocol::interns::legacy::LAUNCH_KEY))
+                .filter(|command| command.is_object())
+                .cloned()
+        };
         let _launched_intern = launched_intern.map(|command| {
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
                 zuse_cloud_runtime::interns::keep_creating_launched(

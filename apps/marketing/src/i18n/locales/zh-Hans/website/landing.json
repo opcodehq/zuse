@@ -1,6 +1,6 @@
 {
-	"meta_title": "Zuse：开源云端编程智能体",
-	"meta_description": "Zuse 是开源的编程智能体工作区，支持本地与云端运行。沿用你现有的模型订阅，隔离每个任务，审查每一处改动。",
+	"meta_title": "Zuse：面向工程团队的开源 AI Intern",
+	"meta_description": "Zuse 为你的团队配备 AI Intern。在 Slack、Linear 或 GitHub 中分派工单，编程智能体会在各自的云端电脑上工作，并交回拉取请求供你审查。开源，沿用你自己的模型套餐。",
 	"schema_parallel": "在同一工作区中运行多个编程智能体",
 	"schema_environments": "本地和云端执行环境",
 	"schema_subscriptions": "继续使用你现有的模型订阅",

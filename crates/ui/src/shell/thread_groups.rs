@@ -1039,7 +1039,7 @@ impl Shell {
                 && !existing_groups.is_empty()
             {
                 let mut list = div()
-                    .id("thread-group-pick-list")
+                    .id("thread-group-add-list")
                     .mt(px(12.0))
                     .flex()
                     .flex_col()

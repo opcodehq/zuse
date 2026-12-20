@@ -80,9 +80,8 @@
 .dl-avatar-boxd {
 	background: #18181b;
 }
-.dl-avatar-zuse {
-	background: var(--ink);
-	color: var(--bg);
+.dl-avatar-intern {
+	overflow: visible;
 }
 .dl-who {
 	color: var(--ink);

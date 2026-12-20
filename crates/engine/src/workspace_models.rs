@@ -252,6 +252,7 @@ impl WorkspaceModels {
                     allowed_reasoning: None,
                     tool_namespace: None,
                     include_encrypted_reasoning: false,
+                    websocket: false,
                     client_version: None,
                 },
             },
