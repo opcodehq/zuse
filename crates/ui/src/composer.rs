@@ -6995,6 +6995,14 @@ pub struct Composer {
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
     answered_requests: HashSet<String>,
+    /// The answered question card, moving out of the tray and then held
+    /// until the transcript keeps it (see `crate::question_card`).
+    answer_morph: Option<crate::question_card::AnswerMorph>,
+    /// The open tray's option row heights as last laid out, for the answer
+    /// to collapse them from.
+    question_row_heights: Rc<std::cell::RefCell<Vec<f32>>>,
+    /// The same for a Zapper's inline question card: its children's heights.
+    inline_question_heights: Rc<std::cell::RefCell<Vec<f32>>>,
     advance_task: Option<Task<()>>,
     send_task: Option<Task<()>>,
     unarchive_task: Option<Task<()>>,
@@ -7944,6 +7952,9 @@ impl Composer {
             _website_watch: website_watch,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
+            answer_morph: None,
+            question_row_heights: Default::default(),
+            inline_question_heights: Default::default(),
             failure_key: None,
             held_send: None,
             waiting_sends: Default::default(),
@@ -10509,6 +10520,7 @@ impl Composer {
         self.reset_slash(None, cx);
         self.configuration_notice_seen = None;
         self.answered_requests.clear();
+        self.answer_morph = None;
         self.wizard = None;
         self.cancel_website(cx);
         self.clear_private_input(cx);
@@ -10700,6 +10712,14 @@ impl Composer {
             self.input.update(cx, |input, cx| input.set_text(draft, cx));
         }
 
+        // The transcript keeps the answered card now (or the question went
+        // away): the composer lets go of its copy.
+        if self.answer_morph.as_ref().is_some_and(|morph| {
+            morph.stage(&self.current_key, &self.state.read(cx).transcript)
+                == crate::question_card::Stage::Done
+        }) {
+            self.answer_morph = None;
+        }
         let pending = self.sync_zapper_prompt(pending, cx);
         // A pending agent question must not take over an active queue edit.
         if self.editing_queued.is_some() {
@@ -13508,7 +13528,14 @@ impl Composer {
         self.input.update(cx, |input, cx| {
             input.set_placeholder("Type your own answer…", cx)
         });
+        let last_page = self
+            .wizard
+            .as_ref()
+            .is_some_and(|wizard| wizard.page + 1 == wizard.questions.len());
         match step {
+            // The last page's pick is the answer: the card moves into the
+            // answered card at once, which is the click's feedback.
+            WizardStep::AutoAdvance if last_page => self.wizard_advance(cx),
             WizardStep::AutoAdvance => self.schedule_auto_advance(cx),
             WizardStep::Done(answers) => self.wizard_finish(answers, cx),
             WizardStep::Stay => {}
@@ -13572,13 +13599,138 @@ impl Composer {
             input.set_placeholder("Do anything…", cx);
             input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
         });
-        self.queue_input_answers(wizard.request_id, answers, cx);
+        self.answer_with_morph(&wizard, crate::question_card::Source::Tray, answers, cx);
     }
 
+    /// Answer `wizard`'s request, the open card becoming the answered card in
+    /// place. The answer leaves once the move settles, so the transcript
+    /// cannot show it while it still moves (`crate::question_card`).
+    pub(super) fn answer_with_morph(
+        &mut self,
+        wizard: &Wizard,
+        source: crate::question_card::Source,
+        answers: Vec<UserInputAnswer>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.open_page(wizard, source, cx);
+        self.answer_morph = crate::question_card::AnswerMorph::new(
+            wizard.request_id.clone(),
+            self.current_key.clone(),
+            &wizard.questions,
+            &answers,
+            page,
+            motion::reduced_motion(cx),
+            Instant::now(),
+        );
+        let delay = self
+            .answer_morph
+            .as_ref()
+            .map_or(Duration::ZERO, |morph| morph.delivery_delay());
+        self.queue_input_answers(wizard.request_id.clone(), answers, delay, cx);
+    }
+
+    /// The wizard's current page as its open card drew it.
+    fn open_page(
+        &self,
+        wizard: &Wizard,
+        source: crate::question_card::Source,
+        cx: &App,
+    ) -> crate::question_card::OpenPage {
+        use crate::question_card::{Extra, OpenPage, Source};
+        let question = wizard.current();
+        let options: Vec<SharedString> = question
+            .map(|q| q.options.iter().cloned().map(SharedString::from).collect())
+            .unwrap_or_default();
+        let count = wizard.questions.len();
+        let mut page = OpenPage {
+            source,
+            question: question
+                .map(|q| SharedString::from(q.question.clone()))
+                .unwrap_or_default(),
+            page: wizard.page,
+            above: Vec::new(),
+            hint: None,
+            options,
+            heights: Vec::new(),
+            below: Vec::new(),
+        };
+        match source {
+            Source::Tray => {
+                let label = question
+                    .map(|q| q.header.trim().to_owned())
+                    .filter(|label| {
+                        !label.is_empty() && question.is_some_and(|q| label != q.question.trim())
+                    })
+                    .map(SharedString::from);
+                if label.is_some() || count > 1 {
+                    page.above.push(Extra::Eyebrow {
+                        label,
+                        page: wizard.page,
+                        count,
+                    });
+                }
+                page.hint = question.filter(|q| q.multi_select).map(|_| {
+                    SharedString::from(crate::localization::message(
+                        cx,
+                        zuse_i18n::messages::chat::question_card_multiple_choice_hint,
+                    ))
+                });
+                // Each row carries the gap above it; the morph adds its own.
+                let gap = crate::question_card::Look::tray(0., Theme::of(cx)).row_gap;
+                page.heights = self
+                    .question_row_heights
+                    .borrow()
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, h)| if ix == 0 { *h } else { (h - gap).max(0.) })
+                    .collect();
+            }
+            Source::Inline => {
+                // The card's children as laid out: the counter across pages,
+                // the question, its options, then what sits under them.
+                let heights = self.inline_question_heights.borrow().clone();
+                let mut at = 0;
+                if count > 1 {
+                    page.above.push(Extra::Counter {
+                        text: wizard.counter().into(),
+                        height: heights.first().copied().unwrap_or(16.),
+                    });
+                    at += 1;
+                }
+                at += 1;
+                let rows = page.options.len();
+                page.heights = heights.iter().skip(at).take(rows).copied().collect();
+                let typed = wizard
+                    .typed
+                    .get(wizard.page)
+                    .is_some_and(|text| !text.is_empty());
+                let custom_row = !self.zapper_answering(cx)
+                    && question.is_some_and(|q| !q.options.is_empty() && !q.multiline)
+                    && !typed;
+                for (ix, height) in heights.iter().skip(at + rows).enumerate() {
+                    page.below.push(if ix == 0 && custom_row {
+                        Extra::Custom {
+                            index: rows,
+                            label: "Something else".into(),
+                            height: *height,
+                        }
+                    } else {
+                        Extra::Blank { height: *height }
+                    });
+                }
+            }
+        }
+        page
+    }
+
+    /// Send the answer after `delay` (the answered card's move). The chat
+    /// and its route are fixed now, so leaving the chat meanwhile still
+    /// answers the right one.
     fn queue_input_answers(
         &mut self,
         request_id: String,
         answers: Vec<UserInputAnswer>,
+        delay: Duration,
         cx: &mut Context<Self>,
     ) {
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
@@ -13611,6 +13763,9 @@ impl Composer {
             .insert(request_id.clone(), failure_chat.clone());
         let grace = delivery.grace();
         cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
             let result = delivery.send().await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
@@ -13622,6 +13777,7 @@ impl Composer {
                     composer.failure_key = Some(failure_chat);
                     // The answer never left this device — put the panel back.
                     composer.answered_requests.remove(&request_id);
+                    composer.release_answer_morph(&request_id);
                     cx.notify();
                 })
                 .ok();
@@ -13639,6 +13795,7 @@ impl Composer {
                 let still_pending = pending_input_request(&transcript)
                     .is_some_and(|(pending_id, _)| pending_id == request_id);
                 if still_pending && composer.answered_requests.remove(&request_id) {
+                    composer.release_answer_morph(&request_id);
                     cx.notify();
                 }
             })
@@ -13646,6 +13803,66 @@ impl Composer {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The answer did not take: the open question comes back instead.
+    fn release_answer_morph(&mut self, request_id: &str) {
+        if self
+            .answer_morph
+            .as_ref()
+            .is_some_and(|morph| morph.request_id == request_id)
+        {
+            self.answer_morph = None;
+        }
+    }
+
+    /// The answered card while the composer holds it: moving out of the
+    /// tray, then settled where the transcript row will be, until the
+    /// transcript keeps it. Exactly one of the two shows (`question_card`).
+    fn render_answer_morph(&self, window: &mut Window, cx: &App) -> Option<gpui::AnyElement> {
+        let morph = self.answer_morph.as_ref()?;
+        let state = self.state.read(cx);
+        if morph.stage(&self.current_key, &state.transcript)
+            != crate::question_card::Stage::Composer
+        {
+            return None;
+        }
+        let theme = Theme::of(cx);
+        let now = Instant::now();
+        let t = morph.progress(now);
+        if !morph.settled(now) {
+            window.request_animation_frame();
+        }
+        // Where it starts: a chat's tray sits at the tray inset, tucked under
+        // the card; a Zapper's inline card fills the composer's width in the
+        // same slot. Where it settles: the transcript column's width, lifted
+        // to where the transcript's last row lands (its bottom clearance,
+        // fade band and padding) with the transcript's row gap above, so the
+        // handoff to the transcript moves nothing.
+        let gap = Theme::SPACE_SM;
+        let (top0, bottom0, side0) = match morph.source() {
+            crate::question_card::Source::Tray => (
+                0.,
+                -(gap + CONTEXT_TRAY_TUCK),
+                tray_inset(
+                    self.last_available_width.unwrap_or(COMPOSER_MAX_WIDTH)
+                        - 2. * COMPOSER_OUTER_PAD,
+                ),
+            ),
+            crate::question_card::Source::Inline => (0., 0., 0.),
+        };
+        let lift = Theme::TRANSCRIPT_FADE_BAND + 8.;
+        let top = motion::lerp(top0, gap + 4. - lift, t);
+        let bottom = motion::lerp(bottom0, lift + 4. - gap, t);
+        let side = motion::lerp(side0, -COMPOSER_OUTER_PAD, t);
+        Some(
+            div()
+                .mt(px(top))
+                .mb(px(bottom))
+                .mx(px(side))
+                .child(morph.card(now, CONTEXT_TRAY_TUCK, theme).w_full())
+                .into_any_element(),
+        )
     }
 
     fn on_wizard_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
@@ -14667,7 +14884,9 @@ impl Render for Composer {
             let wizard = self.render_wizard(window, cx);
             return container.child(motion::fade_quick("composer-wizard", div().child(wizard)));
         }
-        let container = container.children(self.render_zapper_prompt(window, cx));
+        let container = container
+            .children(self.render_answer_morph(window, cx))
+            .children(self.render_zapper_prompt(window, cx));
         // A cloud chat's computer command waits for approval in the
         // composer's place, as a local permission prompt does.
         if let Some(approval) = self.render_computer_approval(window, cx) {

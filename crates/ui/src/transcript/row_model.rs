@@ -80,6 +80,23 @@ fn is_folded_progress(tools: &[ToolItem]) -> bool {
     tools.iter().all(|tool| tool.kind == ToolItemKind::Note)
 }
 
+/// The question the composer is serving lives there, open or answered and
+/// still moving; the transcript shows it only once it is answered (the same
+/// rule [`crate::composer::pending_input_request`] gives the composer), so the
+/// two never show it at once. Older unanswered questions stay as chips.
+fn hide_open_question(rows: &mut Vec<Row>, entries: &[SessionMessageEntry]) {
+    let Some((pending, _)) = crate::composer::pending_input_request(entries) else {
+        return;
+    };
+    rows.retain(|row| {
+        !matches!(&row.kind, RowKind::InputChip {
+            request_id,
+            resolved: false,
+            ..
+        } if **request_id == *pending)
+    });
+}
+
 // Project only the desktop chat. The cached rows and stored transcript
 // remain complete for worker views and for the provider.
 fn coordinator_rows(rows: &mut Vec<Row>) {
@@ -420,6 +437,9 @@ pub(super) struct RowSource<'a> {
     pub(super) baseline: Option<&'a Arc<zuse_doc::TranscriptBaseline>>,
     pub(super) compact: bool,
     pub(super) coordinator: bool,
+    /// The composer serves this transcript's open question (the chat's own
+    /// view, not a worker's), so its row stays out until answered.
+    pub(super) open_question_in_composer: bool,
     /// The host confirmed this transcript is empty.
     pub(super) authoritative_empty: bool,
     /// Last live elapsed seconds per assistant entry, for turns that settle
@@ -823,6 +843,9 @@ impl RowModel {
             }
             rows.extend(entry_rows);
         }
+        if source.open_question_in_composer {
+            hide_open_question(&mut rows, source.entries);
+        }
         // Departed entries leave the cache once it outgrows the transcript.
         if self.cache.entries.len() > source.entries.len() + source.echoes.len() {
             let shown: HashSet<&str> = source
@@ -874,6 +897,7 @@ mod tests {
             baseline: frame.baseline,
             compact: frame.compact,
             coordinator: false,
+            open_question_in_composer: false,
             authoritative_empty: false,
             last_elapsed: &HashMap::new(),
             fold_open: &|_| false,
@@ -984,6 +1008,7 @@ mod tests {
         let expected = vec![AnsweredQuestion {
             question: "Where should it deploy?".into(),
             answer: "Staging, Production".into(),
+            choice: None,
         }];
         let mut rows = rows_for_entry(&answered, false, false, &mut |_, _| unreachable!());
         assert_eq!(answered_of(&rows), Some((true, expected.clone())));
@@ -1009,6 +1034,117 @@ mod tests {
         assert_eq!(answered_of(&rows), Some((false, Vec::new())));
         coordinator_rows(&mut rows);
         assert_eq!(answered_of(&rows), None);
+    }
+
+    fn chat_rows(entries: &[SessionMessageEntry], coordinator: bool) -> Vec<Row> {
+        let mut model = RowModel::default();
+        model.update(RowSource {
+            entries,
+            echoes: &[],
+            prepared: None,
+            baseline: None,
+            compact: false,
+            coordinator,
+            open_question_in_composer: true,
+            authoritative_empty: false,
+            last_elapsed: &HashMap::new(),
+            fold_open: &|_| false,
+            now: Instant::now(),
+        });
+        model.rows().to_vec()
+    }
+
+    /// The answered cards a chat's transcript shows.
+    fn answered_cards(rows: &[Row]) -> Vec<Vec<AnsweredQuestion>> {
+        rows.iter()
+            .filter_map(|row| match &row.kind {
+                RowKind::InputChip { answered, .. } if !answered.is_empty() => {
+                    Some(answered.to_vec())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// From the click until the transcript keeps the answer, exactly one
+    /// question card shows: the composer's (moving, then settled while the
+    /// answer travels), then the transcript's, never both and never
+    /// neither. Chats and Zappers alike.
+    #[test]
+    fn exactly_one_question_card_shows_while_an_answer_lands() {
+        use crate::question_card::tests::{answer, page, question};
+        use crate::question_card::{AnswerMorph, MORPH, Stage};
+        use std::time::Duration;
+
+        let options = ["Close paying teams", "Ship product", "Write a post"];
+        let questions = vec![question("focus", &options)];
+        let answers = vec![answer("focus", "Ship product")];
+        let input = |resolved: bool| MessagePart::Input {
+            id: "in-req".into(),
+            request_id: "req".into(),
+            questions: questions.clone(),
+            resolved,
+            answers: if resolved {
+                answers.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        let open = vec![assistant("a", MessageStatus::Streaming, vec![input(false)])];
+        let kept = vec![assistant("a", MessageStatus::Streaming, vec![input(true)])];
+        let start = Instant::now();
+        let morph = AnswerMorph::new(
+            "req".into(),
+            "chat".into(),
+            &questions,
+            &answers,
+            page(&options),
+            false,
+            start,
+        )
+        .unwrap();
+        for coordinator in [false, true] {
+            // Before the click the open question is the composer's alone:
+            // no transcript chip doubles it.
+            assert_eq!(answered_of(&chat_rows(&open, coordinator)), None);
+            for (at, entries) in [
+                // Moving; the answer leaves only once settled.
+                (Duration::ZERO, &open),
+                (Duration::from_millis(130), &open),
+                // Settled and sent, not back yet.
+                (MORPH.total() + Duration::from_millis(400), &open),
+                // Back: the transcript keeps it.
+                (MORPH.total() + Duration::from_millis(600), &kept),
+            ] {
+                assert!(at < MORPH.total() || morph.settled(start + at));
+                let composer = morph.stage("chat", entries) == Stage::Composer;
+                let cards = answered_cards(&chat_rows(entries, coordinator));
+                assert!(
+                    composer ^ (cards.len() == 1),
+                    "at {at:?} (coordinator {coordinator}): composer {composer}, transcript {}",
+                    cards.len()
+                );
+                if !composer {
+                    // The card the transcript keeps is the one the composer
+                    // settled on, with the chosen answer.
+                    assert_eq!(cards[0], morph.answered);
+                    assert_eq!(&*cards[0][0].answer, "Ship product");
+                    assert_eq!(cards[0][0].choice, Some(1));
+                }
+            }
+        }
+        // Another chat in front: this card waits.
+        assert_eq!(morph.stage("other", &open), Stage::Away);
+        // A newer turn took over without the answer landing: let go.
+        let mut superseded = open.clone();
+        superseded.push(assistant("b", MessageStatus::Streaming, Vec::new()));
+        assert_eq!(morph.stage("chat", &superseded), Stage::Done);
+        // A transcript still loading proves nothing.
+        assert_eq!(morph.stage("chat", &[]), Stage::Composer);
+        // An older unanswered question the composer no longer serves keeps
+        // its chip.
+        let rows = chat_rows(&superseded, false);
+        assert_eq!(answered_of(&rows), Some((false, Vec::new())));
     }
 
     fn prepare(
@@ -1056,6 +1192,7 @@ mod tests {
                 baseline: Some(&baseline(&entries)),
                 compact: false,
                 coordinator: true,
+                open_question_in_composer: false,
                 authoritative_empty: false,
                 last_elapsed: &HashMap::new(),
                 fold_open: &|_| false,
@@ -1094,6 +1231,7 @@ mod tests {
                     baseline: None,
                     compact: true,
                     coordinator: true,
+                    open_question_in_composer: false,
                     authoritative_empty: false,
                     last_elapsed: &HashMap::new(),
                     fold_open: &|_| false,
@@ -1127,6 +1265,7 @@ mod tests {
                 baseline: None,
                 compact: true,
                 coordinator: true,
+                open_question_in_composer: false,
                 authoritative_empty: false,
                 last_elapsed: &HashMap::new(),
                 fold_open: &|_| false,
