@@ -1691,6 +1691,11 @@ impl RegistryDoc {
     /// Upsert a session-status row (writer discipline: each device writes only
     /// its own runs' rows). Staleness is checked client-side via `updatedAt`.
     pub fn upsert_session(&mut self, session: &Session) -> Result<(), DocError> {
+        let prompt_suggestion = session
+            .prompt_suggestion
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let set = fields([
             ("chatId", json!(session.chat_id)),
             ("deviceId", json!(session.device_id)),
@@ -1710,6 +1715,7 @@ impl RegistryDoc {
             ("runningSubagents", json!(session.running_subagents)),
             ("awaitingInput", json!(session.awaiting_input)),
             ("notice", json!(session.notice)),
+            ("promptSuggestion", json!(prompt_suggestion)),
         ]);
         self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -1882,6 +1888,11 @@ impl RegistryDoc {
         }
         for session in &state.sessions {
             let ms = newest(&[Some(session.updated_at), session.started_at]);
+            let prompt_suggestion = session
+                .prompt_suggestion
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             seed(
                 KIND_SESSIONS,
                 &session.chat_id,
@@ -1905,6 +1916,7 @@ impl RegistryDoc {
                     ("runningSubagents", json!(session.running_subagents)),
                     ("awaitingInput", json!(session.awaiting_input)),
                     ("notice", json!(session.notice)),
+                    ("promptSuggestion", json!(prompt_suggestion)),
                 ]),
             );
         }

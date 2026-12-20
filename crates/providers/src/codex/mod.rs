@@ -2131,8 +2131,16 @@ async fn run_session(session: Session) {
                                     "prompt": crate::prompt_suggestion::PROMPT_SUGGESTION_INSTRUCTION,
                                     "effort": "low",
                                 });
-                                let Ok(response) = client.request("thread/sample", params).await else {
-                                    return;
+                                let response = match client.request("thread/sample", params).await {
+                                    Ok(response) => response,
+                                    Err(err) => {
+                                        tracing::debug!(
+                                            target: "zuse_providers::codex",
+                                            error = %err,
+                                            "codex thread/sample prompt suggestion failed"
+                                        );
+                                        return;
+                                    }
                                 };
                                 let raw = response.get("text").and_then(Value::as_str).unwrap_or("");
                                 if let Some(text) = crate::prompt_suggestion::offerable_prompt_suggestion(
