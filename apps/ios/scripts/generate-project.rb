@@ -172,11 +172,12 @@ ios_info = {
     UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
   ],
   'WorkOSClientID' => PROFILE.fetch('workosPublicClientId'),
-  'ZuseAPIURL' => PROFILE.fetch('apiUrl')
-  # Export compliance is handled by the encryption documentation uploaded once at the app level
-  # in App Store Connect (ANSSI dossier 35826716). Do NOT add ITSAppUsesNonExemptEncryption here
-  # without the matching ITSEncryptionExportComplianceCode: Apple hard-rejects the upload when the
-  # key is true but the code is empty and documentation is on file.
+  'ZuseAPIURL' => PROFILE.fetch('apiUrl'),
+  # Export compliance: false tells Apple no encryption documents are needed, so builds skip the
+  # question. That holds only while the app is not sold in France. Before turning France on, set
+  # this to true and add the ITSEncryptionExportComplianceCode Apple issues for the approved
+  # documentation (ANSSI dossier 35826716). True without that code makes Apple reject the upload.
+  'ITSAppUsesNonExemptEncryption' => false
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
 mac_info = ios_info.reject { |key, _| key.start_with?('UI') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }

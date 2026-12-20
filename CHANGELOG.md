@@ -2,11 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- On iPhone and iPad, change reasoning with a slider next to the model, in new and open chats.
+- On iPhone and iPad, swipe a model to favorite it; favorites from every agent are listed first.
+
 ### Changed
 
+- On iPhone and iPad, new chats start with full access unless you pick another level, and Local or New worktree and permissions are buttons above the message box.
 - Zappers have new blob mascots: 26 characters and a new orange, the same in every app, Slack and Discord. Existing Zappers keep their colour and get a matching new face.
 - On desktop and the web, mascots change shape and expression with what the Zapper is doing: they gather into dots to think, become a play button to run a command, and turn into an exclamation mark when one needs you.
 - Choose flat or 3D Zapper characters in Appearance settings, separately on each device.
+
+### Fixed
+
+- On iPhone and iPad, models on your own computers offer their reasoning levels, and a level picked in an open chat is used by the next message.
+- On iPhone and iPad, computers show their own names instead of "Computer".
 
 ## 0.28.6 - 2026-12-19
 

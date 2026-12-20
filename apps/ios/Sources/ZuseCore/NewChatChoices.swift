@@ -20,11 +20,14 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
   private var projects: [String: String] = [:]
   /// The last repository, as `RepositorySpelling.key`: the same one is picked on any computer.
   private var repository: String?
+  /// Starred models as `agent/model`, in the order they were starred.
+  private var starred: [String] = []
 
   public init() {}
 
   private enum CodingKeys: String, CodingKey {
     case cloud, access, freshWorktree, size, agent, models, options, projects, repository
+    case starred
   }
   /// Missing fields keep their defaults, so a later version's choices still load.
   public init(from decoder: Decoder) throws {
@@ -38,6 +41,7 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
     options = try c.decodeIfPresent([String: [String: String]].self, forKey: .options) ?? [:]
     projects = try c.decodeIfPresent([String: String].self, forKey: .projects) ?? [:]
     repository = try c.decodeIfPresent(String.self, forKey: .repository)
+    starred = try c.decodeIfPresent([String].self, forKey: .starred) ?? []
   }
 
   // MARK: Model
@@ -71,6 +75,33 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
       descriptors.contains { descriptor in
         descriptor.id == key && descriptor.options?.contains { $0.id == value } == true
       }
+    }
+  }
+
+  // MARK: Favorites
+
+  public func isFavorite(_ model: String, agent: String) -> Bool {
+    starred.contains(agent + "/" + model)
+  }
+  public mutating func toggleFavorite(_ model: String, agent: String) {
+    let key = agent + "/" + model
+    if isFavorite(model, agent: agent) {
+      starred.removeAll { $0 == key }
+    } else {
+      starred.append(key)
+    }
+  }
+  /// The starred models this catalog offers. The others wait for a computer that has them.
+  public func favorites(in catalog: [ModelProvider]) -> [(
+    provider: ModelProvider, model: ModelProvider.Model
+  )] {
+    starred.compactMap { key in
+      for provider in catalog {
+        if let model = provider.models.first(where: { provider.id + "/" + $0.id == key }) {
+          return (provider, model)
+        }
+      }
+      return nil
     }
   }
 

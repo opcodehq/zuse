@@ -37,6 +37,9 @@
         ProcessInfo.processInfo.arguments.contains("--home-preview") && selected == nil
         ? nil : session
       sessions = [session]
+      chatSettings = selectedSession.map {
+        ChatSettings(chat: $0.id, access: AccessLevel.standard, reasoning: nil)
+      }
       if ProcessInfo.processInfo.arguments.contains("--home-preview") {
         sessions = [
           "Polish the mobile navigation", "Review authentication changes", "Add workspace search",

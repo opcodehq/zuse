@@ -121,25 +121,17 @@ public struct CloudAgentCatalog: Codable, Equatable, Sendable {
 extension ModelProvider {
   /// The model picker's catalog for a cloud launch: one provider per agent harness.
   public static func cloud(_ catalog: CloudAgentCatalog) -> [ModelProvider] {
-    let names = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "ultracode"]
+    let names = [
+      "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "ultracode",
+    ]
     return catalog.providers.compactMap { agent in
       guard !agent.models.isEmpty else { return nil }
       let models = agent.models.map { model in
         // Prompt-prefix levels don't map to the launch request's `reasoning` field.
         let levels = (model.reasoningLevels ?? []).filter { names.contains($0) }
-        let reasoning =
-          levels.count > 1
-          ? [
-            Model.OptionDescriptor(
-              id: "reasoning", kind: "select",
-              defaultId: levels.contains("medium") ? "medium" : levels.first,
-              options: levels.map {
-                Model.OptionDescriptor.Option(id: $0, label: CloudErrorText.reasoningLabel($0))
-              })
-          ] : nil
         return Model(
-          id: model.id, label: model.label, available: nil, defaultModel: nil,
-          optionDescriptors: reasoning)
+          id: model.id, label: model.label,
+          optionDescriptors: Model.OptionDescriptor.reasoning(levels).map { [$0] })
       }
       return ModelProvider(
         id: agent.id, name: agent.name,

@@ -86,13 +86,22 @@ public struct ChatCreation: Codable, Sendable, Equatable {
 
 /// The engine's sandbox levels (`SandboxLevel`), labelled as on desktop.
 public enum AccessLevel {
+  /// What new chats start with until another level is picked.
+  public static let standard = full
   public static let ask = "workspace-write"
   public static let automatic = "auto"
   public static let full = "danger-full-access"
 
   /// "Approve for me" needs an agent with its own automatic approver.
   public static func choices(for harness: String) -> [String] {
-    ["claude-code", "codex"].contains(harness) ? [ask, automatic, full] : [ask, full]
+    ["claude-code", "codex", "antigravity"].contains(harness)
+      ? [ask, automatic, full] : [ask, full]
+  }
+
+  /// The picked level for an agent, asking first when the agent doesn't have that level.
+  public static func resolved(_ picked: String?, for harness: String) -> String {
+    let level = picked ?? standard
+    return choices(for: harness).contains(level) ? level : ask
   }
 
   public static func label(_ level: String) -> String {
@@ -100,6 +109,15 @@ public enum AccessLevel {
     case automatic: "Approve for me"
     case full: "Full access"
     default: "Ask for approval"
+    }
+  }
+
+  /// One short line for a menu.
+  public static func detail(_ level: String) -> String {
+    switch level {
+    case automatic: "Asks only when needed"
+    case full: "Runs without asking"
+    default: "Asks before it acts"
     }
   }
 
