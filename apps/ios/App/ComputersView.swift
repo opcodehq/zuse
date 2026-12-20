@@ -182,6 +182,22 @@ struct ComputersView: View {
       }
       Section {
         NavigationLink {
+          TailscaleSettingsView()
+        } label: {
+          HStack(spacing: 12) {
+            SettingsIcon(symbol: "point.3.connected.trianglepath.dotted")
+            VStack(alignment: .leading, spacing: 1) {
+              Text("Tailscale").foregroundStyle(.primary)
+              Text("Built-in tailnet")
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            TailscaleStatusBadge()
+          }
+          .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("computers-tailscale")
+        NavigationLink {
           ServeSettingsView(workspace: workspace)
         } label: {
           #if os(macOS)
@@ -296,7 +312,10 @@ struct ComputerDetailView: View {
   private var routesFooter: String {
     if routes.contains(where: { $0.state == .missing }) {
       return
-        "Turn on Tailscale on \(name) and on this device, then connect once. Zuse remembers it and switches when you leave this Wi‑Fi."
+        "Turn on Tailscale on \(name) and in Zuse, then connect once. Zuse remembers it and switches when you leave this Wi‑Fi."
+    }
+    if routes.contains(where: { $0.state == .needsTailscale }) {
+      return "Tap Tailscale to turn it on in Zuse and reach \(name) when you leave this Wi‑Fi."
     }
     return "Zuse uses the best one and switches by itself."
   }
@@ -324,8 +343,17 @@ struct ComputerDetailView: View {
       if !routes.isEmpty {
         Section {
           ForEach(routes) { row in
-            ComputerRouteRowView(
-              row: row, rttMs: row.state == .inUse ? computer?.roundTrip : nil)
+            if row.kind == .tailnet {
+              NavigationLink {
+                TailscaleSettingsView()
+              } label: {
+                ComputerRouteRowView(
+                  row: row, rttMs: row.state == .inUse ? computer?.roundTrip : nil)
+              }
+            } else {
+              ComputerRouteRowView(
+                row: row, rttMs: row.state == .inUse ? computer?.roundTrip : nil)
+            }
           }
         } header: {
           Text("Ways to connect")
@@ -451,7 +479,12 @@ struct ComputerRouteRowView: View {
     case .inUse: rttMs.map { "In use · \($0) ms" } ?? "In use"
     case .saved: "Saved"
     case .noAnswer: "No answer"
-    case .needsTailscale: "Off on this device"
+    case .needsTailscale:
+      if TailnetManager.shared.enabled {
+        TailnetManager.shared.status().needsLogin ? "Sign in" : "Connecting…"
+      } else {
+        "Off in Zuse"
+      }
     case .missing: "Not set up"
     }
   }
