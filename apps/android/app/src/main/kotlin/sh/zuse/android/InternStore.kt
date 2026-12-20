@@ -220,7 +220,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         val hosts =
             try {
                 workspace.browseCall("ControlInfo").array("capabilities").any {
-                    (it as? JsonPrimitive)?.contentOrNull == InternProtocol.CAPABILITY
+                    (it as? JsonPrimitive)?.contentOrNull in InternProtocol.capabilities
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -234,7 +234,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
         available = true
         coroutineScope {
-            watch({ workspace.browseStream("WatchInterns") }) { value ->
+            watch({ workspace.browseStream(InternProtocol.Legacy.WATCH) }) { value ->
                 interns = Intern.snapshot(value)
                 members = InternMembership.members(interns)
                 loaded = true
@@ -322,21 +322,24 @@ class InternStore(private val workspace: WorkspaceViewModel) {
     suspend fun files(internID: String, history: Boolean = false): List<InternFile> {
         if (!connected) throw ClientException("Connect to this computer to read its Drive.")
         return InternFile.list(
-            workspace.browseCall("InternFiles", obj("internId" to internID.json(), "history" to history.json()))
+            workspace.browseCall(
+                InternProtocol.Legacy.FILES,
+                obj(InternProtocol.Legacy.ID_FIELD to internID.json(), "history" to history.json()),
+            )
         )
     }
 
     suspend fun events(internID: String): List<InternEvent> {
         if (!connected) throw ClientException("Connect to this computer to read reports.")
-        return InternEvent.list(workspace.browseCall("InternEvents", obj("internId" to internID.json())))
+        return InternEvent.list(workspace.browseCall(InternProtocol.Legacy.EVENTS, obj(InternProtocol.Legacy.ID_FIELD to internID.json())))
     }
 
     suspend fun acknowledge(internID: String, events: List<String>) {
         if (!connected || events.isEmpty()) return
         try {
             workspace.browseCall(
-                "AckInternEvents",
-                obj("internId" to internID.json(), "eventIds" to JsonArray(events.map { it.json() })),
+                InternProtocol.Legacy.ACK_EVENTS,
+                obj(InternProtocol.Legacy.ID_FIELD to internID.json(), "eventIds" to JsonArray(events.map { it.json() })),
             )
         } catch (cancelled: CancellationException) {
             throw cancelled

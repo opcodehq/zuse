@@ -7,7 +7,8 @@ import { toast } from "@/ui/primitives";
 import { createStore } from "solid-js";
 import { coordinatorOf } from "./state";
 
-const KEY = "zuse.web.intern-reactions.v1";
+// The pre-rename key: reactions saved before the Intern rename stay.
+const KEY = "zuse.web.zapper-reactions.v1";
 const LIMIT = 1000;
 function stored(): Record<string, string> {
   try {

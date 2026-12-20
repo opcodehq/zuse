@@ -43,6 +43,8 @@ pub mod schema;
 #[cfg(test)]
 mod scope_lint;
 pub mod session_lock;
+#[cfg(test)]
+mod sql_names_lint;
 pub mod wake;
 
 /// Connections kept open while idle are closed after this long.

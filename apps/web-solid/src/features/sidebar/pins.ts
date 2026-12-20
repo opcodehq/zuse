@@ -8,6 +8,7 @@ import { PreferencesScope } from "./preferences-scope";
 import { rememberSidebarUndo, clearSidebarUndo } from "./undo";
 import { toast } from "@/ui/primitives";
 import type { AttentionEntry, InternBinding } from "@/core/attention-model";
+import { preferencesFromWire } from "@/core/intern-legacy";
 import { projectThreadGroupChange, type ThreadGroup, type ThreadGroupChange } from "@/core/thread-groups";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
 
@@ -62,7 +63,7 @@ const gate = new PreferencesScope<PreferencesState>();
 
 function normalize(value: unknown): PreferencesState | null {
   if (!value || typeof value !== "object") return null;
-  const raw = value as Partial<PreferencesState>;
+  const raw = preferencesFromWire(value) as Partial<PreferencesState>;
   return {
     attention: Array.isArray(raw.attention)
       ? raw.attention.filter((entry): entry is AttentionEntry => !!entry?.target && typeof entry.policy?.changeId === "string")

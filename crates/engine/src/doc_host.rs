@@ -8160,8 +8160,9 @@ mod stop_target_tests {
 }
 
 /// Issuers of turns a computer starts by itself; see
-/// [`DocHost::admit_computer_command`].
-const COMPUTER_ISSUERS: &[&str] = &["automation:", "intern:"];
+/// [`DocHost::admit_computer_command`]. Interns issue theirs as
+/// [`crate::interns::TURN_ISSUER_PREFIX`] (`zapper:`, as before the rename).
+const COMPUTER_ISSUERS: &[&str] = &["automation:", crate::interns::TURN_ISSUER_PREFIX];
 
 /// A turn this computer starts by itself, as
 /// [`DocHost::admit_computer_command`] admits it: an Intern's introduction

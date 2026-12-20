@@ -24,7 +24,8 @@ struct Started {
     /// Originating Intern when `install` is true, so confirmation enables that Intern.
     #[serde(default)]
     workspace_id: Option<String>,
-    #[serde(default)]
+    /// Stored under its pre-rename name, which older servers read.
+    #[serde(default, rename = "zapper_id", alias = "intern_id")]
     intern_id: Option<String>,
 }
 #[derive(Deserialize)]

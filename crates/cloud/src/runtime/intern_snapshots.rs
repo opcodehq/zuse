@@ -10,10 +10,10 @@ use zuse_protocol::interns::InternSnapshot;
 const MAX_INTERNS: usize = 32;
 
 fn context(owner: &str, workspace: &str, intern: &str) -> String {
-    format!("intern-snapshot\n{owner}\n{workspace}\n{intern}")
+    format!("zapper-snapshot\n{owner}\n{workspace}\n{intern}")
 }
 fn invalid() -> ApiError {
-    ApiError::bad_request("intern_snapshot_invalid")
+    ApiError::bad_request("zapper_snapshot_invalid")
 }
 
 // Keep accepted read responses below the engine's 8 MiB transport limit,
@@ -76,9 +76,9 @@ impl RuntimeControl {
         let plain = self
             .master
             .open_api(&context(&owner, workspace, intern), &sealed)
-            .map_err(|_| ApiError::unavailable("intern_snapshot_unavailable"))?;
+            .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
         let snapshot: InternSnapshot = serde_json::from_slice(&plain)
-            .map_err(|_| ApiError::unavailable("intern_snapshot_unavailable"))?;
+            .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
         Ok(snapshot
             .intern
             .config
@@ -123,7 +123,7 @@ impl RuntimeControl {
             let sealed = self
                 .master
                 .seal_api(&context(owner, id, &snapshot.intern.id), &plain)
-                .map_err(|_| ApiError::unavailable("intern_snapshot_encryption_failed"))?;
+                .map_err(|_| ApiError::unavailable("zapper_snapshot_encryption_failed"))?;
             sqlx::query("INSERT INTO zuse_rust_zapper_snapshots(workspace_id,zapper_id,sealed,published_at) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,zapper_id) DO UPDATE SET sealed=EXCLUDED.sealed,published_at=EXCLUDED.published_at")
                 .bind(id)
                 .bind(&snapshot.intern.id)
@@ -163,10 +163,29 @@ impl RuntimeControl {
                 let plain = self
                     .master
                     .open_api(&context(&access.owner_id, id, &intern), &sealed)
-                    .map_err(|_| ApiError::unavailable("intern_snapshot_unavailable"))?;
+                    .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))?;
                 serde_json::from_slice(&plain)
-                    .map_err(|_| ApiError::unavailable("intern_snapshot_unavailable"))
+                    .map_err(|_| ApiError::unavailable("zapper_snapshot_unavailable"))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    /// Snapshots sealed before the Intern rename still open: the associated
+    /// data keeps its pre-rename `zapper-snapshot` label.
+    #[test]
+    fn a_snapshot_sealed_before_the_rename_still_opens() {
+        let master = crate::crypto::MasterKey::parse(&URL_SAFE_NO_PAD.encode([7; 32])).unwrap();
+        let sealed = master
+            .seal_api("zapper-snapshot\nowner\nws\nscout", "{\"snapshot\":1}")
+            .unwrap();
+        let opened = master
+            .open_api(&super::context("owner", "ws", "scout"), &sealed)
+            .unwrap();
+        assert_eq!(opened.as_slice(), b"{\"snapshot\":1}");
     }
 }

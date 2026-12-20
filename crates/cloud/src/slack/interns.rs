@@ -15,6 +15,7 @@ use zuse_protocol::{
 #[serde(rename_all = "camelCase")]
 pub(super) struct Binding {
     workspace_id: String,
+    #[serde(alias = "zapperId")]
     intern_id: String,
     team_id: Option<String>,
     channel_id: Option<String>,
@@ -166,7 +167,7 @@ impl Slack {
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         crate::access::WorkspaceChat::from_row(&row)?
             .authorize(access, crate::access::ChatOperation::ManageIntern)
-            .map_err(|_| ApiError::forbidden("intern_owner_required"))
+            .map_err(|_| ApiError::forbidden("zapper_owner_required"))
     }
     async fn binding_view(&self, access: &Access, q: &Binding) -> Result<Value, ApiError> {
         self.cloud_intern(access, &q.workspace_id, &q.intern_id)
@@ -619,11 +620,11 @@ pub(super) async fn change(
             // Older desktop clients omit channelId and only display the first channel
             // from `link`; remove only that primary binding so other linked channels stay intact.
             sqlx::query(
-                "DELETE FROM zuse_rust_slack_interns \
+                "DELETE FROM zuse_rust_slack_zappers \
                  WHERE (team_id, channel_id, route_number) IN ( \
                    SELECT team_id, channel_id, route_number \
-                   FROM zuse_rust_slack_interns \
-                   WHERE workspace_id=$1 AND intern_id=$2 AND account_id=$3 \
+                   FROM zuse_rust_slack_zappers \
+                   WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 \
                    ORDER BY lower(channel_name), channel_id \
                    LIMIT 1 \
                  )",
@@ -670,11 +671,11 @@ pub(super) async fn change(
         let mut tx = s.pool.begin().await?;
         sqlx::query("SELECT team_id FROM zuse_rust_slack_installs WHERE team_id=$1 AND scope_owner=$2 FOR UPDATE")
             .bind(team).bind(&access.owner_id).fetch_one(&mut *tx).await?;
-        let inserted = sqlx::query("INSERT INTO zuse_rust_slack_interns(team_id,channel_id,channel_name,account_id,workspace_id,intern_id,route_number) SELECT $1,$2,$3,$4,$5,$6,coalesce(max(route_number),0)+1 FROM zuse_rust_slack_interns WHERE team_id=$1 AND channel_id=$2 ON CONFLICT DO NOTHING")
+        let inserted = sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id,route_number) SELECT $1,$2,$3,$4,$5,$6,coalesce(max(route_number),0)+1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 ON CONFLICT DO NOTHING")
             .bind(team).bind(channel).bind(channel_name).bind(&access.owner_id).bind(&q.workspace_id).bind(&q.intern_id).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
         if inserted == 0 {
-            let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_interns WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND intern_id=$4 AND account_id=$5)")
+            let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND account_id=$5)")
                 .bind(team).bind(channel).bind(&q.workspace_id).bind(&q.intern_id).bind(&access.owner_id).fetch_one(&s.pool).await?;
             if !same {
                 return Err(ApiError::conflict("slack_channel_already_linked"));
@@ -705,13 +706,13 @@ pub(crate) async fn queue_worker_reply(
     origin: &crate::runtime::intern_threads::WorkerReportOrigin,
 ) -> Result<(), ApiError> {
     let ready: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_interns') IS NOT NULL")
+        sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL")
             .fetch_one(pool)
             .await?;
     if !ready {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT b.team_id,j.event_id,j.payload FROM zuse_rust_slack_interns b JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=$3 ORDER BY created_at DESC LIMIT 128) j ON true WHERE b.workspace_id=$1 AND b.intern_id=$2")
+    let rows = sqlx::query("SELECT b.team_id,j.event_id,j.payload FROM zuse_rust_slack_zappers b JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=$3 ORDER BY created_at DESC LIMIT 128) j ON true WHERE b.workspace_id=$1 AND b.zapper_id=$2")
         .bind(&origin.parent_workspace)
         .bind(&origin.intern_id)
         .bind(origin.thread_created_at)
@@ -742,7 +743,7 @@ pub(crate) async fn queue_worker_reply(
             continue;
         }
         event.id = format!(
-            "intern-update-{}",
+            "zapper-update-{}",
             hash(&format!("{}:{}", origin.child_workspace, origin.report_id))
         );
         event.ts = event.id.clone();

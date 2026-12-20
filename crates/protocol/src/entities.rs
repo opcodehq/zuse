@@ -70,7 +70,8 @@ pub struct SidebarPreferencesState {
     #[serde(default)]
     pub attention: Vec<crate::attention::AttentionEntry>,
     /// Trusted conversation→Intern links (see [`crate::attention::InternBinding`]).
-    #[serde(default)]
+    /// Sent as `zapperBindings`, its pre-rename name, which older clients read.
+    #[serde(default, rename = "zapperBindings", alias = "internBindings")]
     pub intern_bindings: Vec<crate::attention::InternBinding>,
 }
 

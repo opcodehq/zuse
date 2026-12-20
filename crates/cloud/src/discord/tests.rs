@@ -111,7 +111,7 @@ impl Fixture {
         );
         let master = MasterKey::parse(&key).unwrap();
         for intern in ["scout", "other"] {
-            let snapshot = json!({"intern":{"id":intern,"revision":1,"config":{
+            let snapshot = json!({"zapper":{"id":intern,"revision":1,"config":{
                 "name":"Scout","purpose":"Help","homeDeviceId":"cloud","repositories":[],
                 "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
                 "maxConcurrentWorkers":4,"maxFollowups":2},
@@ -119,7 +119,7 @@ impl Fixture {
                 "files":[],"events":[]});
             let sealed = master
                 .seal_api(
-                    &format!("intern-snapshot\nuser-bob\nws-bob\n{intern}"),
+                    &format!("zapper-snapshot\nuser-bob\nws-bob\n{intern}"),
                     &snapshot.to_string(),
                 )
                 .unwrap();
@@ -179,13 +179,13 @@ impl Fixture {
     }
     async fn change(&self, intern: &str, mut body: Value) -> (StatusCode, Value) {
         body["workspaceId"] = json!("ws-bob");
-        body["internId"] = json!(intern);
+        body["zapperId"] = json!(intern);
         let response = self
             .discord
             .clone()
             .router()
             .oneshot(
-                Request::post("/v1/cloud/discord/interns")
+                Request::post("/v1/cloud/discord/zappers")
                     .header("authorization", "Bearer bob")
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
@@ -550,7 +550,7 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
             &f.discord.master,
             "ws-alice",
             "turn:completed",
-            "intern-report-1-message",
+            "zapper-report-1-message",
             now(),
         )
         .await
@@ -808,12 +808,12 @@ impl Fixture {
             .await
             .unwrap();
             if intern == "other" {
-                let context = "intern-snapshot\nuser-bob\nws-bob\nother";
+                let context = "zapper-snapshot\nuser-bob\nws-bob\nother";
                 let mut snapshot: Value = serde_json::from_slice(
                     &self.discord.master.open_api(context, &sealed).unwrap(),
                 )
                 .unwrap();
-                snapshot["intern"]["config"]["name"] = json!("Builder");
+                snapshot["zapper"]["config"]["name"] = json!("Builder");
                 let sealed = self
                     .discord
                     .master

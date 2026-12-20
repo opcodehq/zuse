@@ -119,7 +119,7 @@ pub(super) async fn for_computer(
         .map(|row| {
             let channel: String = row.get("channel_id");
             Place {
-                owner_key: format!("intern:{workspace}:{id}:{channel}"),
+                owner_key: format!("zapper:{workspace}:{id}:{channel}"),
                 team: row.get("team_id"),
                 channel,
                 channel_name: row.get("channel_name"),

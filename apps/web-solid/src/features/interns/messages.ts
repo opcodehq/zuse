@@ -8,12 +8,15 @@ export interface InternSender {
   activity?: boolean;
 }
 // Interns were once called Zots; stored messages keep the old word.
-const PREFIXES = ["[Message from Intern ", "[Message from Zot "];
-const CONTEXT = /\n\n\[(?:Intern|Zot) execution context\]\n/;
+// Interns were once called Zappers and before that Zots; stored messages keep the old words.
+const PREFIXES = ["[Message from Intern ", "[Message from Zapper ", "[Message from Zot "];
+const CONTEXT = /\n\n\[(?:Intern|Zapper|Zot) execution context\]\n/;
+/** Message source tags of an Intern turn: transcripts saved before the rename carry `zapper`. */
+const isInternSource = (tag: string | undefined) => tag === "intern" || tag === "zapper";
 
 function readSender(value: unknown): InternSender | null {
-  const row = value as (Partial<InternSender> & { zotId?: string }) | null;
-  const internId = row?.internId ?? row?.zotId;
+  const row = value as (Partial<InternSender> & { zapperId?: string; zotId?: string }) | null;
+  const internId = row?.internId ?? row?.zapperId ?? row?.zotId;
   if (!row || typeof row.name !== "string" || !row.name.trim() || typeof internId !== "string" || !internId || typeof row.chatId !== "string" || !row.chatId) return null;
   return { internId, chatId: row.chatId, name: row.name, ...(row.avatar ? { avatar: row.avatar } : {}), ...(row.activity ? { activity: true } : {}) };
 }
@@ -49,7 +52,7 @@ export interface Attribution {
 /** Who a user entry is from; null when the person typed it here. `raw` is its stored text. */
 export function attribution(entry: SessionMessageEntry, raw: string): Attribution | null {
   const source = sourceOf(entry);
-  if (source?._tag === "intern" && typeof source.text === "string")
+  if (isInternSource(source?._tag) && typeof source?.text === "string")
     return { text: source.text, sender: source.typed ? null : readSender(source.sender), label: null };
   if (source?._tag === "slack" && typeof source.text === "string") {
     const channel = source.channel ? `#${source.channel}` : null;
@@ -67,7 +70,8 @@ export function attribution(entry: SessionMessageEntry, raw: string): Attributio
 /** The prompt that has a new Intern introduce itself: the engine wrote it, so nobody should see it. */
 export const isIntroduction = (entry: SessionMessageEntry) => {
   const source = sourceOf(entry);
-  return entry.role === "user" && entry.id.startsWith("intern-introduction-") && source?._tag === "intern" && source.typed !== true;
+  return entry.role === "user" && (entry.id.startsWith("intern-introduction-") || entry.id.startsWith("zapper-introduction-"))
+    && isInternSource(source?._tag) && source?.typed !== true;
 };
 
 export const REACTIONS = [["👍", "Like"], ["👎", "Dislike"], ["❤️", "Love"], ["😂", "Laugh"], ["🎉", "Celebrate"]] as const;

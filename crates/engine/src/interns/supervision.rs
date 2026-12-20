@@ -1110,7 +1110,7 @@ mod hosted_tests {
     }
 
     /// ZAP-18: on a computer that runs only admitted commands, a
-    /// coordinator wake takes the introduction's path: a `intern:<id>` turn
+    /// coordinator wake takes the introduction's path: a `zapper:<id>` turn
     /// admitted through `admit_computer_command`, never the local queue the
     /// computer refuses. Its update counts as delivered only once admitted.
     #[tokio::test]
@@ -1138,7 +1138,7 @@ mod hosted_tests {
             .read_commands()
             .unwrap();
         let admitted = commands.iter().find(|c| c.id == turn).expect("admitted");
-        assert_eq!(admitted.issued_by, "intern:release");
+        assert_eq!(admitted.issued_by, "zapper:release");
         assert!(pass(&core).unwrap().is_empty(), "woken once");
         core.shutdown().await;
     }

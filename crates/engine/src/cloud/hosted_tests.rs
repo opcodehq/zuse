@@ -428,19 +428,19 @@ mod hosted_controller_tests {
                 m::CLOUD_INTERNS,
                 json!({"workspaceId":"w"}),
                 "GET",
-                "/v1/cloud/workspaces/w/interns",
+                "/v1/cloud/workspaces/w/zappers",
             ),
             (
                 m::CLOUD_INTERN_COMPUTERS,
                 json!({}),
                 "GET",
-                "/v1/cloud/intern-computers",
+                "/v1/cloud/zapper-computers",
             ),
             (
                 m::CLOUD_INTERN_COMPUTER_DELETE,
                 json!({"internId":"z"}),
                 "DELETE",
-                "/v1/cloud/intern-computers/z",
+                "/v1/cloud/zapper-computers/z",
             ),
             (
                 m::CLOUD_COMPUTER_CONTROL,

@@ -14,7 +14,7 @@ use zuse_protocol::{
 pub(crate) const AVATAR_SIZE: u32 = 512;
 
 fn unavailable() -> ApiError {
-    ApiError::unavailable("intern_avatar_unavailable")
+    ApiError::unavailable("zapper_avatar_unavailable")
 }
 
 /// The mascot on a pale tint of its colour, edge to edge: chat apps apply

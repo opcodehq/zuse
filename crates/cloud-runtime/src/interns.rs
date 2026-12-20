@@ -111,8 +111,12 @@ pub async fn link_checkout(core: &EngineCore) -> Result<usize> {
 pub fn thread_link(
     bootstrap: &CloudRuntimeBootstrap,
 ) -> Option<zuse_protocol::cloud_orchestration::InternThread> {
-    use zuse_protocol::interns::THREAD_FIELD;
-    let sealed = bootstrap.extra.get(THREAD_FIELD)?;
+    use zuse_protocol::interns::{THREAD_FIELD, legacy};
+    // Servers seal it under its pre-rename key; accept either.
+    let sealed = bootstrap
+        .extra
+        .get(legacy::THREAD_FIELD)
+        .or_else(|| bootstrap.extra.get(THREAD_FIELD))?;
     zuse_protocol::interns::thread_link(&json!({ THREAD_FIELD: sealed }))
 }
 
@@ -225,12 +229,13 @@ async fn publish_copies(
             // The copies read the Drive: never on a runtime worker.
             let snapshot = core.clone();
             let copies = tokio::task::spawn_blocking(move || copies(&snapshot)).await??;
-            let body = serde_json::to_string(&json!({ "interns": copies }))?;
+            // Pre-rename route and field: servers of every version read these.
+            let body = serde_json::to_string(&json!({ "zappers": copies }))?;
             if published.as_deref() != Some(body.as_str()) {
                 authority
                     .post(
                         &boot.workspace_id,
-                        &["runtime", "interns"],
+                        &["runtime", "zappers"],
                         &boot.runtime_credential,
                         &serde_json::from_str(&body)?,
                     )
@@ -412,7 +417,7 @@ impl ServerRequests {
 }
 
 /// An Intern's files on the scope Drive, through this computer's runtime
-/// credential (`runtime/interns/{intern}/files`). The engine's file code is
+/// credential (`runtime/zappers/{intern}/files`). The engine's file code is
 /// synchronous, so each call blocks its thread until the server answers.
 pub struct DriveFiles {
     requests: ServerRequests,
@@ -430,7 +435,8 @@ impl DriveFiles {
         let boot = self.credentials.borrow().clone();
         self.requests.post(
             &boot.workspace_id,
-            &["runtime", "interns", intern, "files"],
+            // The pre-rename route, which servers of every version mount.
+            &["runtime", "zappers", intern, "files"],
             &boot.runtime_credential,
             body,
         )
@@ -448,10 +454,10 @@ impl DriveFiles {
     }
     fn call(&self, intern: &str, body: serde_json::Value) -> Result<serde_json::Value> {
         self.request(intern, &body).map_err(|error| match error.to_string().as_str() {
-            "intern_file_version_conflict" => anyhow::anyhow!(
+            "zapper_file_version_conflict" => anyhow::anyhow!(
                 "file version conflict: re-read it with intern_files and write with its current version"
             ),
-            "intern_file_not_found" => anyhow::anyhow!("no Intern file at {}", body["path"].as_str().unwrap_or_default()),
+            "zapper_file_not_found" => anyhow::anyhow!("no Intern file at {}", body["path"].as_str().unwrap_or_default()),
             "drive_name_taken" => anyhow::anyhow!("{} already exists", body["to"].as_str().or(body["path"].as_str()).unwrap_or_default()),
             _ => error,
         })
@@ -991,7 +997,8 @@ mod tests {
             .read_commands()
             .unwrap();
         assert_eq!(commands.len(), 1, "{commands:?}");
-        assert_eq!(commands[0].issued_by, "intern:captain");
+        // The pre-rename issuer: older runtimes stored it, and replay compares it.
+        assert_eq!(commands[0].issued_by, "zapper:captain");
         assert!(matches!(
             commands[0].payload,
             zuse_doc::SessionCommandPayload::Run { .. }
@@ -1007,16 +1014,23 @@ mod tests {
     #[test]
     fn a_thread_computers_launch_names_its_intern() {
         assert!(thread_link(&boot()).is_none());
+        // Servers seal it under the pre-rename key and fields; either reads.
+        for (key, id) in [
+            (zuse_protocol::interns::legacy::THREAD_FIELD, "zapperId"),
+            (zuse_protocol::interns::THREAD_FIELD, "internId"),
+        ] {
+            let mut thread = boot();
+            thread.extra.insert(
+                key.into(),
+                json!({id:"seo","coordinatorChatId":"zapper-seo-0","workerChatId":"zapper-worker-1","name":"Audit titles"}),
+            );
+            let link = thread_link(&thread).unwrap();
+            assert_eq!(
+                (link.intern_id.as_str(), link.name.as_str()),
+                ("seo", "Audit titles")
+            );
+        }
         let mut thread = boot();
-        thread.extra.insert(
-            zuse_protocol::interns::THREAD_FIELD.into(),
-            json!({"internId":"seo","coordinatorChatId":"intern-seo-0","workerChatId":"intern-worker-1","name":"Audit titles"}),
-        );
-        let link = thread_link(&thread).unwrap();
-        assert_eq!(
-            (link.intern_id.as_str(), link.name.as_str()),
-            ("seo", "Audit titles")
-        );
         thread.extra.insert(
             zuse_protocol::interns::THREAD_FIELD.into(),
             json!({"internId":""}),
@@ -1058,12 +1072,12 @@ mod tests {
                 }
                 _ => (
                     StatusCode::CONFLICT,
-                    Json(json!({"error":"intern_file_version_conflict"})),
+                    Json(json!({"error":"zapper_file_version_conflict"})),
                 ),
             }
         }
         let app = Router::new().route(
-            "/v1/cloud/workspaces/task/runtime/interns/{intern}/files",
+            "/v1/cloud/workspaces/task/runtime/zappers/{intern}/files",
             post(files),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1144,7 +1158,7 @@ mod tests {
             .unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let app = Router::new().route(
-            "/v1/cloud/workspaces/task/runtime/interns/{intern}/files",
+            "/v1/cloud/workspaces/task/runtime/zappers/{intern}/files",
             post(files),
         );
         server.spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1274,8 +1288,13 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(
-            seen[0]["request"]["action"]["intern"]["workerChatId"],
+            seen[0]["request"]["action"]["zapper"]["workerChatId"],
             "intern-worker-1"
+        );
+        // Under pre-rename names, which servers of every version read.
+        assert_eq!(
+            seen[0]["request"]["action"]["zapper"]["zapperId"],
+            "release"
         );
         assert_eq!(seen[3]["request"]["action"]["type"], "archive-thread");
         assert_eq!(seen[1]["request"]["workspaceId"], "child");

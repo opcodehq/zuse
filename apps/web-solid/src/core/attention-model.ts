@@ -93,8 +93,10 @@ export function threadRoot(id: string, chats: Record<string, Chat>): string | nu
   return null;
 }
 
-export const isInternChatId = (id: string) => id.startsWith("intern-") || id.startsWith("zot-");
-const isInternThreadId = (id: string) => id.startsWith("intern-worker-") || id.startsWith("zot-worker-");
+// `zapper-` and `zot-` ids were minted before the renames and are still in use.
+export const isInternChatId = (id: string) => id.startsWith("intern-") || id.startsWith("zapper-") || id.startsWith("zot-");
+const isInternThreadId = (id: string) =>
+  id.startsWith("intern-worker-") || id.startsWith("zapper-worker-") || id.startsWith("zot-worker-");
 /** A coordinator-shaped id: belongs to a captain, never a thread target. */
 export const coordinatorShaped = (id: string) => isInternChatId(id) && !isInternThreadId(id);
 const isOrchestrator = (id: string) => id.startsWith("voice-orchestrator-");
@@ -109,7 +111,7 @@ const bindingTarget = (b: InternBinding): AttentionTarget => ({ kind: "intern", 
 /** A remote captain conversation's stored policy target: `intern-<id>-<n>` on its home device. */
 export function storedCaptainTarget(root: Chat, entries: AttentionEntry[]): AttentionTarget | null {
   if (isInternThreadId(root.id)) return null;
-  const rest = root.id.startsWith("intern-") ? root.id.slice(7) : root.id.startsWith("zot-") ? root.id.slice(4) : null;
+  const rest = root.id.startsWith("intern-") || root.id.startsWith("zapper-") ? root.id.slice(7) : root.id.startsWith("zot-") ? root.id.slice(4) : null;
   if (rest === null) return null;
   for (const { target } of entries) {
     if (target.kind !== "intern" || target.homeDeviceId !== root.deviceId) continue;

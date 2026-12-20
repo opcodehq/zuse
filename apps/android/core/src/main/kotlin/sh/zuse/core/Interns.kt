@@ -29,11 +29,32 @@ object InternProtocol {
     /** Advertised in `ControlInfo.capabilities` when the engine hosts Interns. */
     const val CAPABILITY = "interns.v1"
 
-    /** Coordinator chats are `intern-<intern>-<n>`; `zot-` ids predate the rename. */
-    val coordinatorPrefixes = listOf("intern-", "zot-")
+    /** Every name an engine may advertise Interns under: pre-rename engines only send `zappers.v1`. */
+    val capabilities = listOf(CAPABILITY, Legacy.CAPABILITY)
 
-    /** Delegated threads are `intern-worker-<commandId>`; `zot-worker-` predates the rename. */
-    val workerPrefixes = listOf("intern-worker-", "zot-worker-")
+    /** Coordinator chats are `intern-<intern>-<n>`; `zapper-` and `zot-` ids predate the renames. */
+    val coordinatorPrefixes = listOf("intern-", "zapper-", "zot-")
+
+    /** Delegated threads are `intern-worker-<commandId>`; `zapper-worker-` and `zot-worker-` predate the renames. */
+    val workerPrefixes = listOf("intern-worker-", "zapper-worker-", "zot-worker-")
+
+    /**
+     * Names from before Zappers were renamed Interns. This app can reach an engine that predates
+     * the rename, and every engine accepts the old names, so calls and request fields go out under
+     * them. Mirrors `zuse_protocol::interns::legacy`. Legacy, remove after one release.
+     */
+    object Legacy {
+        const val CAPABILITY = "zappers.v1"
+        const val ID_FIELD = "zapperId"
+        const val WATCH = "WatchZappers"
+        const val COMMAND = "ZapperCommand"
+        const val FILES = "ZapperFiles"
+        const val EVENTS = "ZapperEvents"
+        const val ACK_EVENTS = "AckZapperEvents"
+
+        /** Issue owner tag for the Intern itself. */
+        const val OWNER_TYPE = "zapper"
+    }
 }
 
 enum class InternStatus(val wire: String) {
@@ -246,7 +267,8 @@ sealed interface InternIssueOwner {
     val json: JsonObject
         get() =
             when (this) {
-                Intern -> obj("type" to "intern".json())
+                // Engines from before the rename only read the old tag; newer ones read both.
+                Intern -> obj("type" to InternProtocol.Legacy.OWNER_TYPE.json())
                 User -> obj("type" to "user".json())
                 is Thread -> obj("type" to "thread".json(), "chatId" to chatId.json())
             }
@@ -254,7 +276,7 @@ sealed interface InternIssueOwner {
     companion object {
         fun from(value: JsonElement): InternIssueOwner? =
             when (value.str("type")) {
-                "intern" -> Intern
+                "intern", InternProtocol.Legacy.OWNER_TYPE -> Intern
                 "user" -> User
                 "thread" -> value.str("chatId")?.let(::Thread)
                 else -> null
@@ -455,7 +477,8 @@ data class InternEvent(
             return InternEvent(
                 id = value.str("id") ?: return null,
                 // Engines from before the rename send `zotId`.
-                internId = value.str("internId") ?: value.str("zotId") ?: return null,
+                // Engines answer the old method names with `zapperId`; older ones send `zotId`.
+                internId = value.str("internId") ?: value.str(InternProtocol.Legacy.ID_FIELD) ?: value.str("zotId") ?: return null,
                 workerChatId = value.str("workerChatId") ?: return null,
                 kind = value.str("kind") ?: return null,
                 summary = value.str("summary") ?: return null,

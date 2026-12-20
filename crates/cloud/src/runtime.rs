@@ -1004,7 +1004,7 @@ impl RuntimeControl {
             }
             response["automationsEnabled"] = json!(self.automations.is_some());
             // An Intern on this computer keeps its files on the scope Drive.
-            response["internFilesOnDrive"] = json!(self.transcript_objects.is_some());
+            response["zapperFilesOnDrive"] = json!(self.transcript_objects.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
@@ -1018,7 +1018,7 @@ impl RuntimeControl {
                     response["commandPolicyRevision"] = json!(1);
                 }
                 // An Intern here starts each worker thread on its own computer.
-                response["internThreads"] = json!(true);
+                response["zapperThreads"] = json!(true);
             }
             response["nativeTranscriptProjectionEnabled"] = json!(
                 self.transcript_objects.is_some() && config["rustNativeTranscriptEnabled"] == true
@@ -2397,20 +2397,30 @@ async fn active_message_senders(
 /// bootstrap its first runtime fetched (the boot token is spent once that
 /// bootstrap is acknowledged). A runtime without the capability never reads
 /// these keys; the one it updates to finds them.
+/// Keys go out under their pre-rename names, which every runtime reads.
 fn sealed_launch_fields(config: &Value) -> Vec<(&'static str, Value)> {
-    [
-        zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
-        zuse_protocol::interns::LAUNCH_KEY,
-    ]
-    .into_iter()
-    .filter(|key| config[*key].is_object())
-    .map(|key| (key, config[key].clone()))
-    .chain(
-        crate::store::Workspace::intern_thread_config(config)
-            .and_then(|link| serde_json::to_value(link).ok())
-            .map(|link| (zuse_protocol::interns::THREAD_FIELD, link)),
-    )
-    .collect()
+    use zuse_protocol::interns::{LAUNCH_KEY, legacy};
+    let choice = zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY;
+    let launch = [legacy::LAUNCH_KEY, LAUNCH_KEY]
+        .into_iter()
+        .find(|key| config[*key].is_object())
+        .map(|key| {
+            (
+                legacy::LAUNCH_KEY,
+                legacy::to_legacy_params(config[key].clone()),
+            )
+        });
+    config[choice]
+        .is_object()
+        .then(|| (choice, config[choice].clone()))
+        .into_iter()
+        .chain(launch)
+        .chain(
+            crate::store::Workspace::intern_thread_config(config)
+                .and_then(|link| serde_json::to_value(link).ok())
+                .map(|link| (legacy::THREAD_FIELD, link)),
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -2421,7 +2431,7 @@ mod sealed_launch_tests {
     fn the_sealed_launch_reaches_every_runtime_so_an_update_keeps_it() {
         let config = json!({
             "launchChoice": {"harness": "codex", "model": "gpt-6.1-sol"},
-            "internLaunch": {"internId": "captain", "action": {"type": "create"}},
+            "zapperLaunch": {"zapperId": "captain", "action": {"type": "create"}},
             "title": "not part of the launch",
         });
         let fields = sealed_launch_fields(&config);
@@ -2430,25 +2440,27 @@ mod sealed_launch_tests {
             keys,
             [
                 zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
-                zuse_protocol::interns::LAUNCH_KEY
+                "zapperLaunch"
             ]
         );
-        assert_eq!(fields[1].1["internId"], "captain");
+        assert_eq!(fields[1].1["zapperId"], "captain");
         // A plain chat carries neither.
         assert!(sealed_launch_fields(&json!({"title": "chat"})).is_empty());
         // An Intern's thread computer carries its Intern link, so its runtime
         // runs the thread on the Intern's access policy.
-        let link = json!({"internId": "seo", "coordinatorChatId": "intern-seo-0",
-            "workerChatId": "intern-worker-1", "name": "Audit titles"});
+        let link = json!({"zapperId": "seo", "coordinatorChatId": "zapper-seo-0",
+            "workerChatId": "zapper-worker-1", "name": "Audit titles"});
         let thread = sealed_launch_fields(&json!({
             "computerPurpose": zuse_protocol::interns::THREAD_COMPUTER_PURPOSE,
-            "internThread": link,
+            "zapperThread": link,
         }));
-        assert_eq!(
-            thread,
-            [(zuse_protocol::interns::THREAD_FIELD, link.clone())]
-        );
+        assert_eq!(thread, [("zapperThread", link.clone())]);
+        // A launch stored under the new name still goes out under the old.
+        let renamed = sealed_launch_fields(&json!({"internLaunch": {"internId": "captain"}}));
+        assert_eq!(renamed[0].0, "zapperLaunch");
+        // ...and with the field names older runtimes parse.
+        assert_eq!(renamed[0].1, json!({"zapperId": "captain"}));
         // A link without its purpose is not trusted.
-        assert!(sealed_launch_fields(&json!({"internThread": link})).is_empty());
+        assert!(sealed_launch_fields(&json!({"zapperThread": link})).is_empty());
     }
 }

@@ -40,7 +40,7 @@ queuePosition?: number, };
 export type InternDecision = { id: string, workerChatId: string | null, question: string, answer: string | null, };
 export type InternIssueStatus = "backlog" | "todo" | "inProgress" | "needsYou" | "blocked" | "inReview" | "done" | "canceled";
 export type InternIssuePriority = "urgent" | "high" | "normal" | "low";
-export type InternIssueOwner = { "type": "intern" } | { "type": "user" } | { "type": "thread", chatId: string, };
+export type InternIssueOwner = { "type": "zapper" } | { "type": "user" } | { "type": "thread", chatId: string, };
 export type InternIssueOutcome = "completed" | "merged" | "dropped";
 export type InternIssueDetails = { title: string, description: string, status: InternIssueStatus, priority: InternIssuePriority,
 /**
@@ -138,7 +138,7 @@ expectedRevision: number | null,
  */
 action: InternAction, };
 export type InternEvent = { id: string, internId: string, workerChatId: string, kind: string, summary: string, acknowledged: boolean, };
-export type AttentionTarget = { "kind": "thread", threadId: string, } | { "kind": "intern", homeDeviceId: string, internId: string, } | { "kind": "cloudWorkspace", workspaceId: string, };
+export type AttentionTarget = { "kind": "thread", threadId: string, } | { "kind": "zapper", homeDeviceId: string, zapperId: string, } | { "kind": "cloudWorkspace", workspaceId: string, };
 export type AttentionPolicy = { "mode": "active", changeId: string, } | { "mode": "settled", changeId: string, } | { "mode": "snoozed", changeId: string,
 /**
  * UTC deadline after which the target returns to Active.
@@ -154,7 +154,11 @@ since?: string | null, };
 export type AttentionEntry = { target: AttentionTarget, policy: AttentionPolicy, };
 export type AttentionChange = { target: AttentionTarget, policy: AttentionPolicy, expectedChangeId: string | null, };
 export type InternRole = "captain" | "worker";
-export type InternBinding = { chatId: string, homeDeviceId: string, internId: string, role: InternRole, };
+export type InternBinding = { chatId: string, homeDeviceId: string,
+/**
+ * `zapperId` in the synced registry row, as before the rename.
+ */
+zapperId: string, role: InternRole, };
 export type ControlInfo = { apiVersion: number, appVersion: string, capabilities: Array<string>, methods: Array<string>, schemas: Record<string, unknown>, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export const API_VERSION = 1 as const;

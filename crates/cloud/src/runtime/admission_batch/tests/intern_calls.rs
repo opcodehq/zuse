@@ -62,7 +62,7 @@ fn member(person: &str) -> crate::access::Access {
 }
 
 fn command(id: &str, action: Value) -> Value {
-    json!({"commandId":id,"internId":INTERN,"action":action})
+    json!({"commandId":id,"zapperId":INTERN,"action":action})
 }
 
 fn call(id: &str, method: &str, params: Value) -> Request {
@@ -151,7 +151,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
     );
     let intern_computer = json!({
         "computerPurpose": zuse_protocol::interns::COMPUTER_PURPOSE,
-        "internLaunch": {"internId": INTERN},
+        "zapperLaunch": {"zapperId": INTERN},
         "rustActorId": "user-alice",
         "sharingPolicy": {"audience":"private","permission":"view","creatorSubject":"user-alice",
             "creatorMembershipId":"m-user-alice","grants":[],"revision":1},
@@ -183,13 +183,13 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             call(
                 "too-early",
                 control::INTERN_FILES,
-                json!({"internId":INTERN}),
+                json!({"zapperId":INTERN}),
             ),
             now,
         )
         .await
         .unwrap_err();
-    assert_ne!(refused.code, "intern_owner_required");
+    assert_ne!(refused.code, "zapper_owner_required");
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1")
         .bind(WS)
         .bind(json!(["rust-session-commands-v1", zuse_protocol::cloud_task_commands::CAPABILITY, relay::CAPABILITY]))
@@ -209,7 +209,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
         let mut params = command(id, action.clone());
         // Only the app's engine reads these; they never reach the computer.
         params["cloudWorkspaceId"] = json!(WS);
-        params["_internActor"] = json!("coordinator");
+        params["_zapperActor"] = json!("coordinator");
         let accepted = control
             .intern_call_submit(WS, &alice, call(id, control::INTERN_COMMAND, params), now)
             .await
@@ -218,12 +218,14 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
         let pending = control.intern_call_status(WS, &alice, id).await.unwrap();
         assert_ne!(pending["state"], "applied");
         let delivered = run_on_computer(&control, &key, id, None, now).await;
-        assert_eq!(delivered.method, control::INTERN_COMMAND);
+        // Every runtime reads the pre-rename method and field names.
+        assert_eq!(delivered.method, "ZapperCommand");
+        assert_eq!(delivered.params["zapperId"], INTERN);
         assert!(delivered.params.get("cloudWorkspaceId").is_none());
-        assert!(delivered.params.get("_internActor").is_none());
+        assert!(delivered.params.get("_zapperActor").is_none());
         let done = control.intern_call_status(WS, &alice, id).await.unwrap();
         assert_eq!(done["state"], "applied", "{done}");
-        assert_eq!(done["result"]["ran"], control::INTERN_COMMAND);
+        assert_eq!(done["result"]["ran"], "ZapperCommand");
         assert_eq!(done["result"]["action"], action);
         // A call is no turn: no conversation is held for it.
         let executions: i64 = sqlx::query_scalar(
@@ -247,12 +249,15 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
         .intern_call_submit(
             WS,
             &alice,
+            // A client from after the rename sends `internId`.
             call("events", control::INTERN_EVENTS, json!({"internId":INTERN})),
             now,
         )
         .await
         .unwrap();
-    run_on_computer(&control, &key, "events", Some(page.clone()), now).await;
+    let delivered = run_on_computer(&control, &key, "events", Some(page.clone()), now).await;
+    assert_eq!(delivered.method, "ZapperEvents");
+    assert_eq!(delivered.params, json!({"zapperId":INTERN}));
     let first = control
         .intern_call_status(WS, &alice, "events")
         .await
@@ -317,7 +322,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             )
             .await
             .unwrap_err();
-        assert_eq!(refused.code, "intern_owner_required");
+        assert_eq!(refused.code, "zapper_owner_required");
     }
     let refused = control
         .intern_call_submit(
@@ -326,13 +331,13 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             call(
                 "bob-automation",
                 control::INTERN_AUTOMATIONS,
-                json!({"internId":INTERN,"action":"delete","id":"nightly"}),
+                json!({"zapperId":INTERN,"action":"delete","id":"nightly"}),
             ),
             now,
         )
         .await
         .unwrap_err();
-    assert_eq!(refused.code, "intern_owner_required");
+    assert_eq!(refused.code, "zapper_owner_required");
     let mailbox: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id LIKE 'bob-%'",
     )
@@ -348,7 +353,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             call(
                 "bob-files",
                 control::INTERN_FILES,
-                json!({"internId":INTERN}),
+                json!({"zapperId":INTERN}),
             ),
             now,
         )
@@ -363,14 +368,14 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
                 call(
                     "other",
                     control::INTERN_FILES,
-                    json!({"internId":"other-bot"})
+                    json!({"zapperId":"other-bot"})
                 ),
                 now,
             )
             .await
             .unwrap_err()
             .code,
-        "intern_call_scope_mismatch"
+        "zapper_call_scope_mismatch"
     );
     assert_eq!(
         control
@@ -378,7 +383,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
             .await
             .unwrap_err()
             .code,
-        "intern_call_not_found"
+        "zapper_call_not_found"
     );
     // Nobody can slip an Intern call into the mailbox around this check.
     let mut forged = serde_json::from_value::<zuse_protocol::cloud_commands::CommandEnvelope>(

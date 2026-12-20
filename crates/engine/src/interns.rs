@@ -34,9 +34,12 @@ pub use supervision::InternSupervisor;
 
 /// Who a turn an Intern starts by itself (its introduction, its wakes) is
 /// issued by, for admission on a computer that runs only admitted commands.
+/// Kept under its pre-rename prefix: it is stored with the queued command
+/// and compared on replay, so a retry across an upgrade must match.
 pub(crate) fn turn_issuer(intern: &str) -> String {
-    format!("intern:{intern}")
+    format!("{TURN_ISSUER_PREFIX}{intern}")
 }
+pub(crate) const TURN_ISSUER_PREFIX: &str = "zapper:";
 
 #[derive(Clone)]
 pub struct Interns {
@@ -47,8 +50,9 @@ pub struct Interns {
 pub struct WorkerBinding {
     pub chat_id: String,
     pub home_device_id: String,
-    // Legacy, remove after one release: homes from before the rename send `zotId`.
-    #[serde(alias = "zotId")]
+    // Legacy, remove after one release: homes from before the rename send
+    // `zapperId` (or `zotId`).
+    #[serde(alias = "zapperId", alias = "zotId")]
     pub intern_id: String,
     pub revision: u32,
     pub instructions: String,
@@ -60,8 +64,9 @@ struct Inner {
     db: Mutex<Connection>,
     memory_index: Mutex<Option<memory::Index>>,
     root: PathBuf,
-    /// The pre-rename folder, while one exists (see [`Interns::workspace`]).
-    legacy_root: Option<PathBuf>,
+    /// The pre-rename folders that exist, newest name first: `zappers/`,
+    /// then `zots/` (see [`Interns::workspace`]).
+    legacy_roots: Vec<PathBuf>,
     device: String,
     changed: watch::Sender<u64>,
     token: String,
@@ -155,7 +160,7 @@ impl Interns {
             valid_id(&intern.id).is_ok()
                 && self
                     .inner
-                    .legacy_root
+                    .legacy_roots
                     .iter()
                     .chain(std::iter::once(&self.inner.root))
                     .any(|base| canonical(base.join(&intern.id)).as_ref() == Some(&checkout))
@@ -404,13 +409,20 @@ impl Interns {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         }
-        let legacy_root = [
+        // A profile that went from Zots to Zappers has both folders: the
+        // Zapper engine copied the state into `zappers/` but left older
+        // Interns' own folders in `zots/`.
+        let legacy_roots: Vec<PathBuf> = [
             profile.join(legacy::DATA_DIR),
             profile.join(legacy::ZOT_DATA_DIR),
         ]
         .into_iter()
-        .find(|dir| dir.is_dir());
-        if let Some(legacy) = &legacy_root {
+        .filter(|dir| dir.is_dir())
+        .collect();
+        if let Some(legacy) = legacy_roots
+            .iter()
+            .find(|dir| dir.join("state.sqlite").exists())
+        {
             migrate::move_state(legacy, &root)?;
         }
         let mut db = Connection::open(root.join("state.sqlite"))?;
@@ -493,7 +505,7 @@ impl Interns {
                 db: Mutex::new(db),
                 memory_index: Mutex::new(None),
                 root,
-                legacy_root,
+                legacy_roots,
                 device: device.into(),
                 changed: watch::channel(0).0,
                 token,
@@ -557,7 +569,7 @@ impl Interns {
         file.persist(self.inner.root.join("control.json"))?;
         // Legacy, remove after one release: SDKs and `zuse-control` from
         // before the rename look for discovery in the old folder.
-        if let Some(legacy) = &self.inner.legacy_root {
+        for legacy in &self.inner.legacy_roots {
             let mut file = tempfile::NamedTempFile::new_in(legacy)?;
             file.write_all(serde_json::to_string(&value)?.as_bytes())?;
             file.as_file().sync_all()?;
@@ -572,10 +584,14 @@ impl Interns {
     /// coordinator's conversation. Legacy, remove after one release.
     pub fn workspace(&self, id: &str) -> Result<PathBuf> {
         valid_id(id)?;
-        if let Some(legacy) = &self.inner.legacy_root
-            && legacy.join(id).is_dir()
+        if let Some(legacy) = self
+            .inner
+            .legacy_roots
+            .iter()
+            .map(|root| root.join(id))
+            .find(|folder| folder.is_dir())
         {
-            return Ok(legacy.join(id));
+            return Ok(legacy);
         }
         let path = self.inner.root.join(id);
         std::fs::create_dir_all(&path)?;
@@ -2019,14 +2035,16 @@ pub(crate) enum HoldSource {
     Thread,
 }
 pub(crate) const HOLD_USER: &str = "user: Stopped by the user";
-pub(crate) const HOLD_INTERN: &str = "intern: Stopped by the Intern";
+/// Stored in `intern_worker_holds.reason`; the `zapper:` source prefix is the
+/// one every engine before the rename wrote, so saved holds keep their source.
+pub(crate) const HOLD_INTERN: &str = "zapper: Stopped by the Intern";
 pub(crate) const HOLD_THREAD_FAILED: &str = "thread: The thread failed";
 pub(crate) const HOLD_THREAD_STOPPED: &str = "thread: The thread stopped before finishing its turn";
 impl HoldSource {
     /// Holds written before sources were recorded can't say who paused the
     /// thread, so they keep needing the user.
     pub(crate) fn of(reason: &str) -> Self {
-        if reason.starts_with("intern:") {
+        if reason.starts_with("zapper:") || reason.starts_with("intern:") {
             Self::Intern
         } else if reason.starts_with("thread:") {
             Self::Thread
@@ -3106,14 +3124,14 @@ mod project_tests {
             .space_id
             .clone();
         let prompt = || {
-            store.forget_coordinator_turn("intern-release-0").unwrap();
+            store.forget_coordinator_turn("zapper-release-0").unwrap();
             let mut request = serde_json::from_value(serde_json::json!({
                 "prompt": "How can we improve SEO?", "cwd": "/tmp", "sandbox": "workspace-write"
             }))
             .unwrap();
             store
                 .prepare_request(
-                    "intern-release-0",
+                    "zapper-release-0",
                     zuse_protocol::HarnessId::Codex,
                     &mut request,
                 )

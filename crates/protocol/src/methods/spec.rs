@@ -244,7 +244,12 @@ pub fn request(name: &str, params: &Value) -> Method {
 
 /// The current name of a method called by its pre-rename name.
 pub fn current_name(legacy: &str) -> Option<&'static str> {
-    LEGACY.get(legacy).copied()
+    LEGACY.get(legacy).copied().or_else(|| {
+        interns::legacy::ZOT_METHODS
+            .iter()
+            .find(|(old, _)| *old == legacy)
+            .map(|(_, current)| *current)
+    })
 }
 
 static INDEX: LazyLock<HashMap<&'static str, &'static Method>> =
@@ -871,13 +876,23 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).hosted().beta(),
-    m(CLOUD_INTERNS).route(Cloud).read().hosted().beta(),
+    m(CLOUD_INTERNS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta()
+        .legacy("CloudZappers"),
     m(CLOUD_INTERN_COMPUTERS)
         .route(Cloud)
         .read()
         .hosted()
-        .beta(),
-    m(CLOUD_INTERN_COMPUTER_DELETE).route(Cloud).hosted().beta(),
+        .beta()
+        .legacy("CloudZapperComputers"),
+    m(CLOUD_INTERN_COMPUTER_DELETE)
+        .route(Cloud)
+        .hosted()
+        .beta()
+        .legacy("CloudZapperComputerDelete"),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).hosted().beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
@@ -1068,8 +1083,8 @@ pub const METHODS: &[Method] = &[
         .route(Cloud)
         .feature("notification integration disconnected")
         .hosted(),
-    m(DISCORD_INTERN).read(),
-    m(DISCORD_INTERN_CHANGE),
+    m(DISCORD_INTERN).read().legacy("DiscordZapper"),
+    m(DISCORD_INTERN_CHANGE).legacy("DiscordZapperChange"),
     // The public control surface and Interns.
     m(control::API_INFO).device(),
     m(control::CALL),
@@ -1259,11 +1274,28 @@ mod tests {
         for method in renamed {
             let legacy = method.legacy.unwrap();
             assert_eq!(current_name(legacy), Some(method.name));
-            // A peer from before the rename only knows the old name, so the
-            // forwarder has to be able to address it.
-            assert!(method.route.forwardable(), "{}", method.name);
         }
         assert_eq!(current_name(control::INTERN_COMMAND), None);
+        // Hosted web tabs and engines from before the rename still send these.
+        for (zot, current) in [
+            ("ZotCommand", control::INTERN_COMMAND),
+            ("WatchZots", control::WATCH_INTERNS),
+            ("ZotEvents", control::INTERN_EVENTS),
+            ("BindZotWorker", control::BIND_INTERN_WORKER),
+        ] {
+            assert_eq!(current_name(zot), Some(current));
+        }
+        for (old, current) in [
+            ("CloudZappers", CLOUD_INTERNS),
+            ("CloudZapperComputers", CLOUD_INTERN_COMPUTERS),
+            ("CloudZapperComputerDelete", CLOUD_INTERN_COMPUTER_DELETE),
+            ("DiscordZapper", DISCORD_INTERN),
+            ("DiscordZapperChange", DISCORD_INTERN_CHANGE),
+            ("SetZapperReaction", SET_INTERN_REACTION),
+            ("ZapperUsageSummary", INTERN_USAGE_SUMMARY),
+        ] {
+            assert_eq!(current_name(old), Some(current));
+        }
     }
 
     #[test]

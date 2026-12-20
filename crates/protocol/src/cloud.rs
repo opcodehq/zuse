@@ -228,6 +228,22 @@ pub fn archive_deadline(requested: Option<i64>, previous: Option<i64>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An Intern launch goes out under its pre-rename names; either reads.
+    #[test]
+    fn an_intern_launch_goes_out_under_pre_rename_names() {
+        for (field, id) in [("intern", "internId"), ("zapper", "zapperId")] {
+            let mut body = serde_json::json!({"projectId":"p","providerId":"boxd","baseRef":"main",
+                "agent":"codex","model":"m","idempotencyKey":"zapper:seo","purpose":"zapper"});
+            body[field] =
+                serde_json::json!({"commandId":"zapper-launch-seo","action":{"type":"delete"}});
+            body[field][id] = serde_json::json!("seo");
+            let request: CloudWorkspaceCreateRequest = serde_json::from_value(body).unwrap();
+            assert_eq!(request.intern.as_ref().unwrap().intern_id, "seo");
+            let wire = request.to_wire().unwrap();
+            assert_eq!(wire["zapper"]["zapperId"], "seo");
+            assert!(wire.get("intern").is_none() && wire["zapper"].get("internId").is_none());
+        }
+    }
     #[test]
     fn legacy_launch_configuration_keeps_its_serialized_request() {
         let text = r#"{"projectId":"project","providerId":"boxd","baseRef":"main","agent":"claude-code","model":"sonnet","idempotencyKey":"original"}"#;
@@ -409,6 +425,25 @@ pub struct CloudWorkspaceCreateRequest {
     /// An Intern computer's Intern (purpose
     /// [`crate::interns::COMPUTER_PURPOSE`]): its creation command, sealed
     /// with the launch. The computer creates the Intern itself when it starts.
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapper")]
+    /// Written under its pre-rename name, which servers of every version read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "zapper",
+        alias = "intern"
+    )]
     pub intern: Option<crate::interns::InternCommand>,
+}
+
+impl CloudWorkspaceCreateRequest {
+    /// The request as servers of every version read it: an Intern launch's
+    /// command carries `zapperId`, the only name servers and runtimes from
+    /// before Zappers were renamed Interns read.
+    pub fn to_wire(&self) -> serde_json::Result<serde_json::Value> {
+        let mut body = serde_json::to_value(self)?;
+        if let Some(launch) = body.get_mut(crate::interns::legacy::LAUNCH_FIELD) {
+            *launch = crate::interns::legacy::to_legacy_params(launch.take());
+        }
+        Ok(body)
+    }
 }

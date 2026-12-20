@@ -25,7 +25,7 @@ try {
   await page.waitFor("document.querySelectorAll('.zp-directory-card').length === 3");
   assert.equal(await page.eval(has("Interns unavailable")), false);
   // The controller has no Intern watch, so the hosted app must not ask for one.
-  assert.equal(await page.eval("interns.requests.some(r => /Watch(Interns|Zots)/.test(r.method))"), false);
+  assert.equal(await page.eval("interns.requests.some(r => /Watch(Interns|Zappers|Zots)/.test(r.method))"), false);
   assert.equal(await page.eval(has("Computer failed to start")), true);
   await shot("01-list");
 
@@ -50,9 +50,10 @@ try {
   await press("Create Intern");
   await page.waitFor(has("Computer starting"));
   const body = await page.eval(sent("CloudCreate"));
-  const id = body.intern.internId;
-  assert.deepEqual([body.projectId, body.purpose, body.firstMessage, body.idempotencyKey, body.intern.commandId, body.intern.expectedRevision, body.agentConnectionId], ["acme/api", "intern", null, `intern:${id}`, `intern-launch-${id}`, null, "c1"]);
-  assert.deepEqual([body.intern.action.config.autoMemory, body.intern.action.config.coordinatorModel], [false, { harness: body.agent, model: body.model }]);
+  // Pre-rename names: servers and engines from before the rename read only these.
+  const id = body.zapper.zapperId;
+  assert.deepEqual([body.projectId, body.purpose, body.firstMessage, body.idempotencyKey, body.zapper.commandId, body.zapper.expectedRevision, body.agentConnectionId], ["acme/api", "zapper", null, `zapper:${id}`, `zapper-launch-${id}`, null, "c1"]);
+  assert.deepEqual([body.zapper.action.config.autoMemory, body.zapper.action.config.coordinatorModel], [false, { harness: body.agent, model: body.model }]);
   await shot("04-starting");
 
   await press("Delete Intern");

@@ -1015,3 +1015,92 @@ fn config_compare_set_rejects_permission_and_owner_changes() {
     assert_eq!(doc.chat("chat-1").unwrap().unwrap().config, Some(desired));
 }
 // ── attention ───────────────────────────────────────────────────────────────
+
+/// A device on a version from before the Intern rename (v0.28.6) and a device
+/// after it share one registry: each reads the other's binding and attention
+/// rows, and a newer device's writes land on the very rows older ones keep.
+#[test]
+fn intern_attention_rows_are_shared_with_devices_from_before_the_rename() {
+    use zuse_protocol::{AttentionPolicy, AttentionTarget, InternBinding, InternRole};
+    // Exactly what v0.28.6 wrote.
+    const OLD_TARGET: &str =
+        r#"attention:{"kind":"zapper","homeDeviceId":"mac","zapperId":"release"}"#;
+    let mut old = RegistryDoc::new("mac");
+    let mut new = RegistryDoc::new("phone");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    for id in ["zapper-release-0", "zapper-worker-fix-1"] {
+        old.upsert_chat(&chat(id, "mac")).unwrap();
+    }
+    old.write(
+        KIND_PREFERENCES,
+        "zapperBinding:zapper-release-0",
+        OpKind::Upsert,
+        fields([(
+            "binding",
+            json!({"chatId":"zapper-release-0","homeDeviceId":"mac","zapperId":"release","role":"captain"}),
+        )]),
+    );
+    old.write(
+        KIND_PREFERENCES,
+        OLD_TARGET,
+        OpKind::Upsert,
+        fields([("policy", json!({"mode":"active","changeId":"c1"}))]),
+    );
+    server_round(&mut server, &mut seq, &mut [&mut old, &mut new]);
+
+    let captain = AttentionTarget::Intern {
+        home_device_id: "mac".into(),
+        intern_id: "release".into(),
+    };
+    assert_eq!(captain.registry_id(), OLD_TARGET);
+    assert_eq!(
+        new.intern_bindings(),
+        [InternBinding {
+            chat_id: "zapper-release-0".into(),
+            home_device_id: "mac".into(),
+            intern_id: "release".into(),
+            role: InternRole::Captain,
+        }]
+    );
+    assert_eq!(new.attention_preferences()[0].target, captain);
+    assert_eq!(
+        new.chat_attention_target("zapper-release-0", &[]),
+        Some(captain.clone())
+    );
+
+    // The newer device's writes use the same row ids and field names.
+    new.sync_intern_bindings(&[InternBinding {
+        chat_id: "zapper-worker-fix-1".into(),
+        home_device_id: "mac".into(),
+        intern_id: "release".into(),
+        role: InternRole::Worker,
+    }]);
+    new.change_attention(
+        &zuse_protocol::AttentionChange {
+            target: captain.clone(),
+            policy: AttentionPolicy::Active {
+                change_id: "c2".into(),
+            },
+            expected_change_id: Some("c1".into()),
+        },
+        ts(3_000),
+    )
+    .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut old, &mut new]);
+    let rows = old.overlay_rows(KIND_PREFERENCES);
+    let worker = rows
+        .iter()
+        .find(|r| r.id == "zapperBinding:zapper-worker-fix-1")
+        .expect("binding row under its pre-rename id");
+    assert_eq!(worker.fields["binding"]["zapperId"], "release");
+    assert!(worker.fields["binding"].get("internId").is_none());
+    let policy = rows.iter().find(|r| r.id == OLD_TARGET).unwrap();
+    assert_eq!(policy.fields["policy"]["changeId"], "c2");
+    assert_eq!(rows.len(), 3, "no second row under a new name");
+
+    // Deleting the captain drops the rows older devices wrote.
+    assert!(new.delete_attention(&captain));
+    assert!(new.intern_bindings().is_empty());
+    assert!(new.attention_preferences().is_empty());
+}
