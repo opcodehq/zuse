@@ -2,6 +2,7 @@
 import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { setState } from "@/core/store";
 import { bound, boundReply, errorText, newId, owner, ownerKey, user, type Owner } from "@/features/plugins-cloud/account";
 import { createEffect, createRoot, createStore } from "solid-js";
 import {
@@ -54,13 +55,18 @@ createRoot(() => {
     const who = owner();
     if (!who) { autoSelected = null; setTeam(draft => { Object.assign(draft, initial()); }); return; }
     const same = team.account === who.accountId;
+    const alreadyLoaded = same && team.loaded;
     setTeam(draft => {
       if (!same) Object.assign(draft, initial(), { account: who.accountId });
       // A new workspace has its own roster and drafts; the list and invitations are the account's.
       else Object.assign(draft, { team: null, teamLoading: false, busy: null, target: null, error: null, chips: [], results: [] });
     });
-    void loadWorkspaceList();
-    void loadInvitations();
+    if (alreadyLoaded) {
+      if (who.organizationId) void loadTeam();
+    } else {
+      void loadWorkspaceList();
+      void loadInvitations();
+    }
   });
 });
 onConnected(() => {
@@ -109,8 +115,8 @@ export const workspaceName = (row: WorkspaceRow) => row.name || (isLegacyPersona
 export const currentWorkspaceName = () => { const row = selectedRow(); return row ? workspaceName(row) : team.welcome?.id === selectedId() ? team.welcome!.name : "Workspace"; };
 export const role = () => team.team?.role ?? selectedRow()?.role ?? null;
 const inLegacy = () => !owner()?.organizationId && team.rows.some(isLegacyPersonal);
-/** A workspace is selected, or the account still works in its legacy personal space: either way nothing to name. */
-export const hasWorkspace = () => !!owner()?.organizationId || inLegacy() || !team.available;
+/** A workspace is selected, or the account already belongs to at least one workspace: either way nothing to name. */
+export const hasWorkspace = () => !!owner()?.organizationId || team.rows.length > 0 || !team.available;
 /** Null until the person's role is known. */
 export const canInvite = (): boolean | null => (!team.available || inLegacy() ? false : role() === null ? null : canManage(role()));
 export const canPay = (): boolean | null => (!team.available || inLegacy() ? true : role() === null ? null : canBill(role()));
@@ -187,8 +193,11 @@ export async function selectWorkspace(id: string): Promise<boolean> {
   if (id === selectedId()) return true;
   begin("select", id);
   try {
-    await rpc.call(M.SELECT_ORG, { organizationId: id });
+    const status = await rpc.call<Record<string, unknown> | null>(M.SELECT_ORG, { organizationId: id });
     remember(who.accountId, id);
+    if (status && typeof status === "object") {
+      setState(draft => { draft["account"] = { ...(draft["account"] as Record<string, unknown> | null), ...status }; });
+    }
     settle();
     return true;
   } catch (error) {
