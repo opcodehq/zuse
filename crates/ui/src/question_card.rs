@@ -203,13 +203,13 @@ impl Look {
         let accent = crate::popover::action_fill(theme);
         let on_accent = crate::popover::action_text(theme);
         Self {
-            fill: theme.surface_card,
-            border: theme.border,
+            fill: theme.user_bubble_fill(),
+            border: gpui::transparent_black(),
             pad_x: 14.,
             pad_top: 12.,
             pad_bottom: 12.,
-            radius_top: 12.,
-            radius_bottom: 12.,
+            radius_top: crate::transcript::ZAPPER_BUBBLE_RADIUS,
+            radius_bottom: crate::transcript::ZAPPER_BUBBLE_RADIUS,
             text_inset: 0.,
             question_size: 14.,
             question_line: 21.,

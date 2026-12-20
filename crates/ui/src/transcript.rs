@@ -2817,8 +2817,9 @@ pub fn parse_for_row(
 
 /// Markdown row ids are `{entry}#{part}.{blockIx}` — the part prefix is
 /// everything before the block index.
-/// Corner radius of the bubbles in a Zapper's chat.
-const ZAPPER_BUBBLE_RADIUS: f32 = 18.0;
+/// Corner radius of the bubbles in a Zapper's chat; the answered question
+/// card shares it.
+pub(crate) const ZAPPER_BUBBLE_RADIUS: f32 = 18.0;
 
 fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
