@@ -115,16 +115,16 @@ loro = "1.13"
 loro-protocol = "0.3"
 
 # Pinned native and browser rendering platform; provenance is in THIRD_PARTY_NOTICES.md.
-gpui = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
-gpui_platform = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3", features = [
+gpui = { git = "https://github.com/opcodehq/zkit", rev = "56e2fa4ff65199013bbcd586abc9f4f5c25b2662" }
+gpui_platform = { git = "https://github.com/opcodehq/zkit", rev = "56e2fa4ff65199013bbcd586abc9f4f5c25b2662", features = [
     "wayland",
     "x11",
     "font-kit",
     "runtime_shaders",
 ] }
-gpui_tokio = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
-gpui-base = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
-zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "845157ea33735a0584a875c10cbba40920ef8bb3" }
+gpui_tokio = { git = "https://github.com/opcodehq/zkit", rev = "56e2fa4ff65199013bbcd586abc9f4f5c25b2662" }
+gpui-base = { git = "https://github.com/opcodehq/zkit", rev = "56e2fa4ff65199013bbcd586abc9f4f5c25b2662" }
+zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "56e2fa4ff65199013bbcd586abc9f4f5c25b2662" }
 
 # diffs
 similar = "2"
