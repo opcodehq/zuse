@@ -76,7 +76,11 @@ pub(crate) fn own_tool(tool: &str) -> bool {
         && (zuse_protocol::view::is_intern_tool_name(bare)
             || matches!(
                 bare,
-                "intern_automation" | "intern_slack" | "intern_discord" | "read_chat"
+                "intern_automation"
+                    | "intern_slack"
+                    | "intern_discord"
+                    | "team_memory"
+                    | "read_chat"
             ))
 }
 
@@ -90,7 +94,7 @@ pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
         }
         // Only the owner turns an automation on, and the channel is the one
         // they linked.
-        "intern_automation" | "intern_slack" | "intern_discord" => return false,
+        "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => return false,
         // Accounts and services outside this computer.
         "mcp_call" | "plugins_call" | "plugins_connect" => return true,
         _ => {}

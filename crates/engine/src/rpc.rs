@@ -3266,8 +3266,12 @@ impl EngineRpc {
                     .coordinator(&chat)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 if let Some(intern) = coordinator {
-                    // A coordinator reads only its own Intern's threads.
-                    if operation == zuse_protocol::control::INTERN_THREAD {
+                    // A coordinator reads only its own Intern's threads, and
+                    // team_memory carries its verified coordinator identity.
+                    if matches!(
+                        operation,
+                        zuse_protocol::control::INTERN_THREAD | zuse_protocol::control::TEAM_MEMORY
+                    ) {
                         operation_params["internId"] = serde_json::json!(intern.id);
                     }
                     let args = operation_params.clone();
@@ -3314,6 +3318,7 @@ impl EngineRpc {
                             | zuse_protocol::control::INTERN_AUTOMATIONS
                             | zuse_protocol::control::INTERN_SLACK
                             | zuse_protocol::control::INTERN_DISCORD
+                            | zuse_protocol::control::TEAM_MEMORY
                     ) {
                         return Err(denied());
                     } else if matches!(
@@ -3321,6 +3326,7 @@ impl EngineRpc {
                         zuse_protocol::control::INTERN_AUTOMATIONS
                             | zuse_protocol::control::INTERN_SLACK
                             | zuse_protocol::control::INTERN_DISCORD
+                            | zuse_protocol::control::TEAM_MEMORY
                     ) {
                         operation_params["_internActor"] =
                             serde_json::json!(intern.coordinator_chat_id);
@@ -3840,6 +3846,7 @@ impl EngineRpc {
             zuse_protocol::control::INTERN_AUTOMATIONS => self.intern_automations(params).await,
             zuse_protocol::control::INTERN_SLACK => self.intern_slack(params).await,
             zuse_protocol::control::INTERN_DISCORD => self.intern_discord(params).await,
+            zuse_protocol::control::TEAM_MEMORY => self.team_memory(params).await,
             zuse_protocol::control::INTERN_FILES
             | zuse_protocol::control::INTERN_EVENTS
             | zuse_protocol::control::INTERN_ISSUE

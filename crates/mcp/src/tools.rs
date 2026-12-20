@@ -181,6 +181,7 @@ fn coordinator_tool(name: &str) -> bool {
                 | "get_chat"
                 | "read_chat"
                 | "wait_for_turn"
+                | "team_memory"
         )
 }
 
@@ -1563,6 +1564,23 @@ impl Tools {
                 }
             }),
         });
+        all.push(ToolDef {
+            name: "team_memory",
+            description: "Shared team memory across all Interns in this workspace. Use this (not intern_files) when a fact, architecture detail, convention, deploy rule, customer context, or decision should be known by the whole team rather than just your own area. Keep TEAM.md as a short index (auto-loaded into every Intern's turns), detailed topics under knowledge/<topic>.md, and team decisions under decisions/<key>.md. Never store secrets or private personal preferences here. Pass expectedVersion (0 for new files, or the current version from read/list) on write; re-read and merge on version conflict.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["action"],
+                "properties":{
+                    "action":{"type":"string","enum":["list","read","search","write","history"]},
+                    "path":{"type":"string","description":"Relative path such as TEAM.md, knowledge/deploy.md, or decisions/use-pnpm.md."},
+                    "query":{"type":"string","description":"Search terms for action=search."},
+                    "content":{"type":"string","description":"Full file text for action=write."},
+                    "expectedVersion":{"type":"integer","minimum":0,"description":"0 for a new file, or the current version from list/read."},
+                    "version":{"type":"integer","minimum":1,"description":"Optional historical version for action=read."},
+                    "commandId":{"type":"string","description":"Optional idempotency id for action=write."}
+                }
+            }),
+        });
         for (name, description) in [
             ("intern_command", intern_command_description()),
             (
@@ -1723,6 +1741,11 @@ impl Tools {
             "intern_discord" => {
                 self.zuse
                     .control(zuse_protocol::control::INTERN_DISCORD, args)
+                    .await
+            }
+            "team_memory" => {
+                self.zuse
+                    .control(zuse_protocol::control::TEAM_MEMORY, args)
                     .await
             }
             PLUGINS_CONNECT => self.plugins_connect(parse(args)?).await,
@@ -3141,7 +3164,7 @@ mod tests {
         .with_control_context(None, true);
         let tools = super::Tools::new(std::sync::Arc::new(zuse)).list();
         let has = |name: &str| tools.iter().any(|t| t.name == name);
-        assert!(has("intern_automation") && has("intern_slack"));
+        assert!(has("intern_automation") && has("intern_slack") && has("team_memory"));
         assert!(!has("automation_save"));
 
         // The shapes the tool describes are the ones the engine reads.

@@ -1092,6 +1092,7 @@ pub const METHODS: &[Method] = &[
         .legacy("ZapperAutomations"),
     m(control::INTERN_SLACK).device().legacy("ZapperSlack"),
     m(control::INTERN_DISCORD).device().legacy("ZapperDiscord"),
+    m(control::TEAM_MEMORY).device(),
     m(control::BIND_INTERN_WORKER)
         .device()
         .legacy(interns::legacy::BIND_WORKER),
