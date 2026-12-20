@@ -10,7 +10,10 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
-use zuse_protocol::cloud_gateway::{Direction, Frame, MAX_FRAME, Payload, RUST_PROTOCOL, RUST_RPC};
+use zuse_protocol::cloud_gateway::{
+    BINARY_TUNNEL_MAGIC, BINARY_TUNNEL_MAX_CHUNK, BinaryTunnelFrame, Direction, Frame, MAX_FRAME,
+    Payload, RUST_PROTOCOL, RUST_RPC,
+};
 
 /// Carries secrets; intentionally has no Debug implementation.
 #[derive(Clone, Serialize, Deserialize)]
@@ -190,6 +193,13 @@ async fn dial(
 /// The gateway answered but the computer's runtime did not join in time:
 /// the computer is down, not the connection to Zuse cloud.
 pub const RUNTIME_UNAVAILABLE: &str = "Cloud runtime did not become available";
+/// Raw binary side-channel multiplexed over the cloud gateway WebSocket
+/// (e.g. direct Poof video/input streams without SSH or Base64/JSON).
+pub struct BinaryLink {
+    pub incoming: mpsc::Receiver<Vec<u8>>,
+    pub outgoing: mpsc::Sender<Vec<u8>>,
+}
+
 /// Opens one verified channel. A new grant/connection is required after failure;
 /// canonical RPC frames are never automatically resent on another socket.
 pub async fn connect_channel(
@@ -197,6 +207,27 @@ pub async fn connect_channel(
     workspace: &str,
     cancel: CancellationToken,
 ) -> Result<Channel, RpcError> {
+    let (channel, _) = connect_channel_inner(grant, workspace, cancel, false).await?;
+    Ok(channel)
+}
+
+/// Same as [`connect_channel`], plus a raw binary side-channel sharing the same
+/// gateway socket.
+pub async fn connect_channel_with_binary(
+    grant: Grant,
+    workspace: &str,
+    cancel: CancellationToken,
+) -> Result<(Channel, BinaryLink), RpcError> {
+    let (channel, binary) = connect_channel_inner(grant, workspace, cancel, true).await?;
+    Ok((channel, binary.expect("binary channel requested")))
+}
+
+async fn connect_channel_inner(
+    grant: Grant,
+    workspace: &str,
+    cancel: CancellationToken,
+    with_binary: bool,
+) -> Result<(Channel, Option<BinaryLink>), RpcError> {
     let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),socket=dial(&grant,workspace)=>socket?};
     let mut decoder =
         compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
@@ -244,22 +275,41 @@ pub async fn connect_channel(
     tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),ready=tokio::time::timeout(Duration::from_secs(35),ready)=>ready.map_err(|_|RpcError::Transport(RUNTIME_UNAVAILABLE.into()))??}
     let (outgoing, out) = mpsc::channel::<String>(8);
     let (input, incoming) = mpsc::channel::<String>(8);
+    let (binary_in_tx, binary_out_rx, binary_link) = if with_binary {
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(256);
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
+        (
+            Some(in_tx),
+            Some(out_rx),
+            Some(BinaryLink {
+                incoming: in_rx,
+                outgoing: out_tx,
+            }),
+        )
+    } else {
+        (None, None, None)
+    };
     let closed = cancel.child_token();
     tokio::spawn(pump(
         socket,
         input,
         out,
+        binary_in_tx,
+        binary_out_rx,
         closed.clone(),
         compressed,
         decoder,
         workspace.to_owned(),
     ));
-    Ok(Channel {
-        outgoing,
-        incoming,
-        closed,
-        engine_info: None,
-    })
+    Ok((
+        Channel {
+            outgoing,
+            incoming,
+            closed,
+            engine_info: None,
+        },
+        binary_link,
+    ))
 }
 const MIN_GATEWAY_COMPRESS_BYTES: usize = 256;
 const GATEWAY_KIND_TEXT: u8 = 0;
@@ -464,6 +514,38 @@ where
     }
 }
 
+/// Hands one incoming binary tunnel frame to the binary consumer without
+/// silently dropping bytes. If the consumer stays stalled past
+/// `INPUT_STALL_LIMIT`, ends the channel cleanly so the transport reconnects
+/// instead of continuing with a hole in the byte stream.
+async fn deliver_binary<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    binary_in: &Option<mpsc::Sender<Vec<u8>>>,
+    out: &mut mpsc::Receiver<String>,
+    stop: &CancellationToken,
+    bytes: Vec<u8>,
+) -> Result<(), PumpEnd>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let Some(tx) = binary_in else {
+        return Ok(());
+    };
+    let send = tx.send(bytes);
+    tokio::pin!(send);
+    let stall = tokio::time::sleep(INPUT_STALL_LIMIT);
+    tokio::pin!(stall);
+    loop {
+        tokio::select! {biased;
+            _ = stop.cancelled() => return Err(PumpEnd::Stopped),
+            sent = &mut send => return sent.map_err(|_| PumpEnd::ClientGone),
+            _ = &mut stall => return Err(PumpEnd::ClientStalled),
+            next = out.recv() => send_outgoing(socket, encoder, next).await?,
+        }
+    }
+}
+
 /// Carries one desktop channel until either side ends it. The gateway pings
 /// every 15s, so a socket that stays silent for 45s (a sleeping laptop, a
 /// network change, a dropped NAT entry) is half-open: close it so the
@@ -475,6 +557,8 @@ async fn pump<S>(
     socket: tokio_tungstenite::WebSocketStream<S>,
     input: mpsc::Sender<String>,
     out: mpsc::Receiver<String>,
+    binary_in: Option<mpsc::Sender<Vec<u8>>>,
+    binary_out: Option<mpsc::Receiver<Vec<u8>>>,
     stop: CancellationToken,
     compressed: bool,
     decoder: Option<crate::deflate_stream::DeflateStreamDecoder>,
@@ -483,14 +567,26 @@ async fn pump<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let _closed = stop.clone().drop_guard();
-    let end = pump_until_end(socket, input, out, stop, compressed, decoder).await;
+    let end = pump_until_end(
+        socket, input, out, binary_in, binary_out, stop, compressed, decoder,
+    )
+    .await;
     end.log(&workspace);
+}
+
+async fn recv_opt(rx: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn pump_until_end<S>(
     mut socket: tokio_tungstenite::WebSocketStream<S>,
     input: mpsc::Sender<String>,
     mut out: mpsc::Receiver<String>,
+    binary_in: Option<mpsc::Sender<Vec<u8>>>,
+    mut binary_out: Option<mpsc::Receiver<Vec<u8>>>,
     stop: CancellationToken,
     compressed: bool,
     mut decoder: Option<crate::deflate_stream::DeflateStreamDecoder>,
@@ -529,12 +625,18 @@ where
                     match decode_gateway_binary(dec, &bytes) {
                         Ok(Payload::Text(text)) if is_availability(&text) => Err(PumpEnd::Availability),
                         Ok(Payload::Text(text)) => deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text).await,
+                        Ok(Payload::Binary(raw)) if raw.starts_with(BINARY_TUNNEL_MAGIC) => {
+                            deliver_binary(&mut socket, &mut encoder, &binary_in, &mut out, &stop, raw).await
+                        }
                         decoded => Err(PumpEnd::InvalidFrame {
                             detail: if decoded.is_ok() { "binary_payload" } else { "decode_failed" },
                             bytes: bytes.len(),
                             declared: bytes.get(2..6).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]])),
                         }),
                     }
+                }
+                Some(Ok(Message::Binary(bytes))) if bytes.starts_with(BINARY_TUNNEL_MAGIC) => {
+                    deliver_binary(&mut socket, &mut encoder, &binary_in, &mut out, &stop, bytes).await
                 }
                 Some(Ok(Message::Ping(bytes)))=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await {
                     Ok(Ok(()))=>Ok(()),
@@ -551,6 +653,16 @@ where
                 Some(Err(_))|None=>Err(PumpEnd::ReadEnded),
             }},
             next=out.recv()=>send_outgoing(&mut socket,&mut encoder,next).await,
+            Some(bytes)=recv_opt(&mut binary_out)=> {
+                if bytes.len() > MAX_FRAME {
+                    Err(PumpEnd::OutgoingTooLarge)
+                } else {
+                    match tokio::time::timeout(SOCKET_WRITE_TIMEOUT, socket.send(Message::Binary(bytes))).await {
+                        Ok(Ok(())) => Ok(()),
+                        _ => Err(PumpEnd::WriteFailed),
+                    }
+                }
+            },
         };
         if let Err(end) = step {
             break end;
@@ -576,7 +688,14 @@ pub async fn connect(
 }
 struct Peer {
     input: mpsc::Sender<String>,
+    binary_streams: HashMap<u32, mpsc::Sender<Vec<u8>>>,
+    binary_cancel: CancellationToken,
     _task: AbortOnDropHandle<()>,
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.binary_cancel.cancel();
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "type")]
@@ -698,6 +817,7 @@ pub async fn serve_guest_connected(
     let _push_connection = PushConnection(push);
     let mut peers = HashMap::<String, Peer>::new();
     let (output, mut outgoing) = mpsc::channel::<(String, String)>(16);
+    let (binary_output, mut binary_outgoing) = mpsc::channel::<(String, Vec<u8>)>(256);
     let mut liveness = Liveness::new(std::time::Instant::now());
     let mut heartbeat = tokio::time::interval(HEARTBEAT_TICK);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -769,6 +889,8 @@ pub async fn serve_guest_connected(
                     connection_id,
                     Peer {
                         input,
+                        binary_streams: HashMap::new(),
+                        binary_cancel: CancellationToken::new(),
                         _task: AbortOnDropHandle::new(task),
                     },
                 );
@@ -812,9 +934,25 @@ pub async fn serve_guest_connected(
                         Payload::Binary(bytes) => {
                             let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
                             if frame.direction!=Direction::Client {return Err(rejected());}
-                            if let Some(peer)=peers.get(&frame.connection_id) {
-                                let Payload::Text(text)=frame.payload else {return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));};
-                                if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                            if let Some(peer)=peers.get_mut(&frame.connection_id) {
+                                match frame.payload {
+                                    Payload::Text(text) => {
+                                        if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                                    }
+                                    Payload::Binary(bin) if bin.starts_with(BINARY_TUNNEL_MAGIC) => {
+                                        if let Some(tunnel_frame) = BinaryTunnelFrame::decode(&bin) {
+                                            handle_runtime_binary_tunnel(
+                                                &frame.connection_id,
+                                                peer,
+                                                tunnel_frame,
+                                                &binary_output,
+                                            );
+                                        }
+                                    }
+                                    Payload::Binary(_) => {
+                                        return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));
+                                    }
+                                }
                             }
                         }
                     }
@@ -842,11 +980,107 @@ pub async fn serve_guest_connected(
                 let msg = encoded.unwrap_or_else(|| Message::Binary(frame));
                 tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(msg)).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
+            bin=binary_outgoing.recv()=> {
+                let Some((id,payload))=bin else {return Err(RpcError::Closed);};
+                if !peers.contains_key(&id) {continue;}
+                // Send raw binary tunnel frames uncompressed (gateway passes non-ZD frames through).
+                let frame=Frame {direction:Direction::Runtime,connection_id:id,payload:Payload::Binary(payload)}.encode().ok_or_else(rejected)?;
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Binary(frame))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+            }
         }
     }
     peers.clear();
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
     Ok(())
+}
+
+/// Handle a client's binary loopback tunnel frame (`ZP`) inside the guest runtime.
+fn handle_runtime_binary_tunnel(
+    connection_id: &str,
+    peer: &mut Peer,
+    frame: BinaryTunnelFrame,
+    output: &mpsc::Sender<(String, Vec<u8>)>,
+) {
+    const MAX_STREAMS_PER_PEER: usize = 32;
+    match frame {
+        BinaryTunnelFrame::Open { stream_id, target } => {
+            peer.binary_streams.retain(|_, tx| !tx.is_closed());
+            if peer.binary_streams.len() >= MAX_STREAMS_PER_PEER
+                || peer.binary_streams.contains_key(&stream_id)
+            {
+                if let Some(close) = (BinaryTunnelFrame::Close { stream_id }).encode() {
+                    let _ = output.try_send((connection_id.to_owned(), close));
+                }
+                return;
+            }
+            let (tx, mut rx) = mpsc::channel::<Vec<u8>>(128);
+            peer.binary_streams.insert(stream_id, tx);
+            let out = output.clone();
+            let conn = connection_id.to_owned();
+            let cancel = peer.binary_cancel.clone();
+            let port = target.loopback_port();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                let stream = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    res = tokio::net::TcpStream::connect(("127.0.0.1", port)) => res,
+                };
+                let Ok(stream) = stream else {
+                    if let Some(close) = (BinaryTunnelFrame::Close { stream_id }).encode() {
+                        let _ = out.send((conn, close)).await;
+                    }
+                    return;
+                };
+                let _ = stream.set_nodelay(true);
+                let (mut read, mut write) = stream.into_split();
+                let write_task = tokio::spawn(async move {
+                    while let Some(chunk) = rx.recv().await {
+                        if write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = write.shutdown().await;
+                });
+                let mut buf = vec![0u8; BINARY_TUNNEL_MAX_CHUNK];
+                loop {
+                    let n = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        res = read.read(&mut buf) => match res {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        },
+                    };
+                    if let Some(wire) = (BinaryTunnelFrame::Data {
+                        stream_id,
+                        payload: buf[..n].to_vec(),
+                    })
+                    .encode()
+                    {
+                        if out.send((conn.clone(), wire)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                write_task.abort();
+                if let Some(close) = (BinaryTunnelFrame::Close { stream_id }).encode() {
+                    let _ = out.send((conn, close)).await;
+                }
+            });
+        }
+        BinaryTunnelFrame::Data { stream_id, payload } => {
+            if let Some(tx) = peer.binary_streams.get(&stream_id) {
+                if tx.try_send(payload).is_err() {
+                    peer.binary_streams.remove(&stream_id);
+                    if let Some(close) = (BinaryTunnelFrame::Close { stream_id }).encode() {
+                        let _ = output.try_send((connection_id.to_owned(), close));
+                    }
+                }
+            }
+        }
+        BinaryTunnelFrame::Close { stream_id } => {
+            peer.binary_streams.remove(&stream_id);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1223,6 +1457,8 @@ mod pump_tests {
             desktop,
             input,
             out,
+            None,
+            None,
             CancellationToken::new(),
             false,
             None,
@@ -1324,6 +1560,44 @@ mod pump_tests {
             .unwrap();
         assert_eq!(end, PumpEnd::ClientStalled);
         drop(run.incoming);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_binary_consumer_ends_the_channel_instead_of_dropping_frames() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (desktop, gateway) = tokio::join!(
+            tokio_tungstenite::client_async("ws://localhost/", a),
+            tokio_tungstenite::accept_async(b),
+        );
+        let desktop = desktop.unwrap().0;
+        let mut gateway = gateway.unwrap();
+        let (input, _incoming) = mpsc::channel(8);
+        let (_outgoing, out) = mpsc::channel(8);
+        let (bin_tx, _bin_rx) = mpsc::channel(1);
+        let end = tokio::spawn(pump_until_end(
+            desktop,
+            input,
+            out,
+            Some(bin_tx),
+            None,
+            CancellationToken::new(),
+            false,
+            None,
+        ));
+        for n in 0..3u32 {
+            let wire = BinaryTunnelFrame::Data {
+                stream_id: 1,
+                payload: vec![n as u8; 16],
+            }
+            .encode()
+            .unwrap();
+            gateway.send(Message::Binary(wire)).await.unwrap();
+        }
+        let end = tokio::time::timeout(INPUT_STALL_LIMIT * 2, end)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(end, PumpEnd::ClientStalled);
     }
 }
 

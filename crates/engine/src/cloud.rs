@@ -15,6 +15,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
+pub mod poof_proxy;
 mod publications;
 mod recreation;
 mod repair;
