@@ -11,6 +11,20 @@ import Testing
   #expect(computer.displayName == "mac.example")
 }
 
+@Test func computersWithoutANameAreToldApartByTheirAddress() {
+  func named(_ label: String?) -> String {
+    RemoteConnection(address: "wss://mac.example/rpc", token: "", label: label).displayName
+  }
+  #expect(named("Studio") == "Studio")
+  // Earlier versions saved every unnamed computer as "Computer".
+  #expect(named("Computer") == "mac.example")
+  #expect(named(" ") == "mac.example")
+  #expect(ConnectedComputer(id: "a", label: "Studio", routes: []).displayName == "Studio")
+  let routed = ConnectedComputer(
+    id: "a", label: "Computer", routes: [.init(kind: "account", label: "Build box")])
+  #expect(routed.displayName == "Build box")
+}
+
 @Suite struct NativeInvitationProfileTests {
   @Test func nativeCapabilityStaysOutOfDisplayAndIdentity() throws {
     let wire: JSONValue = .object([

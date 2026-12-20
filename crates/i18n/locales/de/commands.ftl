@@ -165,7 +165,6 @@ commands-commands_stopping_background_tasks =
        *[other] { $count } Hintergrundaufgaben werden gestoppt
     }
 commands-shortcuts_panel_title = Tastenkürzel
-commands-shortcuts_panel_description = Tippe ? in einen leeren Eingabebereich, um dies jederzeit zu öffnen.
 commands-shortcuts_panel_chat = Chat
 commands-shortcuts_panel_triggers = Im Eingabebereich tippen
 commands-shortcuts_panel_trigger_command = Befehl ausführen

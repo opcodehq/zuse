@@ -49,6 +49,19 @@ private func catalog() throws -> [ModelProvider] {
   #expect(other.cloud && other.access == nil && other.agent(in: catalog)?.id == "claude-code")
 }
 
+@Test func favoriteModelsAreKeptAndListedWhereTheyAreOffered() throws {
+  let catalog = try catalog()
+  var choices = NewChatChoices()
+  choices.toggleFavorite("sol", agent: "codex")
+  choices.toggleFavorite("retired", agent: "codex")
+  choices.toggleFavorite("opus", agent: "claude-code")
+  let saved = try JSONDecoder().decode(NewChatChoices.self, from: JSONEncoder().encode(choices))
+  #expect(saved.favorites(in: catalog).map(\.model.id) == ["sol", "opus"])
+  #expect(saved.isFavorite("retired", agent: "codex"))
+  choices.toggleFavorite("sol", agent: "codex")
+  #expect(choices.favorites(in: catalog).map(\.model.id) == ["opus"])
+}
+
 @Test func theSameRepositoryIsPickedOnEveryComputer() {
   let laptop: [(id: String, repository: String?)] = [
     ("a", "github.com/acme/zuse"), ("b", "github.com/Other/zuse"), ("notes", nil),

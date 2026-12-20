@@ -150,7 +150,12 @@ const server = Bun.serve<{
 							displayName: "Fixture agent",
 							defaultModelId: "fixture",
 							models: [
-								{ id: "fixture", label: "Fixture model", defaultModel: true },
+								{
+									id: "fixture",
+									label: "Fixture model",
+									defaultModel: true,
+									reasoningLevels: ["low", "medium", "high"],
+								},
 							],
 						},
 					},

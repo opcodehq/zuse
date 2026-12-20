@@ -88,6 +88,12 @@ private actor CanonicalUploadState {
           "cwd": params["cwd"], "branch": params["branch"], "config": params["config"],
         ])
       }
+      if params["op"].string == "setChatConfig", let id = params["chatId"].string {
+        guard params["expectedConfig"]["config"] == chats[id]?["config"] else {
+          throw ClientError("The chat changed")
+        }
+        chats[id] = chats[id]?.setting("config", to: params["config"])
+      }
       return .object(["ok": .bool(true)])
     case "QueueCommand": return .object(["commandId": .string("queued")])
     default: return nil
@@ -295,6 +301,32 @@ struct RPCTransportTests {
     }
     #expect(count == 512)
     await #expect(throws: ClientError.self) { _ = try await client.call("next") }
+  }
+
+  @Test func aChatRunsWithThePickedReasoningAndPermissions() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    let workspace = CanonicalWorkspace(client)
+    let creation = ChatCreation(
+      projectID: "p", providerID: "codex", model: "model", runtimeMode: AccessLevel.standard,
+      modelOptions: ["reasoning": "low", "speed": "fast"])
+    let chat = try await workspace.create(creation)
+    func request() async throws -> JSONValue {
+      try await workspace.runCommand(PendingMessage(sessionID: chat.id, text: "Hi"))["request"]
+    }
+    // The level has its own field; other options stay options.
+    let first = try await request()
+    #expect(first["reasoning"].string == "low")
+    #expect(first["modelOptions"] == .object(["speed": .string("fast")]))
+    #expect(first["sandbox"].string == AccessLevel.full && first["autoApprove"].bool)
+
+    try await workspace.setReasoning(chatID: chat.id, level: "high")
+    try await workspace.setAccess(chatID: chat.id, level: AccessLevel.ask)
+    let next = try await request()
+    #expect(next["reasoning"].string == "high")
+    #expect(next["sandbox"].string == AccessLevel.ask && !next["autoApprove"].bool)
+    await client.close()
   }
 
   @Test func canonicalGatewayWaitsAndRejectsRuntimeReplacement() async throws {

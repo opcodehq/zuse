@@ -822,6 +822,8 @@ pub const METHODS: &[Method] = &[
     m(SSH_TUNNEL).stream(),
     m(SSH_TUNNEL_WRITE),
     m(SSH_TUNNEL_CLOSE),
+    m(POOF_ATTACH),
+    m(CLOUD_POOF_OPEN).route(Cloud).stream().beta(),
     m(CLOUD_CLEANUP_MIRROR).route(Cloud).beta(),
     m(CLOUD_DELETE)
         .route(Cloud)

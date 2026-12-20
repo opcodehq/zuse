@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use zuse_protocol::activity::{
     ActivityShelf, SidebarLayout, active_rank, activity_signals_on_hosts, shelf as shelf_for,
 };
-use zuse_protocol::{AttentionRequest, AttentionState, ChatIndicator};
+use zuse_protocol::{AttentionRequest, AttentionState, ChatIndicator, collapsed_group_indicator};
 
 /// One classified Activity entry.
 pub(super) struct ActivityEntry {
@@ -21,6 +21,7 @@ pub(super) struct ActivityEntry {
     pub id: RowId,
     pub source: ActivitySource,
     pub project_key: Option<String>,
+    pub group_id: Option<String>,
     pub shelf: ActivityShelf,
     /// The attention state `shelf` was chosen from; the row's label reads
     /// this same snapshot, so a deadline passing mid-render can't split them.
@@ -130,6 +131,16 @@ impl Shell {
     ) -> Vec<ActivityEntry> {
         let now = Utc::now();
         let pins = self.active_sidebar_pins(on, cx);
+        let groups = self.active_thread_groups(on, cx);
+        let mut group_of: std::collections::HashMap<String, (String, usize)> =
+            std::collections::HashMap::new();
+        for group in &groups {
+            for (index, sid) in group.session_ids.iter().enumerate() {
+                group_of
+                    .entry(sid.clone())
+                    .or_insert_with(|| (group.id.clone(), index));
+            }
+        }
         let selected_filter = filter.and_then(|id| self.sidebar_filter_space(id, cx));
         let local_filter = self.computer_project_filter(on, filter, cx);
         let state = on.source.read(cx);
@@ -192,10 +203,11 @@ impl Shell {
                 let seen = tracker.observe(&chat.id, signal, now);
                 let own = attention.own_state(&chat.id, now);
                 let pin = pins.iter().position(|id| id == &chat.id);
+                let group_id = group_of.get(&chat.id).map(|(gid, _)| gid.clone());
                 let shelf = shelf_for(
                     own,
                     pin.is_some(),
-                    seen.working && self.settings.sidebar_show_working,
+                    seen.working && self.settings.sidebar_show_working && group_id.is_none(),
                 );
                 let activity = chat.last_message_at.unwrap_or(chat.created_at);
                 let rank = match (shelf, own) {
@@ -214,6 +226,7 @@ impl Shell {
                         .as_deref()
                         .and_then(|id| state.space_row(id))
                         .map(super::remote_workspaces::shared_project_key),
+                    group_id,
                     source: ActivitySource::Chat(chat),
                     shelf,
                     attention: own,
@@ -239,10 +252,11 @@ impl Shell {
             );
             let own = row.attention(state.attention_entries(), now);
             let pin = pins.iter().position(|pin| pin == &id);
+            let group_id = group_of.get(&id).map(|(gid, _)| gid.clone());
             let shelf = shelf_for(
                 own,
                 pin.is_some(),
-                seen.working && self.settings.sidebar_show_working,
+                seen.working && self.settings.sidebar_show_working && group_id.is_none(),
             );
             let at = chrono::DateTime::from_timestamp_millis(row.updated()).unwrap_or(now);
             let project_key = self.cloud_activity_project_key(&row, cx);
@@ -261,11 +275,30 @@ impl Shell {
                 id: row.id.clone(),
                 source: ActivitySource::Cloud(row),
                 project_key,
+                group_id,
                 status,
                 shelf,
                 attention: own,
                 rank,
             });
+        }
+        // Any pinned non-quiet member keeps the group's other Active members in Pinned.
+        let pinned_groups: HashSet<String> = entries
+            .iter()
+            .filter(|e| e.shelf == ActivityShelf::Pinned)
+            .filter_map(|e| e.group_id.clone())
+            .collect();
+        if !pinned_groups.is_empty() {
+            for entry in &mut entries {
+                if entry.shelf == ActivityShelf::Active
+                    && entry
+                        .group_id
+                        .as_ref()
+                        .is_some_and(|gid| pinned_groups.contains(gid))
+                {
+                    entry.shelf = ActivityShelf::Pinned;
+                }
+            }
         }
         entries.sort_by(|a, b| {
             a.shelf
@@ -273,7 +306,7 @@ impl Shell {
                 .then(b.rank.cmp(&a.rank))
                 .then_with(|| a.id.key().cmp(&b.id.key()))
         });
-        entries
+        cluster_grouped_entries(entries, &group_of)
     }
 
     /// Every Activity entry, as [`Self::activity_entries_for_filter`] lists
@@ -298,8 +331,11 @@ impl Shell {
 
     /// The rows a jump or cycle reaches, which are the rows drawn.
     fn activity_order(&self, on: &RowComputer, entries: &[ActivityEntry], cx: &App) -> Vec<RowId> {
-        let shown =
-            self.activity_shown(entries.iter().map(|e| (e.shelf, e.selected(self, on, cx))));
+        let shown = self.activity_shown_grouped(
+            entries
+                .iter()
+                .map(|e| (e.shelf, e.group_id.as_deref(), e.selected(self, on, cx))),
+        );
         entries
             .iter()
             .zip(shown)
@@ -315,17 +351,29 @@ impl Shell {
         &self,
         entries: impl IntoIterator<Item = (ActivityShelf, bool)>,
     ) -> Vec<bool> {
+        self.activity_shown_grouped(entries.into_iter().map(|(shelf, sel)| (shelf, None, sel)))
+    }
+
+    fn activity_shown_grouped<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (ActivityShelf, Option<&'a str>, bool)>,
+    ) -> Vec<bool> {
         let mut settled = 0;
         entries
             .into_iter()
-            .map(|(shelf, selected)| {
+            .map(|(shelf, group_id, selected)| {
                 if shelf == ActivityShelf::Settled {
                     settled += 1;
                 }
-                (shelf != ActivityShelf::Active && selected)
-                    || (!self.shelf_collapsed(shelf)
-                        && (shelf != ActivityShelf::Settled
-                            || settled <= self.activity_settled_limit))
+                let group_collapsed =
+                    group_id.is_some_and(|gid| self.thread_group_collapsed(shelf, gid));
+                if selected {
+                    return true;
+                }
+                if self.shelf_collapsed(shelf) || group_collapsed {
+                    return false;
+                }
+                shelf != ActivityShelf::Settled || settled <= self.activity_settled_limit
             })
             .collect()
     }
@@ -407,6 +455,13 @@ impl Shell {
         if takes_drops
             && self.active_sidebar_pin_profile_key(on, cx).as_deref() == Some(&payload.profile_key)
         {
+            // Dropping a grouped thread onto a shelf outside any group removes it from its group.
+            if self
+                .thread_group_for_session(on, &payload.chat_id, cx)
+                .is_some()
+            {
+                self.assign_thread_group(on, &payload.chat_id, None, None, None, cx);
+            }
             self.drop_on_activity_shelf(on, &payload.chat_id, shelf, cx);
         } else {
             self.cancel_sidebar_session_transfer(cx);
@@ -555,6 +610,9 @@ impl Shell {
             theme,
             cx,
         );
+        let row_group_id = entry.group_id.clone();
+        let row_shelf = entry.shelf;
+        let row_chat_id = chat.id.clone();
         div()
             .id(SharedString::from(format!("activity-entry-{}", chat.id)))
             .aria_label(SharedString::from(format!(
@@ -566,6 +624,20 @@ impl Shell {
                 let id = chat.id.clone();
                 let key = entry.shelf.key();
                 move || format!("activity-row-{key}-{id}")
+            })
+            .when_some(row_group_id, |el, gid| {
+                el.on_drop::<SidebarSessionDrag>(cx.listener(
+                    move |this, payload: &SidebarSessionDrag, _, cx| {
+                        cx.stop_propagation();
+                        this.drop_payload_on_thread_group(
+                            payload,
+                            row_shelf,
+                            &gid,
+                            Some(row_chat_id.clone()),
+                            cx,
+                        );
+                    },
+                ))
             })
             .child(row)
             .into_any_element()
@@ -580,6 +652,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionRows {
+        if let Some(front) = self.front_thread_on(on, cx) {
+            self.maybe_assign_pending_thread_group(on, &front, cx);
+        }
         let entries = self.activity_entries(on, cx);
         self.schedule_activity_wake(on, cx);
         let order = self.activity_order(on, &entries, cx);
@@ -598,15 +673,21 @@ impl Shell {
                 (entry, true, row)
             })
             .collect();
-        self.render_activity_shelves(rows, theme, cx)
+        self.render_activity_shelves(on, rows, theme, cx)
     }
 
     pub(super) fn render_activity_shelves(
         &mut self,
+        on: &RowComputer,
         mut entries: Vec<(ActivityEntry, bool, AnyElement)>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionRows {
+        let groups_by_id: std::collections::HashMap<String, zuse_protocol::ThreadGroup> = self
+            .active_thread_groups(on, cx)
+            .into_iter()
+            .map(|g| (g.id.clone(), g))
+            .collect();
         let mut rendered: Vec<SidebarKeyedRow> = Vec::new();
         let mut lower: Vec<SidebarKeyedRow> = Vec::new();
         let mut previous_open = false;
@@ -626,19 +707,136 @@ impl Shell {
             let collapsed = self.shelf_collapsed(shelf);
             let compact = matches!(shelf, ActivityShelf::Snoozed | ActivityShelf::Settled);
             let row_height = sidebar_row_height(compact, true, false);
-            let mut shown = Vec::new();
+            let mut shelf_entries = Vec::new();
             let mut remaining = Vec::new();
-            for (entry, visible, row) in entries {
-                if entry.shelf == shelf {
-                    if visible {
-                        shown.push(row);
-                    }
+            for item in entries {
+                if item.0.shelf == shelf {
+                    shelf_entries.push(item);
                 } else {
-                    remaining.push((entry, visible, row));
+                    remaining.push(item);
                 }
             }
             entries = remaining;
-            let mut body = shown;
+
+            let mut body: Vec<AnyElement> = Vec::new();
+            let mut body_items_height = 0.0f32;
+            let mut body_item_count = 0usize;
+            if !collapsed {
+                let mut idx = 0;
+                while idx < shelf_entries.len() {
+                    if let Some(gid) = shelf_entries[idx].0.group_id.clone()
+                        && let Some(group) = groups_by_id.get(&gid).cloned()
+                    {
+                        let start = idx;
+                        while idx < shelf_entries.len()
+                            && shelf_entries[idx].0.group_id.as_deref() == Some(gid.as_str())
+                        {
+                            idx += 1;
+                        }
+                        let group_collapsed = self.thread_group_collapsed(shelf, &gid);
+                        let group_count = idx - start;
+                        let collapsed_status = collapsed_group_indicator(
+                            shelf_entries[start..idx].iter().map(|(e, _, _)| e.status),
+                        );
+                        let header = self.render_thread_group_header(
+                            on,
+                            shelf,
+                            &group,
+                            group_count,
+                            collapsed_status,
+                            group_collapsed,
+                            theme,
+                            cx,
+                        );
+                        let accent = thread_groups::thread_group_accent(group.color.as_deref());
+                        let mut member_rows: Vec<AnyElement> = Vec::new();
+                        for (_, visible, row) in shelf_entries[start..idx].iter_mut() {
+                            if *visible {
+                                member_rows.push(std::mem::replace(row, Empty.into_any_element()));
+                            }
+                        }
+                        let row_count = member_rows.len();
+                        let elbow_h = if compact { 15.0 } else { 18.0 };
+                        let wire_color = theme.text.opacity(0.16);
+                        let wired_rows: Vec<AnyElement> = member_rows
+                            .into_iter()
+                            .enumerate()
+                            .map(|(r_idx, row)| {
+                                let last = r_idx + 1 == row_count;
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .pl(px(20.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(11.5))
+                                            .top(px(-1.0))
+                                            .bottom_0()
+                                            .w(px(9.0))
+                                            .when(!last, |el| {
+                                                el.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_0()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .w(px(1.0))
+                                                        .bg(wire_color),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .top_0()
+                                                    .h(px(elbow_h))
+                                                    .w_full()
+                                                    .border_l_1()
+                                                    .border_b_1()
+                                                    .rounded_bl(px(5.0))
+                                                    .border_color(wire_color),
+                                            ),
+                                    )
+                                    .child(row)
+                                    .into_any_element()
+                            })
+                            .collect();
+                        let block_height = thread_groups::THREAD_GROUP_HEADER_HEIGHT
+                            + row_height * row_count as f32;
+                        let block = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when_some(accent, |el, c| el.rounded(px(7.0)).bg(c.opacity(0.07)))
+                            .child(header)
+                            .when(!wired_rows.is_empty(), |el| {
+                                el.child(div().w_full().flex().flex_col().children(wired_rows))
+                            })
+                            .into_any_element();
+                        body.push(block);
+                        body_items_height += block_height;
+                        body_item_count += 1;
+                    } else {
+                        let (_, visible, row) = &mut shelf_entries[idx];
+                        if *visible {
+                            body.push(std::mem::replace(row, Empty.into_any_element()));
+                            body_items_height += row_height;
+                            body_item_count += 1;
+                        }
+                        idx += 1;
+                    }
+                }
+            } else {
+                // Even in a collapsed shelf, the open thread stays visible.
+                for (_, visible, row) in &mut shelf_entries {
+                    if *visible {
+                        body.push(std::mem::replace(row, Empty.into_any_element()));
+                        body_items_height += row_height;
+                        body_item_count += 1;
+                    }
+                }
+            }
 
             if body.is_empty() && !collapsed {
                 body.push(
@@ -683,9 +881,10 @@ impl Shell {
                 ACTIVITY_EMPTY_HEIGHT
             } else {
                 spaces::SIDEBAR_DISCLOSURE_BODY_INSET
-                    + row_height * (body_rows - usize::from(more)) as f32
+                    + body_items_height
                     + if more { 28.0 } else { 0.0 }
-                    + SIDEBAR_LIST_GAP * body_rows.saturating_sub(1) as f32
+                    + SIDEBAR_LIST_GAP
+                        * (body_item_count + usize::from(more)).saturating_sub(1) as f32
             };
             // Folded headers sit on one even rhythm (the first one included,
             // under the Activity heading); only a shelf that follows an open
@@ -796,6 +995,12 @@ impl Shell {
                         this.drop_payload_on_activity_shelf(payload, shelf, cx);
                     },
                 ))
+                .on_drop::<thread_groups::SidebarGroupDrag>(cx.listener(
+                    move |this, payload: &thread_groups::SidebarGroupDrag, _, cx| {
+                        cx.stop_propagation();
+                        this.drop_group_on_activity_shelf(payload, shelf, cx);
+                    },
+                ))
                 .into_any_element();
             let height =
                 gap + if show_header {
@@ -850,3 +1055,83 @@ impl Shell {
 const ACTIVITY_EMPTY_HEIGHT: f32 = 22.0;
 /// Space between consecutive quiet shelves (Working, Snoozed, Settled).
 const ACTIVITY_QUIET_GAP: f32 = 4.0;
+
+/// Cluster grouped entries adjacently within each shelf.
+/// - Within a group, members keep their `session_ids` order (`member_index`).
+/// - In Active, groups list above ungrouped threads (in order of each group's
+///   highest-ranked member).
+/// - In Pinned, Snoozed and Settled, each group takes its highest-ranked
+///   member's position.
+fn cluster_grouped_entries(
+    entries: Vec<ActivityEntry>,
+    group_of: &std::collections::HashMap<String, (String, usize)>,
+) -> Vec<ActivityEntry> {
+    if group_of.is_empty() {
+        return entries;
+    }
+    let mut by_shelf: [Vec<ActivityEntry>; 5] = Default::default();
+    for entry in entries {
+        let idx = match entry.shelf {
+            ActivityShelf::Pinned => 0,
+            ActivityShelf::Active => 1,
+            ActivityShelf::Working => 2,
+            ActivityShelf::Snoozed => 3,
+            ActivityShelf::Settled => 4,
+        };
+        by_shelf[idx].push(entry);
+    }
+    let mut out = Vec::new();
+    for (shelf_idx, shelf_entries) in by_shelf.into_iter().enumerate() {
+        let groups_first = shelf_idx == 1; // Active
+        let mut group_order: Vec<String> = Vec::new();
+        let mut grouped: std::collections::HashMap<String, Vec<ActivityEntry>> =
+            std::collections::HashMap::new();
+        let mut ungrouped: Vec<ActivityEntry> = Vec::new();
+        let mut slots: Vec<Option<String>> = Vec::new();
+        for entry in shelf_entries {
+            if let Some(gid) = entry.group_id.clone() {
+                if !grouped.contains_key(&gid) {
+                    group_order.push(gid.clone());
+                    slots.push(Some(gid.clone()));
+                }
+                grouped.entry(gid).or_default().push(entry);
+            } else {
+                slots.push(None);
+                ungrouped.push(entry);
+            }
+        }
+        for members in grouped.values_mut() {
+            members.sort_by_key(|e| {
+                group_of
+                    .get(&e.id.key())
+                    .map(|(_, pos)| *pos)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        if groups_first {
+            for gid in group_order {
+                if let Some(members) = grouped.remove(&gid) {
+                    out.extend(members);
+                }
+            }
+            out.extend(ungrouped);
+        } else {
+            let mut ungrouped_iter = ungrouped.into_iter();
+            for slot in slots {
+                match slot {
+                    Some(gid) => {
+                        if let Some(members) = grouped.remove(&gid) {
+                            out.extend(members);
+                        }
+                    }
+                    None => {
+                        if let Some(entry) = ungrouped_iter.next() {
+                            out.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}

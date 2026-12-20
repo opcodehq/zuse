@@ -310,10 +310,6 @@ impl Shell {
                             ),
                     ),
             )
-            .child(div().mt(px(4.0)).child(popover::dialog_body(
-                &theme,
-                tr(cx, msg::commands::shortcuts_panel_description),
-            )))
             .child(
                 div()
                     .mt(px(16.0))

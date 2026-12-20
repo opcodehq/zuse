@@ -6,7 +6,6 @@ import { registerShortcut } from "@/core/keys";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
-import { openShortcuts } from "@/features/extras/overlay";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } from "./catalog";
@@ -168,11 +167,6 @@ function Live() {
         return true;
       }
       return false;
-    }
-    if (event.key === "?" && !text && !event.isComposing) {
-      event.preventDefault();
-      openShortcuts();
-      return true;
     }
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && textarea) {
       const recalling = recall !== null && recall.text === text;

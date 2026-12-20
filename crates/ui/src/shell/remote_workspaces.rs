@@ -1439,7 +1439,8 @@ impl Shell {
                 (entry, shown, row)
             })
             .collect();
-        let rows = self.render_activity_shelves(rows, theme, cx);
+        let own = self.own_rows();
+        let rows = self.render_activity_shelves(&own, rows, theme, cx);
         div()
             .flex()
             .flex_col()

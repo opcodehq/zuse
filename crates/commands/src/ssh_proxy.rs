@@ -145,7 +145,7 @@ pub async fn run(ipc_port: u16, host: &str) -> Result<()> {
             scope.rpc(1, methods::SSH_TUNNEL, json!({})),
         )
         .await?;
-    let tunnel = loop {
+    let (tunnel, pipelined) = loop {
         let frame = tunnel_stream
             .recv()
             .await
@@ -153,38 +153,70 @@ pub async fn run(ipc_port: u16, host: &str) -> Result<()> {
         if let Some(value) = payload(&frame)?
             && let Some(id) = value["tunnel"].as_str()
         {
-            break id.to_owned();
+            break (id.to_owned(), value["pipelined"] == true);
         }
     };
     let upstream = {
         let client = client.clone();
         let tunnel = tunnel.clone();
-        let scope = Scope {
+        let scope = std::sync::Arc::new(Scope {
             workspace: scope.workspace.clone(),
             subject: scope.subject.clone(),
             organization: scope.organization.clone(),
-        };
+        });
         tokio::spawn(async move {
+            const MAX_IN_FLIGHT: usize = 16;
+            let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(if pipelined {
+                MAX_IN_FLIGHT
+            } else {
+                1
+            }));
+            let mut in_flight = tokio::task::JoinSet::new();
             let mut stdin = tokio::io::stdin();
             let mut buffer = vec![0u8; 32 * 1024];
             let mut request = 2u64;
+            let mut seq = 0u64;
+            let mut failed = false;
             loop {
+                // Reap any finished writes so errors stop the tunnel promptly.
+                while let Some(res) = in_flight.try_join_next() {
+                    if !matches!(res, Ok(Ok(_))) {
+                        failed = true;
+                        break;
+                    }
+                }
+                if failed {
+                    break;
+                }
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    break;
+                };
                 let n = match stdin.read(&mut buffer).await {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        drop(permit);
+                        break;
+                    }
                     Ok(n) => n,
                 };
                 request += 1;
+                let this_req = request;
+                let this_seq = seq;
+                seq += 1;
                 let data = STANDARD.encode(&buffer[..n]);
-                if unary(
-                    &client,
-                    &scope,
-                    request,
-                    methods::SSH_TUNNEL_WRITE,
-                    json!({"tunnel": tunnel, "data": data}),
-                )
-                .await
-                .is_err()
-                {
+                let params = if pipelined {
+                    json!({"tunnel": tunnel, "data": data, "seq": this_seq})
+                } else {
+                    json!({"tunnel": tunnel, "data": data})
+                };
+                let client = client.clone();
+                let scope = scope.clone();
+                in_flight.spawn(async move {
+                    let _permit = permit;
+                    unary(&client, &scope, this_req, methods::SSH_TUNNEL_WRITE, params).await
+                });
+            }
+            while let Some(res) = in_flight.join_next().await {
+                if !matches!(res, Ok(Ok(_))) {
                     break;
                 }
             }

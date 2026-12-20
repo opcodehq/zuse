@@ -14,8 +14,10 @@ import { For, Match, Show, Switch, untrack } from "solid-js";
 import { forkChat, openProjectArchive, setArchived } from "./actions";
 import { projectKey } from "./model";
 import { isArchived, setDialog, setRenaming } from "./overlay";
-import { changeSection, pinnedIds, sections, setPinned } from "./pins";
+import { changeSection, changeThreadGroup, pinnedIds, sections, setPinned, threadGroupFor, threadGroups } from "./pins";
 import { option, organization, setOption, setOrganization, setSidebarLayout, sidebarLayout } from "./prefs";
+import { newThreadInGroup, pinThreadGroup, settleThreadGroup, snoozeThreadGroup, wakeThreadGroup } from "./thread-group-actions";
+import type { Shelf } from "@/core/activity-model";
 import { copyText, now } from "./util";
 
 export type Entry =
@@ -167,26 +169,44 @@ export function chatEntries(chatId: string): Entry[] {
   }
   if (!archived) {
     entries.push({ kind: "item", label: pinned ? "Unpin" : "Pin", icon: "pin", onSelect: () => setPinned(chatId, !pinned) });
-    entries.push({
-      kind: "sub",
-      label: "Move to section",
-      icon: "list",
-      entries: () => [
-        ...all.map(
-          (section): Entry => ({
-            kind: "item",
-            label: section.name,
-            checked: section.id === current?.id,
-            onSelect: () => changeSection({ action: "assign", sessionId: chatId, sectionId: section.id }),
-          }),
-        ),
-        ...(all.length ? [{ kind: "separator" } as Entry] : []),
-        { kind: "item", label: "New section…", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null, assign: chatId }) },
-        ...(current
-          ? [{ kind: "item", label: "Remove from section", icon: "close", onSelect: () => changeSection({ action: "assign", sessionId: chatId, sectionId: null }) } as Entry]
-          : []),
-      ],
-    });
+    if (sidebarLayout() === "activity") {
+      const currentGroup = threadGroupFor(chatId);
+      entries.push({
+        kind: "item",
+        label: currentGroup ? "Move to group…" : "Add to group…",
+        icon: "folder-tree",
+        onSelect: () => setDialog({ kind: "addToGroup", sessionId: chatId }),
+      });
+      if (currentGroup) {
+        entries.push({
+          kind: "item",
+          label: "Remove from group",
+          icon: "close",
+          onSelect: () => changeThreadGroup({ action: "assign", sessionId: chatId, groupId: null }),
+        });
+      }
+    } else {
+      entries.push({
+        kind: "sub",
+        label: "Move to section",
+        icon: "list",
+        entries: () => [
+          ...all.map(
+            (section): Entry => ({
+              kind: "item",
+              label: section.name,
+              checked: section.id === current?.id,
+              onSelect: () => changeSection({ action: "assign", sessionId: chatId, sectionId: section.id }),
+            }),
+          ),
+          ...(all.length ? [{ kind: "separator" } as Entry] : []),
+          { kind: "item", label: "New section…", icon: "plus", onSelect: () => setDialog({ kind: "section", sectionId: null, assign: chatId }) },
+          ...(current
+            ? [{ kind: "item", label: "Remove from section", icon: "close", onSelect: () => changeSection({ action: "assign", sessionId: chatId, sectionId: null }) } as Entry]
+            : []),
+        ],
+      });
+    }
     entries.push({ kind: "item", label: "Fork to new thread", icon: "fork", onSelect: () => void forkChat(chatId) });
   }
   entries.push({
@@ -239,6 +259,47 @@ export function projectEntries(spaceId: string): Entry[] {
 }
 
 // ---- custom sections (shell/sidebar_sections.rs) ----
+
+export function threadGroupEntries(shelf: Shelf, groupId: string): Entry[] {
+  const group = threadGroups().find((g) => g.id === groupId);
+  if (!group) return [];
+  const pinned = shelf === "pinned";
+  const settled = shelf === "settled";
+  const snoozed = shelf === "snoozed";
+  const pinnable = !settled && !snoozed;
+  const entries: Entry[] = [
+    { kind: "item", label: "New thread in group", icon: "pen-new-square", onSelect: () => newThreadInGroup(groupId) },
+    { kind: "separator" },
+  ];
+  if (pinnable) {
+    entries.push({ kind: "item", label: pinned ? "Unpin group" : "Pin group", icon: "pin", onSelect: () => pinThreadGroup(shelf, groupId) });
+  }
+  entries.push({
+    kind: "item",
+    label: settled ? "Reopen group" : "Settle group",
+    icon: settled ? "arrow-up-right" : "check-circle",
+    onSelect: () => settleThreadGroup(shelf, groupId),
+  });
+  if (snoozed) {
+    entries.push({ kind: "item", label: "Wake group", icon: "clock-circle", onSelect: () => wakeThreadGroup(groupId) });
+  } else {
+    entries.push({
+      kind: "sub",
+      label: "Snooze group",
+      icon: "clock-circle",
+      entries: () => [
+        { kind: "item", label: "1 hour", onSelect: () => snoozeThreadGroup(shelf, groupId, new Date(Date.now() + 3_600_000).toISOString()) },
+        { kind: "item", label: "Tomorrow at 9 AM", onSelect: () => snoozeThreadGroup(shelf, groupId, tomorrowMorning()) },
+      ],
+    });
+  }
+  entries.push(
+    { kind: "separator" },
+    { kind: "item", label: "Edit group…", icon: "pen", onSelect: () => setDialog({ kind: "editGroup", groupId }) },
+    { kind: "item", label: "Ungroup threads", icon: "close", danger: true, onSelect: () => changeThreadGroup({ action: "dissolve", id: groupId }) },
+  );
+  return entries;
+}
 
 export function sectionEntries(sectionId: string): Entry[] {
   const section = sections().find((s) => s.id === sectionId);

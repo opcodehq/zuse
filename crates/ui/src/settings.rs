@@ -1285,6 +1285,10 @@ pub struct UiSettings {
     /// [`zuse_protocol::activity::ActivityShelf::key`]. Every lower shelf
     /// starts collapsed.
     pub sidebar_collapsed_shelves: Vec<String>,
+    /// Thread groups the user toggled away from their shelf's default collapse
+    /// state (device-local).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_toggled_thread_groups: Vec<String>,
     /// Show running conversations on their own Activity shelf.
     pub sidebar_show_working: bool,
     /// The sidebar's "Star on GitHub" banner was dismissed (its close button
@@ -1314,6 +1318,9 @@ pub struct UiSettings {
     /// Custom sidebar organization, isolated between account profiles on this device.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub sidebar_sections_by_profile: HashMap<String, Vec<SidebarSection>>,
+    /// Device-local thread groups for local profiles; synced profiles use registry groups.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sidebar_thread_groups_by_profile: HashMap<String, Vec<zuse_protocol::ThreadGroup>>,
     /// Device-local pins for local profiles; synced profiles use registry pins.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub sidebar_pinned_session_ids_by_profile: HashMap<String, Vec<String>>,
@@ -1540,6 +1547,7 @@ impl Default for UiSettings {
             sidebar_show_archived: true,
             sidebar_layout: zuse_protocol::activity::SidebarLayout::Standard,
             sidebar_collapsed_shelves: vec!["working".into(), "snoozed".into(), "settled".into()],
+            sidebar_toggled_thread_groups: Vec::new(),
             sidebar_show_working: true,
             github_star_banner_dismissed: false,
             whats_new_seen_version: None,
@@ -1549,6 +1557,7 @@ impl Default for UiSettings {
             space_filter: None,
             sidebar_pinned_session_ids_by_profile: HashMap::new(),
             sidebar_sections_by_profile: HashMap::new(),
+            sidebar_thread_groups_by_profile: HashMap::new(),
             tab_order: std::collections::HashMap::new(),
             space_order: Vec::new(),
             sound_enabled: true,
@@ -2488,6 +2497,7 @@ impl UiSettings {
             sidebar_show_archived,
             sidebar_layout,
             sidebar_collapsed_shelves,
+            sidebar_toggled_thread_groups,
             sidebar_show_working,
             github_star_banner_dismissed,
             whats_new_seen_version,
@@ -2496,6 +2506,7 @@ impl UiSettings {
             open_tabs,
             space_filter,
             sidebar_sections_by_profile,
+            sidebar_thread_groups_by_profile,
             sidebar_pinned_session_ids_by_profile,
             tab_order,
             space_order,

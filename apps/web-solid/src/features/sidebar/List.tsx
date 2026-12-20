@@ -11,13 +11,13 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newCloudChat } from "@/features/composer/cloud";
 import { newChat } from "./actions";
-import { dropHandlers, takeDropPoint, type DropTarget } from "./drag";
-import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
+import { dropHandlers, endDrag, startGroupDrag, takeDropPoint, type DropTarget } from "./drag";
+import { EntriesMenu, MenuEntries, projectEntries, sectionEntries, threadGroupEntries } from "./menus";
 import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
 import { dragging, query, renaming } from "./overlay";
 import { changeSection } from "./pins";
-import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
+import { option, setOption, toggleCollapsed, toggleShelf, toggleThreadGroup } from "./prefs";
 import { CloudRow, ProjectAvatar, Row } from "./Row";
 import { RowHover } from "./RowHover";
 import { now, refreshClock } from "./util";
@@ -90,6 +90,71 @@ function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
         </button>
       </Show>
     </div>
+  );
+}
+
+function ThreadGroupHeader(props: { item: ItemOf<"threadGroup"> }) {
+  const group = () => props.item.group;
+  const shelf = () => props.item.shelf;
+  const header = (rest: Record<string, unknown>): JSX.Element => (
+    <div
+      {...rest}
+      data-tg-color={group().color ?? undefined}
+      data-tg-open={props.item.hasVisibleMembers ? "true" : "false"}
+      data-tg-active={props.item.active ? "true" : undefined}
+      draggable="true"
+      onDragStart={(e: DragEvent) => startGroupDrag(e, shelf(), group().id)}
+      onDragEnd={endDrag}
+      {...dropHandlers(() => ({ kind: "threadGroup", shelf: shelf(), groupId: group().id }), "sb-head sb-tgroup")}
+    >
+      <button
+        type="button"
+        class="sb-head-toggle sb-focus"
+        aria-expanded={props.item.open ? "true" : "false"}
+        aria-label={`${group().name}, ${props.item.count} ${props.item.count === 1 ? "thread" : "threads"}`}
+        onClick={() => toggleThreadGroup(shelf(), group().id)}
+      >
+        <Chevron open={props.item.open} />
+        <Show when={group().icon}>
+          {(iconName) => (
+            <span class="sb-tgroup-icon">
+              <Icon name={iconName()} size={13} />
+            </span>
+          )}
+        </Show>
+        <span class="sb-head-label sb-tgroup-label">{group().name}</span>
+        <span style={{ flex: 1 }} />
+        <span class="sb-tgroup-trail">
+          <Show
+            when={!props.item.open && props.item.collapsedIndicator}
+            fallback={<span class="sb-tgroup-count">{props.item.count}</span>}
+          >
+            {(ind) => <span class="sb-tgroup-dot" data-status={ind()} aria-label={ind()} />}
+          </Show>
+        </span>
+      </button>
+      <span class="sb-head-actions sb-tgroup-actions">
+        <EntriesMenu
+          label={`Group actions for ${group().name}`}
+          entries={() => threadGroupEntries(shelf(), group().id)}
+          trigger={(p) => (
+            <button type="button" {...p} class="sb-act" title="Group options">
+              <Icon name="more-horizontal" size={14} />
+            </button>
+          )}
+        />
+      </span>
+    </div>
+  );
+  return (
+    <ContextMenu modal={false}>
+      <ContextMenu.Trigger as={(p: Record<string, unknown>) => header(p)} />
+      <ContextMenu.Portal>
+        <ContextMenu.Content class="menu" aria-label={`Actions for ${group().name}`}>
+          <MenuEntries entries={untrack(() => threadGroupEntries(shelf(), group().id))} />
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu>
   );
 }
 
@@ -238,9 +303,42 @@ function rowTarget(item: Item): DropTarget | null {
   return null;
 }
 
+function groupedRowMeta(item: Item) {
+  if ((item.kind === "row" || item.kind === "cloud") && item.groupId) {
+    return {
+      color: item.groupColor ?? undefined,
+      last: !!item.lastInGroup,
+      active: !!item.groupActive,
+      compact: item.kind === "row" ? !item.twoLine : item.size - item.top <= 30,
+    };
+  }
+  return null;
+}
+
 function ItemView(props: { item: Item; search: boolean }) {
+  const grp = () => groupedRowMeta(props.item);
   return (
-    <div data-item-key={props.item.key} style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }} {...dropHandlers(() => rowTarget(props.item), "sb-item")}>
+    <div
+      data-item-key={props.item.key}
+      data-in-group={grp() ? "true" : undefined}
+      data-last-in-group={grp()?.last ? "true" : undefined}
+      data-tg-color={grp()?.color}
+      style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }}
+      {...dropHandlers(() => rowTarget(props.item), "sb-item")}
+    >
+      <Show when={grp()}>
+        {(g) => (
+          <span
+            class="sb-tgroup-wire"
+            data-compact={g().compact ? "true" : undefined}
+            data-active={g().active ? "true" : undefined}
+            aria-hidden="true"
+          >
+            <Show when={!g().last}><span class="sb-tgroup-rail" /></Show>
+            <span class="sb-tgroup-elbow" />
+          </span>
+        )}
+      </Show>
       <Switch>
         <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
         <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>
@@ -248,6 +346,7 @@ function ItemView(props: { item: Item; search: boolean }) {
         <Match when={props.item.kind === "group" && props.item}>{(item) => <GroupHeader item={item()} />}</Match>
         <Match when={props.item.kind === "section" && props.item}>{(item) => <SectionHeader item={item()} />}</Match>
         <Match when={props.item.kind === "shelf" && props.item}>{(item) => <ShelfHeader item={item()} />}</Match>
+        <Match when={props.item.kind === "threadGroup" && props.item}>{(item) => <ThreadGroupHeader item={item()} />}</Match>
         <Match when={props.item.kind === "pinned" && props.item}>{(item) => <PinnedHeader item={item()} />}</Match>
         <Match when={props.item.kind === "note" && props.item}>{(item) => <Note item={item()} />}</Match>
         <Match when={props.item.kind === "cloudThread" && props.item}>{(item) => <CloudRow item={item()} />}</Match>

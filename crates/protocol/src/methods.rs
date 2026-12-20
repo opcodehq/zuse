@@ -355,6 +355,10 @@ pub const SSH_TUNNEL: &str = "SshTunnel";
 pub const SSH_TUNNEL_WRITE: &str = "SshTunnelWrite";
 /// Close an SSH tunnel.
 pub const SSH_TUNNEL_CLOSE: &str = "SshTunnelClose";
+/// Start Poof (`zuse-monitor attach-control`) on this computer without SSH.
+pub const POOF_ATTACH: &str = "PoofAttach";
+/// Open a local binary proxy to a cloud computer's Poof desktop (streamed; drop closes it).
+pub const CLOUD_POOF_OPEN: &str = "CloudPoofOpen";
 /// Explicit lifecycle mutation. Never automatically retry on reconnect.
 pub const CLOUD_CLEANUP_MIRROR: &str = "CloudCleanupMirror";
 pub const CLOUD_DELETE: &str = "CloudDelete";

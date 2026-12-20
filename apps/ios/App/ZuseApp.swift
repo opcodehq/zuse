@@ -1422,13 +1422,14 @@ struct WorkspaceView: View {
           .padding(.trailing, composerExpanded ? 14 : 186)
           .padding(.top, composerExpanded ? 12 : 12).padding(.bottom, composerExpanded ? 2 : 12)
         if composerExpanded {
-          HStack(spacing: 4) {
+          HStack(spacing: 0) {
             if dictation.active {
               DictationBar(dictation: dictation)
             } else {
               attachmentMenu
+              accessMenu
               Spacer(minLength: 4)
-              modelMenu(workspace.selectedSession)
+              modelMenu(workspace.selectedSession, showsReasoning: true)
               dictateControl
             }
             sendControl
@@ -1457,6 +1458,9 @@ struct WorkspaceView: View {
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
     .dictationProblem(dictation)
+    .task(id: workspace.connectionState + (workspace.selectedSession?.id ?? "")) {
+      await workspace.loadChatSettings()
+    }
     .onDisappear { dictation.end() }
     // From here the keyboard says whether the composer is open.
     .onChange(of: composerFocused) { if composerFocused { dictation.reviewing = false } }
@@ -1534,7 +1538,29 @@ struct WorkspaceView: View {
         !workspace.composerEditable || workspace.uploading || workspace.importingAttachment
           || workspace.connectionState != "Connected")
   }
-  @ViewBuilder private func modelMenu(_ session: SessionRow?) -> some View {
+  /// How the agent asks before acting. An Intern's is set on its own page.
+  @ViewBuilder private var accessMenu: some View {
+    if let session = workspace.selectedSession, let settings = workspace.openChatSettings,
+      !workspace.interns.keepsChat(session.id)
+    {
+      AccessMenu(
+        agent: session.providerId,
+        access: Binding {
+          settings.access
+        } set: { level in
+          Task { await workspace.setAccess(level, for: session) }
+        }
+      ) {
+        Image(systemName: AccessLevel.icon(settings.access)).font(.system(size: 16))
+          .foregroundStyle(AccessLevel.tint(settings.access))
+          .frame(width: 38, height: 48).contentShape(Rectangle())
+      }
+      .disabled(!["Connected", "Preview · offline"].contains(workspace.connectionState))
+    }
+  }
+  @ViewBuilder private func modelMenu(_ session: SessionRow?, showsReasoning: Bool = false)
+    -> some View
+  {
     if let session {
       ModelPickerButton(
         catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
@@ -1542,7 +1568,7 @@ struct WorkspaceView: View {
         lockedProvider: isSampleCatalog
           || (switchesAgents && !workspace.interns.keepsChat(session.id))
           ? nil : session.providerId,
-        sample: isSampleCatalog,
+        sample: isSampleCatalog, showsReasoning: showsReasoning,
         modelOptions: Binding(
           get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 })
       ) { agent, model in
@@ -1552,7 +1578,10 @@ struct WorkspaceView: View {
             return
           }
         #endif
-        workspace.setModel(model, agent: agent)
+        // Without the model in the catalog its levels are unknown.
+        let picked = modelCatalog.first { $0.id == agent }?.models.first { $0.id == model }
+        workspace.setModel(
+          model, agent: agent, levels: picked.map { $0.reasoning?.options?.map(\.id) ?? [] })
       }.disabled(modelPickerDisabled)
     }
   }

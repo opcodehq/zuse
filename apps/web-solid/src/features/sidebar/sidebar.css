@@ -288,3 +288,154 @@
 .sb-activity-row[data-shelf="snoozed"] .sb-row-title, .sb-activity-row[data-shelf="settled"] .sb-row-title { font-size: var(--text-sm); }
 .sb-activity-row[data-shelf="snoozed"] .sb-activity-trail, .sb-activity-row[data-shelf="settled"] .sb-activity-trail { top: 50%; transform: translateY(-50%); }
 .sb-workspace { min-width: 0; flex: 0 1 auto; display: flex; }
+
+/* ---- Activity thread groups (T3 Code outline style: cohesive tint + tree wiring) ---- */
+.sb-tgroup {
+  position: relative;
+  height: 30px;
+  cursor: pointer;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  border-radius: 7px;
+  isolation: isolate;
+  transition: background-color 140ms;
+}
+.sb-tgroup .sb-head-toggle { gap: 6px; }
+.sb-tgroup:hover { background: var(--sb-hover); }
+.sb-tgroup-label {
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+  font-weight: 500;
+  font-size: var(--text-base);
+  transition: color 140ms;
+}
+.sb-tgroup:hover .sb-tgroup-label,
+.sb-tgroup[data-tg-active="true"] .sb-tgroup-label { color: var(--text); }
+.sb-tgroup-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  color: var(--tg-accent, var(--text-muted));
+}
+.sb-tgroup-trail {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 14px;
+  transition: opacity 120ms;
+}
+.sb-tgroup-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--text-muted) 72%, transparent);
+}
+.sb-tgroup-actions {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  opacity: 0; pointer-events: none; transition: opacity 120ms;
+}
+.sb-tgroup:hover .sb-tgroup-actions,
+.sb-tgroup:focus-within .sb-tgroup-actions { opacity: 1; pointer-events: auto; }
+.sb-tgroup:hover .sb-tgroup-trail,
+.sb-tgroup:focus-within .sb-tgroup-trail { opacity: 0; }
+@media (pointer: coarse) {
+  .sb-tgroup-actions { opacity: 1; pointer-events: auto; position: static; transform: none; }
+  .sb-tgroup:hover .sb-tgroup-trail { opacity: 1; }
+}
+.sb-tgroup-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.sb-tgroup-dot[data-status="awaitingInput"] { background: var(--warning, #f59e0b); }
+.sb-tgroup-dot[data-status="working"] { background: var(--accent, #3b82f6); }
+.sb-tgroup-dot[data-status="errored"] { background: var(--danger, #ef4444); }
+.sb-tgroup-dot[data-status="completed"] { background: var(--success, #22c55e); }
+
+[data-tg-color="blue"] { --tg-accent: #3b82f6; }
+[data-tg-color="purple"] { --tg-accent: #8b5cf6; }
+[data-tg-color="pink"] { --tg-accent: #ec4899; }
+[data-tg-color="red"] { --tg-accent: #ef4444; }
+[data-tg-color="orange"] { --tg-accent: #f97316; }
+[data-tg-color="amber"] { --tg-accent: #f59e0b; }
+[data-tg-color="green"] { --tg-accent: #22c55e; }
+[data-tg-color="teal"] { --tg-accent: #14b8a6; }
+[data-tg-color="cyan"] { --tg-accent: #06b6d4; }
+[data-tg-color="gray"] { --tg-accent: #94a3b8; }
+
+/* Continuous subtle tint spanning the header and all its member rows as one cohesive block. */
+.sb-tgroup[data-tg-color]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--tg-accent) 7%, transparent);
+  pointer-events: none;
+}
+.sb-tgroup[data-tg-color][data-tg-open="true"]::before { border-radius: 7px 7px 0 0; }
+.sb-tgroup[data-tg-color]:hover::before { background: color-mix(in srgb, var(--tg-accent) 11%, transparent); }
+
+/* Indented member rows + single-opacity tree connector rail and curved elbow. */
+.sb-item[data-in-group="true"] {
+  padding-left: 20px;
+  isolation: isolate;
+}
+.sb-item[data-in-group="true"][data-tg-color]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--tg-accent) 7%, transparent);
+  pointer-events: none;
+}
+.sb-item[data-in-group="true"][data-last-in-group="true"][data-tg-color]::before {
+  border-radius: 0 0 7px 7px;
+}
+/* Align the tree rail directly beneath the header chevron's center (6px pad + 6px half-chevron = 12px). */
+.sb-tgroup-wire {
+  position: absolute;
+  left: 11.5px;
+  top: -1px;
+  bottom: 0;
+  width: 9px;
+  color: var(--text);
+  opacity: 0.16;
+  pointer-events: none;
+}
+.sb-tgroup-wire[data-active="true"] { opacity: 0.34; }
+.sb-tgroup-rail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: currentColor;
+}
+.sb-tgroup-elbow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  /* Meets the vertical center of the row's title line (18px on 50px cards, 14px on 28px compact rows). */
+  height: 18px;
+  width: 100%;
+  border-left: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  border-bottom-left-radius: 5px;
+  box-sizing: border-box;
+}
+.sb-tgroup-wire[data-compact="true"] .sb-tgroup-elbow { height: 15px; }
+/* Slightly tighten grouped rows' left padding so titles sit right beside the curved branch. */
+.sb-item[data-in-group="true"] .sb-row { padding-left: 6px; }
+
+/* Thread group dialogs */
+.sb-tgroup-list { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+.sb-tgroup-pick {
+  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 6px;
+  color: var(--text); font-size: var(--text-base); background: none; border: 0; cursor: pointer; text-align: left;
+}
+.sb-tgroup-pick:hover { background: var(--hover); }
+.sb-tgroup-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-tgroup-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.sb-tgroup-swatch {
+  width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer;
+  background: var(--tg-accent, transparent); display: inline-flex; align-items: center; justify-content: center;
+}
+.sb-tgroup-swatch-none { border: 1px solid var(--border-strong); color: var(--text-muted); }
+.sb-tgroup-swatch[data-selected="true"] { border-color: var(--text); }
+.sb-tgroup-icons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; color: var(--tg-accent, var(--text)); }
+.sb-tgroup-icon-btn {
+  width: 28px; height: 28px; border-radius: 6px; border: 1px solid transparent; background: none; color: inherit;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.sb-tgroup-icon-btn:hover { background: var(--hover); }
+.sb-tgroup-icon-btn[data-selected="true"] { border-color: var(--accent); background: var(--selected); }

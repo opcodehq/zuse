@@ -165,7 +165,6 @@ commands-commands_stopping_background_tasks =
        *[other] Arrêt de { $count } tâches en arrière-plan
     }
 commands-shortcuts_panel_title = Raccourcis clavier
-commands-shortcuts_panel_description = Tapez ? dans un compositeur vide pour ouvrir ce panneau à tout moment.
 commands-shortcuts_panel_chat = Discussion
 commands-shortcuts_panel_triggers = Saisir dans le compositeur
 commands-shortcuts_panel_trigger_command = Exécuter une commande

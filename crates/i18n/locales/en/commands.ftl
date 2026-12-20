@@ -241,7 +241,6 @@ commands-commands_stopping_background_tasks =
        *[other] Stopping { $count } background tasks
     }
 commands-shortcuts_panel_title = Keyboard shortcuts
-commands-shortcuts_panel_description = Type ? in an empty composer to open this anytime.
 commands-shortcuts_panel_chat = Chat
 commands-shortcuts_panel_triggers = Type in the composer
 commands-shortcuts_panel_trigger_command = Run a command

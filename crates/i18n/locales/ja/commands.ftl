@@ -163,7 +163,6 @@ commands-commands_stopping_background_tasks =
        *[other] { $count } 件のバックグラウンドタスクを停止しています
     }
 commands-shortcuts_panel_title = キーボードショートカット
-commands-shortcuts_panel_description = 空のコンポーザーで ? を入力すると、いつでもこのパネルを開けます。
 commands-shortcuts_panel_chat = チャット
 commands-shortcuts_panel_triggers = コンポーザーで入力
 commands-shortcuts_panel_trigger_command = コマンドを実行

@@ -5,8 +5,9 @@ import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Chat, Session, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { isArchived, titleOf } from "./overlay";
-import { onScopeSwitch, pinnedIds, sections, type SidebarSection } from "./pins";
-import { isCollapsed, option, organization, shelfCollapsed, sidebarLayout } from "./prefs";
+import { onScopeSwitch, pinnedIds, sections, threadGroups, type SidebarSection } from "./pins";
+import { isCollapsed, isThreadGroupCollapsed, option, organization, shelfCollapsed, sidebarLayout } from "./prefs";
+import { clusterGroupedMembers, collapsedGroupIndicator, type ThreadGroup } from "@/core/thread-groups";
 import { basename, time } from "./util";
 import { deviceOnline } from "@/core/util";
 import { isInternChat } from "@/core/interns";
@@ -178,7 +179,11 @@ function scoreChat(chat: Chat, terms: string[]) {
 
 // ---- layout ----
 
-export type Zone = { kind: "pinned" } | { kind: "section"; id: string } | { kind: "regular" } | { kind: "shelf"; shelf: Shelf };
+export type Zone =
+  | { kind: "pinned"; groupId?: string }
+  | { kind: "section"; id: string }
+  | { kind: "regular" }
+  | { kind: "shelf"; shelf: Shelf; groupId?: string };
 
 interface Placed {
   key: string;
@@ -191,12 +196,13 @@ export type Item =
   | (Placed & { kind: "pinned"; open: boolean; count: number })
   | (Placed & { kind: "section"; section: SidebarSection; count: number })
   | (Placed & { kind: "shelf"; shelf: Shelf; open: boolean; collapsible: boolean; count: number })
+  | (Placed & { kind: "threadGroup"; shelf: Shelf; group: ThreadGroup; count: number; open: boolean; hasVisibleMembers: boolean; active: boolean; collapsedIndicator: Indicator | null })
   /** Fills spare height so the lower Activity shelves sit at the bottom; List sizes it. */
   | (Placed & { kind: "spacer" })
   | (Placed & { kind: "more" })
-  | (Placed & { kind: "cloud"; entry: CloudActivityEntry })
+  | (Placed & { kind: "cloud"; entry: CloudActivityEntry; groupId?: string; groupColor?: string | null; lastInGroup?: boolean; groupActive?: boolean })
   | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; cloud?: { projectId: string; repository: string }; open: boolean; count: number })
-  | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
+  | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf; groupId?: string; groupColor?: string | null; lastInGroup?: boolean; groupActive?: boolean })
   | (Placed & { kind: "note"; text: string; zone: Zone | null })
   | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; at: number; nested: boolean; pending: boolean });
 
@@ -479,6 +485,9 @@ export function activityBuckets(at: number, filter: string | null = option("spac
   const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.internsReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
+  const groups = threadGroups();
+  const groupOf = new Map<string, { groupId: string; order: number }>();
+  for (const g of groups) g.sessionIds.forEach((sid, order) => { if (!groupOf.has(sid)) groupOf.set(sid, { groupId: g.id, order }); });
   const status = new Map<string, Indicator>();
   for (const chat of Object.values(state.chats)) {
     if (chat.parentChatId || isArchived(chat)) continue;
@@ -493,7 +502,8 @@ export function activityBuckets(at: number, filter: string | null = option("spac
     else if (!signal.running && !signal.urgent && status.get(chat.id) === "working") status.set(chat.id, unseen(chat) ? "completed" : "idle");
     const seen = observed.get(chat.id)!;
     const attention = chatAttentionState(chat.id, at);
-    const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working && showWorking);
+    const inGroup = groupOf.has(chat.id);
+    const shelf = shelfFor(attention, pinRank.has(chat.id), seen.working && showWorking && !inGroup);
     const rank =
       shelf === "pinned" ? -(pinRank.get(chat.id) ?? 0)
         : shelf === "active" ? activeRank(activityAt(chat), seen.returnedAt)
@@ -506,30 +516,80 @@ export function activityBuckets(at: number, filter: string | null = option("spac
   return { buckets, status, total: listed.length };
 }
 
+/** Groups a thread can join: unsettled, non-archived groups, sorted alphabetically. */
+export function listedThreadGroups(at: number): ThreadGroup[] {
+  return threadGroups()
+    .filter((group) =>
+      group.sessionIds.length === 0 ||
+      group.sessionIds.some((sid) => {
+        if (sid.startsWith("cloud:")) return true;
+        const chat = state.chats[sid];
+        return !!chat && !isArchived(chat) && chatAttentionState(sid, at).mode !== "settled";
+      }),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
 export const [settledLimit, setSettledLimit] = createSignal(10);
 onScopeSwitch(() => setSettledLimit(10));
 createRoot(() => createEffect(() => option("spaceFilter"), () => { setSettledLimit(10); }));
 export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
   const at = input.at;
   const { buckets, status, total } = activityBuckets(at);
+  const groups = threadGroups();
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const groupOf = new Map<string, { groupId: string; order: number }>();
+  for (const g of groups) g.sessionIds.forEach((sid, order) => { if (!groupOf.has(sid)) groupOf.set(sid, { groupId: g.id, order }); });
+
   const items: Item[] = [];
   const selected = uiView.selectedChatId;
   const selectedRoot = selected ? state.chats[selected]?.threadId ?? selected : null;
-  const row = (chat: Chat, top: number, twoLine: boolean, zone: Zone, showQuiet = false) =>
+  const row = (chat: Chat, top: number, twoLine: boolean, zone: Zone, showQuiet = false, group?: ThreadGroup, lastInGroup?: boolean, groupActive?: boolean) =>
     items.push({
       kind: "row", key: `c:${chat.id}`, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), chatId: chat.id,
-      indicator: status.get(chat.id) ?? indicatorFor(chat, at), nested: false, twoLine, zone, showQuiet,
+      indicator: status.get(chat.id) ?? indicatorFor(chat, at), nested: !!group, twoLine, zone, showQuiet,
       shelf: zone.kind === "shelf" ? zone.shelf : "pinned",
+      groupId: group?.id,
+      groupColor: group?.color ?? null,
+      lastInGroup,
+      groupActive,
     });
   const filter = option("spaceFilter");
   const space = filter ? state.spaces[filter] : undefined;
   const filterKey = space ? space.repositoryId ? `repo:${space.repositoryId}` : space.remoteRepository ? `remote:${space.remoteRepository}` : `project:${space.id}` : filter?.startsWith("cloud-project:") ? filter : null;
   const clouds = cloudActivityEntries(at).filter(row => !filter || (!!filterKey && row.projectKey === filterKey));
+
+  // Build per-shelf member lists, promoting grouped Active members into Pinned when any member is Pinned.
+  type Member = { id: string; rank: number; chat?: Chat; cloud?: CloudActivityEntry; indicator: Indicator };
+  const byShelf: Record<Shelf, Member[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
   for (const shelf of ["pinned", "active", "working", "snoozed", "settled"] as Shelf[]) {
-    const members: { id: string; rank: number; chat?: Chat; cloud?: CloudActivityEntry }[] = [
-      ...buckets[shelf].map(value => ({ ...value, id: value.chat.id })),
-      ...clouds.filter(entry => entry.shelf === shelf).map(entry => ({ id: entry.id, rank: entry.rank, cloud: entry })),
+    byShelf[shelf] = [
+      ...buckets[shelf].map(value => ({ ...value, id: value.chat.id, indicator: status.get(value.chat.id) ?? indicatorFor(value.chat, at) })),
+      ...clouds
+        .filter(entry => {
+          const effectiveShelf = entry.shelf === "working" && groupOf.has(entry.id) ? "active" : entry.shelf;
+          return effectiveShelf === shelf;
+        })
+        .map(entry => ({ id: entry.id, rank: entry.rank, cloud: entry, indicator: entry.status })),
     ].sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id));
+  }
+  const pinnedGroups = new Set<string>();
+  for (const m of byShelf.pinned) {
+    const info = groupOf.get(m.id);
+    if (info) pinnedGroups.add(info.groupId);
+  }
+  if (pinnedGroups.size) {
+    const stayActive: Member[] = [];
+    for (const m of byShelf.active) {
+      const info = groupOf.get(m.id);
+      if (info && pinnedGroups.has(info.groupId)) byShelf.pinned.push(m);
+      else stayActive.push(m);
+    }
+    byShelf.active = stayActive;
+  }
+
+  for (const shelf of ["pinned", "active", "working", "snoozed", "settled"] as Shelf[]) {
+    const members = clusterGroupedMembers(byShelf[shelf], groupOf, shelf === "active");
     if ((!members.length && (shelf === "working" || shelf === "snoozed")) || (shelf === "pinned" && !members.length && !input.dragging)) continue;
     // The lower shelves rest at the bottom when the list is short.
     if (quietShelf(shelf) && !items.some(item => item.kind === "spacer")) items.push({ kind: "spacer", key: "activity-spacer", top: 0, size: 0 });
@@ -537,12 +597,15 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
     const open = !(collapsible && shelfCollapsed(shelf));
     const gap = items.length ? SECTION_GAP : 0;
     if (collapsible || input.dragging) items.push({ kind: "shelf", key: `shelf:${shelf}`, top: gap, size: gap + HEADER, shelf, open, collapsible, count: members.length });
-    const zone: Zone = shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf };
+    const baseZone: Zone = shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf };
     // Pinned, Active and Working are cards; parked Snoozed and Settled rows are compact.
     const twoLine = shelf !== "snoozed" && shelf !== "settled";
-    const addRow = (member: typeof members[number], top: number) => {
-      if (member.chat) row(member.chat, top, twoLine, zone, shelf === "snoozed");
-      else if (member.cloud) items.push({ kind: "cloud", key: member.id, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), entry: member.cloud });
+    const addRow = (member: Member, top: number, group?: ThreadGroup, lastInGroup?: boolean, groupActive?: boolean) => {
+      const zone: Zone = group
+        ? (shelf === "pinned" ? { kind: "pinned", groupId: group.id } : { kind: "shelf", shelf, groupId: group.id })
+        : baseZone;
+      if (member.chat) row(member.chat, top, twoLine, zone, shelf === "snoozed", group, lastInGroup, groupActive);
+      else if (member.cloud) items.push({ kind: "cloud", key: member.id, top, size: top + (twoLine ? ROW_TWO : ROW_ONE), entry: member.cloud, groupId: group?.id, groupColor: group?.color ?? null, lastInGroup, groupActive });
     };
     if (!open) {
       // A collapsed shelf still shows the open thread, so it never disappears from view.
@@ -551,11 +614,50 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
       continue;
     }
     if (!members.length) {
-      items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine ? ROW_TWO : ROW_ONE), text: SHELF_EMPTY[shelf], zone });
+      items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine ? ROW_TWO : ROW_ONE), text: SHELF_EMPTY[shelf], zone: baseZone });
       continue;
     }
-    members.filter((member, index) => shelf !== "settled" || index < settledLimit() || member.id === selectedRoot)
-      .forEach((member, index) => addRow(member, index ? LIST_GAP : BODY_INSET));
+    const visibleMembers = members.filter((member, index) => shelf !== "settled" || index < settledLimit() || member.id === selectedRoot);
+    let firstInShelf = true;
+    let prevWasGroup = false;
+    for (let i = 0; i < visibleMembers.length; ) {
+      const info = groupOf.get(visibleMembers[i]!.id);
+      const group = info ? groupById.get(info.groupId) : undefined;
+      if (group) {
+        const start = i;
+        while (i < visibleMembers.length && groupOf.get(visibleMembers[i]!.id)?.groupId === group.id) i++;
+        const slice = visibleMembers.slice(start, i);
+        const groupCollapsed = isThreadGroupCollapsed(shelf, group.id);
+        const collapsedIndicator = groupCollapsed ? collapsedGroupIndicator(slice.map((m) => m.indicator)) : null;
+        const groupActive = selectedRoot !== null && slice.some((m) => m.id === selectedRoot);
+        const shownSlice = slice.filter((member) => !groupCollapsed || member.id === selectedRoot);
+        const headTop = firstInShelf ? BODY_INSET : 8;
+        firstInShelf = false;
+        prevWasGroup = true;
+        items.push({
+          kind: "threadGroup",
+          key: `tg:${shelf}:${group.id}`,
+          top: headTop,
+          size: headTop + 30,
+          shelf,
+          group,
+          count: slice.length,
+          open: !groupCollapsed,
+          hasVisibleMembers: shownSlice.length > 0,
+          active: groupActive,
+          collapsedIndicator,
+        });
+        shownSlice.forEach((member, idx) => {
+          addRow(member, 0, group, idx === shownSlice.length - 1, groupActive);
+        });
+      } else {
+        const top = firstInShelf ? BODY_INSET : prevWasGroup ? 8 : LIST_GAP;
+        addRow(visibleMembers[i]!, top);
+        firstInShelf = false;
+        prevWasGroup = false;
+        i++;
+      }
+    }
     if (shelf === "settled" && members.length > settledLimit()) items.push({ kind: "more", key: "settled:more", top: LIST_GAP, size: LIST_GAP + HEADER });
   }
   return { items, mode: "activity", total: total + clouds.length };

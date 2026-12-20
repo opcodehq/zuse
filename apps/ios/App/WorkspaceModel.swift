@@ -233,7 +233,19 @@ private struct CloudLaunch {
   private var heartbeatTask: Task<Void, Never>?
   /// Cloud workspaces whose runtime only takes server-admitted commands.
   private var admittedWorkspaces = Set<String>()
-  /// The model and permissions picked in cloud chats, for their next message.
+  /// The open chat's settings, as its next message uses them.
+  struct ChatSettings: Equatable {
+    let chat: String
+    var access: String
+    var reasoning: String?
+  }
+  /// What was read last; it may still be another chat's.
+  var chatSettings: ChatSettings?
+  /// The open chat's settings, or nil until they are known or when its computer has none.
+  var openChatSettings: ChatSettings? {
+    chatSettings?.chat == selectedSession?.id ? chatSettings : nil
+  }
+  /// The model, reasoning and permissions picked in cloud chats, for their next message.
   @ObservationIgnored private var cloudChoices =
     UserDefaults.standard.data(forKey: "cloudChat.choices").flatMap {
       try? JSONDecoder().decode(CloudChatChoices.self, from: $0)
@@ -275,7 +287,22 @@ private struct CloudLaunch {
     let hostName: String
     let computer: ConnectedComputer
     var id: String { computer.deviceId ?? computer.id }
-    var name: String { computer.label.isEmpty ? "Computer" : computer.label }
+    var name: String { computer.displayName }
+  }
+  /// What computers called themselves when last connected, by environment.
+  private var computerNames =
+    UserDefaults.standard.dictionary(forKey: "computer.names") as? [String: String] ?? [:]
+  func learnName(_ name: String?, of environment: String) {
+    guard let name = ComputerName.known(name), computerNames[environment] != name else { return }
+    computerNames[environment] = name
+    UserDefaults.standard.set(computerNames, forKey: "computer.names")
+  }
+  /// An account computer's name: the one it was linked with, else its own.
+  func computerName(_ environment: String, label: String?) -> String {
+    ComputerName.known(label) ?? computerNames[environment] ?? ComputerName.placeholder
+  }
+  func computerName(_ environment: RemoteEnvironment) -> String {
+    computerName(environment.id, label: environment.label)
   }
   /// Environments connected on the user's primary computer(s) that aren't already listed in
   /// Paired or Zuse account.
@@ -304,7 +331,7 @@ private struct CloudLaunch {
     if let link = item.computer.reachablePairingLink {
       Task {
         do {
-          try await pair(link, label: item.name)
+          try await pair(link, label: ComputerName.known(item.computer.label))
         } catch {
           self.error = error.localizedDescription
         }
@@ -1495,6 +1522,7 @@ private struct CloudLaunch {
       let saved = CanonicalWorkspace.session(chat)
     {
       if source?.isCloud == true { cloudChoices.settle(chat: open.id, config: chat["config"]) }
+      showSettings(chat["config"], of: open)
       let row = withCloudChoice(saved)
       guard row != open, !row.title.isEmpty else { return followProject() }
       selectedSession = row
@@ -1926,11 +1954,14 @@ private struct CloudLaunch {
   }
   var selectedModelOptions: [String: String] {
     get {
-      sessionModelOptions[(operationScope ?? "preview") + ":" + (selectedSession?.id ?? "")] ?? [:]
+      if let reasoning = openChatSettings?.reasoning { return ["reasoning": reasoning] }
+      return sessionModelOptions[
+        (operationScope ?? "preview") + ":" + (selectedSession?.id ?? "")] ?? [:]
     }
     set {
       sessionModelOptions[(operationScope ?? "preview") + ":" + (selectedSession?.id ?? "")] =
         newValue
+      if openChatSettings != nil, let level = newValue["reasoning"] { setReasoning(level) }
     }
   }
   private var sessionModelOptions: [String: [String: String]] = [:]
@@ -2015,6 +2046,8 @@ private struct CloudLaunch {
     let generation = lease.generation
     defer { sessionActivity.end(lease) }
     do {
+      // A message runs with the settings picked before it was sent.
+      await settingsChange?.value
       let queued = try await archive.load(session.id).pending
       for message in queued {
         guard generation == sessionGeneration, connectionState == "Connected" else { return }
@@ -2214,16 +2247,60 @@ private struct CloudLaunch {
   }
 
   /// Changes what the open chat's next message runs on: another model, or another agent. A turn
-  /// under way keeps its own. The picks of a sheet are made one after another.
-  func setModel(_ model: String, agent: String) {
-    let last = modelChange
-    modelChange = Task {
+  /// under way keeps its own. `levels` are the model's reasoning levels, when known.
+  func setModel(_ model: String, agent: String, levels: [String]?) {
+    changeSettings { await $0.changeModel(model, agent: agent, levels: levels) }
+  }
+  /// Settings change one after another: each builds on the config the last one left.
+  @discardableResult
+  private func changeSettings(_ change: @escaping (WorkspaceModel) async -> Void) -> Task<
+    Void, Never
+  > {
+    let last = settingsChange
+    let task = Task {
       await last?.value
-      await changeModel(model, agent: agent)
+      await change(self)
+    }
+    settingsChange = task
+    return task
+  }
+  @ObservationIgnored private var settingsChange: Task<Void, Never>?
+  /// Shows a chat's saved config, with what is picked for its next message.
+  private func showSettings(_ saved: JSONValue, of session: SessionRow) {
+    guard case .object = saved, selectedSession?.id == session.id else { return }
+    let config =
+      source?.isCloud == true ? cloudChoices.applied(to: saved, chat: session.id) : saved
+    let settings = ChatSettings(
+      chat: session.id, access: AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask),
+      reasoning: config["reasoning"].string)
+    if settings != chatSettings { chatSettings = settings }
+  }
+  func loadChatSettings() async {
+    guard let session = selectedSession, let rpc, await rpc.canonical,
+      let config = try? await chatConfig(session, via: rpc)
+    else { return }
+    showSettings(config, of: session)
+  }
+  /// Changes the open chat's reasoning level; the next message runs with it.
+  func setReasoning(_ level: String) {
+    guard let session = selectedSession else { return }
+    if openChatSettings != nil { chatSettings?.reasoning = level }
+    guard let rpc else { return }
+    changeSettings { workspace in
+      guard workspace.rpc === rpc, await rpc.canonical, workspace.connectionState == "Connected"
+      else { return await workspace.loadChatSettings() }
+      do {
+        if workspace.source?.isCloud == true {
+          let config = try await workspace.chatConfig(session, via: rpc)
+          workspace.cloudChoices.pick(reasoning: level, chat: session.id, config: config)
+        } else {
+          try await CanonicalWorkspace(rpc).setReasoning(chatID: session.id, level: level)
+        }
+      } catch { workspace.error = error.localizedDescription }
+      await workspace.loadChatSettings()
     }
   }
-  @ObservationIgnored private var modelChange: Task<Void, Never>?
-  private func changeModel(_ model: String, agent: String) async {
+  private func changeModel(_ model: String, agent: String, levels: [String]?) async {
     guard sessionReady, let session = selectedSession, let rpc, connectionState == "Connected"
     else { return }
     let generation = sessionGeneration
@@ -2232,18 +2309,25 @@ private struct CloudLaunch {
         if source?.isCloud == true {
           let config = try await chatConfig(session, via: rpc)
           guard generation == sessionGeneration else { return }
+          let reasoning = cloudChoices.applied(to: config, chat: session.id)["reasoning"].string
           cloudChoices.pick(
             .harness, agent, chat: session.id, saved: config["harness"].string ?? "")
           cloudChoices.pick(
             .model, model, chat: session.id, saved: config["model"].string ?? "")
+          // The level stays where the new model has it. The saved model has its saved one.
+          let back = agent == config["harness"].string && model == config["model"].string
+          let kept = reasoning.flatMap { levels?.contains($0) == true ? $0 : nil }
+          cloudChoices.pick(reasoning: back ? nil : kept, chat: session.id, config: config)
           selectedSession = session.with(providerId: agent, model: model)
+          showSettings(config, of: session)
           return
         }
         let updated = try await CanonicalWorkspace(rpc).setModel(
-          chatID: session.id, harness: agent, model: model)
+          chatID: session.id, harness: agent, model: model, levels: levels)
         guard generation == sessionGeneration else { return }
         selectedSession = updated
         sessions = sessions.map { $0.id == updated.id ? updated : $0 }
+        await loadChatSettings()
         return
       }
       guard agent == session.providerId, transcript.activeTurnID == nil else { return }
@@ -2267,6 +2351,10 @@ private struct CloudLaunch {
   }
   /// Changes a chat's access level; the next message runs under it.
   func setAccess(_ level: String, for session: SessionRow) async {
+    if chatSettings?.chat == session.id { chatSettings?.access = level }
+    await changeSettings { await $0.changeAccess(level, for: session) }.value
+  }
+  private func changeAccess(_ level: String, for session: SessionRow) async {
     guard let rpc, await rpc.canonical, connectionState == "Connected" else { return }
     do {
       if source?.isCloud == true {
@@ -2277,7 +2365,10 @@ private struct CloudLaunch {
         return
       }
       try await CanonicalWorkspace(rpc).setAccess(chatID: session.id, level: level)
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      self.error = error.localizedDescription
+      await loadChatSettings()
+    }
   }
   /// A cloud chat, with the model picked for its next message.
   private func withCloudChoice(_ session: SessionRow) -> SessionRow {
@@ -2481,6 +2572,8 @@ private struct CloudLaunch {
     sent = []
     NewChatDraft.shared.erase()
     cloudChoices = CloudChatChoices()
+    computerNames = [:]
+    UserDefaults.standard.removeObject(forKey: "computer.names")
     startedSessions = []
     accountWorkspaces = []
     selectedWorkspace = .personal

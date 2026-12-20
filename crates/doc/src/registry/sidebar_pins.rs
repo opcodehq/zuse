@@ -39,6 +39,9 @@ impl RegistryDoc {
         if let SidebarPinChange::Section { change } = change {
             return self.change_sidebar_section(change);
         }
+        if let SidebarPinChange::Group { change } = change {
+            return self.change_thread_group(change);
+        }
         let id = change.session_id();
         if id.is_empty()
             || id.len() > 256

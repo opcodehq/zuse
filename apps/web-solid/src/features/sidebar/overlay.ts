@@ -2,6 +2,7 @@
 // state. Never a copy of server data: each intent clears once the watched row agrees, or reverts
 // when the request fails.
 import type { Chat } from "@/core/protocol";
+import type { Shelf } from "@/core/activity-model";
 import { state } from "@/core/store";
 import { createEffect, createRoot, createSignal, createStore } from "solid-js";
 
@@ -43,6 +44,12 @@ export const [renaming, setRenaming] = createSignal<string | null>(null);
 /** The chat being dragged, so drop zones can show themselves. */
 export const [dragging, setDragging] = createSignal<string | null>(null);
 
+/** The thread group header being dragged, if any. */
+export const [draggingGroup, setDraggingGroup] = createSignal<{ shelf: Shelf; groupId: string } | null>(null);
+
+/** Group ID waiting to claim the next newly created thread ("New thread in group"). */
+export const [pendingNewThreadGroup, setPendingNewThreadGroup] = createSignal<string | null>(null);
+
 export const [searchOpen, setSearchOpen] = createSignal(false);
 export const [query, setQuery] = createSignal("");
 
@@ -50,6 +57,8 @@ export type SidebarDialog =
   | { kind: "deleteChat"; chatId: string }
   | { kind: "renameProject"; spaceId: string }
   | { kind: "removeProject"; spaceId: string }
-  | { kind: "section"; sectionId: string | null; assign?: string };
+  | { kind: "section"; sectionId: string | null; assign?: string }
+  | { kind: "addToGroup"; sessionId: string }
+  | { kind: "editGroup"; groupId: string };
 
 export const [dialog, setDialog] = createSignal<SidebarDialog | null>(null);

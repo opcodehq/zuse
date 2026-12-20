@@ -5,8 +5,27 @@
   const label = document.createElement("span");
   document.querySelector("header").append(label);
   let socket, ready = false;
+  let pendingMove = null, moveRaf = 0, lastX = -1, lastY = -1;
   function send(message) {
     if (ready) socket.send(message);
+  }
+  function clearMove() {
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+    pendingMove = null;
+  }
+  function flushMove() {
+    moveRaf = 0;
+    if (!pendingMove || !ready) { pendingMove = null; return; }
+    if (socket.bufferedAmount > 4096) {
+      moveRaf = requestAnimationFrame(flushMove);
+      return;
+    }
+    const [x, y] = pendingMove;
+    pendingMove = null;
+    if (x !== lastX || y !== lastY) {
+      lastX = x; lastY = y;
+      socket.send("move " + x + " " + y);
+    }
   }
   function attach() {
     if (!sessionStorage.viewer) return setTimeout(attach, 500);
@@ -15,27 +34,45 @@
     socket.onmessage = () => { ready = true; label.textContent = "Click desktop to control"; };
     socket.onclose = () => {
       ready = false;
+      clearMove();
+      lastX = lastY = -1;
       label.textContent = "Input disconnected";
       setTimeout(attach, 2000);
     };
   }
-  function position(e) {
+  function coords(e) {
     const r = canvas.getBoundingClientRect();
     const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
     const x = Math.floor((e.clientX-r.left-(r.width-canvas.width*scale)/2)/scale);
     const y = Math.floor((e.clientY-r.top-(r.height-canvas.height*scale)/2)/scale);
-    send('move ' + Math.max(0, Math.min(canvas.width-1,x)) + ' ' + Math.max(0, Math.min(canvas.height-1,y)));
+    return [
+      Math.max(0, Math.min(canvas.width - 1, x)),
+      Math.max(0, Math.min(canvas.height - 1, y)),
+    ];
   }
-  canvas.onpointermove = position;
+  function positionNow(e) {
+    clearMove();
+    const [x, y] = coords(e);
+    if (x !== lastX || y !== lastY) {
+      lastX = x; lastY = y;
+      send("move " + x + " " + y);
+    }
+  }
+  canvas.onpointermove = e => {
+    const [x, y] = coords(e);
+    if (x === lastX && y === lastY && !pendingMove) return;
+    pendingMove = [x, y];
+    if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+  };
   canvas.onpointerdown = e => {
     e.preventDefault(); canvas.focus(); canvas.setPointerCapture(e.pointerId);
-    position(e); if (e.button <= 2) send('button '+(e.button+1)+' 1');
+    positionNow(e); if (e.button <= 2) send('button '+(e.button+1)+' 1');
   };
-  canvas.onpointerup = e => { position(e); if(e.button <= 2) send('button '+(e.button+1)+' 0'); };
-  canvas.onpointercancel = canvas.onblur = () => send("release");
+  canvas.onpointerup = e => { positionNow(e); if(e.button <= 2) send('button '+(e.button+1)+' 0'); };
+  canvas.onpointercancel = canvas.onblur = () => { clearMove(); send("release"); };
   canvas.oncontextmenu = e => e.preventDefault();
   canvas.addEventListener("wheel", e => {
-    e.preventDefault(); position(e);
+    e.preventDefault(); positionNow(e);
     const b = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? (e.deltaY < 0 ? 4 : 5) : (e.deltaX < 0 ? 6 : 7);
     send('button '+b+' 1'); send('button '+b+' 0');
   }, {passive:false});

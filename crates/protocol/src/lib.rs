@@ -62,6 +62,7 @@ pub mod rpc_probe;
 pub mod session_commands;
 pub mod sidebar_pins;
 pub mod skew;
+pub mod thread_groups;
 pub mod view;
 pub mod visual_session;
 pub mod voice;
@@ -78,6 +79,7 @@ pub use chat_config::ChatConfigPatch;
 pub use entities::*;
 pub use preview::*;
 pub use sidebar_pins::*;
+pub use thread_groups::*;
 pub use workflow::*;
 pub use workspace::*;
 

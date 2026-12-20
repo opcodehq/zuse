@@ -87,12 +87,15 @@ pub enum SidebarPinChange {
     Section {
         change: SidebarSectionChange,
     },
+    Group {
+        change: crate::ThreadGroupChange,
+    },
 }
 
 impl SidebarPinChange {
     pub fn session_id(&self) -> &str {
         match self {
-            Self::Section { .. } => "",
+            Self::Section { .. } | Self::Group { .. } => "",
             Self::Pin { session_id, .. }
             | Self::Move { session_id, .. }
             | Self::Unpin { session_id } => session_id,
@@ -108,13 +111,16 @@ impl SidebarPinChange {
             }
             return;
         }
+        if matches!(self, Self::Group { .. }) {
+            return;
+        }
         let id = self.session_id();
         if matches!(self, Self::Move { .. }) && !ids.iter().any(|v| v == id) {
             return;
         }
         ids.retain(|v| v != id);
         let (after, before) = match self {
-            Self::Unpin { .. } | Self::Section { .. } => return,
+            Self::Unpin { .. } | Self::Section { .. } | Self::Group { .. } => return,
             Self::Pin { after, before, .. } | Self::Move { after, before, .. } => (after, before),
         };
         let index = before
@@ -176,6 +182,12 @@ impl SidebarPinChange {
             }
             Self::Section { change } => change.project(sections),
             _ => {}
+        }
+    }
+
+    pub fn project_thread_groups(&self, groups: &mut Vec<crate::ThreadGroup>) {
+        if let Self::Group { change } = self {
+            change.project(groups);
         }
     }
 }

@@ -639,6 +639,72 @@ fn sidebar_sections_sync_metadata_membership_and_delete_without_deleting_session
 }
 
 #[test]
+fn thread_groups_sync_orthogonal_to_pins_and_dissolve_cleanly() {
+    use zuse_protocol::{SidebarPinChange, ThreadGroupChange::*};
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    pin_sessions(&mut a, &["s1"]);
+    a.change_sidebar_pin(&SidebarPinChange::Group {
+        change: Create {
+            id: "grp-1".into(),
+            name: "Launch".into(),
+            icon: Some("rocket".into()),
+            color: Some("blue".into()),
+            session_ids: vec!["s1".into(), "cloud:ws-1".into()],
+        },
+    })
+    .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let prefs = b.sidebar_preferences().unwrap();
+    assert_eq!(prefs.pinned_session_ids, ["s1"]);
+    assert_eq!(prefs.thread_groups.len(), 1);
+    assert_eq!(prefs.thread_groups[0].name, "Launch");
+    assert_eq!(prefs.thread_groups[0].icon.as_deref(), Some("rocket"));
+    assert_eq!(prefs.thread_groups[0].color.as_deref(), Some("blue"));
+    assert_eq!(prefs.thread_groups[0].session_ids, ["s1", "cloud:ws-1"]);
+
+    b.change_sidebar_pin(&SidebarPinChange::Group {
+        change: Assign {
+            session_id: "s2".into(),
+            group_id: Some("grp-1".into()),
+            after: None,
+            before: Some("cloud:ws-1".into()),
+        },
+    })
+    .unwrap();
+    a.change_sidebar_pin(&SidebarPinChange::Group {
+        change: Update {
+            id: "grp-1".into(),
+            name: "Launch v2".into(),
+            icon: Some("sparkles".into()),
+            color: Some("purple".into()),
+        },
+    })
+    .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert_eq!(prefs, b.sidebar_preferences().unwrap());
+    assert_eq!(prefs.thread_groups[0].name, "Launch v2");
+    assert_eq!(prefs.thread_groups[0].icon.as_deref(), Some("sparkles"));
+    assert_eq!(prefs.thread_groups[0].color.as_deref(), Some("purple"));
+    assert_eq!(
+        prefs.thread_groups[0].session_ids,
+        ["s1", "s2", "cloud:ws-1"]
+    );
+
+    b.change_sidebar_pin(&SidebarPinChange::Group {
+        change: Dissolve { id: "grp-1".into() },
+    })
+    .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert!(prefs.thread_groups.is_empty());
+    assert_eq!(prefs.pinned_session_ids, ["s1"]);
+}
+
+#[test]
 fn sidebar_sections_migration_is_replay_safe_and_preserves_newer_remote_intent() {
     use zuse_protocol::SidebarSectionChange::*;
     let mut a = RegistryDoc::new("a");
