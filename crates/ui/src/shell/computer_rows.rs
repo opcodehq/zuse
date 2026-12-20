@@ -174,6 +174,7 @@ impl Shell {
 
     /// Open a sidebar row's chat on its own computer.
     pub(super) fn open_row(&mut self, on: &RowComputer, row: RowId, cx: &mut Context<Self>) {
+        self.pending_new_thread_group = None;
         self.open_computer_chat(
             sidebar_model::ComputerRow {
                 computer: on.key.clone(),

@@ -357,6 +357,10 @@ impl WorkspaceHost {
                 .as_ref()
                 .map(|p| p.sections.clone())
                 .unwrap_or_default(),
+            thread_groups: preferences
+                .as_ref()
+                .map(|p| p.thread_groups.clone())
+                .unwrap_or_default(),
             pinned_session_ids: preferences
                 .map(|preferences| preferences.pinned_session_ids)
                 .unwrap_or_default(),
@@ -1973,6 +1977,10 @@ impl WorkspaceHostInner {
             .as_ref()
             .map(|p| p.sections.clone())
             .unwrap_or_default();
+        let thread_groups = preferences
+            .as_ref()
+            .map(|p| p.thread_groups.clone())
+            .unwrap_or_default();
         let pins = preferences
             .map(|p| p.pinned_session_ids)
             .unwrap_or_default();
@@ -1988,6 +1996,7 @@ impl WorkspaceHostInner {
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
                 && current.sections == sections
+                && current.thread_groups == thread_groups
                 && current.attention == attention
                 && current.zapper_bindings == zapper_bindings
             {
@@ -2001,6 +2010,7 @@ impl WorkspaceHostInner {
                 initialized,
                 pinned_session_ids: pins,
                 sections,
+                thread_groups,
             };
             true
         });

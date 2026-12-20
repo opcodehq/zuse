@@ -133,6 +133,7 @@ mod slack_link;
 pub(crate) mod spaces;
 mod submenu;
 mod summary_pull_request;
+mod thread_groups;
 mod thread_search;
 mod usage_dashboard;
 mod workspace_identity;
@@ -2779,6 +2780,14 @@ pub struct Shell {
     rename_space_dialog: Option<RenameSpaceDialog>,
     section_dialog: Option<sidebar_sections::SectionDialog>,
     section_menu: Option<(String, String, Point<Pixels>)>,
+    thread_group_dialog: Option<thread_groups::ThreadGroupDialog>,
+    thread_group_menu: Option<(
+        String,
+        zuse_protocol::activity::ActivityShelf,
+        String,
+        Point<Pixels>,
+    )>,
+    pending_new_thread_group: Option<(String, String)>,
     section_header_hover: Option<String>,
     section_menu_focus: FocusHandle,
     section_menu_active: Option<usize>,
@@ -3663,6 +3672,9 @@ impl Shell {
             rename_space_dialog: None,
             section_dialog: None,
             section_menu: None,
+            thread_group_dialog: None,
+            thread_group_menu: None,
+            pending_new_thread_group: None,
             section_header_hover: None,
             section_menu_focus: cx.focus_handle(),
             section_menu_active: None,
@@ -4501,6 +4513,9 @@ impl Shell {
         self.rename_space_dialog = None;
         self.section_dialog = None;
         self.section_menu = None;
+        self.thread_group_dialog = None;
+        self.thread_group_menu = None;
+        self.pending_new_thread_group = None;
         self.background_stop_armed_at = None;
         self.add_space = None;
         self.project_setup = None;
@@ -8839,6 +8854,8 @@ impl Shell {
             || self.voice.read(cx).stage_open
             || self.section_dialog.is_some()
             || self.section_menu.is_some()
+            || self.thread_group_dialog.is_some()
+            || self.thread_group_menu.is_some()
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
             || self.missing_folder.is_some()
@@ -14325,6 +14342,63 @@ impl Shell {
                     } else {
                         menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_PIN, pin, cx))
                     };
+                    let menu = if thread_zapper.is_none() && self.sidebar_activity() {
+                        let current_group = self.thread_group_for_session(on, &chat_id, cx);
+                        let group_id = chat_id.clone();
+                        let group_comp = menu_state.computer.clone();
+                        let add_label = if current_group.is_some() {
+                            "Move to group…"
+                        } else {
+                            "Add to group…"
+                        };
+                        let add_row = popover::menu_row(
+                            &theme,
+                            false,
+                            format!("chat-menu-group-add-{chat_id}"),
+                        )
+                        .id("chat-menu-group-add")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = group_id.clone();
+                            this.on_row_computer(&group_comp, cx, |this, on, cx| {
+                                this.open_add_to_thread_group_dialog(on, id, cx);
+                            });
+                        }))
+                        .child(
+                            icon(icons::FOLDER_TREE)
+                                .size(px(16.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .child(SharedString::from(add_label));
+                        let menu = menu.child(add_row);
+                        if current_group.is_some() {
+                            let rm_id = chat_id.clone();
+                            let rm_comp = menu_state.computer.clone();
+                            let rm_row = popover::menu_row(
+                                &theme,
+                                false,
+                                format!("chat-menu-group-remove-{chat_id}"),
+                            )
+                            .id("chat-menu-group-remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_chat_menu(cx);
+                                let id = rm_id.clone();
+                                this.on_row_computer(&rm_comp, cx, |this, on, cx| {
+                                    this.assign_thread_group(on, &id, None, None, None, cx);
+                                });
+                            }))
+                            .child(
+                                icon(icons::CLOSE)
+                                    .size(px(16.0))
+                                    .text_color(theme.text_muted),
+                            )
+                            .child(SharedString::from("Remove from group"));
+                            menu.child(rm_row)
+                        } else {
+                            menu
+                        }
+                    } else {
+                        menu
+                    };
                     menu.child(self.chat_menu_hover_row(CHAT_MENU_ROW_ARCHIVE, archive, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_COPY, copy, cx))
                         .child(self.chat_menu_hover_row(CHAT_MENU_ROW_SLACK, slack, cx))
@@ -14397,6 +14471,7 @@ impl Shell {
 
         overlays.extend(self.render_space_overlays(viewport, window, cx));
         overlays.extend(self.render_section_overlays(viewport, window, cx));
+        overlays.extend(self.render_thread_group_overlays(viewport, window, cx));
         if let Some(overlay) = self.render_command_palette(viewport, window, cx) {
             overlays.push(overlay);
         }

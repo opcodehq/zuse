@@ -34,6 +34,8 @@ pub struct SidebarPreferences {
     pub pinned_session_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SidebarSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_groups: Vec<crate::ThreadGroup>,
 }
 
 /// A user-named sidebar section. Archived sessions retain membership so restoring
@@ -63,6 +65,8 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub thread_groups: Vec<crate::ThreadGroup>,
     #[serde(default)]
     pub attention: Vec<crate::attention::AttentionEntry>,
     /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).

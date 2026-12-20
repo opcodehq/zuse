@@ -1,14 +1,20 @@
 // Confirmations and name prompts opened from sidebar menus.
 import { state } from "@/core/store";
+import { Icon } from "@/ui/Icon";
 import { Button, Dialog, TextField } from "@/ui/primitives";
-import { createSignal, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { snoozeError, tomorrowMorning } from "@/core/attention-model";
+import {
+  normalizeThreadGroupName,
+  THREAD_GROUP_COLORS,
+  THREAD_GROUP_ICONS,
+} from "@/core/thread-groups";
 import { closeSnoozeDialog, snoozeDialog, submitSnoozeDialog } from "./attention";
 import { deleteChat, removeProject, renameProject } from "./actions";
-import { deviceName, spaceName } from "./model";
+import { deviceName, listedThreadGroups, spaceName } from "./model";
 import { dialog, setDialog, type SidebarDialog, titleOf } from "./overlay";
-import { changeSection, sections } from "./pins";
-import { singleLine, uuid } from "./util";
+import { changeSection, changeThreadGroup, sections, threadGroupFor, threadGroups } from "./pins";
+import { now, singleLine, uuid } from "./util";
 
 const close = () => setDialog(null);
 
@@ -131,8 +137,175 @@ export function Dialogs() {
           );
         }}
       </Match>
+      <Match when={opened("addToGroup")}>
+        {(d) => <AddToGroupDialog sessionId={d().sessionId} />}
+      </Match>
+      <Match when={opened("editGroup")}>
+        {(d) => <EditGroupDialog groupId={d().groupId} />}
+      </Match>
     </Switch>
     </>
+  );
+}
+
+function AddToGroupDialog(props: { sessionId: string }) {
+  const [name, setName] = createSignal("");
+  const current = () => threadGroupFor(props.sessionId);
+  const available = () => listedThreadGroups(now()).filter((g) => g.id !== current()?.id);
+  const normalized = () => normalizeThreadGroupName(name());
+  const matching = () => {
+    const n = normalized()?.toLowerCase();
+    return n ? available().find((g) => g.name.toLowerCase() === n) : undefined;
+  };
+  const submit = (event: Event) => {
+    event.preventDefault();
+    const n = normalized();
+    if (!n) return;
+    const existing = matching();
+    if (existing) {
+      changeThreadGroup({ action: "assign", sessionId: props.sessionId, groupId: existing.id });
+    } else {
+      changeThreadGroup({ action: "create", id: `grp-${uuid()}`, name: n, sessionIds: [props.sessionId] });
+    }
+    close();
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && close()}
+      title={current() ? "Move to group" : "Add to group"}
+      footer={
+        <>
+          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="primary" type="submit" form="sb-group-add-form" disabled={!normalized()}>
+            {matching() ? "Join group" : "Create group"}
+          </Button>
+        </>
+      }
+    >
+      <form id="sb-group-add-form" class="sb-dialog-field" onSubmit={submit}>
+        <TextField
+          aria-label="Group name"
+          placeholder="Group name"
+          value={name()}
+          maxlength={80}
+          onInput={(e) => setName(e.currentTarget.value)}
+          autofocus
+        />
+      </form>
+      <Show when={available().length > 0}>
+        <div class="sb-tgroup-list">
+          <For each={available()}>
+            {(group) => (
+              <button
+                type="button"
+                class="sb-tgroup-pick"
+                data-tg-color={group.color ?? undefined}
+                onClick={() => {
+                  changeThreadGroup({ action: "assign", sessionId: props.sessionId, groupId: group.id });
+                  close();
+                }}
+              >
+                <Show when={group.icon}>
+                  {(iconName) => <span class="sb-tgroup-icon"><Icon name={iconName()} size={14} /></span>}
+                </Show>
+                <span class="sb-tgroup-pick-name">{group.name}</span>
+                <span class="sb-count">{group.sessionIds.length}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </Dialog>
+  );
+}
+
+function EditGroupDialog(props: { groupId: string }) {
+  const group = () => threadGroups().find((g) => g.id === props.groupId);
+  const [name, setName] = createSignal(group()?.name ?? "");
+  const [icon, setIcon] = createSignal<string | null>(group()?.icon ?? null);
+  const [color, setColor] = createSignal<string | null>(group()?.color ?? null);
+  const normalized = () => normalizeThreadGroupName(name());
+  const submit = (event: Event) => {
+    event.preventDefault();
+    const n = normalized();
+    if (!n) return;
+    changeThreadGroup({ action: "update", id: props.groupId, name: n, icon: icon(), color: color() });
+    close();
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && close()}
+      title="Edit group"
+      description="Change the group’s name, icon, and color."
+      footer={
+        <>
+          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="primary" type="submit" form="sb-group-edit-form" disabled={!normalized()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id="sb-group-edit-form" class="sb-dialog-field" onSubmit={submit}>
+        <TextField
+          aria-label="Group name"
+          placeholder="Group name"
+          value={name()}
+          maxlength={80}
+          onInput={(e) => setName(e.currentTarget.value)}
+          autofocus
+        />
+        <div class="sb-tgroup-colors" role="radiogroup" aria-label="Group color">
+          <button
+            type="button"
+            class="sb-tgroup-swatch sb-tgroup-swatch-none"
+            data-selected={color() === null ? "true" : undefined}
+            title="No color"
+            onClick={() => setColor(null)}
+          >
+            <Icon name="close" size={10} />
+          </button>
+          <For each={THREAD_GROUP_COLORS}>
+            {(c) => (
+              <button
+                type="button"
+                class="sb-tgroup-swatch"
+                data-tg-color={c}
+                data-selected={color() === c ? "true" : undefined}
+                title={c}
+                onClick={() => setColor(c)}
+              />
+            )}
+          </For>
+        </div>
+        <div class="sb-tgroup-icons" role="radiogroup" aria-label="Group icon" data-tg-color={color() ?? undefined}>
+          <button
+            type="button"
+            class="sb-tgroup-icon-btn"
+            data-selected={icon() === null ? "true" : undefined}
+            title="No icon"
+            onClick={() => setIcon(null)}
+          >
+            <Icon name="close" size={12} />
+          </button>
+          <For each={THREAD_GROUP_ICONS}>
+            {(ic) => (
+              <button
+                type="button"
+                class="sb-tgroup-icon-btn"
+                data-selected={icon() === ic ? "true" : undefined}
+                title={ic}
+                onClick={() => setIcon(ic)}
+              >
+                <Icon name={ic} size={15} />
+              </button>
+            )}
+          </For>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

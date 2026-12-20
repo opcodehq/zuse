@@ -1,6 +1,7 @@
 // Sidebar view options, persisted with the rest of view.preferences.
 import { setView, view } from "@/core/view";
 import type { Shelf, SidebarLayout } from "@/core/activity-model";
+import { threadGroupCollapsed, toggleThreadGroupCollapse } from "@/core/thread-groups";
 
 export interface SidebarOptions {
   sort: "updated" | "created";
@@ -20,6 +21,8 @@ export interface SidebarOptions {
   layout: SidebarLayout;
   /** Activity shelves the user collapsed. */
   collapsedShelves: Shelf[];
+  /** Activity thread groups toggled away from their shelf's default collapse state. */
+  toggledThreadGroups: string[];
 }
 
 // Desktop's defaults (crates/ui settings), minus the pull request line this client does not watch.
@@ -40,6 +43,7 @@ const defaults: SidebarOptions = {
   layout: "standard",
   // Every lower shelf starts collapsed; its count still shows.
   collapsedShelves: ["working", "snoozed", "settled"],
+  toggledThreadGroups: [],
 };
 
 const keyFor = (key: keyof SidebarOptions) => `sidebar.${key}`;
@@ -92,4 +96,14 @@ export const shelfCollapsed = (shelf: Shelf) => {
 export function toggleShelf(shelf: Shelf) {
   const list = Array.isArray(option("collapsedShelves")) ? option("collapsedShelves") : [];
   setOption("collapsedShelves", list.includes(shelf) ? list.filter((s) => s !== shelf) : [...list, shelf]);
+}
+
+export const isThreadGroupCollapsed = (shelf: Shelf, groupId: string) => {
+  const list = option("toggledThreadGroups");
+  return threadGroupCollapsed(shelf, groupId, Array.isArray(list) ? list : []);
+};
+
+export function toggleThreadGroup(shelf: Shelf, groupId: string) {
+  const list = Array.isArray(option("toggledThreadGroups")) ? option("toggledThreadGroups") : [];
+  setOption("toggledThreadGroups", toggleThreadGroupCollapse(list, shelf, groupId));
 }

@@ -48,6 +48,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 mod attention;
 mod sidebar_pins;
 mod sidebar_sections;
+mod thread_groups;
 pub use attention::{AttentionError, AttentionOutcome};
 
 /// Snapshot row id in the local `DocsStore` for the persisted registry state.
@@ -1730,6 +1731,7 @@ impl RegistryDoc {
     pub fn sidebar_preferences(&self) -> Option<SidebarPreferences> {
         self.sidebar_pins_initialized().then(|| SidebarPreferences {
             sections: self.sidebar_sections(),
+            thread_groups: self.thread_groups(),
             pinned_session_ids: self
                 .ordered_sidebar_pins()
                 .into_iter()

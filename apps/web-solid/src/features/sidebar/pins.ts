@@ -8,6 +8,7 @@ import { PreferencesScope } from "./preferences-scope";
 import { rememberSidebarUndo, clearSidebarUndo } from "./undo";
 import { toast } from "@/ui/primitives";
 import type { AttentionEntry, ZapperBinding } from "@/core/attention-model";
+import { projectThreadGroupChange, type ThreadGroup, type ThreadGroupChange } from "@/core/thread-groups";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
 
 export interface SidebarSection {
@@ -27,6 +28,7 @@ export interface PreferencesState {
   initialized: boolean;
   pinnedSessionIds: string[];
   sections: SidebarSection[];
+  threadGroups: ThreadGroup[];
 }
 
 export type SectionChange =
@@ -40,7 +42,8 @@ export type PinChange =
   | { action: "pin"; sessionId: string; after: string | null; before: string | null }
   | { action: "move"; sessionId: string; after: string | null; before: string | null }
   | { action: "unpin"; sessionId: string }
-  | { action: "section"; change: SectionChange };
+  | { action: "section"; change: SectionChange }
+  | { action: "group"; change: ThreadGroupChange };
 
 const [store, setStore] = createStore<{ confirmed: PreferencesState | null; queue: PinChange[] }>({ confirmed: null, queue: [] });
 // The queue is also a plain array: a store write is visible to readers only on the next flush, so `pump`
@@ -79,6 +82,15 @@ function normalize(value: unknown): PreferencesState | null {
           name: s.name,
           sessionIds: s.sessionIds ?? s.session_ids ?? [],
           collapsed: !!s.collapsed,
+        }))
+      : [],
+    threadGroups: Array.isArray(raw.threadGroups)
+      ? (raw.threadGroups as (ThreadGroup & { session_ids?: string[] })[]).map((g) => ({
+          id: g.id,
+          name: g.name,
+          icon: g.icon ?? null,
+          color: g.color ?? null,
+          sessionIds: g.sessionIds ?? g.session_ids ?? [],
         }))
       : [],
   };
@@ -165,6 +177,7 @@ function insertIndex(ids: string[], after?: string | null, before?: string | nul
 
 /** Port of SidebarPinChange::project: rebase a pending intent on the latest confirmed list. */
 function projectPins(change: PinChange, ids: string[]) {
+  if (change.action === "group") return ids;
   if (change.action === "section") {
     if (change.change.action === "assign") {
       const id = change.change.sessionId;
@@ -216,6 +229,18 @@ export function sections(): SidebarSection[] {
   // Pins win over section membership, matching the registry.
   const pins = new Set(pinnedIds());
   return list.map((s) => ({ ...s, sessionIds: s.sessionIds.filter((id) => !pins.has(id)) }));
+}
+
+export function threadGroups(): ThreadGroup[] {
+  let list = store.confirmed?.threadGroups ?? [];
+  for (const change of store.queue) {
+    if (change.action === "group") list = projectThreadGroupChange(change.change, list);
+  }
+  return list;
+}
+
+export function threadGroupFor(sessionId: string): ThreadGroup | undefined {
+  return threadGroups().find((g) => g.sessionIds.includes(sessionId));
 }
 
 export const preferencesLoaded = () => store.confirmed !== null;
@@ -291,6 +316,10 @@ export function placePin(chatId: string, after: string | null, before: string | 
 
 export function changeSection(change: SectionChange) {
   changePins({ action: "section", change });
+}
+
+export function changeThreadGroup(change: ThreadGroupChange) {
+  changePins({ action: "group", change });
 }
 
 
