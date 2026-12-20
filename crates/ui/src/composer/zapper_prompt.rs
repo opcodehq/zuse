@@ -468,8 +468,11 @@ impl Composer {
             }
             card.into_any_element()
         };
+        // Where the card is drawn: an answer's move starts there.
+        let open_card = self.open_card_bounds.clone();
         Some(
             div()
+                .on_children_prepainted(move |bounds, _, _| open_card.set(bounds.first().copied()))
                 .id("zapper-inline-prompt")
                 .w_full()
                 .child(content)

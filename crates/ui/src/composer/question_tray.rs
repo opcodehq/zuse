@@ -255,7 +255,10 @@ impl Composer {
                     .child(editor),
             )
             .child(footer);
+        // Where the tray is drawn: an answer's move starts there.
+        let open_card = self.open_card_bounds.clone();
         div()
+            .on_children_prepainted(move |bounds, _, _| open_card.set(bounds.first().copied()))
             .track_focus(&self.wizard_focus)
             .on_key_down(
                 cx.listener(|this, event, window, cx| this.on_wizard_key(event, window, cx)),

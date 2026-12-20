@@ -16,16 +16,30 @@
 //! [`prompt`], [`card_frame`]) the open cards draw with. So the move's first
 //! frame is the open card and its last frame is [`answered_card`].
 //!
+//! The card lands exactly where the transcript will keep it. From the click,
+//! the transcript lays out the answered row unpainted ([`reserved_card`],
+//! fed by [`AnswerInFlight`]) and reports where its card sits
+//! ([`AnswerSlot`]). The composer draws the moving card over the window from
+//! the open card's place into that slot, position, width and look in one
+//! move ([`AnswerMorph::frame`]), and holds it there until the transcript
+//! paints the row. The row was already laid out, so nothing moves then: a
+//! short chat's top-aligned row and a long chat's pinned bottom row alike.
+//!
 //! Exactly one card shows at any time. The composer holds the answered card
 //! from the click until the transcript has the question resolved
 //! ([`AnswerMorph::stage`]); the answer is only delivered once the move has
-//! finished ([`AnswerMorph::delivery_delay`]), so the transcript cannot keep
-//! it while the composer still moves it; and the transcript never shows the
+//! finished ([`AnswerMorph::delivery_delay`]), so the transcript cannot paint
+//! it while the composer still moves it; and the transcript never paints the
 //! question the composer is serving (`row_model::hide_open_question`).
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Bounds, Div, FontWeight, Global, Hsla, Pixels, Point, SharedString, div,
+    prelude::*, px,
+};
 use zuse_doc::SessionMessageEntry;
 use zuse_protocol::view::single_line;
 use zuse_protocol::{UserInputAnswer, UserInputQuestion};
@@ -503,6 +517,54 @@ pub(crate) fn answered_card(answered: &[AnsweredQuestion], theme: &Theme) -> Any
         .into_any_element()
 }
 
+/// An answer on its way, as the transcript sees it: the row the answered
+/// card will land in is laid out (unpainted) from the click, so the composer
+/// can move the card exactly there and nothing moves when it is handed over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnswerInFlight {
+    pub request_id: String,
+    pub answered: Arc<[AnsweredQuestion]>,
+}
+
+/// Where the transcript laid out the landing row's card, window coordinates,
+/// as of the last frame.
+pub(crate) struct AnswerSlot {
+    pub request_id: String,
+    pub bounds: Bounds<Pixels>,
+}
+
+impl Global for AnswerSlot {}
+
+/// The slot for `request_id`, if the transcript has laid it out.
+pub(crate) fn answer_slot(request_id: &str, cx: &gpui::App) -> Option<Bounds<Pixels>> {
+    cx.try_global::<AnswerSlot>()
+        .filter(|slot| slot.request_id == request_id)
+        .map(|slot| slot.bounds)
+}
+
+/// The landing row while the answer travels: exactly [`answered_card`]'s
+/// layout, unpainted, reporting where its card sits.
+pub(crate) fn reserved_card(
+    answered: &[AnsweredQuestion],
+    request_id: SharedString,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .py(px(4.0))
+        .w_full()
+        .opacity(0.)
+        .on_children_prepainted(move |bounds, _, cx| {
+            if let Some(card) = bounds.first() {
+                cx.set_global(AnswerSlot {
+                    request_id: request_id.to_string(),
+                    bounds: *card,
+                });
+            }
+        })
+        .child(settled_card(answered, theme).w_full())
+        .into_any_element()
+}
+
 fn settled_card(answered: &[AnsweredQuestion], theme: &Theme) -> Div {
     let look = Look::answered(theme);
     let last = answered.len().saturating_sub(1);
@@ -591,8 +653,27 @@ pub(crate) struct AnswerMorph {
     /// makes from the delivered answers.
     pub answered: Vec<AnsweredQuestion>,
     page: OpenPage,
-    started: Instant,
+    /// Where the open card was on screen at the click, window coordinates,
+    /// without the part the tray tucks under the composer.
+    from: Option<Bounds<Pixels>>,
+    clicked: Instant,
+    /// When the move began: once the transcript has laid out the row it
+    /// lands in, or [`SLOT_WAIT`] after the click.
+    started: Option<Instant>,
     duration: Duration,
+}
+
+/// How long the move waits for the transcript to lay out its landing row
+/// before it starts anyway.
+pub(crate) const SLOT_WAIT: Duration = Duration::from_millis(48);
+
+/// The card at one frame of the move: where it is drawn (window
+/// coordinates) and how wide, plus the eased progress.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Frame {
+    pub origin: Point<Pixels>,
+    pub width: Pixels,
+    pub t: f32,
 }
 
 impl AnswerMorph {
@@ -604,6 +685,7 @@ impl AnswerMorph {
         questions: &[UserInputQuestion],
         answers: &[UserInputAnswer],
         page: OpenPage,
+        from: Option<Bounds<Pixels>>,
         reduced_motion: bool,
         now: Instant,
     ) -> Option<Self> {
@@ -622,30 +704,63 @@ impl AnswerMorph {
             chat_key,
             answered,
             page,
-            started: now,
+            from,
+            clicked: now,
+            started: None,
             duration: if still { Duration::ZERO } else { MORPH.total() },
         })
     }
 
-    /// Which open card it came from.
-    pub(crate) fn source(&self) -> Source {
-        self.page.source
-    }
-
-    /// How long the answer waits before it is sent: the length of the move,
-    /// so the transcript cannot keep it while the composer still moves it.
+    /// How long the answer waits before it is sent: past the latest the
+    /// move can settle, so the transcript cannot keep it while the composer
+    /// still moves it.
     pub(crate) fn delivery_delay(&self) -> Duration {
-        self.duration
+        if self.duration.is_zero() {
+            Duration::ZERO
+        } else {
+            SLOT_WAIT + self.duration + Duration::from_millis(32)
+        }
     }
 
-    /// Eased progress, 0 at the click and 1 once settled.
+    /// Start the move once the landing row is laid out (`slot_known`), or
+    /// after [`SLOT_WAIT`] without it.
+    pub(crate) fn start(&mut self, slot_known: bool, now: Instant) {
+        if self.started.is_none()
+            && (slot_known || now.saturating_duration_since(self.clicked) >= SLOT_WAIT)
+        {
+            self.started = Some(now);
+        }
+    }
+
+    /// Eased progress: 0 until the move starts, 1 once settled.
     pub(crate) fn progress(&self, now: Instant) -> f32 {
         if self.duration.is_zero() {
             return 1.;
         }
+        let Some(started) = self.started else {
+            return 0.;
+        };
         let raw =
-            now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
+            now.saturating_duration_since(started).as_secs_f32() / self.duration.as_secs_f32();
         MORPH.curve.eval(raw.clamp(0., 1.))
+    }
+
+    /// Where the card is drawn at `now`: from the open card's place and
+    /// width to the transcript row's (`slot`, as last laid out). Without a
+    /// slot it stays where it was; without either, `None`.
+    pub(crate) fn frame(&self, slot: Option<Bounds<Pixels>>, now: Instant) -> Option<Frame> {
+        let t = self.progress(now);
+        let (from, to) = match (self.from, slot) {
+            (Some(from), Some(to)) => (from, to),
+            (Some(only), None) | (None, Some(only)) => (only, only),
+            (None, None) => return None,
+        };
+        let n = |a: Pixels, b: Pixels| px(motion::lerp(f32::from(a), f32::from(b), t));
+        Some(Frame {
+            origin: gpui::point(n(from.origin.x, to.origin.x), n(from.origin.y, to.origin.y)),
+            width: n(from.size.width, to.size.width),
+            t,
+        })
     }
 
     pub(crate) fn settled(&self, now: Instant) -> bool {
@@ -887,12 +1002,13 @@ pub(crate) mod tests {
         let questions = vec![question("focus", &options)];
         let answers = vec![answer("focus", "Ship product")];
         let start = Instant::now();
-        let morph = AnswerMorph::new(
+        let mut morph = AnswerMorph::new(
             "req".into(),
             "chat".into(),
             &questions,
             &answers,
             page(&options),
+            None,
             false,
             start,
         )
@@ -904,12 +1020,15 @@ pub(crate) mod tests {
         assert_eq!(morph.answered, answered_questions(&questions, &answers));
         assert_eq!(&*morph.answered[0].answer, "Ship product");
         assert_eq!(morph.answered[0].choice, Some(1));
-        // Short and settling: moving at the click, settled by its length,
-        // and the answer leaves only then.
-        assert_eq!(morph.progress(start), 0.);
-        assert!(!morph.settled(start + Duration::from_millis(120)));
-        assert!(morph.settled(start + MORPH.total()));
-        assert_eq!(morph.delivery_delay(), MORPH.total());
+        // Short and settling: still until the landing row is laid out, then
+        // settled by its length, and the answer leaves only after the latest
+        // it can settle.
+        assert_eq!(morph.progress(start + Duration::from_millis(30)), 0.);
+        let laid_out = start + Duration::from_millis(16);
+        morph.start(true, laid_out);
+        assert!(!morph.settled(laid_out + Duration::from_millis(120)));
+        assert!(morph.settled(laid_out + MORPH.total()));
+        assert!(morph.delivery_delay() > SLOT_WAIT + MORPH.total());
         assert!((220..=280).contains(&(MORPH.total().as_millis() as u64)));
     }
 
@@ -924,6 +1043,7 @@ pub(crate) mod tests {
             &questions,
             &answers,
             page(&options),
+            None,
             false,
             Instant::now(),
         )
@@ -944,11 +1064,12 @@ pub(crate) mod tests {
             &questions,
             &answers,
             page(&options),
+            None,
             true,
             Instant::now(),
         )
         .unwrap();
-        assert!(morph.settled(morph.started));
+        assert!(morph.settled(morph.clicked));
         assert_eq!(morph.delivery_delay(), Duration::ZERO);
     }
 
@@ -962,6 +1083,7 @@ pub(crate) mod tests {
                 &questions,
                 &[],
                 page(&["Yes"]),
+                None,
                 false,
                 Instant::now(),
             )
@@ -996,5 +1118,63 @@ pub(crate) mod tests {
             assert_eq!(end.question_weight, to.question_weight);
             assert_eq!(end.keys, Keys::Letters);
         }
+    }
+
+    /// The card moves from where the open card was to exactly where the
+    /// transcript laid out its row, position and width together, and waits
+    /// for that row only briefly.
+    #[test]
+    fn the_card_lands_exactly_in_the_transcript_row() {
+        let options = ["Yes", "No"];
+        let questions = vec![question("q", &options)];
+        let answers = vec![answer("q", "No")];
+        let open = Bounds::new(
+            gpui::point(px(40.), px(450.)),
+            gpui::size(px(560.), px(160.)),
+        );
+        let row = Bounds::new(
+            gpui::point(px(50.), px(152.)),
+            gpui::size(px(552.), px(64.)),
+        );
+        let clicked = Instant::now();
+        let mut morph = AnswerMorph::new(
+            "req".into(),
+            "chat".into(),
+            &questions,
+            &answers,
+            page(&options),
+            Some(open),
+            false,
+            clicked,
+        )
+        .unwrap();
+        // Before the transcript lays the row out, it stays put.
+        let at = morph.frame(None, clicked).unwrap();
+        assert_eq!(
+            (at.origin, at.width, at.t),
+            (open.origin, open.size.width, 0.)
+        );
+        morph.start(false, clicked + Duration::from_millis(10));
+        assert_eq!(morph.progress(clicked + Duration::from_millis(20)), 0.);
+        // The row is laid out: the move starts from the open card.
+        let laid_out = clicked + Duration::from_millis(16);
+        morph.start(true, laid_out);
+        let first = morph.frame(Some(row), laid_out).unwrap();
+        assert_eq!(first.origin, open.origin);
+        let middle = morph
+            .frame(Some(row), laid_out + MORPH.total() / 2)
+            .unwrap();
+        assert!(middle.origin.y < open.origin.y && middle.origin.y > row.origin.y);
+        assert!(middle.width < open.size.width && middle.width > row.size.width);
+        let end = morph.frame(Some(row), laid_out + MORPH.total()).unwrap();
+        assert_eq!(
+            (end.origin, end.width, end.t),
+            (row.origin, row.size.width, 1.)
+        );
+        // No row at all: it starts anyway after a moment, in place.
+        let mut lost = morph.clone();
+        lost.started = None;
+        lost.start(false, clicked + SLOT_WAIT);
+        assert!(lost.started.is_some());
     }
 }

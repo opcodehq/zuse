@@ -1344,6 +1344,9 @@ pub enum RowKind {
         /// The question's request: the composer serves it while open.
         request_id: SharedString,
         resolved: bool,
+        /// The landing row of an answer the composer is still moving here:
+        /// laid out, not painted (`crate::question_card::reserved_card`).
+        reserved: bool,
         /// Each answered question with what the user chose, in question
         /// order. Empty while pending and on rows saved without answers
         /// (auto-declined, or written by an older engine).
@@ -2393,6 +2396,7 @@ pub fn rows_for_entry(
                                 header,
                                 request_id: request_id.clone().into(),
                                 resolved: *resolved,
+                                reserved: false,
                                 answered: Arc::from(answered),
                             },
                             entry_id: entry_id.clone(),
@@ -4293,7 +4297,13 @@ pub struct Transcript {
     list: ListState,
     /// The rows on screen and the arrival state derived with them.
     row_model: RowModel,
-    last_source: Option<(Option<String>, TranscriptReplayState, u64, bool)>,
+    last_source: Option<(
+        Option<String>,
+        TranscriptReplayState,
+        u64,
+        bool,
+        Option<crate::question_card::AnswerInFlight>,
+    )>,
     chat_id: Option<String>,
     /// The shell may retain this already-laid-out view briefly for its exit.
     /// Cleared as soon as the exit is invisible; never used for another chat.
@@ -6606,6 +6616,7 @@ impl Transcript {
             replay,
             self.state.read(cx).transcript_revision,
             coordinator,
+            self.state.read(cx).answer_in_flight.clone(),
         );
         if self.last_source.as_ref() == Some(&source) {
             // Paging metadata can change without a transcript revision.
@@ -6763,6 +6774,7 @@ impl Transcript {
                     .and_then(|id| state.transcript_baseline(id)),
                 coordinator,
                 open_question_in_composer: self.doc_override.is_none(),
+                answer_in_flight: state.answer_in_flight.as_ref(),
                 compact: self.compact_mode,
                 authoritative_empty: replay.authoritative_empty(),
                 last_elapsed: &self.compact_last_elapsed,
@@ -11216,11 +11228,14 @@ impl Transcript {
             }
             RowKind::InputChip {
                 header,
+                request_id,
                 resolved,
                 answered,
-                ..
+                reserved,
             } => {
-                if answered.is_empty() {
+                if *reserved {
+                    crate::question_card::reserved_card(answered, request_id.clone(), &theme)
+                } else if answered.is_empty() {
                     input_chip(header.clone(), *resolved, &theme)
                 } else {
                     answered_card(answered, &theme)

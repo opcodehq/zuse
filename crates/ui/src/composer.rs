@@ -7003,6 +7003,9 @@ pub struct Composer {
     question_row_heights: Rc<std::cell::RefCell<Vec<f32>>>,
     /// The same for a Zapper's inline question card: its children's heights.
     inline_question_heights: Rc<std::cell::RefCell<Vec<f32>>>,
+    /// Where the open question card (tray or inline) was last drawn, window
+    /// coordinates: where an answer's move starts.
+    open_card_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     advance_task: Option<Task<()>>,
     send_task: Option<Task<()>>,
     unarchive_task: Option<Task<()>>,
@@ -7955,6 +7958,7 @@ impl Composer {
             answer_morph: None,
             question_row_heights: Default::default(),
             inline_question_heights: Default::default(),
+            open_card_bounds: Default::default(),
             failure_key: None,
             held_send: None,
             waiting_sends: Default::default(),
@@ -13619,9 +13623,22 @@ impl Composer {
             &wizard.questions,
             &answers,
             page,
+            self.open_card_bounds.get(),
             motion::reduced_motion(cx),
             Instant::now(),
         );
+        // The transcript lays out the row the card lands in from now on.
+        let in_flight =
+            self.answer_morph
+                .as_ref()
+                .map(|morph| crate::question_card::AnswerInFlight {
+                    request_id: morph.request_id.clone(),
+                    answered: morph.answered.clone().into(),
+                });
+        self.state.update(cx, |state, cx| {
+            state.answer_in_flight = in_flight;
+            cx.notify();
+        });
         let delay = self
             .answer_morph
             .as_ref()
@@ -13777,7 +13794,7 @@ impl Composer {
                     composer.failure_key = Some(failure_chat);
                     // The answer never left this device — put the panel back.
                     composer.answered_requests.remove(&request_id);
-                    composer.release_answer_morph(&request_id);
+                    composer.release_answer_morph(&request_id, cx);
                     cx.notify();
                 })
                 .ok();
@@ -13795,7 +13812,10 @@ impl Composer {
                 let still_pending = pending_input_request(&transcript)
                     .is_some_and(|(pending_id, _)| pending_id == request_id);
                 if still_pending && composer.answered_requests.remove(&request_id) {
-                    composer.release_answer_morph(&request_id);
+                    composer.release_answer_morph(&request_id, cx);
+                    composer.failure =
+                        Some("Your answer wasn't confirmed, so the question is open again".into());
+                    composer.failure_key = Some(failure_chat.clone());
                     cx.notify();
                 }
             })
@@ -13805,8 +13825,9 @@ impl Composer {
         cx.notify();
     }
 
-    /// The answer did not take: the open question comes back instead.
-    fn release_answer_morph(&mut self, request_id: &str) {
+    /// The answer did not take: the open question comes back, fresh, with
+    /// a note saying so, and the transcript drops the row it laid out.
+    fn release_answer_morph(&mut self, request_id: &str, cx: &mut Context<Self>) {
         if self
             .answer_morph
             .as_ref()
@@ -13814,53 +13835,64 @@ impl Composer {
         {
             self.answer_morph = None;
         }
+        // A Zapper's inline card keeps its wizard: start it over so the
+        // returned question shows no stale pick.
+        if let Some(wizard) = self
+            .zapper_prompt
+            .wizard
+            .as_mut()
+            .filter(|wizard| wizard.request_id == request_id)
+        {
+            *wizard = Wizard::new(wizard.request_id.clone(), wizard.questions.clone());
+        }
+        self.state.update(cx, |state, cx| {
+            if state
+                .answer_in_flight
+                .as_ref()
+                .is_some_and(|answer| answer.request_id == request_id)
+            {
+                state.answer_in_flight = None;
+                cx.notify();
+            }
+        });
     }
 
-    /// The answered card while the composer holds it: moving out of the
-    /// tray, then settled where the transcript row will be, until the
-    /// transcript keeps it. Exactly one of the two shows (`question_card`).
-    fn render_answer_morph(&self, window: &mut Window, cx: &App) -> Option<gpui::AnyElement> {
-        let morph = self.answer_morph.as_ref()?;
-        let state = self.state.read(cx);
-        if morph.stage(&self.current_key, &state.transcript)
-            != crate::question_card::Stage::Composer
-        {
+    /// The answered card while the composer holds it: drawn over the
+    /// window from where the open card was into the row the transcript laid
+    /// out for it (`question_card::reserved_card`), position, width and look
+    /// in one move, then held there until the transcript paints that row.
+    /// Exactly one of the two shows (`question_card`).
+    fn render_answer_morph(&mut self, window: &mut Window, cx: &App) -> Option<gpui::AnyElement> {
+        let current_key = self.current_key.clone();
+        let stage = self
+            .answer_morph
+            .as_ref()?
+            .stage(&current_key, &self.state.read(cx).transcript);
+        if stage != crate::question_card::Stage::Composer {
             return None;
         }
-        let theme = Theme::of(cx);
+        let morph = self.answer_morph.as_mut()?;
+        let slot = crate::question_card::answer_slot(&morph.request_id, cx);
         let now = Instant::now();
-        let t = morph.progress(now);
-        if !morph.settled(now) {
-            window.request_animation_frame();
-        }
-        // Where it starts: a chat's tray sits at the tray inset, tucked under
-        // the card; a Zapper's inline card fills the composer's width in the
-        // same slot. Where it settles: the transcript column's width, lifted
-        // to where the transcript's last row lands (its bottom clearance,
-        // fade band and padding) with the transcript's row gap above, so the
-        // handoff to the transcript moves nothing.
-        let gap = Theme::SPACE_SM;
-        let (top0, bottom0, side0) = match morph.source() {
-            crate::question_card::Source::Tray => (
-                0.,
-                -(gap + CONTEXT_TRAY_TUCK),
-                tray_inset(
-                    self.last_available_width.unwrap_or(COMPOSER_MAX_WIDTH)
-                        - 2. * COMPOSER_OUTER_PAD,
-                ),
-            ),
-            crate::question_card::Source::Inline => (0., 0., 0.),
-        };
-        let lift = Theme::TRANSCRIPT_FADE_BAND + 8.;
-        let top = motion::lerp(top0, gap + 4. - lift, t);
-        let bottom = motion::lerp(bottom0, lift + 4. - gap, t);
-        let side = motion::lerp(side0, -COMPOSER_OUTER_PAD, t);
+        morph.start(slot.is_some(), now);
+        // Keep frames coming while it moves and while it waits: the slot can
+        // still move under it (a pinned transcript settling its scroll).
+        window.request_animation_frame();
+        let frame = morph.frame(slot, now)?;
+        let theme = Theme::of(cx);
         Some(
             div()
-                .mt(px(top))
-                .mb(px(bottom))
-                .mx(px(side))
-                .child(morph.card(now, CONTEXT_TRAY_TUCK, theme).w_full())
+                .absolute()
+                .child(
+                    gpui::deferred(
+                        gpui::anchored().position(frame.origin).child(
+                            div()
+                                .w(frame.width)
+                                .child(morph.card(now, 0., theme).w_full()),
+                        ),
+                    )
+                    .priority(1),
+                )
                 .into_any_element(),
         )
     }
