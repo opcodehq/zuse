@@ -392,6 +392,7 @@ struct WorkspaceView: View {
         case "issues": morePath.append(MoreRoute.issues)
         case "archived": morePath.append(MoreRoute.archived)
         case "computers": morePath.append(MoreRoute.computers)
+        case "tailscale": morePath.append(MoreRoute.tailscale)
         case "appearance": morePath.append(MoreRoute.appearance)
         case "account": morePath.append(MoreRoute.account)
         case "workspace": morePath.append(MoreRoute.workspace)
@@ -402,6 +403,7 @@ struct WorkspaceView: View {
         switch value {
         case "issues": section = .issues
         case "computers": section = .computers
+        case "tailscale": settingsPage = .tailscale
         case "account": settingsPage = .account
         case "workspace": settingsPage = .workspace
         case "appearance": settingsPage = .appearance
@@ -883,7 +885,8 @@ struct WorkspaceView: View {
         }
         .id(internID)
       } else {
-        emptyDetail("Pick an Intern", symbol: AppIcon.intern, detail: "Its conversation opens here.")
+        emptyDetail(
+          "Pick an Intern", symbol: AppIcon.intern, detail: "Its conversation opens here.")
       }
     }
     .navigationSplitViewStyle(.balanced)
@@ -942,6 +945,7 @@ struct WorkspaceView: View {
         case .account: AccountSettingsView(workspace: workspace)
         case .issues: IssuesListView(workspace: workspace) { morePath.append($0) }
         case .computers: ComputersView(workspace: workspace)
+        case .tailscale: TailscaleSettingsView()
         case .workspace: WorkspaceSettingsView(workspace: workspace)
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)

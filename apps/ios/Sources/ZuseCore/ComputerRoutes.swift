@@ -159,6 +159,9 @@ public struct ComputerRouteRow: Sendable, Equatable, Identifiable {
 /// Whether this device's own Tailscale (or Headscale) connection is on.
 public enum TailnetPresence {
   public static var isActive: Bool {
+    if TailnetManager.shared.enabled && TailnetManager.shared.status().isRunning {
+      return true
+    }
     #if canImport(Darwin)
       var head: UnsafeMutablePointer<ifaddrs>?
       guard getifaddrs(&head) == 0 else { return false }
