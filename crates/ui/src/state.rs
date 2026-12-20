@@ -1469,6 +1469,9 @@ pub struct AppState {
     /// Changes only when transcript/optimistic content changes. Presence,
     /// catalogs and other app-state notifications need no row derivation.
     pub(crate) transcript_revision: u64,
+    /// An answer the composer is moving into the transcript: the transcript
+    /// lays out its landing row from the click (`crate::question_card`).
+    pub(crate) answer_in_flight: Option<crate::question_card::AnswerInFlight>,
     /// Changes whenever an input of [`Self::file_link_roots`] does — chat
     /// rows, projects, this device's id — so views can memoize the roots.
     pub(crate) link_roots_revision: u64,
@@ -1703,6 +1706,7 @@ impl AppState {
             transcript_cache: Default::default(),
             prepared_transcripts: HashMap::new(),
             transcript_revision: 0,
+            answer_in_flight: None,
             link_roots_revision: 0,
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
