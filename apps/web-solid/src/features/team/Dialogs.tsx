@@ -28,14 +28,14 @@ function Change(props: { change: Confirmation }) {
       description={props.change.message}
       footer={
         <>
-          <Action disabled={busy()} onClick={cancelChange}>Cancel</Action>
-          <Action primary class={props.change.destructive ? "ws-danger" : ""} busy={busy()} disabled={!ready()} onClick={submit}>
+          <Action class="ws-dialog-cancel" disabled={busy()} onClick={cancelChange}>Cancel</Action>
+          <Action primary class={props.change.destructive ? "ws-danger ws-dialog-submit" : "ws-dialog-submit"} busy={busy()} disabled={!ready()} onClick={submit}>
             {props.change.action}
           </Action>
         </>
       }
     >
-      <div class="pc-form">
+      <div class="pc-form ws-dialog-body">
         <Show when={props.change.details.length}>
           <ul class="ws-details">
             <For each={props.change.details}>{line => <li>{line}</li>}</For>

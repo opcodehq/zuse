@@ -62,7 +62,10 @@ fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div
 
 fn footer() -> Div {
     div()
-        .pt(px(4.))
+        .mt(px(4.))
+        .pt(px(14.))
+        .border_t_1()
+        .border_color(look::hairline())
         .flex()
         .items_center()
         .justify_end()
