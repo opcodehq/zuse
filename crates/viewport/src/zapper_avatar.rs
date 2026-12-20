@@ -1,25 +1,58 @@
 //! Profile pictures for Zappers and the people working with them.
 //!
-//! The stepped outline and eye cutouts share a single filled path. A
-//! change of mood blends over a few hundred milliseconds. A shared sampler
-//! re-poses every live mascot thirty times a second and re-renders a view
-//! only when one of its mascots' pixels actually changed, so a still screen
-//! costs no paints. Mascots that stop being painted (scrolled away, hidden,
-//! closed) drop out of the sampler. Under reduced motion mascots hold a still
-//! pose that still shows their mood. People get a quiet monogram disc; an
-//! unassigned slot is a dashed ring.
+//! Each mascot is painted as the flat filled outlines the shared engine in
+//! `zuse_protocol` draws. A shared sampler re-poses every live mascot thirty
+//! times a second and re-renders a view only when one of its mascots actually
+//! changed, so a still screen costs no paints. Mascots that stop being painted
+//! (scrolled away, hidden, closed) drop out of the sampler. Under reduced
+//! motion mascots hold a still pose that still shows what they are doing.
+//! People get a quiet monogram disc; an unassigned slot is a dashed ring.
 use base64::Engine as _;
 use gpui::{prelude::*, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::Location;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use zuse_protocol::presentation::zapper_mascots::{self, Animator, Mascot, Mood, Pose};
+use zuse_protocol::presentation::zapper_mascots::{
+    self, Act, Animator, Mascot, MascotStyle, Mood, Pose, SIDE, Step,
+};
 use zuse_protocol::zappers::{AVATAR_IMAGE_MAX_LEN, Zapper, ZapperAvatar, avatar_image_ok};
 
-mod surface;
-use surface::Frame;
-pub use surface::ZapperActivity;
+/// What a running turn is doing, shown in place of the mood.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZapperActivity {
+    Thinking,
+    Stream,
+    Read,
+    Search,
+    WebSearch,
+    Edit,
+    Write,
+    Command,
+    Build,
+    Delegate,
+    Fetch,
+    Wait,
+    Other,
+}
+
+impl From<ZapperActivity> for Act {
+    fn from(activity: ZapperActivity) -> Self {
+        use ZapperActivity as A;
+        match activity {
+            A::Thinking => Act::Thinking,
+            A::Stream => Act::Replying,
+            A::Read => Act::Reading,
+            A::Search | A::WebSearch | A::Fetch => Act::Searching,
+            A::Edit | A::Write | A::Other => Act::Editing,
+            A::Command => Act::Command,
+            A::Build => Act::Building,
+            A::Delegate => Act::Delegating,
+            A::Wait => Act::Waiting,
+        }
+    }
+}
 
 /// Everything needed to draw one Zapper: its mascot, which is also the
 /// fallback, and the user's picture when it has one.
@@ -58,21 +91,26 @@ impl ZapperFace {
 }
 
 /// A Zapper's mascot, `size` logical pixels across.
+#[track_caller]
 pub fn zapper_avatar(avatar: &ZapperAvatar, size: f32) -> Div {
     zapper_face(&ZapperFace::mascot(avatar.clone()), size)
 }
 
 /// A Zapper's picture, `size` logical pixels across: its own image when it
 /// has a readable one, otherwise its mascot.
+#[track_caller]
 pub fn zapper_face(face: &ZapperFace, size: f32) -> Div {
     render_face(face, size, None)
 }
 
+#[track_caller]
 pub fn active_zapper_face(face: &ZapperFace, size: f32, activity: ZapperActivity) -> Div {
     render_face(face, size, Some(activity))
 }
 
+#[track_caller]
 fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -> Div {
+    let caller = Location::caller();
     let radius = px(size * 0.2);
     if activity.is_none()
         && let Some(image) = face.image.as_deref().and_then(decoded)
@@ -86,30 +124,68 @@ fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -
     }
     let (mascot, color) = zapper_mascots::resolve(&face.avatar);
     let body = color.body;
-    let mood = face.mood;
+    let act = activity.map_or(Act::from(face.mood), Act::from);
     div().size(px(size)).flex_none().child(
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
-                let frame = if cx.reduce_motion() {
-                    match activity {
-                        Some(activity) => Frame::activity(activity, None),
-                        None => Frame::mood(mascot, mood, zapper_mascots::still_pose(mood)),
-                    }
+                let pose = if cx.reduce_motion() {
+                    zapper_mascots::still_pose(mascot, act)
                 } else {
-                    live_pose(mascot, mood, activity, size, bounds, window, cx)
+                    live_pose(mascot, act, size, caller, bounds, window, cx)
                 };
-                frame.paint(
-                    mascot,
-                    body,
-                    if mood == Mood::Offline { 0.5 } else { 1. },
-                    bounds,
-                    window,
-                );
+                paint(&pose, body, mascot_style(cx), bounds, window);
             },
         )
         .size(px(size)),
     )
+}
+
+struct Style(MascotStyle);
+impl Global for Style {}
+
+/// How mascots are drawn in this app.
+pub fn mascot_style(cx: &App) -> MascotStyle {
+    cx.try_global::<Style>()
+        .map_or_else(Default::default, |s| s.0)
+}
+
+pub fn set_mascot_style(style: MascotStyle, cx: &mut App) {
+    cx.set_global(Style(style));
+    cx.refresh_windows();
+}
+
+fn paint(pose: &Pose, body: u32, style: MascotStyle, bounds: Bounds<Pixels>, window: &mut Window) {
+    let unit = f32::from(bounds.size.width.min(bounds.size.height)) / SIDE as f32;
+    let centre = bounds.center();
+    let at = |(x, y): (f64, f64)| {
+        point(
+            centre.x + px(x as f32 * unit),
+            centre.y + px(y as f32 * unit),
+        )
+    };
+    let layers = zapper_mascots::draw(pose, body);
+    let layers: Vec<_> = match style {
+        MascotStyle::Flat => layers,
+        MascotStyle::Solid => layers.into_iter().flat_map(|l| l.shaded()).collect(),
+    };
+    for layer in layers {
+        // Strokes are outlines that can cross themselves on tight curves.
+        let solid = PathStyle::Fill(FillOptions::non_zero());
+        let mut path = PathBuilder::fill().with_style(solid);
+        for step in layer.steps() {
+            match step {
+                Step::Move(p) => path.move_to(at(p)),
+                Step::Line(p) => path.line_to(at(p)),
+                Step::Curve(a, b, p) => path.cubic_bezier_to(at(p), at(a), at(b)),
+            }
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            let alpha = (layer.alpha * 255.).round() as u32;
+            window.paint_path(path, rgba((layer.color << 8) | alpha));
+        }
+    }
 }
 
 /// Remember the pictures of these Zappers, so surfaces that only know a
@@ -264,24 +340,28 @@ const SAMPLE: Duration = Duration::from_millis(33);
 const GONE_AFTER: Duration = Duration::from_millis(400);
 /// Mascots painted this close together belong to the same frame.
 const SAME_FRAME: Duration = Duration::from_millis(100);
+/// A mascot painted longer ago than this was painted in an earlier frame.
+const EARLIER_FRAME: Duration = Duration::from_millis(6);
 
-/// One mascot on screen, keyed by its view and where it sits.
+/// One mascot on screen, keyed by its view, its place and where it sits.
+#[derive(Clone)]
 struct Live {
     view: EntityId,
+    /// The elements around it and the code that shows it: the same when it
+    /// moves, different for another face of the same Zapper.
+    place: u64,
     window: AnyWindowHandle,
     centre: Point<Pixels>,
     mascot: &'static Mascot,
+    size: f32,
     animator: Animator,
-    activity: Option<ZapperActivity>,
-    began: u64,
-    previous: Option<Frame>,
     /// Smoothed look targets: the eyes lead, the head follows.
-    eyes: (f32, f32),
-    head: (f32, f32),
+    eyes: (f64, f64),
+    head: (f64, f64),
     sampled: Instant,
     /// When it was last painted.
     painted: Instant,
-    drawn: Option<Frame>,
+    drawn: Option<Pose>,
     asked: Option<Instant>,
 }
 
@@ -307,12 +387,9 @@ pub fn fixture_point_at(at: Option<Point<Pixels>>, cx: &mut App) {
 
 impl Global for Motion {}
 
-fn now_ms(motion: &mut Motion) -> u64 {
-    motion
-        .epoch
-        .get_or_insert_with(Instant::now)
-        .elapsed()
-        .as_millis() as u64
+fn seconds(motion: &mut Motion) -> f64 {
+    let epoch = motion.epoch.get_or_insert_with(Instant::now);
+    epoch.elapsed().as_secs_f64()
 }
 
 fn digest(value: impl std::hash::Hash) -> u64 {
@@ -320,37 +397,21 @@ fn digest(value: impl std::hash::Hash) -> u64 {
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value)
 }
 
-fn pose_of(live: &Live, ms: u64) -> Frame {
-    match live.activity {
-        Some(activity) => {
-            let seconds = ms.saturating_sub(live.began) as f32 / 1000.;
-            let target = Frame::activity(activity, Some(seconds));
-            match live.previous {
-                Some(from) if seconds < 0.24 => from.transition(target, seconds / 0.24),
-                _ => target,
-            }
-        }
-        None => Frame::mood(
-            live.mascot,
-            live.animator.mood(),
-            live.animator.pose(live.mascot, ms, live.eyes, live.head),
-        ),
-    }
-}
-
 /// Pose a mascot being painted, registering it with the sampler.
 fn live_pose(
     mascot: &'static Mascot,
-    mood: Mood,
-    activity: Option<ZapperActivity>,
+    act: Act,
     size: f32,
+    caller: &'static Location<'static>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> Frame {
+) -> Pose {
     let view = window.current_view();
     let centre = bounds.center();
+    let place = window.with_global_id("zapper-face".into(), |id, _| digest((id, caller)));
     let slot = digest((
+        place,
         mascot.id,
         size.to_bits(),
         f32::from(centre.x).round() as i32,
@@ -358,37 +419,56 @@ fn live_pose(
     ));
     let window_handle = window.window_handle();
     let motion = cx.default_global::<Motion>();
-    let ms = now_ms(motion);
-    let live = motion.live.entry((view, slot)).or_insert_with(|| Live {
-        view,
-        window: window_handle,
-        centre,
-        mascot,
-        animator: Animator::new(mood),
-        activity,
-        began: ms,
-        previous: None,
-        eyes: (0., 0.),
-        head: (0., 0.),
-        sampled: Instant::now(),
-        painted: Instant::now(),
-        drawn: None,
-        asked: None,
-    });
-    if live.activity != activity {
-        live.previous = live.drawn;
-        live.activity = activity;
-        live.began = ms;
+    let now = seconds(motion);
+    let painted = Instant::now();
+    let key = (view, slot);
+    if !motion.live.contains_key(&key) {
+        // One that moved, as when a reply grows above it, carries on. So does
+        // one that takes over from another, as when a tool finishes and the
+        // Zapper thinks again. It copies: the other may still be on screen,
+        // and the sampler forgets it if not.
+        let before = motion
+            .live
+            .values()
+            .filter(|live| {
+                live.view == view
+                    && live.mascot.id == mascot.id
+                    && live.size == size
+                    && painted - live.painted > EARLIER_FRAME
+            })
+            .max_by_key(|live| (live.place == place, live.painted));
+        let live = match before {
+            Some(live) => Live {
+                centre,
+                place,
+                ..live.clone()
+            },
+            None => Live {
+                view,
+                place,
+                window: window_handle,
+                centre,
+                mascot,
+                size,
+                animator: Animator::new(mascot, act, now),
+                eyes: (0., 0.),
+                head: (0., 0.),
+                sampled: painted,
+                painted,
+                drawn: None,
+                asked: None,
+            },
+        };
+        motion.live.insert(key, live);
     }
-
+    let live = motion.live.get_mut(&key).expect("just added");
     live.asked = None;
-    live.painted = Instant::now();
-    let painted = live.painted;
-    // A new mood blends in from the pose on screen; the same mood again is
-    // a no-op, so re-renders never restart anything.
-    live.animator.set(mascot, mood, ms, live.eyes, live.head);
-    let pose = pose_of(live, ms);
-    live.drawn = Some(pose);
+    live.painted = painted;
+    // A new act starts from the pose on screen; the same act again is a
+    // no-op, so re-renders never restart anything.
+    live.animator.set(act, now, live.eyes, live.head);
+    let pose = live.animator.pose(now, live.eyes, live.head);
+    live.drawn = Some(pose.clone());
     motion.views.insert(view, painted);
     if !motion.running {
         motion.running = true;
@@ -444,7 +524,7 @@ fn sample(cx: &mut App) -> bool {
         pointers.insert(handle.window_id(), pointer);
     }
     let motion = cx.default_global::<Motion>();
-    let ms = now_ms(motion);
+    let clock = seconds(motion);
     let now = Instant::now();
     let mut repaint = Vec::new();
     let views = &motion.views;
@@ -464,24 +544,30 @@ fn sample(cx: &mut App) -> bool {
         }
         let target = match pointer {
             Some(at) => (
-                (f32::from(at.x - live.centre.x) / LOOK_REACH).clamp(-1., 1.),
-                (f32::from(at.y - live.centre.y) / LOOK_REACH).clamp(-1., 1.),
+                f64::from(f32::from(at.x - live.centre.x) / LOOK_REACH).clamp(-1., 1.),
+                f64::from(f32::from(at.y - live.centre.y) / LOOK_REACH).clamp(-1., 1.),
             ),
             // An inactive window's mascots drift back to facing forward.
             None => (0., 0.),
         };
-        let dt = (now - live.sampled).as_secs_f32().min(0.064) * 1000.;
+        let dt = (now - live.sampled).as_secs_f64().min(0.064) * 1000.;
         live.sampled = now;
-        let ease = |from: (f32, f32), ms: f32| {
-            let k = 1. - (-dt / ms).exp();
-            (
-                from.0 + (target.0 - from.0) * k,
-                from.1 + (target.1 - from.1) * k,
-            )
+        let ease = |from: (f64, f64), ms: f32| {
+            let k = 1. - (-dt / f64::from(ms)).exp();
+            // Arrive, rather than creep closer forever and never hold still.
+            let toward = |from: f64, to: f64| {
+                if (to - from).abs() < 0.002 {
+                    to
+                } else {
+                    from + (to - from) * k
+                }
+            };
+            (toward(from.0, target.0), toward(from.1, target.1))
         };
         live.eyes = ease(live.eyes, zapper_mascots::EYES_FOLLOW_MS);
         live.head = ease(live.head, zapper_mascots::HEAD_FOLLOW_MS);
-        if live.asked.is_none() && Some(pose_of(live, ms)) != live.drawn {
+        let pose = live.animator.pose(clock, live.eyes, live.head);
+        if live.asked.is_none() && Some(pose) != live.drawn {
             live.asked = Some(now);
             repaint.push(live.view);
         }
@@ -530,4 +616,85 @@ pub fn unassigned_avatar(size: f32) -> Div {
         .border_1()
         .border_dashed()
         .border_color(rgb(0x5a5a5a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    /// Faces of one Zapper: an id, how far down it sits, and what it does.
+    struct Faces(Vec<(&'static str, f32, ZapperActivity)>);
+
+    impl Render for Faces {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let face = ZapperFace::mascot(zapper_mascots::default_avatar("one"));
+            div()
+                .size_full()
+                .children(self.0.iter().map(|&(id, top, activity)| {
+                    div()
+                        .id(id)
+                        .absolute()
+                        .top(px(top))
+                        .child(active_zapper_face(&face, 22., activity))
+                }))
+        }
+    }
+
+    /// Paints `faces` in a later frame, and returns the animation each shows.
+    fn show(
+        faces: &[(&'static str, f32, ZapperActivity)],
+        view: &Entity<Faces>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        std::thread::sleep(EARLIER_FRAME * 2);
+        view.update(cx, |view, cx| {
+            view.0 = faces.to_vec();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let motion = cx.default_global::<Motion>();
+            faces
+                .iter()
+                .map(|(_, top, _)| {
+                    let live = motion
+                        .live
+                        .values()
+                        .filter(|live| live.centre.y == px(top + 11.))
+                        .max_by_key(|live| live.painted)
+                        .expect("painted");
+                    format!("{:?}", live.animator)
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_face_that_moves_keeps_its_own_animation(cx: &mut TestAppContext) {
+        use ZapperActivity::{Command, Read, Thinking};
+        let (view, cx) = cx.add_window_view(|_, _| Faces(Vec::new()));
+        show(&[("a", 0., Thinking), ("b", 100., Thinking)], &view, cx);
+        let before = show(&[("a", 0., Read), ("b", 100., Command)], &view, cx);
+        assert_ne!(before[0], before[1]);
+        // Painted first or last, and even where the other one was.
+        for (a, b) in [(0., 130.), (40., 130.), (130., 170.), (170., 130.)] {
+            let after = show(&[("a", a, Read), ("b", b, Command)], &view, cx);
+            assert_eq!(before, after, "a at {a}, b at {b}");
+            let after = show(&[("b", b, Command), ("a", a, Read)], &view, cx);
+            assert_eq!([&before[1], &before[0]], [&after[0], &after[1]]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_face_that_takes_over_carries_on(cx: &mut TestAppContext) {
+        use ZapperActivity::{Read, Thinking};
+        let (view, cx) = cx.add_window_view(|_, _| Faces(Vec::new()));
+        let before = show(&[("tool", 0., Read)], &view, cx);
+        // While both show, the first one keeps its own.
+        let both = show(&[("line", 60., Read), ("tool", 0., Read)], &view, cx);
+        assert_eq!(before[0], both[1]);
+        let after = show(&[("line", 60., Thinking)], &view, cx);
+        assert!(after[0].contains("from: Some"), "{}", after[0]);
+    }
 }

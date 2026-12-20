@@ -309,7 +309,7 @@ fn slack_error(error: &str) -> ApiError {
 }
 pub(super) fn avatar_url(base: &str, avatar: &ZapperAvatar) -> String {
     format!(
-        "{base}/slack/avatars/{}/{}.png?v=2",
+        "{base}/slack/avatars/{}/{}.png?v=3",
         avatar.mascot, avatar.color
     )
 }

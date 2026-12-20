@@ -3,7 +3,7 @@ import { setView, view } from "@/core/view";
 import { For, Show } from "solid-js";
 import { systemReducedMotion } from "../alerts";
 import { t } from "../i18n";
-import { pref, type ReduceMotion, setPref } from "../prefs";
+import { type MascotStyle, pref, type ReduceMotion, setPref } from "../prefs";
 import { Card, Group, radioKeys, Row, SectionTitle, Select } from "../widgets";
 import { THEMES } from "./General";
 
@@ -27,6 +27,11 @@ const MOTION: { value: ReduceMotion; label: string }[] = [
   { value: "system", label: "System" },
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
+];
+
+const MASCOT_STYLES: { value: MascotStyle; label: string }[] = [
+  { value: "flat", label: "Flat" },
+  { value: "solid", label: "3D" },
 ];
 
 function motionHelper(choice: ReduceMotion, systemReduced: boolean) {
@@ -72,6 +77,13 @@ export function Appearance() {
                 )}
               </For>
             </div>
+          </Card>
+        </Group>
+        <Group title="Zappers">
+          <Card>
+            <Row title="Character style" description="Draw Zapper characters flat, or shaded in 3D.">
+              <Select<MascotStyle> label="Character style" value={pref("mascotStyle")} options={MASCOT_STYLES} onChange={(value) => setPref("mascotStyle", value)} width={128} />
+            </Row>
           </Card>
         </Group>
         <Group title={t("native-motion", "Motion")}>

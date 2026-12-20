@@ -1489,6 +1489,8 @@ pub struct UiSettings {
     /// Non-destructive treatment composited inside the artwork's fade mask.
     pub new_thread_background_effect: NewThreadBackgroundEffect,
     pub wallpaper_look: WallpaperLook,
+    /// Flat or 3D Zapper characters.
+    pub mascot_style: zuse_protocol::presentation::zapper_mascots::MascotStyle,
     /// Snap animations to rest. Defaults to following the OS.
     pub reduce_motion: crate::motion::ReduceMotion,
     /// Also snap animations while the main window is not focused.
@@ -1629,6 +1631,7 @@ impl Default for UiSettings {
             wallpaper_color: None,
             new_thread_background_effect: NewThreadBackgroundEffect::None,
             wallpaper_look: WallpaperLook::default(),
+            mascot_style: Default::default(),
             reduce_motion: crate::motion::ReduceMotion::System,
             pause_animations_in_background: false,
             codex_voice: None,
@@ -2562,6 +2565,7 @@ impl UiSettings {
             wallpaper_color,
             new_thread_background_effect,
             wallpaper_look,
+            mascot_style,
             reduce_motion,
             pause_animations_in_background,
             codex_voice,

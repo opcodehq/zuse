@@ -6,6 +6,7 @@ use zuse_protocol::zappers::Zapper;
 pub(super) use zuse_viewport::zapper_avatar::ZapperFace;
 
 /// A Zapper's profile picture, `size` logical pixels across.
+#[track_caller]
 pub(super) fn zapper_mascot(face: &ZapperFace, size: f32) -> gpui::Div {
     zuse_viewport::zapper_avatar::zapper_face(face, size)
 }

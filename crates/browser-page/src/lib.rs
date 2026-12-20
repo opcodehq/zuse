@@ -12,7 +12,7 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zuse_protocol::presentation::zapper_mascots::{self as zapper, Cell, Mood, Temper};
+use zuse_protocol::presentation::zapper_mascots::{self as zapper, Act, Mood, SIDE};
 use zuse_protocol::zappers::ZapperAvatar;
 
 const BASE_CSS: &str = include_str!("../assets/base.css");
@@ -24,10 +24,8 @@ const SUBMIT_JS: &str = include_str!("../assets/submit.js");
 
 const SUCCESS_TONE: &str = "#caff00";
 const ERROR_TONE: &str = "#ff7a6b";
-/// Pebble: round and steady, with tall pill eyes.
 const MASCOT: &str = "bolt";
 /// The mascot's tile, in CSS pixels; `result.css` sizes the hero to match.
-/// Its pixel grid comes from `grid_for`, as for avatars in the app.
 const MASCOT_SIZE: f32 = 128.;
 const MESSAGE_MAX: usize = 220;
 const NAME_MAX: usize = 40;
@@ -175,28 +173,6 @@ fn document_with_head(
     )
 }
 
-/// SVG path data covering every cell of `kind`, one rectangle per run in a
-/// row, matching `cellPath` in `mascot.js`.
-fn cell_path(cells: &[Option<Cell>], grid: usize, kind: Cell) -> String {
-    let mut out = String::new();
-    for y in 0..grid {
-        let row = &cells[y * grid..(y + 1) * grid];
-        let mut x = 0;
-        while x < grid {
-            if row[x] != Some(kind) {
-                x += 1;
-                continue;
-            }
-            let start = x;
-            while x < grid && row[x] == Some(kind) {
-                x += 1;
-            }
-            out.push_str(&format!("M{start} {y}h{}v1h-{}z", x - start, x - start));
-        }
-    }
-    out
-}
-
 const CHECK: &str = "<svg viewBox=\"0 0 18 18\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4 9.5l3.2 3L14 5.5\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
 const CROSS: &str = "<svg viewBox=\"0 0 18 18\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M5 5l8 8M13 5l-8 8\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\"/></svg>";
 
@@ -218,46 +194,25 @@ fn mascot(outcome: Option<Outcome>) -> String {
         mascot: MASCOT.into(),
         color: color.into(),
     });
-    let body = mascot.body;
-    let grid = zapper::grid_for(MASCOT_SIZE);
-    let cells = zapper::raster(mascot, grid, zapper::still_pose(mood));
-    let eyes: Vec<String> = body
-        .eyes
+    let shapes: String = zapper::draw(&zapper::still_pose(mascot, Act::from(mood)), color.body)
         .iter()
-        .map(|eye| {
+        .map(|layer| {
             format!(
-                "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
-                eye.x, eye.y, eye.w, eye.h
+                "<path d=\"{}\" fill=\"#{:06x}\" opacity=\"{}\"/>",
+                layer.svg(),
+                layer.color,
+                layer.alpha
             )
         })
         .collect();
-    let temper = match body.temper {
-        Temper::Calm => "calm",
-        Temper::Normal => "normal",
-        Temper::Bright => "bright",
-        Temper::Sleepy => "sleepy",
-    };
-    let data = format!(
-        "{{\"id\":\"{}\",\"a\":{},\"b\":{},\"n\":{},\"taper\":{},\"dy\":{},\"temper\":\"{temper}\",\"eyes\":[{}]}}",
-        mascot.id,
-        body.a,
-        body.b,
-        body.n,
-        body.taper,
-        body.dy,
-        eyes.join(",")
-    );
     format!(
-        "<div class=\"hero\"><svg class=\"mascot\" viewBox=\"0 0 {grid} {grid}\" width=\"{size}\" height=\"{size}\" \
-         shape-rendering=\"crispEdges\" data-mood=\"{mood_name}\"{then} data-mascot=\"{data}\" aria-hidden=\"true\">\
-         <path fill=\"#{body_color:06x}\" d=\"{body_path}\"/><path fill=\"#{eye_color:06x}\" d=\"{eye_path}\"/></svg>\
-         {seal}</div>",
+        "<div class=\"hero\"><svg class=\"mascot\" viewBox=\"{corner} {corner} {SIDE} {SIDE}\" \
+         width=\"{size}\" height=\"{size}\" data-mascot=\"{id}\" data-color=\"{body:06x}\" \
+         data-mood=\"{mood_name}\"{then} aria-hidden=\"true\">{shapes}</svg>{seal}</div>",
+        corner = -SIDE / 2.,
         size = MASCOT_SIZE,
-        data = escape(&data),
-        body_color = color.body,
-        body_path = cell_path(&cells, grid, Cell::Body),
-        eye_color = zapper::EYE,
-        eye_path = cell_path(&cells, grid, Cell::Eye),
+        id = mascot.id,
+        body = color.body,
     )
 }
 

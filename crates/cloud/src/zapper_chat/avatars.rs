@@ -17,99 +17,45 @@ fn unavailable() -> ApiError {
     ApiError::unavailable("zapper_avatar_unavailable")
 }
 
-/// Render edge to edge: chat apps apply their own rounded mask.
+/// The mascot on a pale tint of its colour, edge to edge: chat apps apply
+/// their own rounded mask.
 pub(crate) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> {
-    use zuse_protocol::presentation::zapper_mascots::{self, Face};
-    let (mascot, color) = zapper_mascots::resolve(avatar);
-    let size = AVATAR_SIZE as usize;
-    let mut pixels = vec![0; size * size * 3];
-    for py in 0..size {
-        for px in 0..size {
-            let x = (px as f32 + 0.5) / size as f32;
-            let y = (py as f32 + 0.5) / size as f32;
-            let disc = |cx: f32, cy: f32, r: f32| (x - cx).hypot(y - cy) <= r;
-            let pill = |left: f32, top: f32, w: f32, h: f32, r: f32| {
-                let dx = ((x - (left + w / 2.)).abs() - (w / 2. - r)).max(0.);
-                let dy = ((y - (top + h / 2.)).abs() - (h / 2. - r)).max(0.);
-                dx.hypot(dy) <= r
-            };
-            let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32, width: f32| {
-                let dx = x - cx;
-                let dy = y - cy;
-                let angle = dy.atan2(dx).to_degrees().rem_euclid(360.);
-                (dx.hypot(dy) - r).abs() <= width / 2. && angle >= from && angle <= to
-            };
-            let ink = match mascot.face {
-                Face::Smile => {
-                    disc(0.37, 0.44, 0.072)
-                        || disc(0.63, 0.44, 0.072)
-                        || arc(0.5, 0.53, 0.14, 25., 155., 0.065)
-                }
-                Face::Tall => {
-                    pill(0.325, 0.36, 0.11, 0.22, 0.055) || pill(0.565, 0.36, 0.11, 0.22, 0.055)
-                }
-                Face::Visor => {
-                    pill(0.2, 0.37, 0.6, 0.19, 0.095)
-                        && !disc(0.37, 0.465, 0.042)
-                        && !disc(0.63, 0.465, 0.042)
-                }
-                Face::Cyclops => disc(0.5, 0.46, 0.19) && !disc(0.555, 0.405, 0.06),
-                Face::Happy => {
-                    arc(0.36, 0.49, 0.085, 200., 340., 0.07)
-                        || arc(0.64, 0.49, 0.085, 200., 340., 0.07)
-                        || arc(0.5, 0.57, 0.08, 25., 155., 0.06)
-                }
-                Face::Shades => {
-                    pill(0.235, 0.38, 0.235, 0.15, 0.05)
-                        || pill(0.53, 0.38, 0.235, 0.15, 0.05)
-                        || pill(0.44, 0.405, 0.12, 0.04, 0.02)
-                        || pill(0.42, 0.65, 0.16, 0.045, 0.0225)
-                }
-                Face::Wink => {
-                    disc(0.37, 0.44, 0.072)
-                        || pill(0.55, 0.425, 0.16, 0.05, 0.025)
-                        || arc(0.53, 0.53, 0.12, 30., 120., 0.065)
-                }
-                Face::Sleepy => {
-                    arc(0.36, 0.42, 0.085, 20., 160., 0.065)
-                        || arc(0.64, 0.42, 0.085, 20., 160., 0.065)
-                        || disc(0.5, 0.65, 0.05)
-                }
-                Face::Blush => {
-                    disc(0.37, 0.45, 0.068) || disc(0.63, 0.45, 0.068) || disc(0.5, 0.6, 0.042)
-                }
-            };
-            let rgb = if ink { 0x161616 } else { color.body };
-            let mut rgb = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-            if !ink
-                && mascot.face == Face::Blush
-                && (disc(0.27, 0.58, 0.075) || disc(0.73, 0.58, 0.075))
-            {
-                let (cheek, alpha) = if color.body == 0xff8fbf {
-                    (color.shade, 1.)
-                } else {
-                    (0xff6b8b, 0.55)
-                };
-                for (channel, shift) in rgb.iter_mut().zip([16, 8, 0]) {
-                    *channel = (*channel as f32 * (1. - alpha)
-                        + ((cheek >> shift) & 255) as f32 * alpha)
-                        .round() as u8;
+    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+    use zuse_protocol::presentation::zapper_mascots::{Act, SIDE, Step, draw, resolve, still_pose};
+    let (mascot, color) = resolve(avatar);
+    let mut image = Pixmap::new(AVATAR_SIZE, AVATAR_SIZE).ok_or_else(unavailable)?;
+    let channel = |shift: u32| ((color.body >> shift) & 255) as f32 / 255.;
+    let pale = |shift| 0.8 + 0.2 * channel(shift);
+    image.fill(Color::from_rgba(pale(16), pale(8), pale(0), 1.).ok_or_else(unavailable)?);
+    let middle = AVATAR_SIZE as f32 / 2.;
+    let scale = AVATAR_SIZE as f32 / SIDE as f32 * 0.8;
+    for layer in draw(&still_pose(mascot, Act::Idle), color.body) {
+        let mut path = PathBuilder::new();
+        for step in layer.steps() {
+            let at = |p: (f64, f64)| (p.0 as f32, p.1 as f32);
+            match step {
+                Step::Move(p) => path.move_to(at(p).0, at(p).1),
+                Step::Line(p) => path.line_to(at(p).0, at(p).1),
+                Step::Curve(a, b, p) => {
+                    let (a, b, p) = (at(a), at(b), at(p));
+                    path.cubic_to(a.0, a.1, b.0, b.1, p.0, p.1);
                 }
             }
-            let at = (py * size + px) * 3;
-            pixels[at..at + 3].copy_from_slice(&rgb);
         }
+        path.close();
+        let path = path.finish().ok_or_else(unavailable)?;
+        let mut paint = Paint::default();
+        let [_, r, g, b] = layer.color.to_be_bytes();
+        paint.set_color_rgba8(r, g, b, (layer.alpha * 255.).round() as u8);
+        image.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::from_row(scale, 0., 0., scale, middle, middle),
+            None,
+        );
     }
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, AVATAR_SIZE, AVATAR_SIZE);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|_| unavailable())?;
-    writer
-        .write_image_data(&pixels)
-        .map_err(|_| unavailable())?;
-    writer.finish().map_err(|_| unavailable())?;
-    Ok(out)
+    image.encode_png().map_err(|_| unavailable())
 }
 
 pub(crate) async fn avatar(Path((mascot, file)): Path<(String, String)>) -> Response {
@@ -203,6 +149,22 @@ pub(crate) async fn picture(
 #[cfg(test)]
 mod picture_tests {
     use super::*;
+
+    #[test]
+    fn a_mascot_renders_on_a_pale_tint_of_its_colour() {
+        let avatar = ZapperAvatar {
+            mascot: "bolt".into(),
+            color: "blue".into(),
+        };
+        let image = tiny_skia::Pixmap::decode_png(&render_avatar(&avatar).unwrap()).unwrap();
+        assert_eq!((image.width(), image.height()), (AVATAR_SIZE, AVATAR_SIZE));
+        let at = |x, y| {
+            let c = image.pixel(x, y).unwrap().demultiply();
+            [c.red(), c.green(), c.blue()]
+        };
+        assert_eq!(at(2, 2), [207, 232, 254]);
+        assert_eq!(at(AVATAR_SIZE / 2, 90), [0x10, 0x8d, 0xfb]);
+    }
 
     #[test]
     fn a_new_picture_gets_a_new_address_the_route_accepts() {

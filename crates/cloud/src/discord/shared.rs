@@ -568,7 +568,7 @@ impl Discord {
         body["avatar_url"] = json!(match &persona.picture {
             Some(picture) => format!("{}/discord/pictures/{picture}", config.public_base()),
             None => format!(
-                "{}/discord/avatars/{}/{}.png",
+                "{}/discord/avatars/{}/{}.png?v=3",
                 config.public_base(),
                 persona.avatar.mascot,
                 persona.avatar.color

@@ -320,6 +320,7 @@ private fun MoreHome(
 ) {
     val appearance = LocalNativeAppearance.current
     var appearanceMenu by remember { mutableStateOf(false) }
+    var mascotMenu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         NativeNavigationHeader(
             "More",
@@ -417,6 +418,26 @@ private fun MoreHome(
                                     selected = appearance.value == value,
                                 ) {
                                     appearance.select(value)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(
+                        Modifier.padding(start = 50.dp),
+                        thickness = .5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Box {
+                        MoreLink(
+                            Icons.Outlined.Palette,
+                            "Zapper characters",
+                            { mascotMenu = true },
+                            value = if (appearance.mascots == "solid") "3D" else "Flat",
+                        )
+                        ZuseMenu(mascotMenu, { mascotMenu = false }, alignEnd = false) {
+                            listOf("flat" to "Flat", "solid" to "3D").forEach { (value, label) ->
+                                MenuItem(label, Icons.Outlined.Palette, selected = appearance.mascots == value) {
+                                    appearance.selectMascots(value)
                                 }
                             }
                         }

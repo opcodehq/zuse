@@ -194,6 +194,13 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::Appearance,
+        group: "Zappers",
+        title: "Character style",
+        description: "Draw Zapper characters flat, or shaded in 3D.",
+        keywords: &["mascot", "zapper", "avatar", "3d", "flat"],
+    },
+    SettingEntry {
+        section: SettingsSection::Appearance,
         group: "Motion",
         title: "Reduce motion",
         description: "Minimize UI transitions and animations.",

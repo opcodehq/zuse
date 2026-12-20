@@ -1,29 +1,42 @@
-import { Animator, EYES_FOLLOW_MS, HEAD_FOLLOW_MS, stillPose, type Mood, type Point } from "./mascot-motion";
-import { ActivityMotion, expression, moodExpression } from "./activity-motion";
+// Moves every mascot on the page from one loop, which stops when none is
+// visible.
+import { actOf, Animator, EYES_FOLLOW_MS, HEAD_FOLLOW_MS, stillPose, type Act, type Mascot, type Mood } from "./mascot-motion";
+import type { Pose } from "./mascot-pose";
+import { cssColor, draw as layersOf, light, svgPath, type Layer } from "./mascot-draw";
+import type { Point } from "./mascot-shapes";
+import type { MascotStyle } from "../settings/prefs";
 import type { Activity } from "../transcript/turn-activity";
-import type { Mascot } from "./mascots";
 
 export type Face = {
   svg: SVGSVGElement;
-  body: SVGGElement;
-  eyesGroup: SVGGElement;
-  pupils: SVGPathElement[];
-  decoration: SVGGElement;
+  paths: SVGPathElement[];
+  /** One gradient per lit surface, when drawn in 3D. */
+  lights: SVGRadialGradientElement[];
   mascot: Mascot;
+  /** 0xRRGGBB. */
+  color: number;
+  style: MascotStyle;
+  act: Act;
   animator: Animator;
-  motion?: ActivityMotion;
-  activity?: Activity;
   eyes: Point;
   head: Point;
   target: Point;
   visible: boolean;
+  /** Milliseconds between frames, and when the last one was. */
+  gap: number;
+  drawn: number;
+  /** What is on screen, to skip drawing it again. */
+  shown?: { pose: Pose; color: number; style: MascotStyle };
 };
 
+/** Mascots smaller than this, in CSS pixels, look the same at 30 frames a second. */
+const SMALL = 64;
 /** How far the pointer must be, in CSS pixels, for a full turn. */
 const LOOK_REACH = 360;
 const live = new Set<Face>();
 const epoch = typeof performance === "undefined" ? 0 : performance.now();
 let frame: number | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
 let last = 0;
 let pointer: Point | null = null;
 let pointerMoved = false;
@@ -33,72 +46,66 @@ let listening = false;
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const clock = () => (typeof performance === "undefined" ? Date.now() : performance.now()) - epoch;
 /** Whether the loop is scheduled; for tests. */
-export const running = () => frame !== null;
+export const running = () => frame !== null || timer !== null;
 export const liveCount = () => live.size;
 
-const n = (value: number) => Number(value.toFixed(2));
-const attr = (node: Element, name: string, value: string | number) => {
-  const next = String(value);
-  if (node.getAttribute(name) === next) return false;
-  node.setAttribute(name, next);
-  return true;
-};
-
-function capsule(width: number, height: number, smile: number) {
-  if (smile > .5) return "M-4 1Q-4 -3 0 -3Q4 -3 4 1A1.6 1.6 0 0 1 .8 1Q0 -1 -.8 1A1.6 1.6 0 0 1 -4 1";
-  const x = n(width / 2), y = n(height / 2), r = Math.min(x, y);
-  const corner = `A${r} ${r} 0 0 1`;
-  return `M${r-x} ${-y}H${x-r}${corner} ${x} ${r-y}V${y-r}${corner} ${x-r} ${y}H${r-x}${corner} ${-x} ${y-r}V${r-y}${corner} ${r-x} ${-y}Z`;
+function same(a: unknown, b: unknown): boolean {
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return a === b;
+  const [x, y] = [a, b] as Record<string, unknown>[];
+  const keys = Object.keys(x!);
+  return keys.length === Object.keys(y!).length && keys.every(key => same(x![key], y![key]));
 }
 
+const node = <K extends keyof SVGElementTagNameMap>(name: K) => document.createElementNS("http://www.w3.org/2000/svg", name);
+let ids = 0;
+/** Point the face's `i`th gradient at `layer`; returns the fill that uses it. */
+function shade(face: Face, i: number, layer: Layer) {
+  let gradient = face.lights[i];
+  if (!gradient) {
+    gradient = node("radialGradient");
+    gradient.id = `zp-light-${ids++}`;
+    gradient.setAttribute("gradientUnits", "userSpaceOnUse");
+    gradient.append(...light(layer).stops.map(() => node("stop")));
+    face.lights.push(gradient);
+    face.svg.append(gradient);
+  }
+  const { x, y, r, stops } = light(layer);
+  for (const [name, value] of [["cx", x], ["cy", y], ["r", r]] as const) gradient.setAttribute(name, value.toFixed(1));
+  for (const [k, [at, color]] of stops.entries()) {
+    const stop = gradient.children[k]!;
+    if (stop.getAttribute("stop-color") === color) continue;
+    stop.setAttribute("offset", String(at));
+    stop.setAttribute("stop-color", color);
+  }
+  return `url(#${gradient.id})`;
+}
+
+/** Draw `face` as it is at `ms`, touching only what changed since it was last drawn. */
 export function draw(face: Face, ms = clock()) {
-  const still = reducedMotion();
-  const pose = still || face.activity ? stillPose(face.animator.mood) : face.animator.pose(face.mascot, ms, face.eyes, face.head);
-  const live = !still && face.activity ? face.motion?.frame(ms, face.activity) : undefined;
-  const look = live ?? (face.activity ? expression(face.activity, 0) : moodExpression(face.mascot, face.animator.mood, pose));
-  const blink = live?.blink ?? (face.activity ? 0 : pose.blink);
-  const size = live?.size ?? look.core;
-  const spread = n(size * (1 + look.squash));
-  const rise = n(size * (1 - look.squash));
-  const morph = live?.morph ?? 0;
-  let changed = attr(face.body, "transform", `translate(${n(live?.x ?? 0)} ${n(-look.lift)}) rotate(${n(look.roll)}) scale(${spread} ${rise})`);
-  changed = attr(face.body, "opacity", n(1 - morph ** 3)) || changed;
-  changed = attr(face.eyesGroup, "opacity", n(look.eyes)) || changed;
-  const fit = Math.min(1, face.mascot.a * (1 - face.mascot.taper * .67) / .71);
-  for (const [index, pupil] of face.pupils.entries()) {
-    const side = index === 0 ? -1 : 1;
-    const profile = face.mascot.eyes[index]!;
-    const x = (look.gaze + side * look.gap / 2) * fit;
-    const y = look.y * Math.min(1, face.mascot.b / .67);
-    const perspective = 1 - .16 * Math.pow(x / 16, 2);
-    const offset = side * look.asymmetry;
-    const height = Math.max(1.8, (look.height * (1 - offset * .52) * (1 - .05 * Math.pow(x / 15, 2))
-      + (profile.h - face.mascot.eyes[0]!.h) * 14) * (1 - blink) * (.65 + .35 * fit));
-    const width = (look.width * perspective * (1 + offset) + blink * 1.1 + (profile.w - face.mascot.eyes[0]!.w) * 11) * (.24 + .76 * fit);
-    changed = attr(pupil, "d", capsule(width, height, look.smile)) || changed;
-    changed = attr(pupil, "transform", `translate(${n(x)} ${n(y + offset * 2)}) rotate(${n(look.tilt - side * look.cant)})`) || changed;
+  const pose = reducedMotion() ? stillPose(face.mascot, face.act) : face.animator.pose(ms / 1000, face.eyes, face.head);
+  if (face.shown?.color === face.color && face.shown.style === face.style && same(face.shown.pose, pose)) return false;
+  face.shown = { pose, color: face.color, style: face.style };
+  const layers = layersOf(pose, face.color);
+  let changed = false, lit = 0;
+  for (const [i, layer] of layers.entries()) {
+    let path = face.paths[i];
+    if (!path) {
+      path = node("path");
+      face.paths.push(path);
+      face.svg.append(path);
+    }
+    const fill = face.style === "solid" && layer.lit ? shade(face, lit++, layer) : cssColor(layer.color);
+    for (const [name, value] of [["d", svgPath(layer)], ["fill", fill], ["opacity", String(Math.round(layer.alpha * 100) / 100)]] as const) {
+      if (path.getAttribute(name) === value) continue;
+      path.setAttribute(name, value);
+      changed = true;
+    }
   }
-  if (!face.activity) return changed;
-  const decorated = morph > 0 || look.orbit > .001 || look.radar > .001;
-  changed = attr(face.decoration, "opacity", decorated ? 1 : 0) || changed;
-  if (!decorated) return changed;
-  const time = still ? 0 : ms / 1000;
-  for (let i = 0; i < 3; i++) {
-    const dot = live?.dots[i];
-    const node = face.decoration.children[i]!;
-    const angle = time * 2.7 + i * .43;
-    const orbit = look.orbit * (i + 1) * .42;
-    const x = (dot?.x ?? 0) + Math.cos(angle) * 15 * look.orbit;
-    const y = (dot?.y ?? 0) + Math.sin(angle) * 15 * look.orbit;
-    changed = attr(node, "transform", `translate(${n(x)} ${n(y)})`) || changed;
-    changed = attr(node, "r", n((dot?.size ?? 0) * 4.4 + orbit)) || changed;
-    changed = attr(node, "opacity", n(1 - look.orbit * (.75 - i * .35))) || changed;
-  }
-  for (let i = 0; i < 2; i++) {
-    const ring = face.decoration.children[3 + i]!;
-    const progress = (time / 1.65 + .5 * i + .16) % 1;
-    changed = attr(ring, "r", n(11 + 9 * progress)) || changed;
-    changed = attr(ring, "opacity", n(look.radar * .65 * (1 - progress) ** 2)) || changed;
+  // Spare paths stay, emptied, for the next act that needs them.
+  for (const path of face.paths.slice(layers.length)) {
+    if (!path.getAttribute("d")) continue;
+    path.setAttribute("d", "");
+    changed = true;
   }
   return changed;
 }
@@ -122,10 +129,14 @@ function tick(now: number) {
     // Eased by elapsed time, so the follow feels the same at any frame rate.
     const ease = (from: Point, span: number): Point => {
       const k = 1 - Math.exp(-dt / span);
-      return [from[0] + (face.target[0] - from[0]) * k, from[1] + (face.target[1] - from[1]) * k];
+      // Arrive, rather than creep closer forever and never hold still.
+      const toward = (a: number, b: number) => (Math.abs(b - a) < 0.002 ? b : a + (b - a) * k);
+      return [toward(from[0], face.target[0]), toward(from[1], face.target[1])];
     };
     face.eyes = ease(face.eyes, EYES_FOLLOW_MS);
     face.head = ease(face.head, HEAD_FOLLOW_MS);
+    if (ms - face.drawn < face.gap) continue;
+    face.drawn = ms;
     draw(face, ms);
   }
   pointerMoved = false;
@@ -134,13 +145,25 @@ function tick(now: number) {
 
 /** Start the loop if anything visible could move; otherwise let it stop. */
 export function wake() {
-  if (frame !== null) return;
+  if (frame !== null || timer !== null) return;
   const hidden = typeof document !== "undefined" && document.hidden;
   if (hidden || reducedMotion() || ![...live].some(face => face.visible) || typeof requestAnimationFrame !== "function") {
     last = 0;
     return;
   }
-  frame = requestAnimationFrame(tick);
+  // Wait out most of the gap first, so a fast screen isn't asked for frames nobody draws.
+  const gap = Math.min(...[...live].filter(face => face.visible).map(face => face.gap));
+  timer = setTimeout(() => {
+    timer = null;
+    frame = requestAnimationFrame(tick);
+  }, gap - 5);
+}
+
+function stop() {
+  if (timer !== null) clearTimeout(timer);
+  if (frame !== null) cancelAnimationFrame(frame);
+  timer = frame = null;
+  last = 0;
 }
 
 function listen() {
@@ -162,16 +185,16 @@ function listen() {
   });
 }
 
-export function attach(svg: SVGSVGElement, mascot: Mascot, mood: Mood, activity?: Activity) {
+export function attach(svg: SVGSVGElement, mascot: Mascot, color: number, mood: Mood, activity?: Activity, style: MascotStyle = "flat") {
+  const act = actOf(mood, activity);
+  const size = Number(svg.getAttribute("width")) || SMALL;
   const face: Face = {
-    svg, mascot, activity,
-    body: svg.children[0] as SVGGElement,
-    eyesGroup: svg.querySelector<SVGGElement>(".zp-eyes")!,
-    pupils: Array.from(svg.querySelectorAll<SVGPathElement>(".zp-eyes path")),
-    decoration: svg.children[1] as SVGGElement,
-    animator: new Animator(mood),
-    motion: activity ? new ActivityMotion(activity, clock()) : undefined,
+    svg, mascot, color, style, act, lights: [],
+    paths: Array.from(svg.querySelectorAll("path")),
+    animator: new Animator(mascot, act, clock() / 1000),
     eyes: [0, 0], head: [0, 0], target: [0, 0], visible: !observer,
+    // 30 or 60 frames a second, less a little so a frame that comes early still counts.
+    gap: size < SMALL ? 30 : 14, drawn: -1000,
   };
   listen();
   live.add(face);
@@ -182,18 +205,14 @@ export function attach(svg: SVGSVGElement, mascot: Mascot, mood: Mood, activity?
     detach: () => {
       live.delete(face);
       observer?.unobserve(svg);
-      if (frame !== null && ![...live].some(other => other.visible) && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(frame);
-        frame = null;
-        last = 0;
-      }
+      if (![...live].some(other => other.visible)) stop();
     },
-    update: (next: Mascot, nextMood: Mood, nextActivity?: Activity) => {
-      if (next !== face.mascot) face.animator = new Animator(nextMood);
-      face.mascot = next;
-      face.animator.set(next, nextMood, clock(), face.eyes, face.head);
-      if (nextActivity && !face.activity) face.motion = new ActivityMotion(nextActivity, clock());
-      face.activity = nextActivity;
+    update: (next: Mascot, nextColor: number, nextMood: Mood, nextActivity?: Activity, nextStyle: MascotStyle = "flat") => {
+      const now = clock() / 1000;
+      const nextAct = actOf(nextMood, nextActivity);
+      if (next !== face.mascot) face.animator = new Animator(next, nextAct, now);
+      else face.animator.set(nextAct, now, face.eyes, face.head);
+      Object.assign(face, { mascot: next, color: nextColor, style: nextStyle, act: nextAct });
       draw(face);
       wake();
     },
