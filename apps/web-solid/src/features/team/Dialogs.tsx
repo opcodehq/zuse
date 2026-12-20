@@ -1,6 +1,6 @@
 // The workspace page's dialogs: confirm a change, invite people, create a workspace.
 import { Action } from "@/features/plugins-cloud/ui";
-import { Button, Dialog } from "@/ui/primitives";
+import { Dialog } from "@/ui/primitives";
 import { createSignal, For, Show } from "solid-js";
 import { confirmed, type Confirmation } from "./changes";
 import { InviteComposer, InviteResults, inviteReady } from "./Invite";
@@ -28,10 +28,10 @@ function Change(props: { change: Confirmation }) {
       description={props.change.message}
       footer={
         <>
-          <Button variant="ghost" disabled={busy()} onClick={cancelChange}>Cancel</Button>
-          <Button variant={props.change.destructive ? "danger" : "primary"} disabled={!ready() || busy()} onClick={submit}>
-            {busy() ? "Deleting…" : props.change.action}
-          </Button>
+          <Action disabled={busy()} onClick={cancelChange}>Cancel</Action>
+          <Action primary class={props.change.destructive ? "ws-danger" : ""} busy={busy()} disabled={!ready()} onClick={submit}>
+            {props.change.action}
+          </Action>
         </>
       }
     >
@@ -41,16 +41,13 @@ function Change(props: { change: Confirmation }) {
             <For each={props.change.details}>{line => <li>{line}</li>}</For>
           </ul>
         </Show>
-        <Show when={loading()}>
-          <p class="ws-hint" role="status">Checking workspace resources…</p>
-        </Show>
         <Show when={props.change.typeToConfirm}>
           {name => (
             <label class="pc-field">
               <span>Type <strong class="ws-confirm-name">{name()}</strong> to confirm</span>
               <input
                 class="field"
-                placeholder={name()}
+                placeholder="Enter workspace name"
                 autocomplete="off"
                 spellcheck="false"
                 autofocus
@@ -60,6 +57,9 @@ function Change(props: { change: Confirmation }) {
               />
             </label>
           )}
+        </Show>
+        <Show when={loading()}>
+          <p class="ws-hint" role="status">Checking workspace resources…</p>
         </Show>
         <Failure />
       </div>

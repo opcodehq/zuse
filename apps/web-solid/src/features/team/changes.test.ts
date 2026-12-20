@@ -34,10 +34,10 @@ test("seat prices show only when seats are billed", () => {
 test("deleting needs the workspace's name", () => {
   const change = deletion("org", "Acme", { retainedResources: 1, nativeChats: 2, teammates: 3, pendingInvitations: 1, activeSubscription: true }, "key");
   assert.deepEqual([confirmed(change, "acme"), confirmed(change, " Acme ")], [false, true]);
-  assert.match(change.details[0]!, /1 cloud computer and 2 workspace chats/);
-  assert.match(change.details[1]!, /3 teammates removed, 1 pending invite cancelled/);
-  assert.match(change.details[1]!, /personal subscriptions untouched/);
-  assert.match(change.details[2]!, /Active workspace subscription cancelled/);
+  assert.match(change.message, /1 cloud computer and 2 workspace chats/);
+  assert.match(change.message, /removes 3 teammates and cancels 1 pending invite/);
+  assert.match(change.message, /personal AI subscriptions aren't affected/);
+  assert.match(change.message, /cancels the active workspace subscription/);
   assert.equal(change.body.confirmWorkspaceId, "org");
 });
 test("transport failures become something to act on", () => {

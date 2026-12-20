@@ -71,36 +71,30 @@ export const departure = (membershipId: string, workspace: string): Confirmation
   details: [], action: "Leave workspace", destructive: true, typeToConfirm: null, success: `You left ${workspace}.`,
   body: { membershipId, role: null }, leaving: true,
 });
-export function deletionDetails(preview: DeletionPreview | null): string[] {
+export function deletionMessage(preview: DeletionPreview | null): string {
   if (!preview) {
-    return [
-      "All workspace chats, cloud computers, and automations deleted",
-      "Teammates removed and invites cancelled — personal subscriptions untouched",
-      "Workspace subscription cancelled immediately; billing history remains",
-    ];
+    return "Permanently deletes all workspace chats, cloud computers, and automations, removes teammates, and cancels the workspace subscription. Personal accounts and personal AI subscriptions aren't affected; billing history remains.";
   }
   const computers = preview.retainedResources ?? 0;
   const nativeChats = preview.nativeChats ?? 0;
   const teammates = preview.teammates ?? 0;
   const invites = preview.pendingInvitations ?? 0;
-  const chatParts = [
+  const items = [
     computers > 0 ? plural(computers, "cloud computer", "cloud computers") : null,
     nativeChats > 0 ? plural(nativeChats, "workspace chat", "workspace chats") : null,
   ].filter(Boolean);
-  const chatLine = chatParts.length
-    ? `${chatParts.join(" and ")} deleted, along with automations`
-    : "All workspace chats, cloud computers, and automations deleted";
-  const peopleParts = [
-    teammates > 0 ? `${plural(teammates, "teammate", "teammates")} removed` : null,
-    invites > 0 ? `${plural(invites, "pending invite", "pending invites")} cancelled` : null,
+  const removed = [
+    teammates > 0 ? `removes ${plural(teammates, "teammate", "teammates")}` : null,
+    invites > 0 ? `cancels ${plural(invites, "pending invite", "pending invites")}` : null,
   ].filter(Boolean);
-  const peopleLine = peopleParts.length
-    ? `${peopleParts.join(", ")} — personal subscriptions untouched`
-    : "Personal accounts and personal AI subscriptions are untouched";
-  const billingLine = preview.activeSubscription
-    ? "Active workspace subscription cancelled immediately; billing history remains"
-    : "Workspace subscription cancelled immediately; billing history remains";
-  return [chatLine, peopleLine, billingLine];
+  const first = items.length
+    ? `Deletes ${items.join(" and ")}`
+    : "Deletes all workspace chats and cloud computers";
+  const middle = removed.length ? `, ${removed.join(" and ")}` : "";
+  const billing = preview.activeSubscription
+    ? ", and cancels the active workspace subscription immediately."
+    : ", and cancels the workspace subscription.";
+  return `${first}${middle}${billing} Personal accounts and personal AI subscriptions aren't affected; billing history remains.`;
 }
 
 export function deletion(
@@ -113,8 +107,8 @@ export function deletion(
   return {
     kind: "delete",
     title: `Delete ${workspace}?`,
-    message: "This permanently removes the workspace and cannot be undone.",
-    details: deletionDetails(preview),
+    message: deletionMessage(preview),
+    details: [],
     action: "Delete workspace",
     destructive: true,
     typeToConfirm: workspace,

@@ -599,17 +599,10 @@ fn deleting_the_workspace_waits_for_its_name_to_be_typed(cx: &mut TestAppContext
         assert_eq!(confirmation.type_to_confirm.as_deref(), Some("Acme"));
         assert!(!confirmation.loading);
         assert!(
-            confirmation
-                .details
-                .iter()
-                .any(|line| line.contains("2 cloud computers") && line.contains("3 workspace chats"))
+            confirmation.message.contains("2 cloud computers")
+                && confirmation.message.contains("3 workspace chats")
         );
-        assert!(
-            confirmation
-                .details
-                .iter()
-                .any(|line| line.contains("1 teammate"))
-        );
+        assert!(confirmation.message.contains("removes 1 teammate"));
         card.confirm(cx);
     });
     assert_eq!(

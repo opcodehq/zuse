@@ -816,7 +816,7 @@ impl TeamCard {
                     } else if let Some(confirmation) = self.confirmation.as_mut()
                         && confirmation.method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
                     {
-                        confirmation.details = deletion_details(Some(preview));
+                        confirmation.message = deletion_message(Some(preview));
                         confirmation.loading = false;
                     }
                 }
@@ -981,14 +981,10 @@ impl TeamCard {
     }
 }
 
-/// Plain-language impact lines for the workspace deletion confirmation dialog.
-pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
+/// Plain-language impact summary for the workspace deletion confirmation dialog.
+pub(super) fn deletion_message(preview: Option<&Value>) -> String {
     let Some(preview) = preview else {
-        return vec![
-            "All workspace chats, cloud computers, and automations deleted".into(),
-            "Teammates removed and invites cancelled — personal subscriptions untouched".into(),
-            "Workspace subscription cancelled immediately; billing history remains".into(),
-        ];
+        return "Permanently deletes all workspace chats, cloud computers, and automations, removes teammates, and cancels the workspace subscription. Personal accounts and personal AI subscriptions aren't affected; billing history remains.".into();
     };
     let computers = preview["retainedResources"].as_u64().unwrap_or(0) as usize;
     let native_chats = preview["nativeChats"].as_u64().unwrap_or(0) as usize;
@@ -996,59 +992,47 @@ pub(super) fn deletion_details(preview: Option<&Value>) -> Vec<String> {
     let invites = preview["pendingInvitations"].as_u64().unwrap_or(0) as usize;
     let active_subscription = preview["activeSubscription"].as_bool().unwrap_or(false);
 
-    let mut chat_parts = vec![];
+    let mut items = vec![];
     if computers > 0 {
-        chat_parts.push(style::plural(
-            computers,
-            "cloud computer",
-            "cloud computers",
-        ));
+        items.push(style::plural(computers, "cloud computer", "cloud computers"));
     }
     if native_chats > 0 {
-        chat_parts.push(style::plural(
-            native_chats,
-            "workspace chat",
-            "workspace chats",
-        ));
+        items.push(style::plural(native_chats, "workspace chat", "workspace chats"));
     }
-    let chat_line = if chat_parts.is_empty() {
-        "All workspace chats, cloud computers, and automations deleted".into()
+    let first = if items.is_empty() {
+        "Deletes all workspace chats and cloud computers".to_owned()
     } else {
-        format!(
-            "{} deleted, along with automations",
-            chat_parts.join(" and ")
-        )
+        format!("Deletes {}", items.join(" and "))
     };
 
-    let mut people_parts = vec![];
+    let mut removed = vec![];
     if teammates > 0 {
-        people_parts.push(format!(
-            "{} removed",
+        removed.push(format!(
+            "removes {}",
             style::plural(teammates, "teammate", "teammates")
         ));
     }
     if invites > 0 {
-        people_parts.push(format!(
-            "{} cancelled",
+        removed.push(format!(
+            "cancels {}",
             style::plural(invites, "pending invite", "pending invites")
         ));
     }
-    let people_line = if people_parts.is_empty() {
-        "Personal accounts and personal AI subscriptions are untouched".into()
+    let middle = if removed.is_empty() {
+        String::new()
     } else {
-        format!(
-            "{} — personal subscriptions untouched",
-            people_parts.join(", ")
-        )
+        format!(", {}", removed.join(" and "))
     };
 
-    let billing_line = if active_subscription {
-        "Active workspace subscription cancelled immediately; billing history remains".into()
+    let billing = if active_subscription {
+        ", and cancels the active workspace subscription immediately."
     } else {
-        "Workspace subscription cancelled immediately; billing history remains".into()
+        ", and cancels the workspace subscription."
     };
 
-    vec![chat_line, people_line, billing_line]
+    format!(
+        "{first}{middle}{billing} Personal accounts and personal AI subscriptions aren't affected; billing history remains."
+    )
 }
 
 /// The billing lines of a member-change preview.

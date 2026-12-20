@@ -196,8 +196,8 @@ impl TeamCard {
             .update(cx, |input, cx| input.set_value(String::new(), cx));
         self.confirmation = Some(Confirmation {
             title: format!("Delete {name}?"),
-            message: "This permanently removes the workspace and cannot be undone.".into(),
-            details: deletion_details(None),
+            message: deletion_message(None),
+            details: vec![],
             action: "Delete workspace".into(),
             destructive: true,
             type_to_confirm: Some(name.clone()),
