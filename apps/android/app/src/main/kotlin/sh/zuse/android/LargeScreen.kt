@@ -85,7 +85,7 @@ internal fun TabletTabBar(
     modifier: Modifier = Modifier,
     select: (HomeTab) -> Unit,
 ) {
-    val needsYou = workspace.zappers.zappers.filter { it.status != ZapperStatus.Archived }.sumOf { it.needsYouCount }
+    val needsYou = workspace.interns.interns.filter { it.status != InternStatus.Archived }.sumOf { it.needsYouCount }
     Surface(
         modifier = modifier.semantics { contentDescription = "Tabs" },
         shape = CircleShape,
@@ -104,15 +104,15 @@ internal fun TabletTabBar(
                         .selectable(active, role = Role.Tab, onClick = { if (!active) select(tab) })
                         .semantics {
                             contentDescription = if (tab == HomeTab.PRs) "Pull requests" else tab.title
-                            if (tab == HomeTab.Zappers && needsYou > 0) stateDescription = "$needsYou waiting for you"
+                            if (tab == HomeTab.Interns && needsYou > 0) stateDescription = "$needsYou waiting for you"
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     when (tab) {
-                        HomeTab.Zappers,
+                        HomeTab.Interns,
                         HomeTab.PRs ->
                             Icon(
-                                painterResource(if (tab == HomeTab.Zappers) R.drawable.ic_zapper else R.drawable.ic_pull_request),
+                                painterResource(if (tab == HomeTab.Interns) R.drawable.ic_intern else R.drawable.ic_pull_request),
                                 null,
                                 Modifier.size(19.dp),
                                 tint = tint,
@@ -129,14 +129,14 @@ internal fun TabletTabBar(
                             else Icon(Icons.Outlined.MoreHoriz, null, Modifier.size(20.dp), tint = tint)
                         else -> Icon(tab.icon, null, Modifier.size(19.dp), tint = tint)
                     }
-                    if (tab == HomeTab.Zappers && needsYou > 0)
+                    if (tab == HomeTab.Interns && needsYou > 0)
                         Box(
                             Modifier.align(Alignment.TopEnd)
                                 .padding(top = 1.dp, end = 4.dp)
                                 .heightIn(min = 18.dp)
                                 .widthIn(min = 18.dp)
                                 .clip(CircleShape)
-                                .background(ZapperTint.attention)
+                                .background(InternTint.attention)
                                 .padding(horizontal = 5.dp)
                                 .clearAndSetSemantics {},
                             contentAlignment = Alignment.Center,
@@ -179,7 +179,7 @@ internal fun BoxScope.TabletTabBarOverlay(
 /**
  * Search on a tablet: a full-width field with a close button, chips that narrow it to one kind,
  * and results grouped by kind, across every computer and Zuse Cloud. Before you type it lists your
- * Zappers and recent chats.
+ * Interns and recent chats.
  */
 @Composable
 internal fun TabletSearch(
@@ -200,11 +200,11 @@ internal fun TabletSearch(
             runCatching { focus.requestFocus() }
         }
     }
-    val store = workspace.zappers
+    val store = workspace.interns
     val pulls = workspace.pullRequests
     val chats = workspace.chatRows()
-    val results = remember(query, store.zappers, chats, pulls.known.size) {
-        SearchResults.find(query, store.zappers, chats, pulls.known.values)
+    val results = remember(query, store.interns, chats, pulls.known.size) {
+        SearchResults.find(query, store.interns, chats, pulls.known.values)
     }
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -226,7 +226,7 @@ internal fun TabletSearch(
                     Box(Modifier.weight(1f)) {
                         if (query.isEmpty())
                             Text(
-                                "Search Zappers, chats, issues and pull requests",
+                                "Search Interns, chats, issues and pull requests",
                                 fontSize = 17.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -306,12 +306,12 @@ private fun LazyListScope.recent(
     openChat: (ChatRow) -> Unit,
     openIssue: (IssueEntry) -> Unit,
 ) {
-    val store = workspace.zappers
-    if (scope == null || scope == SearchScope.Zappers) {
-        val zappers = store.zappers.filter { it.status != ZapperStatus.Archived }
-        if (zappers.isNotEmpty()) {
-            group("Zappers")
-            items(zappers.take(SearchResults.RECENT_LIMIT), key = { "z:${it.id}" }) { zapperRow(workspace, it) }
+    val store = workspace.interns
+    if (scope == null || scope == SearchScope.Interns) {
+        val interns = store.interns.filter { it.status != InternStatus.Archived }
+        if (interns.isNotEmpty()) {
+            group("Interns")
+            items(interns.take(SearchResults.RECENT_LIMIT), key = { "z:${it.id}" }) { internRow(workspace, it) }
         }
     }
     if (scope == null || scope == SearchScope.Chats) {
@@ -322,7 +322,7 @@ private fun LazyListScope.recent(
         }
     }
     if (scope == SearchScope.Issues) {
-        val issues = IssueBoard.entries(store.zappers)
+        val issues = IssueBoard.entries(store.interns)
         if (issues.isNotEmpty()) {
             group("Issues")
             items(issues.take(SearchResults.RECENT_LIMIT * 2), key = { "i:${it.id}" }) { issueRow(workspace, it, openIssue) }
@@ -344,9 +344,9 @@ private fun LazyListScope.found(
     openChat: (ChatRow) -> Unit,
     openIssue: (IssueEntry) -> Unit,
 ) {
-    if (results.shows(SearchScope.Zappers, scope) && results.zappers.isNotEmpty()) {
-        group("Zappers")
-        items(results.zappers, key = { "z:${it.id}" }) { zapperRow(workspace, it) }
+    if (results.shows(SearchScope.Interns, scope) && results.interns.isNotEmpty()) {
+        group("Interns")
+        items(results.interns, key = { "z:${it.id}" }) { internRow(workspace, it) }
     }
     if (results.shows(SearchScope.Chats, scope) && results.chats.isNotEmpty()) {
         group("Chats")
@@ -363,26 +363,26 @@ private fun LazyListScope.found(
 }
 
 @Composable
-private fun zapperRow(workspace: WorkspaceViewModel, zapper: Zapper) {
+private fun internRow(workspace: WorkspaceViewModel, intern: Intern) {
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable { workspace.zappers.openConversation(zapper) }
+            .clickable { workspace.interns.openConversation(intern) }
             .padding(vertical = 10.dp)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ZapperTile(zapper, 26.dp)
-        Text(zapper.config.name, Modifier.weight(1f, fill = false), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (zapper.needsYouCount > 0) ZapperNeedsYouBadge(zapper.needsYouCount)
+        InternTile(intern, 26.dp)
+        Text(intern.config.name, Modifier.weight(1f, fill = false), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (intern.needsYouCount > 0) InternNeedsYouBadge(intern.needsYouCount)
         Spacer(Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun issueRow(workspace: WorkspaceViewModel, entry: IssueEntry, open: (IssueEntry) -> Unit) {
-    IssueListRow(workspace, entry.issue, workspace.zappers.zapper(entry.zapperID)) { open(entry) }
+    IssueListRow(workspace, entry.issue, workspace.interns.intern(entry.internID)) { open(entry) }
 }
 
 @Composable
@@ -390,42 +390,42 @@ private fun pullRow(workspace: WorkspaceViewModel, item: PullRequestListItem) {
     PullRequestRow(item) { PullRequestLink.parse(item.url)?.let { workspace.pullRequests.linked = it } }
 }
 
-// MARK: Zapper outline
+// MARK: Intern outline
 
 /**
- * A Zapper in a tablet's full-width list or the sidebar: face, name with a fold chevron when it has
+ * An Intern in a tablet's full-width list or the sidebar: face, name with a fold chevron when it has
  * threads, its latest line and the time at the far edge. Opening it opens its conversation.
  */
 @Composable
-internal fun ZapperOutlineHead(
+internal fun InternOutlineHead(
     workspace: WorkspaceViewModel,
-    row: ZapperOutlineRow.Head,
+    row: InternOutlineRow.Head,
     compact: Boolean = false,
     selected: Boolean = false,
     toggle: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    val store = workspace.zappers
-    val zapper = row.zapper
-    val coordinator = store.chats[zapper.coordinatorChatId]
-    val working = store.workingCount(zapper)
-    val detail = zapperRowDetail(zapper, coordinator?.lastMessagePreview, working)
-    val asks = zapper.status == ZapperStatus.Active && zapper.needsYouCount > 0
+    val store = workspace.interns
+    val intern = row.intern
+    val coordinator = store.chats[intern.coordinatorChatId]
+    val working = store.workingCount(intern)
+    val detail = internRowDetail(intern, coordinator?.lastMessagePreview, working)
+    val asks = intern.status == InternStatus.Active && intern.needsYouCount > 0
     val tile = if (compact) 28.dp else 40.dp
     val chevron by animateFloatAsState(if (row.expanded) 90f else 0f, label = "fold")
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .07f) else Color.Transparent)
-            .combinedClickable(onClick = onClick ?: { store.openConversation(zapper) }, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick ?: { store.openConversation(intern) }, onLongClick = onLongClick)
             .padding(horizontal = if (compact) 8.dp else 0.dp, vertical = if (compact) 6.dp else 9.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription =
                     listOfNotNull(
-                            zapper.config.name,
+                            intern.config.name,
                             detail,
-                            zapper.needsYouCount.takeIf { it > 0 }?.let { if (it == 1) "1 thing waiting for you" else "$it things waiting for you" },
+                            intern.needsYouCount.takeIf { it > 0 }?.let { if (it == 1) "1 thing waiting for you" else "$it things waiting for you" },
                             row.threads.takeIf { it > 0 }?.let { if (it == 1) "1 thread" else "$it threads" },
                         )
                         .joinToString(", ")
@@ -441,11 +441,11 @@ internal fun ZapperOutlineHead(
         verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
-        ZapperTile(zapper, tile)
+        InternTile(intern, tile)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    zapper.config.name,
+                    intern.config.name,
                     Modifier.weight(1f, fill = false),
                     fontSize = if (compact) 15.sp else 17.sp,
                     maxLines = 1,
@@ -468,11 +468,11 @@ internal fun ZapperOutlineHead(
                     coordinator?.lastMessageAt?.let {
                         Text(CompactTime.label(it), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                if (compact && zapper.needsYouCount > 0) ZapperNeedsYouBadge(zapper.needsYouCount)
+                if (compact && intern.needsYouCount > 0) InternNeedsYouBadge(intern.needsYouCount)
             }
             if (compact) {
                 val status =
-                    if (zapper.status != ZapperStatus.Active) zapper.status.label
+                    if (intern.status != InternStatus.Active) intern.status.label
                     else if (working == 1) "1 thread working"
                     else if (working > 1) "$working threads working"
                     else null
@@ -484,37 +484,37 @@ internal fun ZapperOutlineHead(
                         detail,
                         Modifier.weight(1f, fill = false).widthIn(max = TabletLine),
                         fontSize = 15.sp,
-                        // What the Zapper asks of you reads in the accent colour, like an unread line.
+                        // What the Intern asks of you reads in the accent colour, like an unread line.
                         color = if (asks) brandFill else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.weight(1f))
-                    if (store.busy[zapper.id] != null) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                    else if (zapper.needsYouCount > 0) ZapperNeedsYouBadge(zapper.needsYouCount)
+                    if (store.busy[intern.id] != null) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                    else if (intern.needsYouCount > 0) InternNeedsYouBadge(intern.needsYouCount)
                 }
         }
     }
 }
 
 /**
- * One of a Zapper's threads, indented under it: how it is doing, its title, then the issue it works
- * on, that issue's pull request and its age. A queued thread opens its Zapper's overview instead.
+ * One of an Intern's threads, indented under it: how it is doing, its title, then the issue it works
+ * on, that issue's pull request and its age. A queued thread opens its Intern's overview instead.
  */
 @Composable
-internal fun ZapperOutlineThread(
+internal fun InternOutlineThread(
     workspace: WorkspaceViewModel,
-    row: ZapperOutlineRow.Thread,
+    row: InternOutlineRow.Thread,
     compact: Boolean = false,
     /** Runs as a thread opens, before its conversation is shown. */
     onOpen: () -> Unit = {},
     overview: () -> Unit,
 ) {
-    val store = workspace.zappers
-    val zapper = row.zapper
+    val store = workspace.interns
+    val intern = row.intern
     val worker = row.worker
     val title = store.title(worker.chatId, worker.objective)
-    val issue = zapper.issue(worker.chatId)
+    val issue = intern.issue(worker.chatId)
     val pull = issue?.pullRequests?.lastOrNull()?.let { PullRequestLink.parse(it.url) }
     val updated = store.chats[worker.chatId]?.lastMessageAt
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -537,14 +537,14 @@ internal fun ZapperOutlineThread(
         horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
         Box(Modifier.width(if (compact) 28.dp else 40.dp).height(22.dp), contentAlignment = Alignment.CenterEnd) {
-            if (row.rank == ZapperThreadRank.Idle)
+            if (row.rank == InternThreadRank.Idle)
                 Icon(
                     if (worker.deviceId.startsWith("cloud")) Icons.Outlined.CloudQueue else Icons.Outlined.Computer,
                     null,
                     Modifier.size(14.dp),
                     tint = muted,
                 )
-            else ZapperThreadMark(row.rank)
+            else InternThreadMark(row.rank)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp)) {
             Text(
@@ -556,7 +556,7 @@ internal fun ZapperOutlineThread(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!compact) ZapperTile(zapper, 16.dp)
+                if (!compact) InternTile(intern, 16.dp)
                 if (issue != null) {
                     Text(issue.code, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = muted)
                     if (pull != null) {
@@ -567,7 +567,7 @@ internal fun ZapperOutlineThread(
                         }
                     }
                 } else
-                    Text(ZapperOutline.status(worker, row.rank), fontSize = 13.sp, color = muted, maxLines = 1)
+                    Text(InternOutline.status(worker, row.rank), fontSize = 13.sp, color = muted, maxLines = 1)
                 if (updated != null && !compact) {
                     Text("·", fontSize = 13.sp, color = muted.copy(alpha = .6f))
                     Text(CompactTime.label(updated), fontSize = 13.sp, color = muted)
@@ -578,19 +578,19 @@ internal fun ZapperOutlineThread(
 }
 
 /** The issue's state hints its pull request's until the pull request has been seen in a list. */
-private fun issuePullState(issue: ZapperIssue): PullRequestState =
+private fun issuePullState(issue: InternIssue): PullRequestState =
     when (issue.details.status) {
-        ZapperIssueStatus.Done -> PullRequestState.Merged
-        ZapperIssueStatus.Canceled -> PullRequestState.Closed
+        InternIssueStatus.Done -> PullRequestState.Merged
+        InternIssueStatus.Canceled -> PullRequestState.Closed
         else -> PullRequestState.Open
     }
 
 // MARK: Regular shell
 
-/** A place in the wide layout's sidebar: a Zapper's conversation, or one of the app's lists. */
+/** A place in the wide layout's sidebar: an Intern's conversation, or one of the app's lists. */
 internal enum class ShellSection {
-    /** The open chat belongs to a Zapper: the sidebar sits beside its conversation and overview. */
-    Zapper,
+    /** The open chat belongs to an Intern: the sidebar sits beside its conversation and overview. */
+    Intern,
     Chats,
     PullRequests,
     Issues,
@@ -621,14 +621,14 @@ internal class RegularShell(
     var settingsPage by mutableStateOf(settingsPage)
     /** The computers list's own stack. */
     var computers by mutableStateOf(computers)
-    /** Whether a Zapper's overview shows beside its conversation. */
+    /** Whether an Intern's overview shows beside its conversation. */
     var inspector by mutableStateOf(inspector)
 
-    /** Shows a Zapper's conversation with its overview beside it. */
-    fun openZapper(workspace: WorkspaceViewModel, zapper: Zapper, overview: Boolean = true) {
-        section = ShellSection.Zapper
+    /** Shows an Intern's conversation with its overview beside it. */
+    fun openIntern(workspace: WorkspaceViewModel, intern: Intern, overview: Boolean = true) {
+        section = ShellSection.Intern
         inspector = overview
-        workspace.zappers.openConversation(zapper)
+        workspace.interns.openConversation(intern)
     }
 
     companion object {
@@ -662,11 +662,11 @@ internal class RegularShell(
 @Composable
 internal fun rememberRegularShell(): RegularShell = rememberSaveable(saver = RegularShell.Saver) { RegularShell() }
 
-/** Narrow enough for the sidebar alone, beside a Zapper's conversation. */
+/** Narrow enough for the sidebar alone, beside an Intern's conversation. */
 internal val RegularSidebarWidth = 272.dp
 
 /**
- * The widest windows: a sidebar of Zappers (their threads folded under each) and the app's lists,
+ * The widest windows: a sidebar of Interns (their threads folded under each) and the app's lists,
  * then the chosen list. The list's selection opens in the pane beside it.
  */
 @Composable
@@ -704,14 +704,14 @@ internal fun RegularHome(
                 if (it != ShellSection.Search) search = ""
             },
             onSignIn = onSignIn,
-            // Beside a Zapper's conversation the sidebar is the whole list column.
-            modifier = (if (section == ShellSection.Zapper) Modifier.fillMaxWidth() else Modifier.width(RegularSidebarWidth)).fillMaxHeight(),
+            // Beside an Intern's conversation the sidebar is the whole list column.
+            modifier = (if (section == ShellSection.Intern) Modifier.fillMaxWidth() else Modifier.width(RegularSidebarWidth)).fillMaxHeight(),
         )
-        if (section == ShellSection.Zapper) return@Row
+        if (section == ShellSection.Intern) return@Row
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f).fillMaxHeight()) {
             when (section) {
-                ShellSection.Zapper -> {}
+                ShellSection.Intern -> {}
                 ShellSection.Chats ->
                     ChatsPane(
                         workspace,
@@ -740,7 +740,7 @@ internal fun RegularHome(
                         }
                     }
                 ShellSection.Search ->
-                    ZapperStack(workspace) { push ->
+                    InternStack(workspace) { push ->
                         TabletSearch(
                             workspace,
                             search,
@@ -750,7 +750,7 @@ internal fun RegularHome(
                             openIssue = {
                                 setSearch("")
                                 shell.section = ShellSection.Issues
-                                shell.issuePath = listOf(ZapperRoute.Issue(it.zapperID, it.issue.id).key)
+                                shell.issuePath = listOf(InternRoute.Issue(it.internID, it.issue.id).key)
                             },
                             bottomPadding = 24.dp,
                         )
@@ -817,21 +817,21 @@ internal fun RegularDetail(
         }
         ShellSection.Issues -> {
             val path = shell.issuePath
-            val top = path.lastOrNull()?.let(ZapperRoute::parse)
+            val top = path.lastOrNull()?.let(InternRoute::parse)
             androidx.activity.compose.BackHandler(path.size > 1) { shell.issuePath = path.dropLast(1) }
             if (top == null)
                 RegularEmpty(
                     androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Adjust),
                     "No issue selected",
-                    "Issues your Zappers plan show up in the list. Pick one to read and answer it.",
+                    "Issues your Interns plan show up in the list. Pick one to read and answer it.",
                 )
             else {
-                val push: (ZapperRoute) -> Unit = { route ->
-                    if (route is ZapperRoute.Overview) workspace.zappers.zapper(route.zapper)?.let { shell.openZapper(workspace, it) }
+                val push: (InternRoute) -> Unit = { route ->
+                    if (route is InternRoute.Overview) workspace.interns.intern(route.intern)?.let { shell.openIntern(workspace, it) }
                     else if (path.lastOrNull() != route.key) shell.issuePath = path + route.key
                 }
                 key(top.key) {
-                    ZapperPage(
+                    InternPage(
                         workspace,
                         top,
                         push,
@@ -903,26 +903,26 @@ private fun RegularEmpty(icon: androidx.compose.ui.graphics.painter.Painter, tit
 }
 
 /**
- * A Zapper's overview beside its conversation in the wide layout, like an inspector. Pages opened
- * from it (issues, documents) stack inside it; threads open on the Zapper's stack in the
+ * An Intern's overview beside its conversation in the wide layout, like an inspector. Pages opened
+ * from it (issues, documents) stack inside it; threads open on the Intern's stack in the
  * conversation column.
  */
 @Composable
-internal fun ZapperInspector(workspace: WorkspaceViewModel, zapperID: String, close: () -> Unit, modifier: Modifier = Modifier) {
-    var stack by remember(zapperID) { mutableStateOf(listOf<String>()) }
+internal fun InternInspector(workspace: WorkspaceViewModel, internID: String, close: () -> Unit, modifier: Modifier = Modifier) {
+    var stack by remember(internID) { mutableStateOf(listOf<String>()) }
     androidx.activity.compose.BackHandler(stack.isNotEmpty()) { stack = stack.dropLast(1) }
-    val push: (ZapperRoute) -> Unit = { route ->
-        if (route is ZapperRoute.Overview) stack = emptyList() else if (stack.lastOrNull() != route.key) stack = stack + route.key
+    val push: (InternRoute) -> Unit = { route ->
+        if (route is InternRoute.Overview) stack = emptyList() else if (stack.lastOrNull() != route.key) stack = stack + route.key
     }
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
-        CompositionLocalProvider(LocalZapperBesideChat provides true) {
-            val top = stack.lastOrNull()?.let(ZapperRoute::parse)
+        CompositionLocalProvider(LocalInternBesideChat provides true) {
+            val top = stack.lastOrNull()?.let(InternRoute::parse)
             if (top == null) {
                 PaneHeader("Overview", actions = { SmallIcon(Icons.Outlined.Close, "Hide overview", close) })
-                Box(Modifier.weight(1f)) { ZapperDetailScreen(workspace, zapperID, push, onBack = null, close = close, embedded = true) }
+                Box(Modifier.weight(1f)) { InternDetailScreen(workspace, internID, push, onBack = null, close = close, embedded = true) }
             } else
                 key(top.key) {
-                    ZapperPage(workspace, top, push, onBack = { stack = stack.dropLast(1) }, close = { stack = emptyList() })
+                    InternPage(workspace, top, push, onBack = { stack = stack.dropLast(1) }, close = { stack = emptyList() })
                 }
         }
     }
@@ -938,16 +938,16 @@ private fun RegularSidebar(
     onSignIn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val store = workspace.zappers
+    val store = workspace.interns
     val section = shell.section
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     var creating by remember { mutableStateOf(false) }
-    val active = store.zappers.filter { it.status != ZapperStatus.Archived }
-    val rows = ZapperOutline.rows(active, expanded.toSet(), store::rank)
-    val issuesNeedingYou = active.sumOf { zapper -> zapper.issues.count { it.details.status == ZapperIssueStatus.NeedsYou } }
+    val active = store.interns.filter { it.status != InternStatus.Archived }
+    val rows = InternOutline.rows(active, expanded.toSet(), store::rank)
+    val issuesNeedingYou = active.sumOf { intern -> intern.issues.count { it.details.status == InternIssueStatus.NeedsYou } }
     val canCreate = store.available && store.connected
-    // The Zapper whose conversation (or thread) is open beside the sidebar.
-    val openZapper = if (section == ShellSection.Zapper) workspace.pagerChat?.id?.let(store::owner)?.id else null
+    // The Intern whose conversation (or thread) is open beside the sidebar.
+    val openIntern = if (section == ShellSection.Intern) workspace.pagerChat?.id?.let(store::owner)?.id else null
     Column(modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
         Text(
             "Zuse",
@@ -993,7 +993,7 @@ private fun RegularSidebar(
                             .clip(CircleShape)
                             .background(
                                 if (workspace.connected) brandFill
-                                else if (workspace.reconnecting) ZapperTint.attention
+                                else if (workspace.reconnecting) InternTint.attention
                                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f)
                             )
                     )
@@ -1006,42 +1006,42 @@ private fun RegularSidebar(
                     )
                 }
             }
-            item("zappers-header") { SidebarHeader("Zappers") }
+            item("interns-header") { SidebarHeader("Interns") }
             items(rows, key = { it.key }) { row ->
                 when (row) {
-                    is ZapperOutlineRow.Head ->
-                        ZapperOutlineHead(
+                    is InternOutlineRow.Head ->
+                        InternOutlineHead(
                             workspace,
                             row,
                             compact = true,
-                            selected = openZapper == row.zapper.id,
+                            selected = openIntern == row.intern.id,
                             toggle = {
-                                val id = row.zapper.id
+                                val id = row.intern.id
                                 expanded = if (id in expanded) expanded - id else expanded + id
                             },
-                            onLongClick = { shell.openZapper(workspace, row.zapper) },
-                            onClick = { shell.openZapper(workspace, row.zapper, overview = shell.inspector) },
+                            onLongClick = { shell.openIntern(workspace, row.intern) },
+                            onClick = { shell.openIntern(workspace, row.intern, overview = shell.inspector) },
                         )
-                    is ZapperOutlineRow.Thread ->
-                        ZapperOutlineThread(workspace, row, compact = true, onOpen = { shell.section = ShellSection.Zapper }) {
-                            shell.openZapper(workspace, row.zapper)
+                    is InternOutlineRow.Thread ->
+                        InternOutlineThread(workspace, row, compact = true, onOpen = { shell.section = ShellSection.Intern }) {
+                            shell.openIntern(workspace, row.intern)
                         }
                 }
             }
-            if (store.zappers.isEmpty() && canCreate && store.loaded)
-                item("invite") { ZapperSidebarInvite { creating = true } }
+            if (store.interns.isEmpty() && canCreate && store.loaded)
+                item("invite") { InternSidebarInvite { creating = true } }
             else {
                 if (active.isEmpty() && !store.available)
-                    item("no-zappers") {
+                    item("no-interns") {
                         Text(
-                            "Zappers run on your computer.",
+                            "Interns run on your computer.",
                             Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                item("new-zapper") {
-                    SidebarRow(Icons.Outlined.Add, "New Zapper", false, muted = true, enabled = canCreate) { creating = true }
+                item("new-intern") {
+                    SidebarRow(Icons.Outlined.Add, "New Intern", false, muted = true, enabled = canCreate) { creating = true }
                 }
             }
             item("work-header") { SidebarHeader("Work") }
@@ -1067,7 +1067,7 @@ private fun RegularSidebar(
                     Icons.Outlined.Adjust,
                     "Issues",
                     section == ShellSection.Issues,
-                    trailing = { if (issuesNeedingYou > 0) ZapperNeedsYouBadge(issuesNeedingYou) },
+                    trailing = { if (issuesNeedingYou > 0) InternNeedsYouBadge(issuesNeedingYou) },
                 ) {
                     select(ShellSection.Issues)
                 }
@@ -1107,9 +1107,9 @@ private fun RegularSidebar(
         }
     }
     if (creating)
-        NewZapperSheet(workspace, null, onDismiss = { creating = false }) { id ->
+        NewInternSheet(workspace, null, onDismiss = { creating = false }) { id ->
             creating = false
-            store.zapper(id)?.let { shell.openZapper(workspace, it) }
+            store.intern(id)?.let { shell.openIntern(workspace, it) }
         }
 }
 

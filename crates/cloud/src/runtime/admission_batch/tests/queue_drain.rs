@@ -471,7 +471,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
     let source = zuse_protocol::slack::MessageSource::Slack {
         text: "what is this repo about?".into(),
         author: Some("Ada Lovelace".into()),
-        channel: Some("zapper-staging".into()),
+        channel: Some("intern-staging".into()),
     };
     let slack = |id: &str| w::Request {
         command_id: format!("cloud-slack-{id}"),

@@ -13,7 +13,7 @@ next: /api-reference/quickstart
 lastVerified: "2026-11-27"
 ---
 
-The control API lets your own programs drive a running Zuse engine: the same engine the app uses. You read and change Zappers (persistent coordinators), watch devices, environments, and chats, queue messages, work with repositories, files, terminals, and diffs, and check for updates. The app, the `zuse-control` CLI, the `@zuse/sdk` package, and the CLI's MCP server all call the same engine operations.
+The control API lets your own programs drive a running Zuse engine: the same engine the app uses. You read and change Interns (persistent coordinators), watch devices, environments, and chats, queue messages, work with repositories, files, terminals, and diffs, and check for updates. The app, the `zuse-control` CLI, the `@zuse/sdk` package, and the CLI's MCP server all call the same engine operations.
 
 The control API never starts an engine. Zuse must already be running, locally or as Zuse Serve.
 
@@ -36,7 +36,7 @@ Plain `ws://` is accepted only for `localhost`, `127.0.0.1`, and `::1`. Any othe
 
 ## Discovery file
 
-When a local engine starts, it writes a discovery file at `<profile>/zappers/control.json`:
+When a local engine starts, it writes a discovery file at `<profile>/interns/control.json`:
 
 ```json title="control.json"
 {
@@ -49,10 +49,10 @@ When a local engine starts, it writes a discovery file at `<profile>/zappers/con
 
 For the default local profile, `<profile>` is `~/.zuse-native/profiles/local` on macOS and Linux. If you set `ZUSE_DATA_DIR`, the profile lives under that directory instead.
 
-`zuse-control` looks for the file in `~/.zuse/profiles/local/zappers/` and `~/.zuse-native/profiles/local/zappers/`. For any other profile, pass `--discovery <path>` or set `ZUSE_CONTROL_FILE`.
+`zuse-control` looks for the file in `~/.zuse/profiles/local/interns/` and `~/.zuse-native/profiles/local/interns/`. For any other profile, pass `--discovery <path>` or set `ZUSE_CONTROL_FILE`.
 
 <SecurityNote title="Keep the discovery file private">
-The token in `control.json` is an installation-owner credential. The engine creates the `zappers` folder readable only by you, and `zuse-control` refuses a discovery file that group or other users can read. Don't copy the token into URLs, logs, or shared files.
+The token in `control.json` is an installation-owner credential. The engine creates the `interns` folder readable only by you, and `zuse-control` refuses a discovery file that group or other users can read. Don't copy the token into URLs, logs, or shared files.
 </SecurityNote>
 
 ## Authentication
@@ -69,9 +69,9 @@ The API version is `1`. Call `ControlInfo` to check it. It returns:
 | --- | --- |
 | `apiVersion` | Control API version. Clients refuse to continue when it doesn't match theirs. |
 | `appVersion` | Version of the engine you connected to |
-| `capabilities` | Optional features the engine supports, such as `zappers.v1` when Zappers are available |
+| `capabilities` | Optional features the engine supports, such as `interns.v1` when Interns are available |
 | `methods` | The operation catalog. See [Operations](/api-reference/operations). |
-| `schemas` | JSON Schemas, currently `ZapperCommand` |
+| `schemas` | JSON Schemas, currently `InternCommand` |
 
 `zuse-control` and the SDK both call `ControlInfo` and check `apiVersion` before they do anything else.
 
@@ -85,11 +85,11 @@ A failed operation returns an error message. The SDK sorts errors into stable co
 
 A dropped connection fails every request still in flight. No client replays a request on its own, because a mutation may already have taken effect. Check the current state, then retry if you still need to.
 
-## Retrying Zapper commands safely
+## Retrying Intern commands safely
 
-Every `ZapperCommand` carries a `commandId` that you choose (letters, digits, `-`, and `_`, up to 160 characters). The engine stores each command's input and result together:
+Every `InternCommand` carries a `commandId` that you choose (letters, digits, `-`, and `_`, up to 160 characters). The engine stores each command's input and result together:
 
-- Sending the same `commandId` with identical input returns the original result, even if later commands changed the Zapper.
+- Sending the same `commandId` with identical input returns the original result, even if later commands changed the Intern.
 - Sending the same `commandId` with different input fails with `command ID was already used with different input`.
 
 So when a command's outcome is uncertain, reuse its `commandId` and input. Use a new ID for every new command.
@@ -102,5 +102,5 @@ Call `ControlUpdateStatus` to see the installed version and update state, and `R
 
 <Cards>
   <Card title="Quickstart" href="/api-reference/quickstart" description="Make your first call with the CLI and the SDK." />
-  <Card title="Operations" href="/api-reference/operations" description="Every operation in the catalog, and Zapper command actions." />
+  <Card title="Operations" href="/api-reference/operations" description="Every operation in the catalog, and Intern command actions." />
 </Cards>

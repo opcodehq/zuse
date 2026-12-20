@@ -21,12 +21,12 @@ You need Zuse running on this computer. On macOS and Linux, a packaged app insta
 zuse-control info
 ```
 
-`zuse-control` finds the local discovery file, connects, and prints `ControlInfo`: the API version, the engine's app version, its capabilities, the operation catalog, and the `ZapperCommand` schema.
+`zuse-control` finds the local discovery file, connects, and prints `ControlInfo`: the API version, the engine's app version, its capabilities, the operation catalog, and the `InternCommand` schema.
 
 If it reports `No running-engine discovery found`, start Zuse, or point it at your profile's discovery file:
 
 ```bash title="Terminal"
-export ZUSE_CONTROL_FILE=/path/to/profile/zappers/control.json
+export ZUSE_CONTROL_FILE=/path/to/profile/interns/control.json
 ```
 
 ## 2. Call an operation
@@ -34,19 +34,19 @@ export ZUSE_CONTROL_FILE=/path/to/profile/zappers/control.json
 Pass the operation name and its parameters as JSON:
 
 ```bash title="Terminal"
-zuse-control call ZapperFiles '{"zapperId":"release"}'
+zuse-control call InternFiles '{"internId":"release"}'
 ```
 
 The result is printed as one line of JSON. To read parameters from a file, pass `@path`; to read them from stdin, pass `-`:
 
 ```bash title="Terminal"
-zuse-control call ZapperCommand @command.json
+zuse-control call InternCommand @command.json
 ```
 
 ## 3. Watch a subscription
 
 ```bash title="Terminal"
-zuse-control watch WatchZappers
+zuse-control watch WatchInterns
 ```
 
 Each update prints as one line of JSON until you press Ctrl+C.
@@ -55,21 +55,21 @@ Each update prints as one line of JSON until you press Ctrl+C.
 
 `@zuse/sdk` takes an endpoint and token. For a local engine, read both from the discovery file:
 
-```ts title="watch-zappers.ts"
+```ts title="watch-interns.ts"
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createZuseClient } from '@zuse/sdk';
 
 const discovery = JSON.parse(await readFile(
-  join(homedir(), '.zuse-native/profiles/local/zappers/control.json'), 'utf8',
+  join(homedir(), '.zuse-native/profiles/local/interns/control.json'), 'utf8',
 ));
 
 const zuse = createZuseClient({ endpoint: discovery.endpoint, token: discovery.token });
 console.log(await zuse.info());
 
-for await (const zappers of zuse.zappers.watch()) {
-  console.log(zappers.map(zapper => zapper.config.name));
+for await (const interns of zuse.interns.watch()) {
+  console.log(interns.map(intern => intern.config.name));
 }
 zuse.close();
 ```

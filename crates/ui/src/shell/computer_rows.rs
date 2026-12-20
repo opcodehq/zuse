@@ -241,7 +241,7 @@ impl Shell {
         };
         self.computers.saved.snapshot_dirty = true;
         if key == crate::computers::LOCAL {
-            self.zapper_ui.computer = key;
+            self.intern_ui.computer = key;
             self.with_chat(cx, |chat, cx| chat.show_local(cx));
             cx.notify();
             return true;
@@ -249,7 +249,7 @@ impl Shell {
         let Some(source) = self.computers.remote_source(&key) else {
             return false;
         };
-        self.zapper_ui.computer = key.clone();
+        self.intern_ui.computer = key.clone();
         self.with_chat(cx, |chat, cx| chat.show_remote(key, source, cx));
         cx.notify();
         true

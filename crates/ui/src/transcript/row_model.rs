@@ -11,7 +11,7 @@ const PROGRESS_SHOWN: usize = 3;
 /// A longer message is worth reading in full wherever it came.
 const PROGRESS_MAX: usize = 500;
 
-/// Folds the short messages a Zapper wrote between steps, past the first few,
+/// Folds the short messages an Intern wrote between steps, past the first few,
 /// into one row that opens. What it said last always stays.
 fn fold_progress(rows: &mut Vec<Row>) {
     let Some(last_work) = rows
@@ -75,7 +75,7 @@ fn fold_progress(rows: &mut Vec<Row>) {
     rows.insert(at, group);
 }
 
-/// Whether a group holds only a Zapper's folded messages.
+/// Whether a group holds only an Intern's folded messages.
 fn is_folded_progress(tools: &[ToolItem]) -> bool {
     tools.iter().all(|tool| tool.kind == ToolItemKind::Note)
 }
@@ -126,10 +126,10 @@ fn coordinator_rows(rows: &mut Vec<Row>) {
     rows.retain_mut(|row| match &mut row.kind {
         RowKind::ToolGroup { tools, .. } if is_folded_progress(tools) => true,
         RowKind::ToolGroup { tools, .. } => {
-            let Some(label) = zapper_outcome(tools) else {
+            let Some(label) = intern_outcome(tools) else {
                 return false;
             };
-            row.kind = RowKind::ZapperOutcome {
+            row.kind = RowKind::InternOutcome {
                 label: label.into(),
             };
             true
@@ -187,7 +187,7 @@ fn attach_agent_reaction(
     let Some(text) = reply[0].copy_text.as_deref() else {
         return false;
     };
-    let Some(&(emoji, _)) = zuse_protocol::zappers::REACTIONS
+    let Some(&(emoji, _)) = zuse_protocol::interns::REACTIONS
         .iter()
         .find(|(emoji, _)| *emoji == text.trim())
     else {
@@ -976,26 +976,26 @@ mod tests {
     }
 
     #[test]
-    fn only_automated_zapper_summaries_get_compact_spacing() {
+    fn only_automated_intern_summaries_get_compact_spacing() {
         let mut entry = user("notice", "body", "1 thread report");
         let mut rows = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
         coordinator_rows(&mut rows);
-        assert!(!rows[0].is_zapper_update());
+        assert!(!rows[0].is_intern_update());
         entry.parts.push(
             serde_json::from_value(serde_json::json!({
                 "id": "source", "kind": "messageSource",
-                "source": {"_tag":"zapper", "text":"1 thread report",
-                    "sender":{"zapperId":"z", "chatId":"c", "name":"ai", "activity":false}}
+                "source": {"_tag":"intern", "text":"1 thread report",
+                    "sender":{"internId":"z", "chatId":"c", "name":"ai", "activity":false}}
             }))
             .unwrap(),
         );
         let mut report = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
         coordinator_rows(&mut report);
-        assert!(report[0].is_zapper_update());
+        assert!(report[0].is_intern_update());
         assert_eq!(top_gap_for(Some(&rows[0]), &report[0]), Theme::SPACE_SM);
         assert_eq!(top_gap_for(Some(&report[0]), &rows[0]), Theme::SPACE_SM);
-        // Nobody wrote the message that has a new Zapper speak first.
-        entry.id = zuse_protocol::presentation::zapper_message::introduction_id("c");
+        // Nobody wrote the message that has a new Intern speak first.
+        entry.id = zuse_protocol::presentation::intern_message::introduction_id("c");
         assert!(rows_for_entry(&entry, false, false, &mut |_, _| unreachable!()).is_empty());
     }
 
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answered_question_stays_as_an_answered_card_in_chats_and_zappers() {
+    fn an_answered_question_stays_as_an_answered_card_in_chats_and_interns() {
         let answer = zuse_protocol::UserInputAnswer {
             question_id: "deploy".into(),
             labels: vec!["Staging".into(), "Production".into()],
@@ -1046,7 +1046,7 @@ mod tests {
         }];
         let mut rows = rows_for_entry(&answered, false, false, &mut |_, _| unreachable!());
         assert_eq!(answered_of(&rows), Some((true, expected.clone())));
-        // A Zapper's chat keeps it too: the same card, never dropped.
+        // An Intern's chat keeps it too: the same card, never dropped.
         coordinator_rows(&mut rows);
         assert_eq!(answered_of(&rows), Some((true, expected)));
 
@@ -1058,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_question_lives_in_the_composer_not_a_zappers_transcript() {
+    fn an_open_question_lives_in_the_composer_not_a_interns_transcript() {
         let open = assistant(
             "a",
             MessageStatus::Streaming,
@@ -1127,7 +1127,7 @@ mod tests {
     /// From the click until the transcript keeps the answer, exactly one
     /// question card shows: the composer's (moving, then settled while the
     /// answer travels), then the transcript's, never both and never
-    /// neither. Chats and Zappers alike.
+    /// neither. Chats and Interns alike.
     #[test]
     fn exactly_one_question_card_shows_while_an_answer_lands() {
         use crate::question_card::tests::{answer, page, question};
@@ -1244,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn zapper_standalone_reaction_belongs_to_the_previous_owner_message() {
+    fn intern_standalone_reaction_belongs_to_the_previous_owner_message() {
         for (status, text, expected) in [
             (MessageStatus::Complete, "👍", true),
             (MessageStatus::Complete, "❤️", true),
@@ -1282,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn zapper_keeps_progress_text_across_tools_and_completion() {
+    fn intern_keeps_progress_text_across_tools_and_completion() {
         for status in [MessageStatus::Streaming, MessageStatus::Complete] {
             let entries = [assistant(
                 "work",
@@ -1321,7 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn zapper_folds_only_short_progress_past_the_first_few() {
+    fn intern_folds_only_short_progress_past_the_first_few() {
         let mut parts = vec![];
         for n in 1..=6 {
             let text = if n == 5 {
@@ -1377,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn zapper_reply_remeasures_the_join_when_another_paragraph_arrives() {
+    fn intern_reply_remeasures_the_join_when_another_paragraph_arrives() {
         let mut model = RowModel::default();
         let entries = [assistant(
             "answer",
@@ -1399,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn zapper_chat_hides_routine_work_and_keeps_successful_handoffs() {
+    fn intern_chat_hides_routine_work_and_keeps_successful_handoffs() {
         let mut rows = vec![];
         for (id, action, failed) in [
             ("shell", None, false),
@@ -1414,7 +1414,7 @@ mod tests {
             {
                 *call = ToolCall::Mcp {
                     server: "zuse".into(),
-                    tool: "zapper_command".into(),
+                    tool: "intern_command".into(),
                     input: Some(serde_json::json!({"action":{"type":action}})),
                 };
                 *is_error = failed;
@@ -1427,7 +1427,7 @@ mod tests {
         let labels = rows
             .iter()
             .map(|row| match &row.kind {
-                RowKind::ZapperOutcome { label } => label.to_string(),
+                RowKind::InternOutcome { label } => label.to_string(),
                 _ => panic!("unexpected row"),
             })
             .collect::<Vec<_>>();

@@ -417,26 +417,26 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// Whether a tool name is one of the Zapper MCP tools, in any form a harness
-/// stores it: bare (`zapper_command`), or with the `mcp__<server>__` prefix
-/// (`mcp__zuse__zapper_command`). Includes the legacy pre-rename names (`zappers::legacy::TOOLS`).
-pub fn is_zapper_tool_name(name: &str) -> bool {
+/// Whether a tool name is one of the Intern MCP tools, in any form a harness
+/// stores it: bare (`intern_command`), or with the `mcp__<server>__` prefix
+/// (`mcp__zuse__intern_command`). Includes the legacy pre-rename names (`interns::legacy::TOOLS`).
+pub fn is_intern_tool_name(name: &str) -> bool {
     let bare = match name.strip_prefix("mcp__") {
         Some(rest) => rest.split_once("__").map_or(rest, |(_, tool)| tool),
         None => name,
     };
     matches!(
         bare,
-        "zapper_command" | "zapper_events" | "zapper_files" | "zapper_issue" | "zapper_acknowledge"
-    ) || crate::zappers::legacy::current_tool(bare).is_some()
+        "intern_command" | "intern_events" | "intern_files" | "intern_issue" | "intern_acknowledge"
+    ) || crate::interns::legacy::current_tool(bare).is_some()
 }
 
-/// Whether a call is to one of the Zapper MCP tools (see [`is_zapper_tool_name`]).
-pub fn is_zapper_call(call: &crate::ToolCall) -> bool {
+/// Whether a call is to one of the Intern MCP tools (see [`is_intern_tool_name`]).
+pub fn is_intern_call(call: &crate::ToolCall) -> bool {
     match call {
-        crate::ToolCall::Mcp { tool, .. } => is_zapper_tool_name(tool),
+        crate::ToolCall::Mcp { tool, .. } => is_intern_tool_name(tool),
         crate::ToolCall::Unknown { name, .. } => {
-            name.starts_with("mcp__") && is_zapper_tool_name(name)
+            name.starts_with("mcp__") && is_intern_tool_name(name)
         }
         _ => false,
     }
@@ -477,13 +477,13 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
             server,
             tool,
             input,
-        } if is_zapper_tool_name(tool) => {
-            // "Zapper · createIssue": the command's action type when it has one.
+        } if is_intern_tool_name(tool) => {
+            // "Intern · createIssue": the command's action type when it has one.
             let action = input
                 .as_ref()
                 .and_then(|i| i.get("action")?.get("type")?.as_str())
                 .unwrap_or(tool.as_str());
-            ("Zapper", action.to_owned())
+            ("Intern", action.to_owned())
         }
         ToolCall::Mcp {
             server,

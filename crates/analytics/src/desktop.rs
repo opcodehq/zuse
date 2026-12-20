@@ -90,9 +90,9 @@ catalog!(Screen {
     Archives,
     Usage,
     // Recorded as `zot`, its name before the rename, so the route's history
-    // stays one series in analytics. Legacy value; "zapper" is accepted too.
-    #[serde(rename = "zot", alias = "zapper")]
-    Zapper,
+    // stays one series in analytics. Legacy values; "zapper" and "intern" are accepted too.
+    #[serde(rename = "zot", alias = "zapper", alias = "intern")]
+    Intern,
     Settings
 });
 catalog!(SettingsPage {

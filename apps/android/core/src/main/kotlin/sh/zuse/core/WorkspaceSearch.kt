@@ -2,7 +2,7 @@ package sh.zuse.core
 
 /** The kinds a search can narrow to. */
 enum class SearchScope(val label: String) {
-    Zappers("Zappers"),
+    Interns("Interns"),
     Chats("Chats"),
     Issues("Issues"),
     PullRequests("Pull requests"),
@@ -11,13 +11,13 @@ enum class SearchScope(val label: String) {
 /** What a search finds across every computer and Zuse Cloud, grouped by kind. */
 data class SearchResults(
     val needle: String,
-    val zappers: List<Zapper>,
+    val interns: List<Intern>,
     val chats: List<ChatRow>,
     val issues: List<IssueEntry>,
     val pullRequests: List<PullRequestListItem>,
 ) {
     val isEmpty: Boolean
-        get() = zappers.isEmpty() && chats.isEmpty() && issues.isEmpty() && pullRequests.isEmpty()
+        get() = interns.isEmpty() && chats.isEmpty() && issues.isEmpty() && pullRequests.isEmpty()
 
     /** Whether a group shows under [scope]; no scope shows every kind. */
     fun shows(kind: SearchScope, scope: SearchScope?) = scope == null || scope == kind
@@ -27,13 +27,13 @@ data class SearchResults(
         const val RECENT_LIMIT = 8
 
         /**
-         * Matches [query] against Zapper names and purposes, chat titles and projects, issue titles
-         * and codes, and pull request titles and `owner/repo#number`. Archived chats and Zappers
+         * Matches [query] against Intern names and purposes, chat titles and projects, issue titles
+         * and codes, and pull request titles and `owner/repo#number`. Archived chats and Interns
          * stay out; pull requests are newest first.
          */
         fun find(
             query: String,
-            zappers: List<Zapper>,
+            interns: List<Intern>,
             chats: List<ChatRow>,
             pullRequests: Collection<PullRequestListItem>,
         ): SearchResults {
@@ -41,13 +41,13 @@ data class SearchResults(
             fun matches(text: String?) = needle.isNotEmpty() && text != null && text.contains(needle, true)
             return SearchResults(
                 needle,
-                zappers.filter {
-                    it.status != ZapperStatus.Archived && (matches(it.config.name) || matches(it.config.purpose))
+                interns.filter {
+                    it.status != InternStatus.Archived && (matches(it.config.name) || matches(it.config.purpose))
                 },
                 chats
                     .filter { !it.archived && (matches(it.title) || matches(it.projectName)) }
                     .distinctBy { it.key },
-                IssueBoard.entries(zappers).filter {
+                IssueBoard.entries(interns).filter {
                     matches(it.issue.details.title) || matches(it.issue.code)
                 },
                 pullRequests
@@ -66,44 +66,44 @@ data class SearchResults(
     }
 }
 
-/** One row of the Zappers outline: a Zapper, or one of its threads folded under it. */
-sealed interface ZapperOutlineRow {
+/** One row of the Interns outline: an Intern, or one of its threads folded under it. */
+sealed interface InternOutlineRow {
     val key: String
 
-    data class Head(val zapper: Zapper, val threads: Int, val expanded: Boolean) : ZapperOutlineRow {
+    data class Head(val intern: Intern, val threads: Int, val expanded: Boolean) : InternOutlineRow {
         override val key: String
-            get() = "zapper:${zapper.id}"
+            get() = "intern:${intern.id}"
     }
 
-    data class Thread(val zapper: Zapper, val worker: ZapperWorker, val rank: ZapperThreadRank) : ZapperOutlineRow {
+    data class Thread(val intern: Intern, val worker: InternWorker, val rank: InternThreadRank) : InternOutlineRow {
         override val key: String
-            get() = "thread:${zapper.id}:${worker.chatId}"
+            get() = "thread:${intern.id}:${worker.chatId}"
     }
 }
 
-object ZapperOutline {
+object InternOutline {
     /**
-     * Every Zapper with its threads listed under it while it is unfolded ([expanded] holds the
-     * unfolded Zappers' IDs). Threads go working, waiting, queued, then idle, newest first within
+     * Every Intern with its threads listed under it while it is unfolded ([expanded] holds the
+     * unfolded Interns' IDs). Threads go working, waiting, queued, then idle, newest first within
      * each.
      */
     fun rows(
-        zappers: List<Zapper>,
+        interns: List<Intern>,
         expanded: Set<String>,
-        rank: (ZapperWorker) -> ZapperThreadRank,
-    ): List<ZapperOutlineRow> =
-        zappers.flatMap { zapper ->
-            val open = zapper.id in expanded && zapper.workers.isNotEmpty()
-            listOf(ZapperOutlineRow.Head(zapper, zapper.workers.size, open)) +
+        rank: (InternWorker) -> InternThreadRank,
+    ): List<InternOutlineRow> =
+        interns.flatMap { intern ->
+            val open = intern.id in expanded && intern.workers.isNotEmpty()
+            listOf(InternOutlineRow.Head(intern, intern.workers.size, open)) +
                 if (!open) emptyList()
                 else
-                    zapper.orderedThreads(rank).map {
-                        ZapperOutlineRow.Thread(zapper, it, if (it.queued) ZapperThreadRank.Queued else rank(it))
+                    intern.orderedThreads(rank).map {
+                        InternOutlineRow.Thread(intern, it, if (it.queued) InternThreadRank.Queued else rank(it))
                     }
         }
 
     /** "Queued · starts next", "Queued · #3 in line", or how the thread is doing. */
-    fun status(worker: ZapperWorker, rank: ZapperThreadRank): String {
+    fun status(worker: InternWorker, rank: InternThreadRank): String {
         val position = worker.queuePosition ?: return rank.label
         return if (position == 1) "Queued · starts next" else "Queued · #$position in line"
     }

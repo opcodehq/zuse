@@ -1,6 +1,6 @@
 //! Self-contained browser pages for sign-in, integration, and checkout
 //! callbacks. Every page shares one plain backdrop: a finished sign-in or
-//! integration shows a Zapper mascot that reacts to the result, a payment
+//! integration shows an Intern mascot that reacts to the result, a payment
 //! prints a receipt, and a compact card covers steps where the browser still
 //! has a choice to make.
 //!
@@ -12,8 +12,8 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zuse_protocol::presentation::zapper_mascots::{self as zapper, Act, Mood, SIDE};
-use zuse_protocol::zappers::ZapperAvatar;
+use zuse_protocol::interns::InternAvatar;
+use zuse_protocol::presentation::intern_mascots::{self as intern, Act, Mood, SIDE};
 
 const BASE_CSS: &str = include_str!("../assets/base.css");
 const RESULT_CSS: &str = include_str!("../assets/result.css");
@@ -190,11 +190,11 @@ fn mascot(outcome: Option<Outcome>) -> String {
     } else {
         format!("<span class=\"seal\">{seal}</span>")
     };
-    let (mascot, color) = zapper::resolve(&ZapperAvatar {
+    let (mascot, color) = intern::resolve(&InternAvatar {
         mascot: MASCOT.into(),
         color: color.into(),
     });
-    let shapes: String = zapper::draw(&zapper::still_pose(mascot, Act::from(mood)), color.body)
+    let shapes: String = intern::draw(&intern::still_pose(mascot, Act::from(mood)), color.body)
         .iter()
         .map(|layer| {
             format!(

@@ -5,40 +5,40 @@ use ts_rs::TS;
 pub const API_VERSION: u32 = 1;
 pub const API_INFO: &str = "ControlInfo";
 pub const CALL: &str = "ControlCall";
-pub const ZAPPER_COMMAND: &str = "ZapperCommand";
-pub const ZAPPER_WEBSITE: &str = "ZapperWebsite";
-pub const WATCH_ZAPPERS: &str = "WatchZappers";
-pub const ZAPPER_FILES: &str = "ZapperFiles";
-pub const ZAPPER_EVENTS: &str = "ZapperEvents";
+pub const INTERN_COMMAND: &str = "InternCommand";
+pub const INTERN_WEBSITE: &str = "InternWebsite";
+pub const WATCH_INTERNS: &str = "WatchInterns";
+pub const INTERN_FILES: &str = "InternFiles";
+pub const INTERN_EVENTS: &str = "InternEvents";
 /// One issue in full, including activity the coordinator prompt leaves out.
-pub const ZAPPER_ISSUE: &str = "ZapperIssue";
-pub const ACK_ZAPPER_EVENTS: &str = "AckZapperEvents";
-/// What a Zapper's coordinator reads of one of its threads running on its
-/// own cloud computer: `{zapperId, chatId}`, a chat id or a unique prefix.
+pub const INTERN_ISSUE: &str = "InternIssue";
+pub const ACK_INTERN_EVENTS: &str = "AckInternEvents";
+/// What an Intern's coordinator reads of one of its threads running on its
+/// own cloud computer: `{internId, chatId}`, a chat id or a unique prefix.
 /// Null when the chat is no such thread.
-pub const ZAPPER_THREAD: &str = "ZapperThread";
-/// A Zapper's own automations (see `automation::ZapperAutomationAction`).
-pub const ZAPPER_AUTOMATIONS: &str = "ZapperAutomations";
-/// The Slack channels a Zapper is linked to (see `slack::ZapperSlackAction`).
-pub const ZAPPER_SLACK: &str = "ZapperSlack";
-/// The Discord channels a Zapper can read and post in (see `discord::ZapperDiscordAction`).
-pub const ZAPPER_DISCORD: &str = "ZapperDiscord";
+pub const INTERN_THREAD: &str = "InternThread";
+/// An Intern's own automations (see `automation::InternAutomationAction`).
+pub const INTERN_AUTOMATIONS: &str = "InternAutomations";
+/// The Slack channels an Intern is linked to (see `slack::InternSlackAction`).
+pub const INTERN_SLACK: &str = "InternSlack";
+/// The Discord channels an Intern can read and post in (see `discord::InternDiscordAction`).
+pub const INTERN_DISCORD: &str = "InternDiscord";
 /// Engine-to-engine: place a worker on the device that hosts it.
-pub const BIND_ZAPPER_WORKER: &str = "BindZapperWorker";
+pub const BIND_INTERN_WORKER: &str = "BindInternWorker";
 
 /// Explicit public surface. Credential-management and raw provider transport stay private.
 pub const METHODS: &[&str] = &[
     API_INFO,
-    ZAPPER_COMMAND,
-    WATCH_ZAPPERS,
-    ZAPPER_FILES,
-    ZAPPER_EVENTS,
-    ZAPPER_ISSUE,
-    ACK_ZAPPER_EVENTS,
-    ZAPPER_THREAD,
-    ZAPPER_AUTOMATIONS,
-    ZAPPER_SLACK,
-    ZAPPER_DISCORD,
+    INTERN_COMMAND,
+    WATCH_INTERNS,
+    INTERN_FILES,
+    INTERN_EVENTS,
+    INTERN_ISSUE,
+    ACK_INTERN_EVENTS,
+    INTERN_THREAD,
+    INTERN_AUTOMATIONS,
+    INTERN_SLACK,
+    INTERN_DISCORD,
     "ControlUpdateStatus",
     "RetryControlUpdate",
     "EngineInfo",

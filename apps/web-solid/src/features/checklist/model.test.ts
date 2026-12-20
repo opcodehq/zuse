@@ -20,7 +20,7 @@ import {
   withChoice,
   withToggledCollapse,
   workspaceKey,
-  zapperSignal,
+  internSignal,
   type ChecklistSignals,
 } from "./model";
 
@@ -28,7 +28,7 @@ const emptySignals = (overrides: Partial<ChecklistSignals> = {}): ChecklistSigna
   hasProject: false,
   hasChat: false,
   baseComputer: null,
-  zapper: null,
+  intern: null,
   invite: null,
   plugin: null,
   ...overrides,
@@ -42,7 +42,7 @@ describe("checklist tasks and copy", () => {
         ["baseComputer", "Set up base computer"],
         ["project", "Add a project"],
         ["chat", "Start your first chat"],
-        ["zapper", "Create a Zapper"],
+        ["intern", "Create an Intern"],
         ["invite", "Invite a teammate"],
         ["plugin", "Connect a plugin"],
       ],
@@ -61,14 +61,14 @@ describe("checklist tasks and copy", () => {
 
     const everything = emptySignals({
       baseComputer: false,
-      zapper: false,
+      intern: false,
       invite: true,
       plugin: false,
     });
     const derived = deriveTasks(everything);
     assert.deepEqual(
       derived.map(item => item.id),
-      ["baseComputer", "project", "chat", "zapper", "invite", "plugin"],
+      ["baseComputer", "project", "chat", "intern", "invite", "plugin"],
     );
     assert.equal(derived.filter(item => item.done).length, 1);
 
@@ -176,15 +176,15 @@ describe("signal rules", () => {
     assert.equal(hasActiveCloudChat([{ state: "paused", desiredState: "paused" }]), true);
   });
 
-  it("gates invite, zapper and plugin signals", () => {
+  it("gates invite, intern and plugin signals", () => {
     assert.equal(inviteSignal(null, false), null);
     assert.equal(inviteSignal(false, true), null);
     assert.equal(inviteSignal(true, false), false);
     assert.equal(inviteSignal(true, true), true);
 
-    assert.equal(zapperSignal(false, true), null);
-    assert.equal(zapperSignal(true, false), false);
-    assert.equal(zapperSignal(true, true), true);
+    assert.equal(internSignal(false, true), null);
+    assert.equal(internSignal(true, false), false);
+    assert.equal(internSignal(true, true), true);
 
     assert.equal(hasInstalledPlugin(null), false);
     assert.equal(hasInstalledPlugin({ connections: [] }), false);

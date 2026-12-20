@@ -724,14 +724,14 @@ async fn run() -> Result<()> {
     core.sessions.set_secret_filter(secret_filter.clone());
     core.doc_host.set_secret_filter(secret_filter.clone());
     core.doc_host.disable_native_provider_import();
-    // A computer running one of a Zapper's threads works on that Zapper's
+    // A computer running one of an Intern's threads works on that Intern's
     // access policy from its first turn: the link is sealed into its launch.
-    if let Some(link) = zuse_cloud_runtime::zappers::thread_link(&bootstrap) {
-        core.zappers.work_for(link);
+    if let Some(link) = zuse_cloud_runtime::interns::thread_link(&bootstrap) {
+        core.interns.work_for(link);
     }
     // The checkout is this computer's project, before any request can reach
-    // the engine: a Zapper made here works in it.
-    if let Err(error) = zuse_cloud_runtime::zappers::register_checkout(&core, &bootstrap, &checkout)
+    // the engine: an Intern made here works in it.
+    if let Err(error) = zuse_cloud_runtime::interns::register_checkout(&core, &bootstrap, &checkout)
     {
         tracing::warn!(%error, "cloud project unavailable for this runtime start");
     }
@@ -1610,21 +1610,21 @@ async fn run() -> Result<()> {
             } else {
                 None
             };
-        core.zappers
-            .set_slack(Arc::new(zuse_cloud_runtime::zappers::ChannelSlack::new(
+        core.interns
+            .set_slack(Arc::new(zuse_cloud_runtime::interns::ChannelSlack::new(
                 authority.clone(),
                 updates.clone(),
             )));
-        core.zappers
-            .set_discord(Arc::new(zuse_cloud_runtime::zappers::ChannelDiscord::new(
+        core.interns
+            .set_discord(Arc::new(zuse_cloud_runtime::interns::ChannelDiscord::new(
                 authority.clone(),
                 updates.clone(),
             )));
-        // Zapper files live on the scope Drive when the server offers it;
+        // Intern files live on the scope Drive when the server offers it;
         // files from before move there once.
-        if updates.borrow().extra.get("zapperFilesOnDrive") == Some(&serde_json::json!(true)) {
-            let drive: Arc<dyn zuse_engine::zappers::RemoteFiles> = Arc::new(
-                zuse_cloud_runtime::zappers::DriveFiles::new(authority.clone(), updates.clone()),
+        if updates.borrow().extra.get("internFilesOnDrive") == Some(&serde_json::json!(true)) {
+            let drive: Arc<dyn zuse_engine::interns::RemoteFiles> = Arc::new(
+                zuse_cloud_runtime::interns::DriveFiles::new(authority.clone(), updates.clone()),
             );
             let core = core.clone();
             let cancel = cancel.clone();
@@ -1632,15 +1632,15 @@ async fn run() -> Result<()> {
                 let mut retry = std::time::Duration::from_secs(1);
                 loop {
                     if cancel.is_cancelled() { return; }
-                    match core.zappers.use_remote_files(drive.clone()) {
+                    match core.interns.use_remote_files(drive.clone()) {
                         Ok(moved) => {
                             if moved > 0 {
-                                tracing::info!(moved, "Zapper files moved to Drive");
+                                tracing::info!(moved, "Intern files moved to Drive");
                             }
                             return;
                         }
                         Err(error) => {
-                            tracing::warn!(%error, "Zapper file move to Drive deferred");
+                            tracing::warn!(%error, "Intern file move to Drive deferred");
                             let deadline = std::time::Instant::now() + retry;
                             while std::time::Instant::now() < deadline {
                                 if cancel.is_cancelled() { return; }
@@ -1652,14 +1652,14 @@ async fn run() -> Result<()> {
                 }
             });
         }
-        if updates.borrow().extra.get("zapperThreads") == Some(&serde_json::json!(true)) {
-            core.zappers
-                .set_remote_threads(Arc::new(zuse_cloud_runtime::zappers::OrchestrationThreads::new(
+        if updates.borrow().extra.get("internThreads") == Some(&serde_json::json!(true)) {
+            core.interns
+                .set_remote_threads(Arc::new(zuse_cloud_runtime::interns::OrchestrationThreads::new(
                     authority.clone(),
                     updates.clone(),
                 )));
         } else {
-            core.zappers.keep_threads_here();
+            core.interns.keep_threads_here();
         }
         let _thread_sessions = {
             let core = core.clone();
@@ -1667,34 +1667,40 @@ async fn run() -> Result<()> {
             let updates = updates.clone();
             let cancel = cancel.clone();
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-                zuse_cloud_runtime::zappers::run(core, authority, updates, cancel).await
+                zuse_cloud_runtime::interns::run(core, authority, updates, cancel).await
             }))
         };
-        // A Zapper computer creates the Zapper its launch carries.
-        let launched_zapper = updates
+        // An Intern computer creates the Intern its launch carries.
+        let launched_intern = updates
             .borrow()
             .extra
-            .get(zuse_protocol::zappers::LAUNCH_KEY)
+            .get(zuse_protocol::interns::LAUNCH_KEY)
+            .or_else(|| {
+                updates
+                    .borrow()
+                    .extra
+                    .get(zuse_protocol::interns::legacy::LAUNCH_KEY)
+            })
             .filter(|command| command.is_object())
             .cloned();
-        let _launched_zapper = launched_zapper.map(|command| {
+        let _launched_intern = launched_intern.map(|command| {
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-                zuse_cloud_runtime::zappers::keep_creating_launched(
+                zuse_cloud_runtime::interns::keep_creating_launched(
                     core.clone(),
                     command,
                     cancel.clone(),
                 ),
             ))
         });
-        // Zappers made before their checkout was registered get it now. It
+        // Interns made before their checkout was registered get it now. It
         // may read the Drive, so it never holds up startup.
         let _linked_checkout = {
             let core = core.clone();
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-                match zuse_cloud_runtime::zappers::link_checkout(&core).await {
+                match zuse_cloud_runtime::interns::link_checkout(&core).await {
                     Ok(0) => {}
-                    Ok(linked) => tracing::info!(linked, "Zappers linked to this computer's checkout"),
-                    Err(error) => tracing::warn!(%error, "Zapper checkout link deferred"),
+                    Ok(linked) => tracing::info!(linked, "Interns linked to this computer's checkout"),
+                    Err(error) => tracing::warn!(%error, "Intern checkout link deferred"),
                 }
             }))
         };
@@ -2014,7 +2020,7 @@ async fn adopt(
         "runtime_test_harness_disabled"
     );
     // "Approve for me" runs on every harness, as on a device: the built-in
-    // harness has its own Auto mode (routine Zapper actions approved, the
+    // harness has its own Auto mode (routine Intern actions approved, the
     // rest asked), and an agent without an automatic reviewer asks. Later
     // messages already pass it through unchecked; refusing it only here
     // stopped the computer at startup with the chat stuck in setup.

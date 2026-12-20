@@ -76,8 +76,8 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
     Some(Event {
         result_message: None,
         result_command: None,
-        zapper: None,
-        zapper_routes: Vec::new(),
+        intern: None,
+        intern_routes: Vec::new(),
         persona: None,
         team,
         id,
@@ -204,11 +204,11 @@ pub(super) async fn events(
     };
     s.note_answer(&value, &bot).await?;
     // Replies in a linked chat's thread go to that chat, not a new Slack task.
-    let zapper_event = s.zapper_event(&value, &bot).await?;
-    if zapper_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
+    let intern_event = s.intern_event(&value, &bot).await?;
+    if intern_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
         return Ok(Json(json!({})));
     }
-    let event = match zapper_event.or_else(|| event(&value, &bot)) {
+    let event = match intern_event.or_else(|| event(&value, &bot)) {
         Some(event) => Some(event),
         None => s.task_followup(&value, &bot).await?,
     };

@@ -117,7 +117,7 @@ services:
       api:
         condition: service_healthy
 
-  # Fires scheduled and event automations (project and Zapper ones a cloud
+  # Fires scheduled and event automations (project and Intern ones a cloud
   # computer registers): wakes the sleeping computer through normal lifecycle
   # control and delivers results. It never calls a provider itself, so it gets
   # no provider keys. Selected when runtime.env has ZUSE_AUTOMATIONS_ENABLED=true

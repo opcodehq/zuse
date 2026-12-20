@@ -12,14 +12,14 @@ process boundary.
 ## Symptom (what the user saw)
 
 - "This computer needs an update to take files or a different access mode.
-  Use Update computer." on a brand-new computer or a new cloud Zapper's first
+  Use Update computer." on a brand-new computer or a new cloud Intern's first
   message (`RUNTIME_UPDATE_UNAVAILABLE`).
 - A first message on a new computer failed with "model unavailable" or
   `managed_inference_http_503`, then worked a few seconds later.
-- A new cloud Zapper never appeared; its Zappers list stayed empty.
+- A new cloud Intern never appeared; its Interns list stayed empty.
 - Regular Codex/Grok cloud chats refused to send on the released app: "This
   agent needs one usable connection."
-- Older apps listed Zapper computers as plain chats; archiving one failed.
+- Older apps listed Intern computers as plain chats; archiving one failed.
 - A whole cloud chat's history showed "Saved cloud history is unavailable"
   after a newer runtime wrote a part kind the app did not know.
 - Billing page "invalid response" for Cloud Max 2x/4x subscribers on older
@@ -35,11 +35,11 @@ process boundary.
 | 2026-11-12 | #120 (staging incident) | A new app sent files uploaded straight to the computer and per-message access modes (#114, #112) to computers on older runtimes. The runtime failed the command, it became `outcome-unknown` and the chat locked. | Runtime advertises `rust-direct-uploads-v1` / `rust-message-access-mode-v1`; admission refuses with `cloud_computer_runtime_outdated` before enqueueing. Start of capability gating. |
 | 2026-11-12/13 | #133, #145 | Storage enrollment refused unknown capability names, so a newer runtime would fail against a rolled-back server. | #133 accepts unknown (well-formed) names; #145 fixed the test that still expected a refusal. |
 | 2026-12-15 | #937 → #946 | #937 changed how credit and native subscription turns run without adding a capability. New computers run their first turn on the runtime baked into the base (old), which advertised the v1 strings, so admission sent those turns to code that failed them ("model unavailable", `managed_inference_http_503`). | #946: `Billing::turn_capability()` names `rust-managed-inference-v2` / `rust-native-models-v2`; a runtime lacking it gets a demand update and the turn waits. Base `zuse-base-7909f417` rebuilt by hand. See `internal-docs/base-follows-runtime.md`. |
-| 2026-12-15 | #955 | The bootstrap carried `zapperLaunch` / `launchChoice` only to runtimes advertising the matching capability. A base runtime without it updated in place, kept its cached bootstrap (boot token spent), and never created its Zapper (prod E2E: `/zappers` empty for 15 min). | Send the sealed launch fields to every runtime; old runtimes ignore the keys, the updated one reads them. |
+| 2026-12-15 | #955 | The bootstrap carried `internLaunch` / `launchChoice` only to runtimes advertising the matching capability. A base runtime without it updated in place, kept its cached bootstrap (boot token spent), and never created its Intern (prod E2E: `/interns` empty for 15 min). | Send the sealed launch fields to every runtime; old runtimes ignore the keys, the updated one reads them. |
 | 2026-12-15 | #939 | Native models (2026-12-14, runtime 9f8beba2) were listed under the Zuse harness in the legacy `providerAgentCatalogs` that released apps read; those apps looked for a "zuse" connection and refused to send. | One `Billing::of(harness, model)` rule; the legacy catalogs keep each subscription model under its own agent. |
-| 2026-12-15 | #943 | Zapper computers and Zapper thread computers were only left out of chat lists for apps sending `chats=true`; apps up to 0.28.0-preview.8 and the phone apps listed them as chats. | Fixed in #1033 (below). |
-| 2026-12-16 | #1011 | Admission read capabilities only from the bootstrap receipt; "no receipt" meant "advertised nothing". Every new cloud Zapper's first call (`cloudInitialize`, made about 6 s before bootstrap) got `cloud_computer_runtime_update_unavailable`. Staging had zero `zuse.zapper.call` rows ever. | `RuntimeCapabilities`: a computer that has not started is judged by the `bootstrap_capabilities` of its base's runtime release. |
-| 2026-12-16 | #1033 | Audit of every boundary after a day of skew bugs (owner rule `no-visible-reconnects-version-skew`). Strict `deny_unknown_fields` run commands (every message would fail `command-payload-invalid` once the server added a field), an update poll an old runtime could not read, tagged `MessagePart`/`ToolCall` with no fallback, `PlanId` with no fallback, account events and gateway control frames that dropped connections, 11 ad hoc `runtime_capable` reads. | Contract `internal-docs/version-skew.md`; tolerant readers, `#[serde(other)]` fallbacks, `skew::known_items`; one `RuntimeCapabilities` (`recorded` / `of`); new runtimes advertise `zuse-additive-wire-v1`; chat lists never hold Zapper computers. Not tried on staging before merge (PR body). Shipped in 0.28.0-preview.11 (#1034). |
+| 2026-12-15 | #943 | Intern computers and Intern thread computers were only left out of chat lists for apps sending `chats=true`; apps up to 0.28.0-preview.8 and the phone apps listed them as chats. | Fixed in #1033 (below). |
+| 2026-12-16 | #1011 | Admission read capabilities only from the bootstrap receipt; "no receipt" meant "advertised nothing". Every new cloud Intern's first call (`cloudInitialize`, made about 6 s before bootstrap) got `cloud_computer_runtime_update_unavailable`. Staging had zero `zuse.intern.call` rows ever. | `RuntimeCapabilities`: a computer that has not started is judged by the `bootstrap_capabilities` of its base's runtime release. |
+| 2026-12-16 | #1033 | Audit of every boundary after a day of skew bugs (owner rule `no-visible-reconnects-version-skew`). Strict `deny_unknown_fields` run commands (every message would fail `command-payload-invalid` once the server added a field), an update poll an old runtime could not read, tagged `MessagePart`/`ToolCall` with no fallback, `PlanId` with no fallback, account events and gateway control frames that dropped connections, 11 ad hoc `runtime_capable` reads. | Contract `internal-docs/version-skew.md`; tolerant readers, `#[serde(other)]` fallbacks, `skew::known_items`; one `RuntimeCapabilities` (`recorded` / `of`); new runtimes advertise `zuse-additive-wire-v1`; chat lists never hold Intern computers. Not tried on staging before merge (PR body). Shipped in 0.28.0-preview.11 (#1034). |
 | 2026-12-16 | #988 (adjacent) | Native Grok requests failed `http_426`: the upstream endpoint refuses requests without a client version header. Not our skew, same shape: one side assumed the other's version. | Send the installed Grok CLI version, with a pinned fallback. |
 | 2026-12-19 | #1127, fixed by #1134 | Desktops started sending `zusePromptSuggestions: true` in every run's model options. The cloud server refuses any model option its catalog doesn't offer, so cloud sends failed `cloud_task_model_option_invalid` (staging gate flow 7). It never reached prod because the gate ran before the release. | The server drops it with the other device-only options (`DEVICE_MODEL_OPTIONS`, alongside #1109's). A new per-run client flag must be added there, or be offered by the cloud catalog, in the same PR. |
 
@@ -54,7 +54,7 @@ have (#1017).
    old string (#937) or a server change that assumes the new runtime (#955) is
    invisible to admission, and the old runtime runs code that fails.
 2. **A new computer runs its base's runtime first.** The in-place update lands
-   seconds after boot (#871), so the first turn, the first Zapper call and the
+   seconds after boot (#871), so the first turn, the first Intern call and the
    bootstrap all meet the base runtime, which can be days or weeks old because
    bases are rebuilt by hand. Every "works on my computer" test used an already
    updated computer.
@@ -117,7 +117,7 @@ Did not work, or only partly:
 | SKEW-06 | A computer that has not started is judged by its base's runtime; a started one by its receipt; a receipt without a list is an old runtime. | `crates/cloud/src/runtime/capabilities.rs` `a_started_runtime_is_judged_by_its_receipt_alone`, `an_older_runtime_lacks_newer_capabilities_without_failing`; PostgreSQL case 0 in `crates/cloud/src/runtime/admission_batch/tests/runtime_updates.rs`, run by `admission_batch::tests::v2_initial_write_is_atomic_under_the_actual_restricted_role` | TESTED |
 | SKEW-07 | Every billed turn kind names the runtime capability that can run it, and the runtime advertises each one. | `crates/protocol/src/cloud_launch/tests.rs` `each_billed_turn_names_its_runtime_capability`; `crates/cloud-runtime/src/identity.rs` `every_billed_turn_capability_is_advertised` | TESTED (billed turns only; other behaviour changes rely on review) |
 | SKEW-08 | Launch data the updated runtime needs reaches every runtime, whatever the first one advertises. | `crates/cloud/src/runtime.rs` `the_sealed_launch_reaches_every_runtime_so_an_update_keeps_it` | TESTED |
-| SKEW-09 | Chat lists never hold a Zapper computer; thread computers only for apps sending `chats=true`. | `crates/cloud/src/store/zapper_computer_tests.rs` `chat_lists_leave_zapper_computers_out` (PostgreSQL) | TESTED |
+| SKEW-09 | Chat lists never hold an Intern computer; thread computers only for apps sending `chats=true`. | `crates/cloud/src/store/intern_computer_tests.rs` `chat_lists_leave_intern_computers_out` (PostgreSQL) | TESTED |
 | SKEW-10 | Released apps reading the legacy `providerAgentCatalogs` find each subscription model under the agent whose connection pays (never under Zuse). | MISSING. PostgreSQL test next to `crates/cloud/src/managed_bases.rs` launch catalogs: seed native models available and a Codex + Grok connection, call the `LaunchCatalogs` builder, assert no `zuse` provider entry lists `chatgpt/*` or `supergrok/*` and the Codex entry does. Catches #939 coming back. | MISSING |
 | SKEW-11 | Frozen `==` versions are never bumped (admission receipt 2, envelope protocol 3, schema/key 1). | `crates/cloud-runtime/src/capabilities.rs` `legacy_receipt_serialization_stays_exact_and_agent_support_is_explicit`; `crates/protocol/src/cloud_commands.rs` `cloud_command_original_v3_aad_and_wire_round_trip`. Grant `protocolVersion` and projection `schema_version` have no pin. | TESTED (partial) |
 | SKEW-12 | A runtime without `zuse-additive-wire-v1` is sent only fields its strict decoder knows. | MISSING. In `crates/cloud/src/runtime/task_commands` tests: build the run command admission seals for a row whose receipt lacks the capability; walk the JSON and assert every key path is in a key set captured from the pre-#1033 strict types (`git show fea04a7df^:crates/protocol/src/cloud_task_commands.rs`, `cloud_commands.rs`), stored as a fixture. Catches a new field breaking every message on released runtimes. Today no server code reads the capability. | MISSING |
@@ -154,7 +154,7 @@ Did not work, or only partly:
 8. Drive it on staging with mixed versions before merge
    (`test-on-staging-before-merge`):
    - a brand-new computer (base runtime, first message within seconds of
-     create), including a new cloud Zapper;
+     create), including a new cloud Intern;
    - a computer that slept since the previous runtime release, woken by a
      message;
    - the released desktop build (not your branch) against the branch server;
@@ -171,8 +171,8 @@ Did not work, or only partly:
   into a current one; demand updates.
 - [base-runtime-rollouts.md](base-runtime-rollouts.md): bases that lag the
   runtime, which is why new computers start skewed.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): Zapper first-call and
-  sealed-launch failures (#955, #1011) from the Zapper side.
+- [cloud-intern-parity.md](cloud-intern-parity.md): Intern first-call and
+  sealed-launch failures (#955, #1011) from the Intern side.
 - [reconnect.md](reconnect.md): unknown frames and event kinds that used to
   reconnect.
 - [verification-gaps.md](verification-gaps.md): why updated computers hid

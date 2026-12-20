@@ -1,4 +1,4 @@
-//! A cloud Zapper reading and posting in Discord channels across its connected
+//! A cloud Intern reading and posting in Discord channels across its connected
 //! server(s), with unprompted posts bounded here just like Slack.
 use super::*;
 use axum::{
@@ -9,10 +9,10 @@ use axum::{
 use sqlx::Row;
 use std::collections::HashSet;
 use zuse_protocol::discord::{
-    UNPROMPTED_POSTS, ZapperDiscordAction, ZapperDiscordChannel, ZapperDiscordMessage,
-    ZapperDiscordMessages, ZapperDiscordRequest, snowflake_millis,
+    InternDiscordAction, InternDiscordChannel, InternDiscordMessage, InternDiscordMessages,
+    InternDiscordRequest, UNPROMPTED_POSTS, snowflake_millis,
 };
-use zuse_protocol::zappers::Zapper;
+use zuse_protocol::interns::Intern;
 
 const PAGE: usize = 50;
 const MAX_CHECK_IN_CHANNELS: usize = 10;
@@ -28,7 +28,7 @@ struct ConnectedBot {
 }
 
 struct ResolvedChannel {
-    channel: ZapperDiscordChannel,
+    channel: InternDiscordChannel,
     bot_index: usize,
 }
 
@@ -53,26 +53,26 @@ fn discord_nonce(message_id: &str) -> String {
 }
 
 fn not_linked() -> Json<Value> {
-    Json(json!(ZapperDiscordMessages::default()))
+    Json(json!(InternDiscordMessages::default()))
 }
 
 pub(super) async fn for_computer(
     State(d): State<Discord>,
     Path(workspace): Path<String>,
     headers: HeaderMap,
-    Json(q): Json<ZapperDiscordRequest>,
+    Json(q): Json<InternDiscordRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let runtime = d.app.runtime.as_ref().ok_or_else(unavailable)?;
     let access = runtime
         .runtime_access(&workspace, crate::routes::runtime_bearer(&headers)?, now())
         .await?;
-    let zapper_id = q.zapper_id.as_deref().ok_or_else(invalid)?;
-    let bots = d.resolve_bots(&access, &workspace, zapper_id).await?;
+    let intern_id = q.intern_id.as_deref().ok_or_else(invalid)?;
+    let bots = d.resolve_bots(&access, &workspace, intern_id).await?;
     if bots.is_empty() {
         return Ok(not_linked());
     }
-    let zapper = d.cloud_zapper(&access, &workspace, zapper_id).await?;
-    d.channel_request(&bots, &workspace, &zapper, q)
+    let intern = d.cloud_intern(&access, &workspace, intern_id).await?;
+    d.channel_request(&bots, &workspace, &intern, q)
         .await
         .map(Json)
 }
@@ -82,15 +82,15 @@ impl Discord {
         &self,
         access: &Access,
         workspace: &str,
-        zapper_id: &str,
+        intern_id: &str,
     ) -> Result<Vec<ConnectedBot>, ApiError> {
         let mut bots = Vec::new();
-        // Dedicated bot for this Zapper (if connected).
+        // Dedicated bot for this Intern (if connected).
         if let Some(row) = sqlx::query(
             "SELECT bot_id, credentials FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3",
         )
         .bind(workspace)
-        .bind(zapper_id)
+        .bind(intern_id)
         .bind(&access.owner_id)
         .fetch_optional(&self.pool)
         .await?
@@ -122,17 +122,17 @@ impl Discord {
             });
         }
 
-        // Also include servers where this Zapper is placed through the shared bot.
+        // Also include servers where this Intern is placed through the shared bot.
         let rows = sqlx::query(
             "SELECT b.bot_id, b.credentials, s.guild_id, s.guild_name \
-             FROM zuse_rust_discord_zappers z \
+             FROM zuse_rust_discord_interns z \
              JOIN zuse_rust_discord_servers s USING(guild_id) \
              JOIN zuse_rust_discord_bots b USING(bot_id) \
-             WHERE z.workspace_id=$1 AND z.zapper_id=$2 AND s.account_id=$3 \
+             WHERE z.workspace_id=$1 AND z.intern_id=$2 AND s.account_id=$3 \
              ORDER BY lower(s.guild_name), s.guild_id",
         )
         .bind(workspace)
-        .bind(zapper_id)
+        .bind(intern_id)
         .bind(&access.owner_id)
         .fetch_all(&self.pool)
         .await?;
@@ -188,7 +188,7 @@ impl Discord {
                             }
                             let name = ch["name"].as_str().unwrap_or(id).to_owned();
                             out.push(ResolvedChannel {
-                                channel: ZapperDiscordChannel {
+                                channel: InternDiscordChannel {
                                     id: id.to_owned(),
                                     name,
                                     server: guild_name.clone(),
@@ -213,9 +213,9 @@ impl Discord {
     async fn fetch_messages(
         &self,
         bot: &ConnectedBot,
-        channel: &ZapperDiscordChannel,
+        channel: &InternDiscordChannel,
         since: Option<i64>,
-    ) -> Result<Vec<ZapperDiscordMessage>, ApiError> {
+    ) -> Result<Vec<InternDiscordMessage>, ApiError> {
         let val = self
             .api(
                 &bot.token,
@@ -244,7 +244,7 @@ impl Discord {
                     return None;
                 }
                 let author = gateway::display_name(&m["author"]);
-                Some(ZapperDiscordMessage {
+                Some(InternDiscordMessage {
                     id,
                     channel_id: channel.id.clone(),
                     channel: channel.name.clone(),
@@ -278,31 +278,31 @@ impl Discord {
         &self,
         bots: &[ConnectedBot],
         workspace: &str,
-        zapper: &Zapper,
-        q: ZapperDiscordRequest,
+        intern: &Intern,
+        q: InternDiscordRequest,
     ) -> Result<Value, ApiError> {
         let resolved = self.list_channels(bots).await?;
-        let public_channels: Vec<ZapperDiscordChannel> =
+        let public_channels: Vec<InternDiscordChannel> =
             resolved.iter().map(|r| r.channel.clone()).collect();
         match q.request {
-            ZapperDiscordAction::Channels => Ok(json!({
+            InternDiscordAction::Channels => Ok(json!({
                 "linked": true,
                 "channels": public_channels,
             })),
-            ZapperDiscordAction::Read {
+            InternDiscordAction::Read {
                 channel: Some(selector),
                 since,
             } => {
                 let entry = Self::find_channel(&resolved, &selector)?;
                 let bot = &bots[entry.bot_index];
                 let messages = self.fetch_messages(bot, &entry.channel, since).await?;
-                Ok(json!(ZapperDiscordMessages {
+                Ok(json!(InternDiscordMessages {
                     linked: true,
                     channels: vec![entry.channel.clone()],
                     messages,
                 }))
             }
-            ZapperDiscordAction::Read {
+            InternDiscordAction::Read {
                 channel: None,
                 since,
             } => {
@@ -328,13 +328,13 @@ impl Discord {
                     return Err(last_error.unwrap_or_else(unavailable));
                 }
                 all.sort_by_key(|m| m.created_at_ms);
-                Ok(json!(ZapperDiscordMessages {
+                Ok(json!(InternDiscordMessages {
                     linked: true,
                     channels: public_channels,
                     messages: all,
                 }))
             }
-            ZapperDiscordAction::Post {
+            InternDiscordAction::Post {
                 channel: selector,
                 text,
                 thread,
@@ -368,14 +368,14 @@ impl Discord {
                 if raw_text.is_empty() || q.message_id.is_empty() || q.message_id.len() > 256 {
                     return Err(invalid());
                 }
-                let owner_key = format!("zapper:{workspace}:{}:{}", zapper.id, channel.id);
+                let owner_key = format!("intern:{workspace}:{}:{}", intern.id, channel.id);
                 let refused =
                     |reason: &str| Ok(json!({"linked":true,"posted":false,"reason":reason}));
-                sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE (owner_key=$1 AND created_at<$2) OR (workspace_id=$3 AND zapper_id=$4 AND message_id=$5 AND discord_message_id IS NULL AND created_at<$6)")
+                sqlx::query("DELETE FROM zuse_rust_discord_intern_posts WHERE (owner_key=$1 AND created_at<$2) OR (workspace_id=$3 AND intern_id=$4 AND message_id=$5 AND discord_message_id IS NULL AND created_at<$6)")
                     .bind(&owner_key)
                     .bind(now() - UNANSWERED_MS)
                     .bind(workspace)
-                    .bind(&zapper.id)
+                    .bind(&intern.id)
                     .bind(&q.message_id)
                     .bind(now() - CLAIM_MS)
                     .execute(&self.pool)
@@ -383,10 +383,10 @@ impl Discord {
                 if q.unprompted {
                     // Enforce at most one unprompted post per turn across ALL Discord channels.
                     let already_in_turn: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zapper_posts WHERE workspace_id=$1 AND zapper_id=$2 AND message_id=$3)",
+                        "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_intern_posts WHERE workspace_id=$1 AND intern_id=$2 AND message_id=$3)",
                     )
                     .bind(workspace)
-                    .bind(&zapper.id)
+                    .bind(&intern.id)
                     .bind(&q.message_id)
                     .fetch_one(&self.pool)
                     .await?;
@@ -395,7 +395,7 @@ impl Discord {
                             "You already posted in this turn. A turn nobody asked for can post once.",
                         );
                     }
-                    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
+                    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_discord_intern_posts WHERE owner_key=$1 AND unprompted AND NOT answered AND message_id<>$2")
                         .bind(&owner_key)
                         .bind(&q.message_id)
                         .fetch_one(&self.pool)
@@ -406,7 +406,7 @@ impl Discord {
                         );
                     }
                 }
-                let claimed = sqlx::query("INSERT INTO zuse_rust_discord_zapper_posts(owner_key,message_id,bot_id,channel_id,thread_id,unprompted,created_at,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
+                let claimed = sqlx::query("INSERT INTO zuse_rust_discord_intern_posts(owner_key,message_id,bot_id,channel_id,thread_id,unprompted,created_at,workspace_id,intern_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
                     .bind(&owner_key)
                     .bind(&q.message_id)
                     .bind(&bot.bot_id)
@@ -415,7 +415,7 @@ impl Discord {
                     .bind(q.unprompted)
                     .bind(now())
                     .bind(workspace)
-                    .bind(&zapper.id)
+                    .bind(&intern.id)
                     .execute(&self.pool)
                     .await?
                     .rows_affected();
@@ -429,7 +429,7 @@ impl Discord {
                 let target_channel = thread.as_deref().unwrap_or(&channel.id);
                 // Clip after adding the shared-bot prefix so content stays well under Discord's 2000-char limit.
                 let content = clip(&if bot.shared {
-                    format!("**{}:** {raw_text}", zapper.config.name)
+                    format!("**{}:** {raw_text}", intern.config.name)
                 } else {
                     raw_text.to_owned()
                 });
@@ -452,7 +452,7 @@ impl Discord {
                 let msg_id = match posted {
                     Ok(id) => id,
                     Err(error) => {
-                        sqlx::query("DELETE FROM zuse_rust_discord_zapper_posts WHERE owner_key=$1 AND message_id=$2 AND discord_message_id IS NULL")
+                        sqlx::query("DELETE FROM zuse_rust_discord_intern_posts WHERE owner_key=$1 AND message_id=$2 AND discord_message_id IS NULL")
                             .bind(&owner_key)
                             .bind(&q.message_id)
                             .execute(&self.pool)
@@ -460,7 +460,7 @@ impl Discord {
                         return Err(error);
                     }
                 };
-                sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET discord_message_id=$3 WHERE owner_key=$1 AND message_id=$2")
+                sqlx::query("UPDATE zuse_rust_discord_intern_posts SET discord_message_id=$3 WHERE owner_key=$1 AND message_id=$2")
                     .bind(&owner_key)
                     .bind(&q.message_id)
                     .bind(&msg_id)
@@ -477,22 +477,22 @@ impl Discord {
     }
 
     /// Reset unanswered unprompted Discord posts when a person talks to this
-    /// Zapper in `parent_channel` or its `reply_channel` (thread).
+    /// Intern in `parent_channel` or its `reply_channel` (thread).
     pub(super) async fn note_discord_answer(
         &self,
         bot_id: &str,
         parent_channel: &str,
         reply_channel: Option<&str>,
         workspace_id: &str,
-        zapper_id: &str,
+        intern_id: &str,
     ) {
         let reply = reply_channel.unwrap_or(parent_channel);
-        let _ = sqlx::query("UPDATE zuse_rust_discord_zapper_posts SET answered=true WHERE bot_id=$1 AND (channel_id=$2 OR channel_id=$3 OR thread_id=$3) AND workspace_id=$4 AND zapper_id=$5 AND NOT answered")
+        let _ = sqlx::query("UPDATE zuse_rust_discord_intern_posts SET answered=true WHERE bot_id=$1 AND (channel_id=$2 OR channel_id=$3 OR thread_id=$3) AND workspace_id=$4 AND intern_id=$5 AND NOT answered")
             .bind(bot_id)
             .bind(parent_channel)
             .bind(reply)
             .bind(workspace_id)
-            .bind(zapper_id)
+            .bind(intern_id)
             .execute(&self.pool)
             .await;
     }

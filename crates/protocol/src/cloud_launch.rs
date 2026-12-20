@@ -2,7 +2,7 @@
 //! who pays (a member connection or Zuse credits).
 //!
 //! The server publishes [`Offers`] for one member in one workspace. Every
-//! entry point (new chat, handoff, cloud Zapper, Slack) turns a
+//! entry point (new chat, handoff, cloud Intern, Slack) turns a
 //! [`Preference`] into a [`LaunchChoice`] with [`Offers::choose`]; the server
 //! re-checks it with [`Offers::admit`], seals it once, and the runtime reads it
 //! as given. Nothing else decides agent, model or billing.
@@ -322,7 +322,7 @@ pub enum Refusal {
 pub enum Purpose {
     NewChat,
     Handoff,
-    Zapper,
+    Intern,
     Slack,
 }
 
@@ -355,7 +355,7 @@ impl Refusal {
         let what = match purpose {
             Purpose::NewChat => "start this chat",
             Purpose::Handoff => "hand off this chat",
-            Purpose::Zapper => "run this Zapper on Cloud",
+            Purpose::Intern => "run this Intern on Cloud",
             Purpose::Slack => "answer in Slack",
         };
         match self {

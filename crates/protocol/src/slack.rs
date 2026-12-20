@@ -1,6 +1,6 @@
 //! Public Slack settings and attribution. Installation credentials are server-owned.
 pub use crate::chat_bridges::{
-    BETWEEN_PEOPLE, MessageSource, Persona, Service, TurnResult, ZapperRequest, avatar_id_ok,
+    BETWEEN_PEOPLE, InternRequest, MessageSource, Persona, Service, TurnResult, avatar_id_ok,
     result_text,
 };
 use serde::{Deserialize, Serialize};
@@ -121,14 +121,14 @@ pub struct InboxMessage {
     pub channel: Option<String>,
 }
 
-/// What a Zapper does in the Slack channel it is linked to.
+/// What an Intern does in the Slack channel it is linked to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum ZapperSlackAction {
+pub enum InternSlackAction {
     /// List linked channels and other channels the Slack bot can read.
     Channels,
     /// Recent channel messages, newest last. `since` (ms) leaves out
@@ -155,17 +155,17 @@ pub enum ZapperSlackAction {
         thread: Option<String>,
     },
 }
-/// Runtime or engine to cloud: one Slack action for a linked Zapper.
+/// Runtime or engine to cloud: one Slack action for a linked Intern.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ZapperSlackRequest {
-    /// The Zapper, on the cloud computer the credential belongs to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zapper_id: Option<String>,
-    /// A Zapper on the caller's own computer: its coordinator chat's link.
+pub struct InternSlackRequest {
+    /// The Intern, on the cloud computer the credential belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapperId")]
+    pub intern_id: Option<String>,
+    /// An Intern on the caller's own computer: its coordinator chat's link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_key: Option<String>,
-    pub request: ZapperSlackAction,
+    pub request: InternSlackAction,
     /// Makes a post idempotent. Posts nobody asked for use their turn's id,
     /// so such a turn posts at most once.
     #[serde(default)]
@@ -176,13 +176,13 @@ pub struct ZapperSlackRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<Persona>,
 }
-/// Posts a Zapper may make without being asked while nobody in the channel
+/// Posts an Intern may make without being asked while nobody in the channel
 /// answers it. Any reply to one, or a mention, starts the count again.
 pub const UNPROMPTED_POSTS: i64 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ZapperSlackChannel {
+pub struct InternSlackChannel {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -193,19 +193,19 @@ pub struct ZapperSlackChannel {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ZapperSlackMessages {
+pub struct InternSlackMessages {
     /// Not linked to a channel: there is nothing to read or post to.
     pub linked: bool,
     #[serde(default)]
     pub channel: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub channels: Vec<ZapperSlackChannel>,
+    pub channels: Vec<InternSlackChannel>,
     #[serde(default)]
-    pub messages: Vec<ZapperSlackMessage>,
+    pub messages: Vec<InternSlackMessage>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ZapperSlackMessage {
+pub struct InternSlackMessage {
     /// Slack's message id; also the conversation id of a top-level message.
     pub ts: String,
     pub author: String,

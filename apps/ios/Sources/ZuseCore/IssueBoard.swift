@@ -14,7 +14,7 @@ public enum IssueScope: String, CaseIterable, Sendable {
     case .all: return "All issues"
     }
   }
-  public func includes(_ issue: ZapperIssue) -> Bool {
+  public func includes(_ issue: InternIssue) -> Bool {
     switch self {
     case .forYou:
       return issue.details.status == .needsYou || issue.details.currentOwner == .user
@@ -26,45 +26,45 @@ public enum IssueScope: String, CaseIterable, Sendable {
 
 /// Narrowing on top of a scope. An empty set means any value.
 public struct IssueFilter: Hashable, Sendable {
-  public var statuses: Set<ZapperIssueStatus>
-  public var priorities: Set<ZapperIssuePriority>
-  public var zappers: Set<String>
+  public var statuses: Set<InternIssueStatus>
+  public var priorities: Set<InternIssuePriority>
+  public var interns: Set<String>
   public init(
-    statuses: Set<ZapperIssueStatus> = [], priorities: Set<ZapperIssuePriority> = [],
-    zappers: Set<String> = []
+    statuses: Set<InternIssueStatus> = [], priorities: Set<InternIssuePriority> = [],
+    interns: Set<String> = []
   ) {
     self.statuses = statuses
     self.priorities = priorities
-    self.zappers = zappers
+    self.interns = interns
   }
   /// How many kinds of filter are on.
   public var activeCount: Int {
-    [!statuses.isEmpty, !priorities.isEmpty, !zappers.isEmpty].filter { $0 }.count
+    [!statuses.isEmpty, !priorities.isEmpty, !interns.isEmpty].filter { $0 }.count
   }
   public var isEmpty: Bool { activeCount == 0 }
   public func includes(_ entry: IssueEntry) -> Bool {
     (statuses.isEmpty || statuses.contains(entry.issue.details.status))
       && (priorities.isEmpty || priorities.contains(entry.issue.details.priority))
-      && (zappers.isEmpty || zappers.contains(entry.zapperID))
+      && (interns.isEmpty || interns.contains(entry.internID))
   }
 }
 
-/// One issue and the Zapper it belongs to.
+/// One issue and the Intern it belongs to.
 public struct IssueEntry: Hashable, Sendable, Identifiable {
-  public let zapperID: String
-  public let issue: ZapperIssue
-  public init(zapperID: String, issue: ZapperIssue) {
-    self.zapperID = zapperID
+  public let internID: String
+  public let issue: InternIssue
+  public init(internID: String, issue: InternIssue) {
+    self.internID = internID
     self.issue = issue
   }
-  public var id: String { zapperID + "/" + issue.id }
+  public var id: String { internID + "/" + issue.id }
 }
 
 /// Issues sharing a status, in board order.
 public struct IssueSection: Hashable, Sendable, Identifiable {
-  public let status: ZapperIssueStatus
+  public let status: InternIssueStatus
   public let entries: [IssueEntry]
-  public init(status: ZapperIssueStatus, entries: [IssueEntry]) {
+  public init(status: InternIssueStatus, entries: [IssueEntry]) {
     self.status = status
     self.entries = entries
   }
@@ -74,10 +74,10 @@ public struct IssueSection: Hashable, Sendable, Identifiable {
 }
 
 public enum IssueBoard {
-  /// Every issue across `zappers`, keeping each Zapper's own order.
-  public static func entries(_ zappers: [Zapper]) -> [IssueEntry] {
-    zappers.flatMap { zapper in
-      zapper.issues.map { IssueEntry(zapperID: zapper.id, issue: $0) }
+  /// Every issue across `interns`, keeping each Intern's own order.
+  public static func entries(_ interns: [Intern]) -> [IssueEntry] {
+    interns.flatMap { intern in
+      intern.issues.map { IssueEntry(internID: intern.id, issue: $0) }
     }
   }
 
@@ -88,7 +88,7 @@ public enum IssueBoard {
     _ entries: [IssueEntry], scope: IssueScope = .all, filter: IssueFilter = IssueFilter()
   ) -> [IssueSection] {
     let visible = entries.filter { scope.includes($0.issue) && filter.includes($0) }
-    return ZapperIssueStatus.board.compactMap { status in
+    return InternIssueStatus.board.compactMap { status in
       let group = visible.filter { $0.issue.details.status == status }.sorted { lhs, rhs in
         let left = rank(lhs.issue.details.priority)
         let right = rank(rhs.issue.details.priority)
@@ -114,38 +114,38 @@ public enum IssueBoard {
   }
 
   /// The statuses someone can move an issue to by hand, plus its current one when that is a
-  /// state only the Zapper sets (waiting on you, blocked).
-  public static func choosableStatuses(current: ZapperIssueStatus) -> [ZapperIssueStatus] {
-    let manual: [ZapperIssueStatus] = [.backlog, .todo, .inProgress, .inReview, .done, .canceled]
+  /// state only the Intern sets (waiting on you, blocked).
+  public static func choosableStatuses(current: InternIssueStatus) -> [InternIssueStatus] {
+    let manual: [InternIssueStatus] = [.backlog, .todo, .inProgress, .inReview, .done, .canceled]
     return manual.contains(current) ? manual : [current] + manual
   }
 
   /// Details after moving an issue to `status`. Moving on from a question hands the issue
-  /// back to the Zapper.
+  /// back to the Intern.
   public static func details(
-    _ details: ZapperIssueDetails, movingTo status: ZapperIssueStatus
-  ) -> ZapperIssueDetails {
+    _ details: InternIssueDetails, movingTo status: InternIssueStatus
+  ) -> InternIssueDetails {
     var next = details
     next.status = status
     if details.status == .needsYou, status != .needsYou, details.currentOwner == .user {
-      next.owner = .zapper
+      next.owner = .intern
     }
     return next
   }
 
   /// Details after handing an issue to `owner`; `nil` clears it.
   public static func details(
-    _ details: ZapperIssueDetails, owner: ZapperIssueOwner?
-  ) -> ZapperIssueDetails {
+    _ details: InternIssueDetails, owner: InternIssueOwner?
+  ) -> InternIssueDetails {
     var next = details
     next.owner = owner
-    // `assigned` predates owners and meant the Zapper; keep it in step for older readers.
-    next.assigned = owner == .zapper
+    // `assigned` predates owners and meant the Intern; keep it in step for older readers.
+    next.assigned = owner == .intern
     return next
   }
 
-  private static func rank(_ priority: ZapperIssuePriority) -> Int {
-    ZapperIssuePriority.allCases.firstIndex(of: priority) ?? 0
+  private static func rank(_ priority: InternIssuePriority) -> Int {
+    InternIssuePriority.allCases.firstIndex(of: priority) ?? 0
   }
 }
 

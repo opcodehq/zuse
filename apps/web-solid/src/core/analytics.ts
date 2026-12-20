@@ -23,7 +23,7 @@ let cleanup: (() => void) | null = null;
 let currentScreen = "chat";
 let lastOpenedChat: string | null = null;
 function reportChatOpened() {
-  const id = (view.route.kind === "chat" || view.route.kind === "zappers") ? view.selectedChatId : null;
+  const id = (view.route.kind === "chat" || view.route.kind === "interns") ? view.selectedChatId : null;
   if (!id) { lastOpenedChat = null; return; }
   if (!enabled || state.connection.kind !== "connected" || !state.workspaceSynced || lastOpenedChat === id) return;
   lastOpenedChat = id;
@@ -117,7 +117,7 @@ export function startAnalytics(): void {
   createRoot(() => {
     createEffect(() => [view.route.kind, view.selectedChatId, state.connection.kind, state.workspaceSynced], () => untrack(reportChatOpened));
     createEffect(() => view.route.kind, route => {
-      currentScreen = route === "newProject" || route === "newZapper" ? "other" : route === "archive" ? "archives" : route === "zappers" ? "chat" : route;
+      currentScreen = route === "newProject" || route === "newIntern" ? "other" : route === "archive" ? "archives" : route === "interns" ? "chat" : route;
       captureAnalytics("screen viewed", { screen: currentScreen });
     });
     createEffect(() => {

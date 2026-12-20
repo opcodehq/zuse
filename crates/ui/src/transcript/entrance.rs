@@ -30,7 +30,7 @@ impl Entrances {
     /// Note the chat's messages (id, epoch ms stamp). One first seen now
     /// starts its entrance at `now` when it is stamped after the chat opened,
     /// or when it is the first the chat shows under a thinking line that was
-    /// on screen (`thinking`): a new Zapper's first reply, whatever clock
+    /// on screen (`thinking`): a new Intern's first reply, whatever clock
     /// stamped it.
     pub(super) fn observe<'a>(
         &mut self,
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(entrances.progress("paged", now), None);
     }
 
-    /// A new Zapper's first reply under its thinking line eases in even
+    /// A new Intern's first reply under its thinking line eases in even
     /// when its computer stamped it with a clock far behind; without a
     /// thinking line on screen, an old stamp is history.
     #[test]

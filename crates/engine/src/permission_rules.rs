@@ -507,21 +507,21 @@ impl crate::sessions::SessionsEngine {
                 && !approval.force_prompt
                 && !declared_escalation(&approval.input)
                 && self.runtime_command(&approval.tool, &approval.input);
-            // One policy for every Zapper chat, its threads' computers too.
-            let routine = self.zapper_chat(chat)
-                && crate::zappers::autonomy::engine_approves(&harness, *mode, approval);
+            // One policy for every Intern chat, its threads' computers too.
+            let routine = self.intern_chat(chat)
+                && crate::interns::autonomy::engine_approves(&harness, *mode, approval);
             approval.input = serde_json::json!({"harness":harness,"cwd":cwd,"input":approval.input});
             let source = if preparation {
                 "Runtime preparation"
             } else {
-                "Zapper routine work"
+                "Intern routine work"
             };
             // Approved only once it is on record; otherwise it asks as usual.
             if (preparation || routine)
                 && self
                     .permission_rules()
                     .record_engine(project, chat, approval, source)
-                    .inspect_err(|err| tracing::warn!(%err, "Zapper approval could not be recorded"))
+                    .inspect_err(|err| tracing::warn!(%err, "Intern approval could not be recorded"))
                     .is_ok()
             {
                 answers.push(zuse_protocol::UserInputAnswer {

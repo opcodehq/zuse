@@ -11,9 +11,9 @@ pub(super) struct SourceFence<'a> {
     pub credential: &'a str,
     pub policy: &'a task_commands::Policy,
     pub sharing_policy: Option<crate::access::ChatRevision>,
-    /// The Zapper the new computer runs a thread for. Stamped into the
+    /// The Intern the new computer runs a thread for. Stamped into the
     /// computer's row when it is created, so it is never listed as a chat.
-    pub zapper_thread: Option<&'a zuse_protocol::cloud_orchestration::ZapperThread>,
+    pub intern_thread: Option<&'a zuse_protocol::cloud_orchestration::InternThread>,
 }
 
 fn inherited_request(
@@ -113,7 +113,7 @@ fn inherited_request(
         initial_message_delivery: Some(zuse_protocol::cloud_task_commands::MODE.into()),
         fork_source: None,
         purpose: None,
-        zapper: None,
+        intern: None,
     })
 }
 
@@ -198,7 +198,7 @@ impl RuntimeControl {
         request_id: &str,
         prompt: &str,
         branch: Option<String>,
-        zapper_thread: Option<&zuse_protocol::cloud_orchestration::ZapperThread>,
+        intern_thread: Option<&zuse_protocol::cloud_orchestration::InternThread>,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
         self.require_workspace_plan(&access.owner_id, now).await?;
@@ -224,9 +224,9 @@ impl RuntimeControl {
         );
         let mut body =
             inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
-        // A Zapper's thread runs on its Zapper's access ("Approve for me"),
-        // also when the Zapper's computer was created asking for everything.
-        if zapper_thread.is_some() {
+        // An Intern's thread runs on its Intern's access ("Approve for me"),
+        // also when the Intern's computer was created asking for everything.
+        if intern_thread.is_some() {
             body.runtime_mode = Some(zuse_protocol::cloud::CloudRuntimeMode::Auto);
         }
         let fence = SourceFence {
@@ -236,7 +236,7 @@ impl RuntimeControl {
             credential,
             policy: &policy,
             sharing_policy: fresh_access.as_ref().map(|(_, policy)| policy.clone()),
-            zapper_thread,
+            intern_thread,
         };
         self.create_workspace_for_orchestration(access, body, now, fence)
             .await
@@ -424,7 +424,7 @@ mod tests {
             credential,
             policy: &policy,
             sharing_policy: None,
-            zapper_thread: None,
+            intern_thread: None,
         };
         let mut tx = pool.begin().await.unwrap();
         control

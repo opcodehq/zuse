@@ -73,7 +73,7 @@ private val dark =
 internal data class NativeAppearance(
     val value: String = "system",
     val select: (String) -> Unit = {},
-    /** "flat" or "solid": how Zapper characters are drawn. */
+    /** "flat" or "solid": how Intern characters are drawn. */
     val mascots: String = "flat",
     val selectMascots: (String) -> Unit = {},
 )

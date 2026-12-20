@@ -197,8 +197,8 @@ fn send(
             .await;
     })
 }
-/// Summarizes a nearly full Zapper conversation once its reply is out, so the
-/// owner's next message never waits for it. Only Zappers: their conversation
+/// Summarizes a nearly full Intern conversation once its reply is out, so the
+/// owner's next message never waits for it. Only Interns: their conversation
 /// always goes on, while an ordinary chat may have just ended.
 struct SummaryAhead {
     pause: tokio_util::sync::CancellationToken,
@@ -334,11 +334,11 @@ pub(super) async fn start(
     } else {
         attachments(&request.attachments).await?
     };
-    // A Zapper's coordinator reads the repositories it works on.
+    // An Intern's coordinator reads the repositories it works on.
     let linked = harness
-        .zappers
+        .interns
         .as_ref()
-        .map(|zappers| zappers.linked_folders(&cwd))
+        .map(|interns| interns.linked_folders(&cwd))
         .unwrap_or_default();
     let tools = host::tools(&request, &harness.device_id)?;
     let callbacks = host::callbacks(&mut controls);

@@ -143,7 +143,7 @@ public enum ChatList {
   /// Cloud chats are always included, so a computer that is connecting or unreachable can never
   /// hide them. Computer chats are included only when `includesComputerChats` is set, which the
   /// caller clears while a cloud workspace is the active source (its transcript replaces the
-  /// computer's). `excludedChatIDs` drops chats owned by a Zapper, and `lastActivity` dates the
+  /// computer's). `excludedChatIDs` drops chats owned by an Intern, and `lastActivity` dates the
   /// computer rows so `recent` can order the whole list.
   ///
   /// Each row is placed in its project's section the way the desktop sidebar groups projects:

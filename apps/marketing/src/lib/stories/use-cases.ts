@@ -128,7 +128,7 @@ export const USE_CASE_STORIES: Record<string, PageStory> = {
 		stories: [
 			{
 				title: "One goal, split into pieces",
-				body: "A Zapper turns the migration into threads by package or folder, each on its own branch.",
+				body: "An Intern turns the migration into threads by package or folder, each on its own branch.",
 				scene: {
 					kind: "list",
 					title: "Move to React 19",

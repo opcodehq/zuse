@@ -79,9 +79,9 @@ export function Appearance() {
             </div>
           </Card>
         </Group>
-        <Group title="Zappers">
+        <Group title="Interns">
           <Card>
-            <Row title="Character style" description="Draw Zapper characters flat, or shaded in 3D.">
+            <Row title="Character style" description="Draw Intern characters flat, or shaded in 3D.">
               <Select<MascotStyle> label="Character style" value={pref("mascotStyle")} options={MASCOT_STYLES} onChange={(value) => setPref("mascotStyle", value)} width={128} />
             </Row>
           </Card>

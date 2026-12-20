@@ -44,7 +44,7 @@ use gpui::{
 
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
 use zuse_protocol::ToolCall;
-use zuse_viewport::zapper_avatar::{ZapperActivity, ZapperFace, active_zapper_face};
+use zuse_viewport::intern_avatar::{InternActivity, InternFace, active_intern_face};
 
 use crate::markdown::mermaid_cache::{self, MermaidCache};
 use crate::markdown::parser::{
@@ -141,7 +141,7 @@ const TOOL_TEXT_SIZE: f32 = 12.0;
 const TOOL_LABEL_SIZE: f32 = TOOL_TEXT_SIZE;
 const TOOL_LABEL_LINE_HEIGHT: f32 = 18.0;
 const TOOL_GROUP_HEADER_HEIGHT: f32 = 26.0;
-pub(crate) const ZAPPER_CONVERSATION_WIDTH: f32 = 720.;
+pub(crate) const INTERN_CONVERSATION_WIDTH: f32 = 720.;
 /// Compact rows retain the analytic heights used by row and group folds.
 const TOOL_TREE_ROW_HEIGHT: f32 = 32.0;
 const TOOL_FOLD: motion::MotionSpec = motion::MotionSpec::new(140, motion::EASE_OUT);
@@ -1271,8 +1271,8 @@ pub enum RowKind {
     },
     User {
         agent_reaction: Option<&'static str>,
-        sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
-        /// Sent to a Zapper from Slack: "#channel in Slack".
+        sender: Option<zuse_protocol::presentation::intern_message::InternSender>,
+        /// Sent to an Intern from Slack: "#channel in Slack".
         origin: Option<(zuse_protocol::slack::Service, SharedString)>,
         /// Visible prompt (attachment-ref trailer already stripped). When the
         /// prompt carries file mentions this is the *projected* display text —
@@ -1292,13 +1292,13 @@ pub enum RowKind {
         files: Arc<Vec<SharedString>>,
         /// Optimistic echo not yet confirmed by a doc frame.
         pending: bool,
-        /// A coordinator turn the Zapper engine assembled: `text` is its
+        /// A coordinator turn the Intern engine assembled: `text` is its
         /// short version and this is everything the agent received, shown
         /// only behind "Show full prompt", when it differs from `text`.
         full_prompt: Option<SharedString>,
-        /// An engine-generated Zapper turn: its header reads "Sent from
-        /// Zapper". The owner's own coordinator messages are not.
-        zapper: bool,
+        /// An engine-generated Intern turn: its header reads "Sent from
+        /// Intern". The owner's own coordinator messages are not.
+        intern: bool,
     },
     /// One top-level markdown block of a completed message.
     Markdown {
@@ -1314,12 +1314,12 @@ pub enum RowKind {
         block_ix: usize,
     },
     /// Public outcome of a coordinator action. No raw command or output.
-    ZapperOutcome {
+    InternOutcome {
         label: SharedString,
     },
-    /// A Zapper saved an automation with its `zapper_automation` tool: one
+    /// An Intern saved an automation with its `intern_automation` tool: one
     /// muted line with its name and whether it was on, that opens it on the
-    /// Zapper's page. Read from the tool's result, never from the reply.
+    /// Intern's page. Read from the tool's result, never from the reply.
     AutomationSaved {
         id: SharedString,
         name: SharedString,
@@ -1475,9 +1475,9 @@ enum ReplyJoin {
 impl Row {
     // Only a plain, engine-attributed summary can shed its message chrome.
     // Preserve rich messages and the disclosure in non-coordinator views.
-    fn is_zapper_update(&self) -> bool {
+    fn is_intern_update(&self) -> bool {
         matches!(&self.kind, RowKind::User {
-            zapper: true, sender: Some(_), full_prompt: None,
+            intern: true, sender: Some(_), full_prompt: None,
             text, mentions, attachments, badges, files, ..
         } if !text.is_empty() && !text.contains('\n') && mentions.is_empty()
             && attachments.is_empty() && badges.is_empty() && files.is_empty())
@@ -1720,16 +1720,16 @@ pub fn user_resize_spec(height_delta: f32) -> motion::MotionSpec {
 #[cfg(test)]
 thread_local! { static FORBID_ROW_PREPARATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-/// The whole prompt behind an engine-generated Zapper turn, when it says more
+/// The whole prompt behind an engine-generated Intern turn, when it says more
 /// than the short text shown. The owner's own messages, Slack requests and
 /// ordinary messages show their text as before.
-fn zapper_full_prompt(
+fn intern_full_prompt(
     source: Option<&zuse_protocol::slack::MessageSource>,
     raw: &str,
 ) -> Option<SharedString> {
     match source {
         Some(
-            source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
+            source @ (zuse_protocol::slack::MessageSource::Intern { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
         ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
@@ -1738,7 +1738,7 @@ fn zapper_full_prompt(
     }
 }
 
-fn zapper_prompt_label(open: bool) -> &'static str {
+fn intern_prompt_label(open: bool) -> &'static str {
     if open {
         "Hide full prompt"
     } else {
@@ -1782,12 +1782,12 @@ pub fn rows_for_entry(
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        let full_prompt = zapper_full_prompt(source.as_ref(), &raw);
-        let zapper = matches!(
+        let full_prompt = intern_full_prompt(source.as_ref(), &raw);
+        let intern = matches!(
             source,
-            Some(zuse_protocol::slack::MessageSource::Zapper { typed: false, .. })
+            Some(zuse_protocol::slack::MessageSource::Intern { typed: false, .. })
         );
-        if zapper && zuse_protocol::presentation::zapper_message::is_introduction(&entry.id) {
+        if intern && zuse_protocol::presentation::intern_message::is_introduction(&entry.id) {
             return rows;
         }
         // Subagent transcripts saved before the adapter dropped the CLI's
@@ -1799,10 +1799,10 @@ pub fn rows_for_entry(
             .as_ref()
             .and_then(|s| s.text().map(str::to_owned))
             .unwrap_or(raw);
-        // A Zapper reads the Slack or Discord ids with the request; people see the
+        // An Intern reads the Slack or Discord ids with the request; people see the
         // channel above the bubble instead.
-        let (raw, origin) = match zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
-            .then(|| zuse_protocol::slack::ZapperRequest::parse(&raw))
+        let (raw, origin) = match zuse_protocol::slack::InternRequest::is_message_id(&entry.id)
+            .then(|| zuse_protocol::slack::InternRequest::parse(&raw))
             .flatten()
         {
             Some(request) => {
@@ -1826,7 +1826,7 @@ pub fn rows_for_entry(
         // Lifted before the mention projection, so a comment body's own
         // Markdown never lands in the bubble.
         let (body, badges) = crate::badges::split(&parsed.text);
-        let (sender, body) = match zuse_protocol::presentation::zapper_message::parse_display(&body)
+        let (sender, body) = match zuse_protocol::presentation::intern_message::parse_display(&body)
         {
             Some((sender, body)) => (Some(sender), body.to_owned()),
             None => (None, agent_message_display(&body)),
@@ -1915,7 +1915,7 @@ pub fn rows_for_entry(
                 files: Arc::new(files),
                 pending,
                 full_prompt,
-                zapper,
+                intern,
             },
             entry_id,
             // User rows always carry the strip (chat-view.tsx: whenever
@@ -2827,15 +2827,15 @@ pub fn parse_for_row(
 
 /// Markdown row ids are `{entry}#{part}.{blockIx}` — the part prefix is
 /// everything before the block index.
-/// Corner radius of the bubbles in a Zapper's chat; the answered question
+/// Corner radius of the bubbles in an Intern's chat; the answered question
 /// card shares it.
-pub(crate) const ZAPPER_BUBBLE_RADIUS: f32 = 18.0;
+pub(crate) const INTERN_BUBBLE_RADIUS: f32 = 18.0;
 
 fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
 }
 
-pub(crate) fn zapper_message_excerpt(text: &str) -> String {
+pub(crate) fn intern_message_excerpt(text: &str) -> String {
     use pulldown_cmark::{Event, Parser, TagEnd};
     // The sidebar preview and reply badge share the same rendered words.
     let mut preview = String::new();
@@ -2856,8 +2856,8 @@ pub(crate) fn zapper_message_excerpt(text: &str) -> String {
     preview.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
-    let excerpt = zapper_message_excerpt(text);
+fn intern_reply_context(text: &str) -> crate::context_items::ContextItem {
+    let excerpt = intern_message_excerpt(text);
     let mut label = excerpt.chars().take(42).collect::<String>();
     if label.len() < excerpt.len() {
         label.push('…');
@@ -2865,7 +2865,7 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
     if label.is_empty() {
         label.push_str("Message");
     }
-    crate::context_items::ContextItem::new("zapper-reply", format!("Reply to “{label}”"), text)
+    crate::context_items::ContextItem::new("intern-reply", format!("Reply to “{label}”"), text)
 }
 
 /// Vertical gap opening `row` given its predecessor: turn gap at turn starts;
@@ -2874,7 +2874,7 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
 /// live→split handoff cannot shift a pixel. Tool groups get one larger global
 /// step on either boundary so their dense chip stack has room to breathe.
 pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
-    if row.is_zapper_update() || prev.is_some_and(Row::is_zapper_update) {
+    if row.is_intern_update() || prev.is_some_and(Row::is_intern_update) {
         return Theme::SPACE_SM;
     }
     if row.turn_start {
@@ -3182,12 +3182,12 @@ pub fn tool_group_summary(tools: &[ToolItem], live: bool) -> ToolGroupSummary {
     }
 }
 
-fn zapper_outcome(tools: &[ToolItem]) -> Option<String> {
+fn intern_outcome(tools: &[ToolItem]) -> Option<String> {
     let mut issues = 0;
     let mut threads = 0;
     let mut issue_title = None;
     for tool in tools {
-        if !tool.resolved || tool.is_error || !zuse_protocol::view::is_zapper_call(&tool.call) {
+        if !tool.resolved || tool.is_error || !zuse_protocol::view::is_intern_call(&tool.call) {
             continue;
         }
         let (ToolCall::Mcp {
@@ -3233,7 +3233,7 @@ fn zapper_outcome(tools: &[ToolItem]) -> Option<String> {
 
 /// The visible row can still be the owner's message while the coordinator
 /// is working. Use only the current turn and fixed labels, never tool output.
-fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'static str)> {
+fn intern_progress(entry: &SessionMessageEntry) -> Option<(InternActivity, &'static str)> {
     if entry.role != MessageRole::Assistant || entry.status != Some(MessageStatus::Streaming) {
         return None;
     }
@@ -3252,9 +3252,9 @@ fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'sta
         return None;
     };
     if *is_error {
-        return Some((ZapperActivity::Thinking, "Checking what went wrong"));
+        return Some((InternActivity::Thinking, "Checking what went wrong"));
     }
-    use ZapperActivity as A;
+    use InternActivity as A;
     if let ToolCall::Mcp {
         server,
         tool,
@@ -3263,11 +3263,11 @@ fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'sta
         && server == "zuse"
     {
         return Some(match tool.as_str() {
-            "zapper_files" => (A::Read, "Reviewing project notes"),
-            "zapper_issue" => (A::Read, "Checking existing issues"),
-            "zapper_events" => (A::Read, "Reviewing updates"),
+            "intern_files" => (A::Read, "Reviewing project notes"),
+            "intern_issue" => (A::Read, "Checking existing issues"),
+            "intern_events" => (A::Read, "Reviewing updates"),
             "get_chat" | "list_chats" => (A::Read, "Checking threads"),
-            "zapper_command" => match input.as_ref().and_then(|v| v["action"]["type"].as_str()) {
+            "intern_command" => match input.as_ref().and_then(|v| v["action"]["type"].as_str()) {
                 Some("delegate") if !resolved => (A::Delegate, "Starting a thread"),
                 Some("messageWorker") if !resolved => (A::Delegate, "Sending work to a thread"),
                 Some("delegate" | "messageWorker") => (A::Delegate, "Work sent to a thread"),
@@ -3291,15 +3291,15 @@ fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'sta
     }
 }
 
-fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
+fn intern_activity(tool: &ToolItem) -> InternActivity {
     if tool.kind == ToolItemKind::Thought {
-        return ZapperActivity::Thinking;
+        return InternActivity::Thinking;
     }
     if tool.kind == ToolItemKind::Note {
-        return ZapperActivity::Stream;
+        return InternActivity::Stream;
     }
-    if is_agent_tool(tool) || zuse_protocol::view::is_zapper_call(&tool.call) {
-        return ZapperActivity::Delegate;
+    if is_agent_tool(tool) || zuse_protocol::view::is_intern_call(&tool.call) {
+        return InternActivity::Delegate;
     }
     match ToolActivity::of(&tool.call) {
         ToolActivity::Command => {
@@ -3311,17 +3311,17 @@ fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
                     )
                 })
             {
-                return ZapperActivity::Build;
+                return InternActivity::Build;
             }
-            ZapperActivity::Command
+            InternActivity::Command
         }
-        ToolActivity::Read => ZapperActivity::Read,
-        ToolActivity::Search => ZapperActivity::Search,
-        ToolActivity::WebSearch => ZapperActivity::WebSearch,
-        ToolActivity::Edit => ZapperActivity::Edit,
-        ToolActivity::Write => ZapperActivity::Write,
-        ToolActivity::Fetch => ZapperActivity::Fetch,
-        ToolActivity::Other => ZapperActivity::Other,
+        ToolActivity::Read => InternActivity::Read,
+        ToolActivity::Search => InternActivity::Search,
+        ToolActivity::WebSearch => InternActivity::WebSearch,
+        ToolActivity::Edit => InternActivity::Edit,
+        ToolActivity::Write => InternActivity::Write,
+        ToolActivity::Fetch => InternActivity::Fetch,
+        ToolActivity::Other => InternActivity::Other,
     }
 }
 
@@ -3709,28 +3709,28 @@ const ANIME_WORKING_PHRASES: &[&str] = &[
     "Engaging Ultra Instinct…",
 ];
 
-/// What a Zapper's own working row says while its turn runs.
-pub(crate) const ZAPPER_THINKING: &str = "Thinking it through";
+/// What an Intern's own working row says while its turn runs.
+pub(crate) const INTERN_THINKING: &str = "Thinking it through";
 
-/// A Zapper's working row: its face's activity and the words beside it.
+/// An Intern's working row: its face's activity and the words beside it.
 /// Starting, a send on its way and a turn that hasn't said what it does all
-/// read as [`ZAPPER_THINKING`]: the row never names a delivery step or the
+/// read as [`INTERN_THINKING`]: the row never names a delivery step or the
 /// computer. Only a send held on a degraded path, subagents being waited on
 /// and the agent's own notice (a model reconnect) say something else.
-fn zapper_working_row(
+fn intern_working_row(
     queued: bool,
     waiting: u32,
     notice: Option<String>,
-    progress: Option<(ZapperActivity, &str)>,
+    progress: Option<(InternActivity, &str)>,
     streaming: bool,
     elapsed_secs: i64,
-) -> (ZapperActivity, String) {
+) -> (InternActivity, String) {
     let notice = notice.filter(|notice| !notice.trim().is_empty());
     if queued || waiting > 0 || notice.is_some() {
         let activity = if waiting > 0 {
-            ZapperActivity::Delegate
+            InternActivity::Delegate
         } else {
-            ZapperActivity::Wait
+            InternActivity::Wait
         };
         return (
             activity,
@@ -3739,8 +3739,8 @@ fn zapper_working_row(
     }
     match progress {
         Some((activity, label)) => (activity, label.to_owned()),
-        None if streaming => (ZapperActivity::Stream, "Writing a reply".into()),
-        None => (ZapperActivity::Thinking, ZAPPER_THINKING.into()),
+        None if streaming => (InternActivity::Stream, "Writing a reply".into()),
+        None => (InternActivity::Thinking, INTERN_THINKING.into()),
     }
 }
 
@@ -4458,9 +4458,9 @@ pub struct Transcript {
     /// keyed by row id. Render-local like `folds` — never part of the row
     /// fingerprint, so toggling one costs a repaint, not a rebuild.
     user_folds: HashMap<SharedString, FoldState>,
-    /// Zapper coordinator turns whose full prompt is shown, by row id.
+    /// Intern coordinator turns whose full prompt is shown, by row id.
     /// Collapsed by default; render-local, never part of the row fingerprint.
-    zapper_prompts_open: HashSet<SharedString>,
+    intern_prompts_open: HashSet<SharedString>,
     /// Full laid-out text heights for long user bubbles. The text's paint
     /// canvas writes these cells without notifying or mutating the transcript;
     /// click handlers read them as exact endpoints for the RESIZE tween. This
@@ -4717,9 +4717,9 @@ pub enum TranscriptEvent {
     OpenChildChat {
         chat_id: String,
     },
-    /// A "Created automation" row: open that automation on the Zapper's
+    /// A "Created automation" row: open that automation on the Intern's
     /// page, where it is reviewed and turned on.
-    OpenZapperAutomation {
+    OpenInternAutomation {
         automation_id: String,
     },
     /// A workflow board's agent row: open that agent in the right pane.
@@ -5180,7 +5180,7 @@ impl Transcript {
             bulk_tool_details: None,
             find: None,
             user_folds: HashMap::new(),
-            zapper_prompts_open: HashSet::new(),
+            intern_prompts_open: HashSet::new(),
             user_heights: HashMap::new(),
             user_markdown: HashMap::new(),
             user_hold_task: None,
@@ -5570,7 +5570,7 @@ impl Transcript {
             if self.doc_override.is_some() {
                 Theme::SPACE_LG
             } else {
-                FIRST_ROW_TOP_GAP_PX + self.zapper_top_clearance()
+                FIRST_ROW_TOP_GAP_PX + self.intern_top_clearance()
             }
         } else {
             top_gap_for(
@@ -6089,9 +6089,9 @@ impl Transcript {
         }
     }
 
-    // Zapper bubbles have a visible top edge. Keep both the first row
+    // Intern bubbles have a visible top edge. Keep both the first row
     // and later prompts pinned below the titlebar's entire fade band.
-    fn zapper_top_clearance(&self) -> f32 {
+    fn intern_top_clearance(&self) -> f32 {
         if self.last_source.as_ref().is_some_and(|source| source.3) {
             Theme::TRANSCRIPT_FADE_BAND
         } else {
@@ -6107,7 +6107,7 @@ impl Transcript {
         if anchor_ix == 0 {
             0.0
         } else {
-            OWN_SEND_TOP_INSET_PX + self.zapper_top_clearance()
+            OWN_SEND_TOP_INSET_PX + self.intern_top_clearance()
         }
     }
 
@@ -6686,9 +6686,9 @@ impl Transcript {
             self.last_notice = notice;
             cx.notify();
         }
-        // The Zapper registry can arrive after the transcript on reconnect.
+        // The Intern registry can arrive after the transcript on reconnect.
         let coordinator = self.doc_override.is_none()
-            && self.state.read(cx).selected_chat_is_zapper_coordinator();
+            && self.state.read(cx).selected_chat_is_intern_coordinator();
         let source = (
             selected.clone(),
             replay,
@@ -6936,7 +6936,7 @@ impl Transcript {
 
         match change.splice {
             None => {
-                // Hidden tool changes can update the Zapper's activity line
+                // Hidden tool changes can update the Intern's activity line
                 // without inserting or changing a visible message.
                 if self.place_history_loader(history.is_some(), history_anchor, old_first)
                     || coordinator
@@ -8368,35 +8368,35 @@ impl Transcript {
         };
         let key = format!("{chat_id}:{entry}");
         let state = self.state.read(cx);
-        let Some(zapper) = state.coordinator_for_chat(&chat_id) else {
+        let Some(intern) = state.coordinator_for_chat(&chat_id) else {
             return;
         };
         let Some(engine) = state.engine().cloned() else {
             crate::toast::show(
                 cx,
                 crate::toast::ToastKind::Error,
-                "Connect to your Zapper to react.",
+                "Connect to your Intern to react.",
             );
             return;
         };
         if !self.saving_reactions.insert(key.clone()) {
             return;
         }
-        let old = crate::settings::zapper_reaction(&key, cx).map(str::to_owned);
+        let old = crate::settings::intern_reaction(&key, cx).map(str::to_owned);
         let next = (old.as_deref() != Some(emoji)).then(|| emoji.to_string());
-        let mut params = serde_json::json!(zuse_protocol::zappers::ZapperReaction {
+        let mut params = serde_json::json!(zuse_protocol::interns::InternReaction {
             chat_id,
             entry_id: entry.to_owned(),
             emoji: next.clone(),
             excerpt: text.chars().take(160).collect(),
             on_reply,
         });
-        params["targetDeviceId"] = serde_json::json!(zapper.config.home_device_id);
+        params["targetDeviceId"] = serde_json::json!(intern.config.home_device_id);
         Self::save_reaction(&key, next, cx);
         cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
-                .call(zuse_protocol::methods::SET_ZAPPER_REACTION, params)
+                .call(zuse_protocol::methods::SET_INTERN_REACTION, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.saving_reactions.remove(&key);
@@ -8405,7 +8405,7 @@ impl Transcript {
                     crate::toast::show(
                         cx,
                         crate::toast::ToastKind::Error,
-                        "Couldn't sync your reaction with the Zapper.",
+                        "Couldn't sync your reaction with the Intern.",
                     );
                 }
                 cx.notify();
@@ -8417,14 +8417,14 @@ impl Transcript {
     fn save_reaction(key: &str, emoji: Option<String>, cx: &mut Context<Self>) {
         crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |s| {
             if let Some(emoji) = emoji {
-                s.zapper_reactions.insert(key.to_owned(), emoji);
+                s.intern_reactions.insert(key.to_owned(), emoji);
             } else {
-                s.zapper_reactions.remove(key);
+                s.intern_reactions.remove(key);
             }
         });
     }
 
-    fn zapper_message_actions(
+    fn intern_message_actions(
         &self,
         entry: SharedString,
         text: SharedString,
@@ -8433,12 +8433,12 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> (gpui::Div, Option<AnyElement>) {
         let key = format!("{}:{entry}", self.chat_id.as_deref().unwrap_or_default());
-        let current = crate::settings::zapper_reaction(&key, cx).map(str::to_owned);
+        let current = crate::settings::intern_reaction(&key, cx).map(str::to_owned);
         let open = self.reaction_menu.as_ref() == Some(&entry);
         let action = |label: &'static str, glyph| {
-            let fade = format!("zapper-action-{label}-{entry}");
+            let fade = format!("intern-action-{label}-{entry}");
             div()
-                .id(SharedString::from(format!("zapper-{label}-{entry}")))
+                .id(SharedString::from(format!("intern-{label}-{entry}")))
                 .role(gpui::Role::Button)
                 .aria_label(label)
                 .tab_index(0)
@@ -8465,7 +8465,7 @@ impl Transcript {
             .tip("Reply")
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
-                cx.emit(TranscriptEvent::StageContext(zapper_reply_context(&text)));
+                cx.emit(TranscriptEvent::StageContext(intern_reply_context(&text)));
             }));
         let target = entry.clone();
         let react = action("React", crate::icons::REACT)
@@ -8478,7 +8478,7 @@ impl Transcript {
             }));
         let menu = open.then(|| {
             let mut card = crate::popover::popover_card(&theme.for_popup())
-                .id("zapper-reactions")
+                .id("intern-reactions")
                 .role(gpui::Role::Menu)
                 .aria_label("React")
                 .flex()
@@ -8489,10 +8489,10 @@ impl Transcript {
                     this.reaction_menu = None;
                     cx.notify();
                 }));
-            for &(emoji, label) in zuse_protocol::zappers::REACTIONS {
+            for &(emoji, label) in zuse_protocol::interns::REACTIONS {
                 let id = entry.clone();
                 let text = excerpt.clone();
-                let fade = format!("zapper-reaction-{label}-{entry}");
+                let fade = format!("intern-reaction-{label}-{entry}");
                 let rest = if current.as_deref() == Some(emoji) {
                     theme.muted_fill()
                 } else {
@@ -8520,7 +8520,7 @@ impl Transcript {
                 );
             }
             crate::popover::anchored_menu_above_at(
-                "zapper-reaction-menu",
+                "intern-reaction-menu",
                 gpui::point(px(-78.), px(0.)),
                 card.into_any_element(),
                 None,
@@ -8746,7 +8746,7 @@ impl Transcript {
         }
         let opts = RenderOptions {
             transcript: true,
-            zapper_reply: self.coordinator_face(cx).is_some(),
+            intern_reply: self.coordinator_face(cx).is_some(),
             tasks: None,
             media: None,
             row_key: row_id.clone(),
@@ -8947,9 +8947,9 @@ impl Transcript {
             .into_any_element()
     }
 
-    /// "Show full prompt" under a Zapper coordinator turn, and the prompt
+    /// "Show full prompt" under an Intern coordinator turn, and the prompt
     /// itself once opened. Collapsed by default.
-    fn render_zapper_prompt(
+    fn render_intern_prompt(
         &mut self,
         row_id: &SharedString,
         row_ix: usize,
@@ -8957,7 +8957,7 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.zapper_prompts_open.contains(row_id);
+        let open = self.intern_prompts_open.contains(row_id);
         let key = row_id.clone();
         let glyph = if open {
             crate::icons::ALT_ARROW_UP
@@ -8966,9 +8966,9 @@ impl Transcript {
         };
         let toggle = div()
             .id(SharedString::from(format!("{row_id}-full-prompt")))
-            .group("zapper-prompt-toggle")
+            .group("intern-prompt-toggle")
             .role(gpui::Role::Button)
-            .aria_label(zapper_prompt_label(open))
+            .aria_label(intern_prompt_label(open))
             .aria_expanded(open)
             .flex()
             .items_center()
@@ -8977,16 +8977,16 @@ impl Transcript {
             .text_color(theme.text_muted)
             .cursor_pointer()
             .hover(|s| s.text_color(theme.text))
-            .child(zapper_prompt_label(open))
+            .child(intern_prompt_label(open))
             .child(
                 crate::icons::icon(glyph)
                     .size(px(11.0))
                     .text_color(theme.text_muted)
-                    .group_hover("zapper-prompt-toggle", |s| s.text_color(theme.text)),
+                    .group_hover("intern-prompt-toggle", |s| s.text_color(theme.text)),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.zapper_prompts_open.remove(&key) {
-                    this.zapper_prompts_open.insert(key.clone());
+                if !this.intern_prompts_open.remove(&key) {
+                    this.intern_prompts_open.insert(key.clone());
                 }
                 this.list.remeasure_items(row_ix..row_ix + 1);
                 cx.notify();
@@ -10342,9 +10342,9 @@ impl Transcript {
             .into_any_element()
     }
 
-    /// The day and time a Zapper's chat started, centred over its first
+    /// The day and time an Intern's chat started, centred over its first
     /// message ("Today 12:37 PM"): from its chat row, else its first message.
-    fn zapper_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
+    fn intern_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         self.coordinator_face(cx)?;
         let id = self.chat_id.as_deref()?;
         let state = self.state.read(cx);
@@ -10358,7 +10358,7 @@ impl Transcript {
         let theme = Theme::of(cx);
         Some(
             div()
-                .debug_selector(|| "zapper-opening-label".into())
+                .debug_selector(|| "intern-opening-label".into())
                 .w_full()
                 .flex()
                 .justify_center()
@@ -10370,16 +10370,16 @@ impl Transcript {
         )
     }
 
-    fn coordinator_face(&self, cx: &gpui::App) -> Option<ZapperFace> {
+    fn coordinator_face(&self, cx: &gpui::App) -> Option<InternFace> {
         if self.doc_override.is_some() {
             return None;
         }
         let id = self.chat_id.as_deref()?;
         let state = self.state.read(cx);
-        if state.zappers.is_empty() || !state.zappers_enabled(cx) {
+        if state.interns.is_empty() || !state.interns_enabled(cx) {
             return None;
         }
-        state.coordinator_for_chat(id).map(ZapperFace::of)
+        state.coordinator_for_chat(id).map(InternFace::of)
     }
 
     fn render_working_trailer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -10461,23 +10461,23 @@ impl Transcript {
                 .read(cx)
                 .transcript
                 .last()
-                .and_then(zapper_progress);
+                .and_then(intern_progress);
             let (activity, label) =
-                zapper_working_row(queued, waiting, notice, progress, streaming, elapsed_secs);
+                intern_working_row(queued, waiting, notice, progress, streaming, elapsed_secs);
             let theme = Theme::of(cx).clone();
             // The thinking word shimmers, as a running tool's title does.
             let shimmer_started =
-                (activity == ZapperActivity::Thinking && !cx.reduce_motion()).then(shimmer_epoch);
+                (activity == InternActivity::Thinking && !cx.reduce_motion()).then(shimmer_epoch);
             return Some(
                 div()
-                    .debug_selector(|| "zapper-working-row".into())
+                    .debug_selector(|| "intern-working-row".into())
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .pt(px(Theme::SPACE_LG))
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text_muted)
-                    .child(active_zapper_face(&face, 22., activity))
+                    .child(active_intern_face(&face, 22., activity))
                     .child(
                         div()
                             .flex_1()
@@ -10485,7 +10485,7 @@ impl Transcript {
                             .flex()
                             .items_center()
                             .child(shimmer_title(
-                                format!("zapper-working-{}", cx.entity_id()),
+                                format!("intern-working-{}", cx.entity_id()),
                                 SharedString::from(label),
                                 shimmer_started,
                                 theme.text_muted,
@@ -10571,11 +10571,11 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let is_user_row = matches!(row.kind, RowKind::User { .. });
-        // Zapper-attributed messages and activity notices draw their own
+        // Intern-attributed messages and activity notices draw their own
         // copy + time footer; a second hover strip would duplicate it.
         let own_footer = match &row.kind {
             RowKind::User { sender, .. } => {
-                zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx)
+                zuse_viewport::intern_issues::visible_sender(sender.clone(), cx)
                     .is_some_and(|sender| !(beside && sender.person.is_some()))
             }
             _ => false,
@@ -10617,7 +10617,7 @@ impl Transcript {
                     .children(worked_secs.map(|secs| SharedString::from(format_elapsed(secs))));
                 let reaction_open = self.reaction_menu.as_ref() == Some(&row.entry_id);
                 let actions = copy_text.as_ref().filter(|_| coordinator).map(|text| {
-                    self.zapper_message_actions(
+                    self.intern_message_actions(
                         row.entry_id.clone(),
                         text.clone(),
                         !is_user_row,
@@ -10786,18 +10786,18 @@ impl Transcript {
                 .chat_id
                 .as_deref()
                 .is_some_and(|id| self.state.read(cx).coordinator_for_chat(id).is_some());
-        let zapper_reply = coordinator && row.is_reply_text();
+        let intern_reply = coordinator && row.is_reply_text();
         // Markdown is virtualized by block. Join neighboring blocks from
         // one text so a paragraph break stays inside the same bubble.
         let rows = self.row_model.rows();
         let above = ix
             .checked_sub(1)
             .and_then(|i| rows.get(i))
-            .filter(|_| zapper_reply)
+            .filter(|_| intern_reply)
             .and_then(|previous| previous.reply_join(&row));
         let below = rows
             .get(ix + 1)
-            .filter(|_| zapper_reply)
+            .filter(|_| intern_reply)
             .and_then(|next| row.reply_join(next));
         let joins_above = above == Some(ReplyJoin::Text);
         let joins_below = below == Some(ReplyJoin::Text);
@@ -10826,14 +10826,14 @@ impl Transcript {
 
         let own_bubble = coordinator
             && matches!(&row.kind, RowKind::User { sender, text, .. } if !text.is_empty()
-                && zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx).is_none());
+                && zuse_viewport::intern_issues::visible_sender(sender.clone(), cx).is_none());
         let teammate_bubble = coordinator
             && matches!(&row.kind, RowKind::User { sender, text, .. } if !text.is_empty()
-                && zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx)
+                && zuse_viewport::intern_issues::visible_sender(sender.clone(), cx)
                     .is_some_and(|sender| sender.person.is_some()));
-        // Only the first words of a reply name the Zapper. Rows of one entry
+        // Only the first words of a reply name the Intern. Rows of one entry
         // arrive together, so the label never moves as history loads above.
-        let reply_label = (zapper_reply
+        let reply_label = (intern_reply
             && !self.row_model.rows()[..ix]
                 .iter()
                 .rev()
@@ -10841,20 +10841,20 @@ impl Transcript {
                 .any(Row::is_reply_text))
         .then(|| {
             let id = self.chat_id.as_deref()?;
-            let zapper = self.state.read(cx).coordinator_for_chat(id)?;
-            let face = zuse_viewport::zapper_avatar::zapper_face(&ZapperFace::of(zapper), 16.);
+            let intern = self.state.read(cx).coordinator_for_chat(id)?;
+            let face = zuse_viewport::intern_avatar::intern_face(&InternFace::of(intern), 16.);
             Some(
-                zuse_viewport::zapper_issues::speaker_label(
+                zuse_viewport::intern_issues::speaker_label(
                     Some(face.into_any_element()),
-                    Some(zapper.config.name.clone().into()),
+                    Some(intern.config.name.clone().into()),
                     theme.text,
                 )
-                .debug_selector(move || format!("zapper-name-{ix}"))
+                .debug_selector(move || format!("intern-name-{ix}"))
                 .pb(px(5.)),
             )
         })
         .flatten();
-        let beside = zapper_reply || own_bubble || teammate_bubble;
+        let beside = intern_reply || own_bubble || teammate_bubble;
         let mut strip = self.message_controls(&row, coordinator, beside, &theme, cx);
         // Reserve the same width on every paragraph of a joined reply,
         // even though only its final paragraph owns the buttons.
@@ -10867,8 +10867,8 @@ impl Transcript {
                     .chat_id
                     .as_deref()
                     .and_then(|id| self.state.read(cx).coordinator_for_chat(id))
-                    .map(|zapper| {
-                        let name = &zapper.config.name;
+                    .map(|intern| {
+                        let name = &intern.config.name;
                         div()
                             .id(SharedString::from(format!("agent-reaction-{}", row.id)))
                             .aria_label(format!("{name} reacted {emoji}"))
@@ -10902,7 +10902,7 @@ impl Transcript {
                 sender: Some(sender),
                 text,
                 ..
-            } if coordinator && row.is_zapper_update() => {
+            } if coordinator && row.is_intern_update() => {
                 let attribution = match row.timestamp {
                     Some(ms) => {
                         format!("{} · {}", sender.name, format_timestamp(ms, &chrono::Local))
@@ -10923,7 +10923,7 @@ impl Transcript {
                     )
                     .child(
                         div()
-                            .id("zapper-update")
+                            .id("intern-update")
                             .min_w_0()
                             .tip(attribution)
                             .child(text.clone()),
@@ -10976,12 +10976,12 @@ impl Transcript {
                 files,
                 pending,
                 full_prompt,
-                zapper,
+                intern,
                 ..
             } => {
                 let origin = origin.clone();
                 let full_prompt = full_prompt.clone();
-                let zapper = *zapper;
+                let intern = *intern;
                 let attachments = attachments.clone();
                 let badges = badges.clone();
                 let files = files.clone();
@@ -10990,12 +10990,12 @@ impl Transcript {
                 let pending = *pending;
                 // A teammate's message carries their name; the viewer's own
                 // messages stay plain, right-aligned bubbles.
-                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
+                let sender = zuse_viewport::intern_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
                 if let Some(sender) = sender.as_ref().filter(|s| s.activity) {
-                    zuse_viewport::zapper_issues::activity_notice(
+                    zuse_viewport::intern_issues::activity_notice(
                         sender,
                         &text,
                         row.timestamp.unwrap_or_default(),
@@ -11003,14 +11003,14 @@ impl Transcript {
                     .into_any_element()
                 } else {
                     let mut column = div().w_full().flex().flex_col();
-                    // In a Zapper's chat a bubble opens with who is speaking,
-                    // like the Zapper's own replies.
+                    // In an Intern's chat a bubble opens with who is speaking,
+                    // like the Intern's own replies.
                     let teammate = sender
                         .as_ref()
                         .filter(|sender| coordinator && sender.person.is_some());
                     let mut speaker = (teammate.is_some() || origin.is_some()).then(|| {
-                        zuse_viewport::zapper_issues::speaker_label(
-                            teammate.and_then(zuse_viewport::zapper_issues::speaker_photo),
+                        zuse_viewport::intern_issues::speaker_label(
+                            teammate.and_then(zuse_viewport::intern_issues::speaker_photo),
                             teammate.map(|sender| sender.name.clone().into()),
                             theme.text,
                         )
@@ -11100,7 +11100,7 @@ impl Transcript {
                                             theme.user_bubble_fill()
                                         })
                                         // A speech-bubble corner toward the sender.
-                                        .rounded(px(if coordinator { ZAPPER_BUBBLE_RADIUS } else { 12.0 }))
+                                        .rounded(px(if coordinator { INTERN_BUBBLE_RADIUS } else { 12.0 }))
                                         .when(sender.is_some() && !teammate, |d| d.w_full())
                                         .when(sender.is_none() && self.coordinator_face(cx).is_none(), |d| d.rounded_tr(px(4.0)))
                                         .px(px(14.0))
@@ -11108,7 +11108,7 @@ impl Transcript {
                                         .text_size(crate::typography::text_md())
                                         .line_height(crate::typography::ui_rems(USER_LINE_HEIGHT))
                                         .when(coordinator, |d| {
-                                            d.text_size(crate::typography::ui_rems(crate::markdown::render::ZAPPER_TEXT_SIZE))
+                                            d.text_size(crate::typography::ui_rems(crate::markdown::render::INTERN_TEXT_SIZE))
                                         })
                                         .when(!coordinator && sender.is_some(), |d| {
                                             d.text_size(crate::typography::ui_rems(13.))
@@ -11117,13 +11117,13 @@ impl Transcript {
                                         .text_color(theme.text)
                                         .when(pending, |el| el.opacity(0.65))
                                         .when_some(sender.as_ref().filter(|_| !teammate), |d, sender| {
-                                            d.child(if zapper {
-                                                zuse_viewport::zapper_issues::sender_header_labeled(
+                                            d.child(if intern {
+                                                zuse_viewport::intern_issues::sender_header_labeled(
                                                     sender,
-                                                    zuse_protocol::slack::MessageSource::ZAPPER_LABEL,
+                                                    zuse_protocol::slack::MessageSource::INTERN_LABEL,
                                                 )
                                             } else {
-                                                zuse_viewport::zapper_issues::sender_header(
+                                                zuse_viewport::intern_issues::sender_header(
                                                     sender,
                                                     row.timestamp.unwrap_or_default(),
                                                 )
@@ -11140,7 +11140,7 @@ impl Transcript {
                                             cx,
                                         ))
                                         .when_some(full_prompt.clone(), |d, full| {
-                                            d.child(self.render_zapper_prompt(
+                                            d.child(self.render_intern_prompt(
                                                 &row.id, ix, full, &theme, cx,
                                             ))
                                         }),
@@ -11151,7 +11151,7 @@ impl Transcript {
                         );
                     }
                     if sender.is_some() && !teammate_bubble {
-                        column = column.child(zuse_viewport::zapper_issues::sender_footer(
+                        column = column.child(zuse_viewport::intern_issues::sender_footer(
                             text.to_string(),
                             row.timestamp.unwrap_or_default(),
                         ));
@@ -11168,7 +11168,7 @@ impl Transcript {
                 let code = self.code_uis_for(&row.id, &top.block, *block_ix, cx);
                 let opts = RenderOptions {
                     transcript: true,
-                    zapper_reply,
+                    intern_reply,
                     tasks: None,
                     media: Some(self.diagram_media(cx)),
                     row_key: row.id.clone(),
@@ -11219,10 +11219,10 @@ impl Transcript {
                 }
                 let seed_history = !self.veils.contains_key(&row.id)
                     && self.row_model.historical_markdown(&row.id).is_some();
-                // A Zapper message easing in fades as one piece, bubble and
+                // An Intern message easing in fades as one piece, bubble and
                 // text together: the text it arrived with is its baseline,
                 // and only what streams in after that fades on its own.
-                let entering = zapper_reply
+                let entering = intern_reply
                     && self
                         .entrances
                         .progress(&row.entry_id, Instant::now())
@@ -11251,7 +11251,7 @@ impl Transcript {
                     .is_some_and(|next| next.entry_id == row.entry_id);
                 let opts = RenderOptions {
                     transcript: true,
-                    zapper_reply,
+                    intern_reply,
                     tasks: None,
                     media: settled.then(|| self.diagram_media(cx)),
                     row_key: row.id.clone(),
@@ -11321,7 +11321,7 @@ impl Transcript {
                     el
                 }
             }
-            RowKind::ZapperOutcome { label } => div()
+            RowKind::InternOutcome { label } => div()
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text_muted)
                 .child(label.clone())
@@ -11330,7 +11330,7 @@ impl Transcript {
                 let automation_id = id.to_string();
                 automation_saved_marker(&row.id, name, *enabled, &theme)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TranscriptEvent::OpenZapperAutomation {
+                        cx.emit(TranscriptEvent::OpenInternAutomation {
                             automation_id: automation_id.clone(),
                         });
                     }))
@@ -11390,7 +11390,7 @@ impl Transcript {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
         };
-        let inner = if zapper_reply {
+        let inner = if intern_reply {
             let width = gpui::relative(0.88);
             div()
                 .w_full()
@@ -11400,7 +11400,7 @@ impl Transcript {
                 .items_stretch()
                 .child(
                     div()
-                        .debug_selector(move || format!("zapper-reply-{ix}"))
+                        .debug_selector(move || format!("intern-reply-{ix}"))
                         .min_w_0()
                         .max_w(width)
                         .when(joins_above || joins_below, |d| d.w(width))
@@ -11412,18 +11412,18 @@ impl Transcript {
                         .pt(px(if !joins_above {
                             8.
                         } else if row.is_heading() {
-                            render::ZAPPER_HEADING_GAP
+                            render::INTERN_HEADING_GAP
                         } else {
-                            render::ZAPPER_BLOCK_GAP
+                            render::INTERN_BLOCK_GAP
                         }))
                         .when(!joins_above, |d| {
                             d.border_t_1()
-                                .rounded_t(px(ZAPPER_BUBBLE_RADIUS))
+                                .rounded_t(px(INTERN_BUBBLE_RADIUS))
                                 .when(above.is_some(), |d| d.rounded_tl(px(4.)))
                         })
                         .when(!joins_below, |d| {
                             d.border_b_1()
-                                .rounded_b(px(ZAPPER_BUBBLE_RADIUS))
+                                .rounded_b(px(INTERN_BUBBLE_RADIUS))
                                 .when(below.is_some(), |d| d.rounded_bl(px(4.)))
                                 .pb(px(8.))
                         })
@@ -11435,10 +11435,10 @@ impl Transcript {
         } else {
             inner
         };
-        // A Zapper's message arriving while its chat is open eases in, the
+        // An Intern's message arriving while its chat is open eases in, the
         // way its thinking line moved below it; history and rows scrolled
         // back into view stay still.
-        let entering = (zapper_reply && !motion::reduced_motion(cx))
+        let entering = (intern_reply && !motion::reduced_motion(cx))
             .then(|| self.entrances.progress(&row.entry_id, Instant::now()))
             .flatten();
         let inner = match entering {
@@ -11450,9 +11450,9 @@ impl Transcript {
             }
             None => inner,
         };
-        // A Zapper's chat opens under the day and time it started.
+        // An Intern's chat opens under the day and time it started.
         let opening_label = (ix == 0 && coordinator && history_loader.is_none())
-            .then(|| self.zapper_opening_label(cx))
+            .then(|| self.intern_opening_label(cx))
             .flatten();
         // Diagram fences this row just requested start rendering after layout.
         self.ensure_diagram_worker(cx);
@@ -11966,7 +11966,7 @@ impl Transcript {
                 return None;
             }
             let pending = all_tools.iter().rev().find(|t| !t.resolved)?;
-            Some(active_zapper_face(face, 22., zapper_activity(pending)))
+            Some(active_intern_face(face, 22., intern_activity(pending)))
         });
         // Several subagents get the delegation header: their provider marks
         // stacked beside how they stand.
@@ -13459,9 +13459,9 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
         ProviderErrorKind::Generic => (crate::icons::ALERT_CIRCLE, theme.danger),
     };
     let copy = message.clone();
-    let message = if crate::composer::tray::interrupted_zapper_action(&message) {
+    let message = if crate::composer::tray::interrupted_intern_action(&message) {
         SharedString::from(
-            "Zapper paused while handling your last request. Choose Continue to resume.",
+            "Intern paused while handling your last request. Choose Continue to resume.",
         )
     } else {
         message
@@ -13609,7 +13609,7 @@ pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
 }
 
 /// "Created automation · ⏱ Name · Off": one muted line, the name in the
-/// text colour. Off is the state it was saved in; the Zapper's page holds
+/// text colour. Off is the state it was saved in; the Intern's page holds
 /// the switch.
 fn automation_saved_marker(
     row_id: &SharedString,
@@ -13621,7 +13621,7 @@ fn automation_saved_marker(
     let dot = || div().flex_none().text_color(muted.opacity(0.6)).child("·");
     let mut line = div()
         .id(SharedString::from(format!("{row_id}-marker")))
-        .debug_selector(|| "zapper-automation-marker".into())
+        .debug_selector(|| "intern-automation-marker".into())
         .role(gpui::Role::Link)
         .aria_label(SharedString::from(format!("Created automation {name}")))
         .max_w_full()
@@ -13634,9 +13634,9 @@ fn automation_saved_marker(
         .cursor_pointer()
         .hover(|style| style.text_color(theme.text))
         .tip(if enabled {
-            "Open on the Zapper's page"
+            "Open on the Intern's page"
         } else {
-            "Off until you turn it on, on the Zapper's page"
+            "Off until you turn it on, on the Intern's page"
         })
         .child(div().flex_none().child("Created automation"))
         .child(dot())
@@ -13648,7 +13648,7 @@ fn automation_saved_marker(
         )
         .child(
             div()
-                .debug_selector(|| "zapper-automation-marker-name".into())
+                .debug_selector(|| "intern-automation-marker-name".into())
                 .min_w_0()
                 .truncate()
                 .text_color(theme.text)
@@ -13657,7 +13657,7 @@ fn automation_saved_marker(
     if !enabled {
         line = line.child(dot()).child(
             div()
-                .debug_selector(|| "zapper-automation-marker-off".into())
+                .debug_selector(|| "intern-automation-marker-off".into())
                 .flex_none()
                 .child("Off"),
         );
@@ -13794,7 +13794,7 @@ fn tool_icon_path(call: &ToolCall) -> &'static str {
         ToolCall::Todo { .. } => crate::icons::TOOL_TODO,
         call if is_agent_call(call) => crate::icons::TOOL_AGENT,
         ToolCall::Unknown { name, .. } if name == "Wait for agents" => crate::icons::TOOL_AGENT,
-        call if zuse_protocol::view::is_zapper_call(call) => crate::icons::TOOL_ZAPPER,
+        call if zuse_protocol::view::is_intern_call(call) => crate::icons::TOOL_INTERN,
         call if computer_command(call).is_some() => crate::icons::LAPTOP,
         ToolCall::Mcp { .. } => crate::icons::WIDGET,
         ToolCall::Unknown { .. } => crate::icons::TOOL_GENERIC,
@@ -15357,7 +15357,7 @@ impl Render for Transcript {
         }
         let mut content_width = crate::settings::transcript_width(cx);
         if self.coordinator_face(cx).is_some() {
-            content_width = content_width.min(ZAPPER_CONVERSATION_WIDTH);
+            content_width = content_width.min(INTERN_CONVERSATION_WIDTH);
         }
         let split_diffs = crate::settings::split_diffs(cx);
         if self.content_width != content_width || self.split_diffs != split_diffs {
@@ -15527,7 +15527,7 @@ impl Render for Transcript {
         // The working line rides in the last row; a conversation with no
         // rows yet (one whose agent is starting) shows it on its own, where
         // its first row will be, under the label that heads that row. It
-        // fades in, so a new Zapper's chat opens calm and fills in.
+        // fades in, so a new Intern's chat opens calm and fills in.
         let empty_trailer = self
             .row_model
             .rows()
@@ -15535,7 +15535,7 @@ impl Render for Transcript {
             .then(|| self.render_working_trailer(cx))
             .flatten()
             .map(|trailer| {
-                let label = self.zapper_opening_label(cx);
+                let label = self.intern_opening_label(cx);
                 motion::fade_quick(
                     "empty-working-line",
                     div().flex().flex_col().children(label).child(trailer),
@@ -15709,11 +15709,11 @@ mod tests {
     use zuse_doc::MessagePart;
 
     #[test]
-    fn zapper_reply_keeps_one_quote_and_the_user_message() {
+    fn intern_reply_keeps_one_quote_and_the_user_message() {
         use crate::context_items::{extract_badges, upsert, with_contexts};
-        let mut draft = vec![zapper_reply_context("old quote")];
+        let mut draft = vec![intern_reply_context("old quote")];
         let text = "A long answer with **markdown** and line breaks.\nKeep this part too. 🎉";
-        upsert(&mut draft, zapper_reply_context(text));
+        upsert(&mut draft, intern_reply_context(text));
         assert_eq!(draft.len(), 1);
         assert!(draft[0].label.ends_with("…”"));
         assert!(draft[0].label.contains("with markdown and"));
@@ -15893,9 +15893,9 @@ mod tests {
     }
 
     #[test]
-    fn an_outside_request_to_a_zapper_shows_its_channel_not_its_ids() {
+    fn an_outside_request_to_a_intern_shows_its_channel_not_its_ids() {
         let rows = |service, id: &str, channel_name| {
-            let request = zuse_protocol::slack::ZapperRequest {
+            let request = zuse_protocol::slack::InternRequest {
                 service,
                 author: "Ada Park",
                 team: "T1",
@@ -15940,7 +15940,7 @@ mod tests {
         assert!(typed.contains("thread 1.2") && slack.is_none());
     }
 
-    /// A Zapper's `zapper_automation` save shows as one "Created automation"
+    /// An Intern's `intern_automation` save shows as one "Created automation"
     /// row with the automation's name and Off, read from the tool's result,
     /// and clicking it asks to open that automation. (ZAP-21)
     #[gpui::test]
@@ -15952,15 +15952,15 @@ mod tests {
             cx.set_global(Theme::dark());
             crate::settings::init(Default::default(), dir.path(), cx);
         });
-        let state = cloud_chat_state(cx, "zapper-host");
+        let state = cloud_chat_state(cx, "intern-host");
         let mut parts = Vec::new();
         for event in [
             AgentEvent::ToolCall {
                 id: "save".into(),
                 call: ToolCall::Mcp {
                     server: "zuse".into(),
-                    tool: "zapper_automation".into(),
-                    input: Some(serde_json::json!({"zapperId": "seo", "action": "save",
+                    tool: "intern_automation".into(),
+                    input: Some(serde_json::json!({"internId": "seo", "action": "save",
                         "automation": {"name": "Hourly SEO check", "prompt": "Check rankings",
                             "triggers": [{"_tag": "schedule", "cron": "0 * * * *"}]}})),
                 },
@@ -15980,12 +15980,12 @@ mod tests {
         }
         parts.push(text_part("said", "Hourly automation created."));
         state.update(cx, |state, _| {
-            state.zappers = vec![
+            state.interns = vec![
                 serde_json::from_value(serde_json::json!({
                     "id":"seo","revision":1,"status":"active",
-                    "config":{"name":"seo","purpose":"","homeDeviceId":"zapper-host",
+                    "config":{"name":"seo","purpose":"","homeDeviceId":"intern-host",
                         "repositories":[],"coordinatorModel":{"harness":"mock"},
-                        "workerDeviceId":"zapper-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                        "workerDeviceId":"intern-host","maxConcurrentWorkers":1,"maxFollowups":1},
                     "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
                     "workers":[],"decisions":[]
                 }))
@@ -15998,7 +15998,7 @@ mod tests {
         let seen = opened.clone();
         let _events = cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &TranscriptEvent, _| {
-                if let TranscriptEvent::OpenZapperAutomation { automation_id } = event {
+                if let TranscriptEvent::OpenInternAutomation { automation_id } = event {
                     seen.borrow_mut().push(automation_id.clone());
                 }
             })
@@ -16021,31 +16021,31 @@ mod tests {
             [("auto-1".to_owned(), "Hourly SEO check".to_owned(), false)]
         );
         let marker = cx
-            .debug_bounds("zapper-automation-marker")
+            .debug_bounds("intern-automation-marker")
             .expect("the row is on screen");
-        assert!(cx.debug_bounds("zapper-automation-marker-name").is_some());
-        assert!(cx.debug_bounds("zapper-automation-marker-off").is_some());
+        assert!(cx.debug_bounds("intern-automation-marker-name").is_some());
+        assert!(cx.debug_bounds("intern-automation-marker-off").is_some());
         cx.simulate_click(marker.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(*opened.borrow(), ["auto-1".to_owned()]);
     }
 
     #[gpui::test]
-    fn a_long_zapper_reply_is_one_unbroken_bubble(cx: &mut gpui::TestAppContext) {
+    fn a_long_intern_reply_is_one_unbroken_bubble(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             gpui_base::init(cx);
             cx.set_global(Theme::dark());
             crate::settings::init(Default::default(), dir.path(), cx);
         });
-        let state = cloud_chat_state(cx, "zapper-host");
+        let state = cloud_chat_state(cx, "intern-host");
         state.update(cx, |state, _| {
-            state.zappers = vec![
+            state.interns = vec![
                 serde_json::from_value(serde_json::json!({
                     "id":"seo","revision":1,"status":"active",
-                    "config":{"name":"seo","purpose":"","homeDeviceId":"zapper-host",
+                    "config":{"name":"seo","purpose":"","homeDeviceId":"intern-host",
                         "repositories":[],"coordinatorModel":{"harness":"mock"},
-                        "workerDeviceId":"zapper-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                        "workerDeviceId":"intern-host","maxConcurrentWorkers":1,"maxFollowups":1},
                     "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
                     "workers":[],"decisions":[]
                 }))
@@ -16070,7 +16070,7 @@ mod tests {
         assert!(count > 7, "the reply spans several rows: {count}");
         let bubbles: Vec<_> = (0..count)
             .map(|ix| {
-                let selector: &'static str = format!("zapper-reply-{ix}").leak();
+                let selector: &'static str = format!("intern-reply-{ix}").leak();
                 cx.debug_bounds(selector).expect("every row is on screen")
             })
             .collect();
@@ -16079,9 +16079,9 @@ mod tests {
             assert!(gap.abs() < 0.5, "{gap}px between rows {ix} and {}", ix + 1);
             assert_eq!(pair[0].size.width, pair[1].size.width);
         }
-        // The Zapper is named once, over its first words.
-        assert!(cx.debug_bounds("zapper-name-0").is_some());
-        assert!(cx.debug_bounds("zapper-name-1").is_none());
+        // The Intern is named once, over its first words.
+        assert!(cx.debug_bounds("intern-name-0").is_some());
+        assert!(cx.debug_bounds("intern-name-1").is_none());
 
         // What it said before working is a message of its own, tucked close.
         state.update(cx, |state, cx| {
@@ -16097,7 +16097,7 @@ mod tests {
         });
         cx.run_until_parked();
         let bubble = |ix: usize, cx: &mut gpui::VisualTestContext| {
-            let selector: &'static str = format!("zapper-reply-{ix}").leak();
+            let selector: &'static str = format!("intern-reply-{ix}").leak();
             cx.debug_bounds(selector).expect("every row is on screen")
         };
         let (first, second, third) = (bubble(0, cx), bubble(1, cx), bubble(2, cx));
@@ -16186,30 +16186,30 @@ mod tests {
     }
 
     #[test]
-    fn zapper_progress_stays_in_the_current_turn() {
+    fn intern_progress_stays_in_the_current_turn() {
         let mut tool = tool_part("handoff", "pwd");
         if let MessagePart::Tool { call, resolved, .. } = &mut tool {
             *call = ToolCall::Mcp {
                 server: "zuse".into(),
-                tool: "zapper_command".into(),
+                tool: "intern_command".into(),
                 input: Some(serde_json::json!({"action":{"type":"delegate"}})),
             };
             *resolved = false;
         }
         let mut entry = assistant("turn", MessageStatus::Streaming, vec![tool]);
         assert_eq!(
-            zapper_progress(&entry),
-            Some((ZapperActivity::Delegate, "Starting a thread"))
+            intern_progress(&entry),
+            Some((InternActivity::Delegate, "Starting a thread"))
         );
         entry.parts.push(text_part("reply", "I’ve handed it off."));
-        assert_eq!(zapper_progress(&entry), None);
+        assert_eq!(intern_progress(&entry), None);
         entry.parts.pop();
         entry.status = Some(MessageStatus::Complete);
-        assert_eq!(zapper_progress(&entry), None);
+        assert_eq!(intern_progress(&entry), None);
     }
 
     #[test]
-    fn zapper_motion_tracks_the_active_tool() {
+    fn intern_motion_tracks_the_active_tool() {
         let entry = assistant(
             "run",
             MessageStatus::Streaming,
@@ -16222,8 +16222,8 @@ mod tests {
         let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
             panic!("expected a tool receipt")
         };
-        assert_eq!(zapper_activity(&tools[0]), ZapperActivity::Command);
-        assert_eq!(zapper_activity(&tools[1]), ZapperActivity::Build);
+        assert_eq!(intern_activity(&tools[0]), InternActivity::Command);
+        assert_eq!(intern_activity(&tools[1]), InternActivity::Build);
     }
 
     fn compaction_part(id: &str, resolved: bool, output: Option<&str>) -> MessagePart {
@@ -16500,8 +16500,8 @@ impl Transcript {
         cx.notify();
     }
 
-    /// Open every Zapper turn's full prompt, as clicking "Show full prompt" would.
-    pub fn fixture_open_zapper_prompts(&mut self, cx: &mut Context<Self>) {
+    /// Open every Intern turn's full prompt, as clicking "Show full prompt" would.
+    pub fn fixture_open_intern_prompts(&mut self, cx: &mut Context<Self>) {
         for row in self.row_model.rows() {
             if matches!(
                 row.kind,
@@ -16510,7 +16510,7 @@ impl Transcript {
                     ..
                 }
             ) {
-                self.zapper_prompts_open.insert(row.id.clone());
+                self.intern_prompts_open.insert(row.id.clone());
             }
         }
         self.list.remeasure();
@@ -16586,50 +16586,50 @@ impl Transcript {
 }
 
 #[cfg(test)]
-mod zapper_start_tests {
+mod intern_start_tests {
     use super::*;
 
-    /// A Zapper starting, a send on its way and a turn that hasn't said what
+    /// An Intern starting, a send on its way and a turn that hasn't said what
     /// it does all show one thinking row, never a delivery step ("Sending…")
     /// or the computer; a degraded path, subagents and the agent's own
     /// notice still say what they are.
     #[test]
     fn starting_and_sending_read_as_the_thinking_row() {
-        let thinking = (ZapperActivity::Thinking, ZAPPER_THINKING.to_owned());
-        assert_eq!(zapper_working_row(false, 0, None, None, false, 0), thinking);
+        let thinking = (InternActivity::Thinking, INTERN_THINKING.to_owned());
+        assert_eq!(intern_working_row(false, 0, None, None, false, 0), thinking);
         assert_eq!(
-            zapper_working_row(false, 0, Some("  ".into()), None, false, 12),
+            intern_working_row(false, 0, Some("  ".into()), None, false, 12),
             thinking,
             "a blank notice is no notice"
         );
         assert_eq!(
-            zapper_working_row(false, 0, None, None, true, 3),
-            (ZapperActivity::Stream, "Writing a reply".into())
+            intern_working_row(false, 0, None, None, true, 3),
+            (InternActivity::Stream, "Writing a reply".into())
         );
         assert_eq!(
-            zapper_working_row(
+            intern_working_row(
                 false,
                 0,
                 None,
-                Some((ZapperActivity::Read, "Reading")),
+                Some((InternActivity::Read, "Reading")),
                 true,
                 3
             ),
-            (ZapperActivity::Read, "Reading".into())
+            (InternActivity::Read, "Reading".into())
         );
         assert_eq!(
-            zapper_working_row(true, 0, None, None, false, 0),
+            intern_working_row(true, 0, None, None, false, 0),
             (
-                ZapperActivity::Wait,
+                InternActivity::Wait,
                 "Queued — will send automatically".into()
             )
         );
         assert_eq!(
-            zapper_working_row(false, 2, None, None, false, 0).0,
-            ZapperActivity::Delegate
+            intern_working_row(false, 2, None, None, false, 0).0,
+            InternActivity::Delegate
         );
         assert_eq!(
-            zapper_working_row(
+            intern_working_row(
                 false,
                 0,
                 Some("Reconnecting to the model".into()),
@@ -16637,11 +16637,11 @@ mod zapper_start_tests {
                 false,
                 0
             ),
-            (ZapperActivity::Wait, "Reconnecting to the model".into())
+            (InternActivity::Wait, "Reconnecting to the model".into())
         );
     }
 
-    /// The label over a Zapper's first message.
+    /// The label over an Intern's first message.
     #[test]
     fn the_opening_label_names_the_day_and_time() {
         let tz = chrono::Utc;

@@ -239,7 +239,7 @@ async fn files_round_trip_sealed_through_object_storage_with_versions() {
             &alice,
             wire::NewFolder {
                 parent_id: None,
-                name: "zappers".into(),
+                name: "interns".into(),
             },
             1,
         )
@@ -255,7 +255,7 @@ async fn files_round_trip_sealed_through_object_storage_with_versions() {
     drive.lock_tree_tx(&mut tx, &alice).await.unwrap();
     for (root, version, code) in [
         (&folder.id[..], 2, "drive_version_not_found"),
-        ("unrelated", 1, "zapper_file_not_found"),
+        ("unrelated", 1, "intern_file_not_found"),
     ] {
         assert_eq!(
             drive

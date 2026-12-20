@@ -12,14 +12,14 @@ waits behind a turn that will never end.
 - A second message in that chat is never delivered: the desktop holds it
   behind the first turn, which it still shows as running. (2026-12-17,
   staging, gate probe.)
-- A new cloud Zapper never introduces itself; its coordinator chat stays
+- A new cloud Intern never introduces itself; its coordinator chat stays
   empty. (2026-12-17, staging, gate flow 1.)
 
 ## Occurrences
 
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
-| 2026-12-17 | none yet; found by gate flows 1, 2 and 3 on staging | From about 09:10Z every new cloud computer's first turn on `chatgpt/gpt-6.1-sol` (Zuse native harness, paid by the Codex connection) failed on the computer with "This model is unavailable. Choose a model from the current catalog." (`zuse_engine::sessions` WARN `run failed to start`). The same pick passed at 08:00Z. A/B on staging ruled out the server build (bc63c03d and the #1046 combo both fail) and the runtime registration (5aa5fabc current with nothing pending also fails). The server recorded the `launch:` command as `outcome-unknown` / `unknown`; the desktop showed lifecycle Running with no error; a second message 150 s later never reached the server. In a launched Zapper the failed run left entries in the coordinator chat, so the introduction was skipped and the Zapper never spoke. | Open. Cause outside the deploys (the live model list the native harness reads for the Codex connection, or the connection itself) is under investigation. Fix shape below. |
+| 2026-12-17 | none yet; found by gate flows 1, 2 and 3 on staging | From about 09:10Z every new cloud computer's first turn on `chatgpt/gpt-6.1-sol` (Zuse native harness, paid by the Codex connection) failed on the computer with "This model is unavailable. Choose a model from the current catalog." (`zuse_engine::sessions` WARN `run failed to start`). The same pick passed at 08:00Z. A/B on staging ruled out the server build (bc63c03d and the #1046 combo both fail) and the runtime registration (5aa5fabc current with nothing pending also fails). The server recorded the `launch:` command as `outcome-unknown` / `unknown`; the desktop showed lifecycle Running with no error; a second message 150 s later never reached the server. In a launched Intern the failed run left entries in the coordinator chat, so the introduction was skipped and the Intern never spoke. | Open. Cause outside the deploys (the live model list the native harness reads for the Codex connection, or the connection itself) is under investigation. Fix shape below. |
 
 ## Root causes
 

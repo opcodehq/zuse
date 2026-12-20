@@ -113,7 +113,7 @@ impl Shell {
         }
         self.agent_usage.machine = None;
         // The conversation in front is counted on its own computer's engine,
-        // this one's or another's (a Zapper's cloud computer included).
+        // this one's or another's (an Intern's cloud computer included).
         let account = self.state.read(cx).cloud_account();
         let viewer_id = self.state.read(cx).cloud_user_id().map(str::to_owned);
         let state = self.conversation_state(cx).read(cx);
@@ -149,16 +149,16 @@ impl Shell {
         let viewer = account
             .as_ref()
             .map(|account| json!([account["user"]["id"], account["orgId"]]));
-        let zapper = self.selected_zapper(cx);
+        let intern = self.selected_intern(cx);
         let mut buttons = Vec::new();
-        if let Some(zapper) = zapper {
+        if let Some(intern) = intern {
             buttons.push(self.agent_usage_button(
-                "zapper",
-                zuse_protocol::usage::ZAPPER_SUMMARY,
+                "intern",
+                zuse_protocol::usage::INTERN_SUMMARY,
                 json!({
-                    "zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,
-                    "revision":zapper.revision,
-                    "activityRevision":zapper.activity_revision,
+                    "internId":intern.id,"targetDeviceId":intern.config.home_device_id,
+                    "revision":intern.revision,
+                    "activityRevision":intern.activity_revision,
                     "viewer":viewer,
                 }),
                 engine,
@@ -221,8 +221,8 @@ impl Shell {
         }
         let report = self.agent_usage_report(scope, &params);
         let open = self.agent_usage.popup.get() == Some(&scope);
-        let label = if scope == "zapper" {
-            "Zapper usage"
+        let label = if scope == "intern" {
+            "Intern usage"
         } else {
             "Chat usage"
         };
@@ -342,9 +342,9 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn zapper_worker_usage(
+    pub(super) fn intern_worker_usage(
         &self,
-        zapper: &zuse_protocol::zappers::Zapper,
+        intern: &zuse_protocol::interns::Intern,
         chat: &str,
         cx: &App,
     ) -> Option<String> {
@@ -352,9 +352,9 @@ impl Shell {
         let viewer = state
             .cloud_account()
             .map(|account| json!([account["user"]["id"], account["orgId"]]));
-        let (scope, report) = self.agent_usage.reports.get("zapper")?;
-        if scope["zapperId"] != zapper.id
-            || scope["revision"] != zapper.revision
+        let (scope, report) = self.agent_usage.reports.get("intern")?;
+        if scope["internId"] != intern.id
+            || scope["revision"] != intern.revision
             || scope["viewer"] != json!(viewer)
         {
             return None;
@@ -420,7 +420,7 @@ impl Shell {
                     chat["chatId"].as_str().map(str::to_owned),
                 )
             });
-        let switchable = scope == "zapper" || machine.is_some();
+        let switchable = scope == "intern" || machine.is_some();
         let by_model = switchable && self.agent_usage.by_model;
 
         // Head: an eyebrow and, where there is a choice, a quiet word switch.
@@ -438,8 +438,8 @@ impl Shell {
                     .gap(px(7.))
                     .child(div().size(px(6.)).rounded(px(2.)).bg(gpui::rgb(TONE)))
                     .child(div().text_size(px(10.)).text_color(theme.text_muted).child(
-                        if scope == "zapper" {
-                            "ZAPPER COST"
+                        if scope == "intern" {
+                            "INTERN COST"
                         } else {
                             "CHAT COST"
                         },
@@ -477,7 +477,7 @@ impl Shell {
                     .child(div().w(px(1.)).h(px(9.)).bg(theme.border))
                     .child(word(
                         "agent-usage-view-models",
-                        if scope == "zapper" {
+                        if scope == "intern" {
                             "Models · machines"
                         } else {
                             "Models"
@@ -551,7 +551,7 @@ impl Shell {
             report
                 .by_model
                 .iter()
-                .chain(if scope == "zapper" {
+                .chain(if scope == "intern" {
                     &report.by_machine[..]
                 } else {
                     &[]
@@ -571,7 +571,7 @@ impl Shell {
                 .unwrap_or_default();
             lines.sort_by_key(|line| !line.current);
             lines
-        } else if scope == "zapper" {
+        } else if scope == "intern" {
             report
                 .by_chat
                 .iter()

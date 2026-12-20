@@ -9,6 +9,6 @@
 		"orchestration",
 		"parallel-agents",
 		"monitor-delegated-work",
-		"zappers"
+		"interns"
 	]
 }

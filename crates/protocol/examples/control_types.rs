@@ -1,6 +1,6 @@
 //! Generate the public SDK contracts from Rust. Run with --check in CI.
 use ts_rs::TS;
-use zuse_protocol::{attention::*, control::*, zappers::*};
+use zuse_protocol::{attention::*, control::*, interns::*};
 fn main() {
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk");
     for manifest in ["package.json", "package-lock.json"] {
@@ -26,36 +26,36 @@ fn main() {
     );
     macro_rules! emit { ($($ty:ty),*) => { $(text.push_str(&format!("export {}\n", <$ty>::decl()));)* }; }
     emit!(
-        ZapperRepository,
-        ZapperAvatar,
-        ZapperModel,
-        ZapperConfig,
-        ZapperStatus,
-        ZapperWorker,
-        ZapperDecision,
-        ZapperIssueStatus,
-        ZapperIssuePriority,
-        ZapperIssueOwner,
-        ZapperIssueOutcome,
-        ZapperIssueDetails,
-        ZapperIssuePullRequest,
-        ZapperIssueDeliveryState,
-        ZapperIssueDelivery,
-        ZapperIssueChange,
-        ZapperIssueActivity,
-        ZapperIssue,
-        Zapper,
-        ZapperFile,
-        ZapperFileVersion,
-        ZapperAction,
-        ZapperCommand,
-        ZapperEvent,
+        InternRepository,
+        InternAvatar,
+        InternModel,
+        InternConfig,
+        InternStatus,
+        InternWorker,
+        InternDecision,
+        InternIssueStatus,
+        InternIssuePriority,
+        InternIssueOwner,
+        InternIssueOutcome,
+        InternIssueDetails,
+        InternIssuePullRequest,
+        InternIssueDeliveryState,
+        InternIssueDelivery,
+        InternIssueChange,
+        InternIssueActivity,
+        InternIssue,
+        Intern,
+        InternFile,
+        InternFileVersion,
+        InternAction,
+        InternCommand,
+        InternEvent,
         AttentionTarget,
         AttentionPolicy,
         AttentionEntry,
         AttentionChange,
-        ZapperRole,
-        ZapperBinding,
+        InternRole,
+        InternBinding,
         ControlInfo,
         serde_json::Value
     );

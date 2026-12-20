@@ -36,7 +36,7 @@ pub type Secret = zeroize::Zeroizing<String>;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Prompt {
-    pub zapper_id: String,
+    pub intern_id: String,
     pub purpose: String,
     pub url: String,
     pub kind: String,
@@ -45,13 +45,13 @@ pub(crate) struct Prompt {
 }
 
 pub struct Site {
-    pub(crate) store: crate::zappers::Zappers,
+    pub(crate) store: crate::interns::Interns,
     pub(crate) cancel: CancellationToken,
     pub(crate) profile: String,
     pub(crate) device: String,
     pub(crate) requested: Vec<form::Requested>,
     pub owner: Option<String>,
-    pub zapper_id: String,
+    pub intern_id: String,
     pub name: String,
     pub chat: String,
     pub url: Url,
@@ -213,10 +213,10 @@ impl Requests {
         chat: &str,
         owner: Option<&str>,
         device: &str,
-        zapper: &str,
+        intern: &str,
     ) {
         self.decline_matching(|site| {
-            site.zapper_id == zapper && site.matches(profile, chat, owner, device)
+            site.intern_id == intern && site.matches(profile, chat, owner, device)
         });
     }
 
@@ -237,10 +237,10 @@ pub fn watch_requests() -> watch::Receiver<Requests> {
     PENDING.subscribe()
 }
 
-pub(crate) fn revoke(store: &crate::zappers::Zappers, zapper: &str) {
+pub(crate) fn revoke(store: &crate::interns::Interns, intern: &str) {
     PENDING
         .borrow()
-        .decline_matching(|site| site.zapper_id == zapper && site.store.same_store(store));
+        .decline_matching(|site| site.intern_id == intern && site.store.same_store(store));
 }
 
 pub(crate) struct Registration(Arc<Site>);
@@ -474,7 +474,7 @@ impl Site {
             &self.profile,
             &self.device,
             self.owner.as_deref(),
-            &self.zapper_id,
+            &self.intern_id,
         ) else {
             return "unavailable";
         };

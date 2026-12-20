@@ -7,7 +7,7 @@ import { state } from "@/core/store";
 import { PreferencesScope } from "./preferences-scope";
 import { rememberSidebarUndo, clearSidebarUndo } from "./undo";
 import { toast } from "@/ui/primitives";
-import type { AttentionEntry, ZapperBinding } from "@/core/attention-model";
+import type { AttentionEntry, InternBinding } from "@/core/attention-model";
 import { projectThreadGroupChange, type ThreadGroup, type ThreadGroupChange } from "@/core/thread-groups";
 import { createEffect, createRoot, createSignal, createStore, reconcile } from "solid-js";
 
@@ -21,8 +21,8 @@ export interface SidebarSection {
 export interface PreferencesState {
   /** Personal Snooze/Settle policies; absent targets are active. */
   attention: AttentionEntry[];
-  /** Trusted conversation→Zapper links, so captain inheritance works with the captain's home offline. */
-  zapperBindings: ZapperBinding[];
+  /** Trusted conversation→Intern links, so captain inheritance works with the captain's home offline. */
+  internBindings: InternBinding[];
   revision: number;
   synced: boolean;
   initialized: boolean;
@@ -67,9 +67,9 @@ function normalize(value: unknown): PreferencesState | null {
     attention: Array.isArray(raw.attention)
       ? raw.attention.filter((entry): entry is AttentionEntry => !!entry?.target && typeof entry.policy?.changeId === "string")
       : [],
-    zapperBindings: Array.isArray(raw.zapperBindings)
-      ? raw.zapperBindings.filter((b): b is ZapperBinding =>
-        typeof b?.chatId === "string" && typeof b.homeDeviceId === "string" && typeof b.zapperId === "string" && (b.role === "captain" || b.role === "worker"))
+    internBindings: Array.isArray(raw.internBindings)
+      ? raw.internBindings.filter((b): b is InternBinding =>
+        typeof b?.chatId === "string" && typeof b.homeDeviceId === "string" && typeof b.internId === "string" && (b.role === "captain" || b.role === "worker"))
       : [],
     revision: typeof raw.revision === "number" ? raw.revision : 0,
     synced: !!raw.synced,

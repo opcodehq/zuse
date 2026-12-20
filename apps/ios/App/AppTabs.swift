@@ -4,9 +4,9 @@ import ZuseCore
 /// The app's top-level tabs: the system tab bar on iPhone, a compact floating bar under
 /// full-width lists on iPad (`TabletShell`) and a sidebar on Mac.
 enum AppTab: String, Hashable, CaseIterable {
-  /// In tab bar order: Chats first, then Zappers.
-  case chats, zappers, prs, more, search
-  /// `--tab=<chats|zappers|prs|more|search>` picks the first tab for screenshots.
+  /// In tab bar order: Chats first, then Interns.
+  case chats, interns, prs, more, search
+  /// `--tab=<chats|interns|prs|more|search>` picks the first tab for screenshots.
   static var launchArgument: AppTab? {
     #if DEBUG
       for argument in ProcessInfo.processInfo.arguments where argument.hasPrefix("--tab=") {
@@ -35,7 +35,7 @@ struct PullRequestsTab: View {
 private struct PullRequestsPlaceholder: View {
   var body: some View {
     VStack(spacing: 16) {
-      ZappersEmptyState(
+      InternsEmptyState(
         symbol: AppIcon.pullRequest, title: "Pull requests",
         detail: "Connect a computer to load its pull requests and save them for offline viewing."
       )
@@ -49,11 +49,11 @@ private struct PullRequestsPlaceholder: View {
   }
 }
 
-/// Search across Zappers, chats and issues. Picking a result opens it in its own tab.
+/// Search across Interns, chats and issues. Picking a result opens it in its own tab.
 struct SearchView: View {
   let workspace: WorkspaceModel
   @Binding var query: String
-  let openZapper: (String) -> Void
+  let openIntern: (String) -> Void
   let openChat: (SessionRow) -> Void
   let openCloud: (CloudChat) -> Void
   let openIssue: (IssueEntry) -> Void
@@ -61,34 +61,34 @@ struct SearchView: View {
   var searchable = true
 
   var body: some View {
-    let store = workspace.zappers
+    let store = workspace.interns
     let results = SearchResults(workspace: workspace, query: query)
     let needle = results.needle
-    let zappers = results.zappers
+    let interns = results.interns
     let names = results.projectNames
     let sessions = results.sessions
     let clouds = results.clouds
     let issues = results.issues
     List {
       if needle.isEmpty {
-        ZappersEmptyState(
+        InternsEmptyState(
           symbol: "magnifyingglass", title: "Search Zuse",
-          detail: "Find Zappers, chats and issues by name."
+          detail: "Find Interns, chats and issues by name."
         )
         .chatsRow(minHeight: 0).padding(.top, 72)
-      } else if zappers.isEmpty && sessions.isEmpty && clouds.isEmpty && issues.isEmpty {
+      } else if interns.isEmpty && sessions.isEmpty && clouds.isEmpty && issues.isEmpty {
         ContentUnavailableView.search(text: needle).chatsRow(minHeight: 0).padding(.top, 40)
       }
-      if !needle.isEmpty && !zappers.isEmpty {
-        header("Zappers")
-        ForEach(zappers) { zapper in
+      if !needle.isEmpty && !interns.isEmpty {
+        header("Interns")
+        ForEach(interns) { intern in
           Button {
-            openZapper(zapper.id)
+            openIntern(intern.id)
           } label: {
-            ZapperListRow(
-              zapper: zapper, working: store.workingCount(zapper), busy: false,
-              preview: store.chats[zapper.coordinatorChatId]?.lastMessagePreview,
-              updated: store.chats[zapper.coordinatorChatId]?.lastMessageAt)
+            InternListRow(
+              intern: intern, working: store.workingCount(intern), busy: false,
+              preview: store.chats[intern.coordinatorChatId]?.lastMessagePreview,
+              updated: store.chats[intern.coordinatorChatId]?.lastMessageAt)
           }
           .buttonStyle(.plain).chatsRow()
         }
@@ -124,7 +124,7 @@ struct SearchView: View {
             openIssue(entry)
           } label: {
             IssueListRow(
-              issue: entry.issue, zapper: store.zapper(entry.zapperID), account: workspace.account)
+              issue: entry.issue, intern: store.intern(entry.internID), account: workspace.account)
           }
           .buttonStyle(.plain).chatsRow()
         }
@@ -148,7 +148,7 @@ private struct SearchField: ViewModifier {
   @Binding var query: String
   func body(content: Content) -> some View {
     if enabled {
-      content.searchable(text: $query, prompt: "Zappers, chats and issues")
+      content.searchable(text: $query, prompt: "Interns, chats and issues")
         .autocorrectionDisabled()
     } else {
       content

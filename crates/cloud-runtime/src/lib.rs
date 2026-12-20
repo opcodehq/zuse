@@ -74,12 +74,12 @@ pub mod native_sockets;
 #[cfg(feature = "engine")]
 pub mod automations;
 #[cfg(feature = "engine")]
+pub mod interns;
+#[cfg(feature = "engine")]
 pub mod phones;
 #[cfg(feature = "engine")]
 pub mod plugins;
 pub mod project_cache;
-#[cfg(feature = "engine")]
-pub mod zappers;
 
 #[cfg(all(target_os = "linux", feature = "engine"))]
 pub mod preview_startup;

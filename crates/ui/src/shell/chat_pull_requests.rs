@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::pull_request_detail::PullRequestDetailPage;
-use zuse_protocol::presentation::zapper_panel::ZapperPage;
+use zuse_protocol::presentation::intern_panel::InternPage;
 
 pub(super) struct ChatPullRequest {
     pub(super) url: String,
@@ -35,11 +35,11 @@ impl Shell {
         if !self.chat_pull_requests_available(cx) {
             return;
         }
-        // A coordinator chat's right side is its Zapper panel: the pull
+        // A coordinator chat's right side is its Intern panel: the pull
         // request opens as a tab in the panel's strip, like one linked from
         // an issue.
-        if self.selected_zapper(cx).is_some() {
-            self.show_in_zapper_panel(ZapperPage::PullRequest(url), cx);
+        if self.selected_intern(cx).is_some() {
+            self.show_in_intern_panel(InternPage::PullRequest(url), cx);
             return;
         }
         let key = self.panel_key(cx);

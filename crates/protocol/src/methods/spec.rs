@@ -8,7 +8,7 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, machine_setup, permission, project_creation, usage, zappers,
+    external_chat, handoff, interns, machine_setup, permission, project_creation, usage,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -304,7 +304,7 @@ fn mutation(spec: Method, params: &Value) -> Method {
         // computer accepts it from its own viewers: it only picks the choices
         // shown for the next message, and every run is still admitted by the
         // server and checked against the computer's catalog before it starts.
-        // Refusing it locked a cloud Zapper's composer (2026-12-18).
+        // Refusing it locked a cloud Intern's composer (2026-12-18).
         Some("setChatConfig") if params.get("expectedConfig").is_some() => Method {
             guest_blocked: false,
             ..spec.device()
@@ -871,13 +871,13 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).hosted().beta(),
-    m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
-    m(CLOUD_ZAPPER_COMPUTERS)
+    m(CLOUD_INTERNS).route(Cloud).read().hosted().beta(),
+    m(CLOUD_INTERN_COMPUTERS)
         .route(Cloud)
         .read()
         .hosted()
         .beta(),
-    m(CLOUD_ZAPPER_COMPUTER_DELETE).route(Cloud).hosted().beta(),
+    m(CLOUD_INTERN_COMPUTER_DELETE).route(Cloud).hosted().beta(),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).hosted().beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
@@ -937,7 +937,10 @@ pub const METHODS: &[Method] = &[
     // Billing and usage stay outside the cloud computers kill switch.
     m(CLOUD_BILLING_SUMMARY).route(Cloud).read().hosted(),
     m(USAGE_SUMMARY).device().read(),
-    m(ZAPPER_USAGE_SUMMARY).device().read(),
+    m(INTERN_USAGE_SUMMARY)
+        .device()
+        .read()
+        .legacy("ZapperUsageSummary"),
     m(CLOUD_AGENT_USAGE).route(Cloud).read().hosted().beta(),
     m(CLOUD_BILLING_USAGE).route(Cloud).read().hosted(),
     m(CLOUD_PREPAID_BALANCE).route(Cloud).read().hosted(),
@@ -1065,31 +1068,33 @@ pub const METHODS: &[Method] = &[
         .route(Cloud)
         .feature("notification integration disconnected")
         .hosted(),
-    m(DISCORD_ZAPPER).read(),
-    m(DISCORD_ZAPPER_CHANGE),
-    // The public control surface and Zappers.
+    m(DISCORD_INTERN).read(),
+    m(DISCORD_INTERN_CHANGE),
+    // The public control surface and Interns.
     m(control::API_INFO).device(),
     m(control::CALL),
-    m(SET_ZAPPER_REACTION).device(),
-    m(control::ZAPPER_COMMAND).device().legacy("ZotCommand"),
-    m(control::ZAPPER_WEBSITE).device(),
-    m(control::WATCH_ZAPPERS)
+    m(SET_INTERN_REACTION).device().legacy("SetZapperReaction"),
+    m(control::INTERN_COMMAND).device().legacy("ZapperCommand"),
+    m(control::INTERN_WEBSITE).device().legacy("ZapperWebsite"),
+    m(control::WATCH_INTERNS)
         .device()
         .stream()
-        .legacy("WatchZots"),
-    m(control::ZAPPER_FILES).device().legacy("ZotFiles"),
-    m(control::ZAPPER_EVENTS).device().legacy("ZotEvents"),
-    m(control::ZAPPER_ISSUE).device().legacy("ZotIssue"),
-    m(control::ZAPPER_THREAD).device(),
-    m(control::ACK_ZAPPER_EVENTS)
+        .legacy("WatchZappers"),
+    m(control::INTERN_FILES).device().legacy("ZapperFiles"),
+    m(control::INTERN_EVENTS).device().legacy("ZapperEvents"),
+    m(control::INTERN_ISSUE).device().legacy("ZapperIssue"),
+    m(control::INTERN_THREAD).device().legacy("ZapperThread"),
+    m(control::ACK_INTERN_EVENTS)
         .device()
-        .legacy("AckZotEvents"),
-    m(control::ZAPPER_AUTOMATIONS).device(),
-    m(control::ZAPPER_SLACK).device(),
-    m(control::ZAPPER_DISCORD).device(),
-    m(control::BIND_ZAPPER_WORKER)
+        .legacy("AckZapperEvents"),
+    m(control::INTERN_AUTOMATIONS)
         .device()
-        .legacy(zappers::legacy::BIND_WORKER),
+        .legacy("ZapperAutomations"),
+    m(control::INTERN_SLACK).device().legacy("ZapperSlack"),
+    m(control::INTERN_DISCORD).device().legacy("ZapperDiscord"),
+    m(control::BIND_INTERN_WORKER)
+        .device()
+        .legacy(interns::legacy::BIND_WORKER),
     // A chat's own tools.
     m(cloud_orchestration::METHOD),
     m(computer_tasks::METHOD),
@@ -1199,7 +1204,7 @@ mod tests {
             crate::workflow::WORKFLOW_TOOL,
             crate::cloud_handoff::CLOUD_NAME,
             // Answered by the computer's relay itself, never an engine method.
-            crate::zapper_relay::PAGE_METHOD,
+            crate::intern_relay::PAGE_METHOD,
         ];
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -1258,7 +1263,7 @@ mod tests {
             // forwarder has to be able to address it.
             assert!(method.route.forwardable(), "{}", method.name);
         }
-        assert_eq!(current_name(control::ZAPPER_COMMAND), None);
+        assert_eq!(current_name(control::INTERN_COMMAND), None);
     }
 
     #[test]

@@ -29,7 +29,7 @@ impl Shell {
                 cx,
             ),
             filter_elsewhere: self.filtered_project_elsewhere(cx).is_some(),
-            zapper_pages: self.zapper_ui.tabs.open_tabs().to_vec(),
+            intern_pages: self.intern_ui.tabs.open_tabs().to_vec(),
             linked_prs: self.linked_pr_snapshot(),
             cloud_first_chat: self.cloud_first_chat.clone(),
             base_computer: self
@@ -276,27 +276,27 @@ impl ChatSurface {
         });
     }
 
-    pub(super) fn answer_zapper_decision(
+    pub(super) fn answer_intern_decision(
         &mut self,
-        event: &crate::composer::ZapperDecisionAnswer,
+        event: &crate::composer::InternDecisionAnswer,
         cx: &mut Context<Self>,
     ) {
         let event = event.clone();
         self.defer_root(cx, move |shell, cx| {
-            let Some(zapper) = shell.selected_zapper(cx) else {
+            let Some(intern) = shell.selected_intern(cx) else {
                 return;
             };
-            if zapper.id != event.zapper_id || !zapper.decisions.contains(&event.decision) {
+            if intern.id != event.intern_id || !intern.decisions.contains(&event.decision) {
                 return;
             }
             let mut decision = event.decision;
             if let Some(answer) = event.answer {
                 decision.answer = Some(answer);
-                shell.send_zapper_command(
-                    zapper.id,
-                    Some(zapper.revision),
-                    zuse_protocol::zappers::ZapperAction::Decide { decision },
-                    zapper_forms::ZapperAfter::Stay,
+                shell.send_intern_command(
+                    intern.id,
+                    Some(intern.revision),
+                    zuse_protocol::interns::InternAction::Decide { decision },
+                    intern_forms::InternAfter::Stay,
                     cx,
                 );
             } else if let Some(chat) = decision.worker_chat_id {
@@ -305,12 +305,12 @@ impl ChatSurface {
         });
     }
 
-    pub(super) fn show_in_zapper_panel(
+    pub(super) fn show_in_intern_panel(
         &mut self,
-        page: zapper_panel::ZapperPage,
+        page: intern_panel::InternPage,
         cx: &mut Context<Self>,
     ) {
-        self.defer_root(cx, move |shell, cx| shell.show_in_zapper_panel(page, cx));
+        self.defer_root(cx, move |shell, cx| shell.show_in_intern_panel(page, cx));
     }
 
     pub(super) fn reset_pull_request_pane(&mut self, cx: &mut Context<Self>) {
@@ -412,32 +412,32 @@ impl ChatSurface {
     }
 
     /// Whether a coordinator chat is in front: its subagents and diffs open
-    /// in the window's Zapper panel instead of the surface host.
-    pub(super) fn zapper_hosts_surfaces(&self, cx: &App) -> bool {
+    /// in the window's Intern panel instead of the surface host.
+    pub(super) fn intern_hosts_surfaces(&self, cx: &App) -> bool {
         matches!(self.chrome.route, Route::Chat)
-            && self.local_state.read(cx).zappers_enabled(cx)
-            && zappers::selected_zapper(self.conversation_state(cx).read(cx)).is_some()
+            && self.local_state.read(cx).interns_enabled(cx)
+            && interns::selected_intern(self.conversation_state(cx).read(cx)).is_some()
     }
 
-    pub(super) fn zapper_page_for(
+    pub(super) fn intern_page_for(
         &self,
         surface: RightSurface,
         cx: &App,
-    ) -> Option<zapper_panel::ZapperPage> {
-        if !self.zapper_hosts_surfaces(cx) {
+    ) -> Option<intern_panel::InternPage> {
+        if !self.intern_hosts_surfaces(cx) {
             return None;
         }
         match surface {
-            RightSurface::Subagent(id) => Some(zapper_panel::ZapperPage::Subagent(id)),
-            RightSurface::Diff(id) => Some(zapper_panel::ZapperPage::Diff(id)),
+            RightSurface::Subagent(id) => Some(intern_panel::InternPage::Subagent(id)),
+            RightSurface::Diff(id) => Some(intern_panel::InternPage::Diff(id)),
             _ => None,
         }
     }
 
-    /// The review diff open in the window's Zapper panel, if any.
-    pub(super) fn zapper_review_page(&self, cx: &App) -> Option<u64> {
-        self.chrome.zapper_pages.iter().find_map(|page| match page {
-            zapper_panel::ZapperPage::Diff(id) => self
+    /// The review diff open in the window's Intern panel, if any.
+    pub(super) fn intern_review_page(&self, cx: &App) -> Option<u64> {
+        self.chrome.intern_pages.iter().find_map(|page| match page {
+            intern_panel::InternPage::Diff(id) => self
                 .chat
                 .diffs
                 .get(id)
@@ -811,7 +811,7 @@ impl Render for ChatSurface {
             .flex()
             .flex_row()
             .child(main_column(card, gutter));
-        // The window draws the Zapper panel or the pull request pane itself.
+        // The window draws the Intern panel or the pull request pane itself.
         let row = if frame.right_override.is_none() {
             // Takeover mode derives its width from the viewport, so a manual
             // drag handle would fight the expanded target.

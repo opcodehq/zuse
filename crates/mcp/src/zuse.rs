@@ -126,7 +126,7 @@ fn env_set(names: &[&str]) -> bool {
         .any(|name| std::env::var(name).is_ok_and(|v| !v.is_empty()))
 }
 
-use zuse_protocol::zappers::legacy;
+use zuse_protocol::interns::legacy;
 
 impl Zuse {
     /// Lazy dialer: nothing connects until the first tool call, so `zuse
@@ -135,8 +135,16 @@ impl Zuse {
         Self {
             external_token: std::env::var("ZUSE_EXTERNAL_MCP_TOKEN").ok(),
             control_token: std::env::var("ZUSE_CONTROL_TOKEN").ok(),
-            coordinator: env_set(&["ZUSE_ZAPPER_ID", legacy::COORDINATOR_ENV]),
-            worker: env_set(&["ZUSE_ZAPPER_WORKER_ID", legacy::WORKER_ENV]),
+            coordinator: env_set(&[
+                "ZUSE_INTERN_ID",
+                legacy::COORDINATOR_ENV,
+                legacy::ZOT_COORDINATOR_ENV,
+            ]),
+            worker: env_set(&[
+                "ZUSE_INTERN_WORKER_ID",
+                legacy::WORKER_ENV,
+                legacy::ZOT_WORKER_ENV,
+            ]),
             url,
             origin,
             rpc: Mutex::new(None),
@@ -188,7 +196,7 @@ impl Zuse {
         self.worker = worker;
         self
     }
-    pub fn is_zapper_worker(&self) -> bool {
+    pub fn is_intern_worker(&self) -> bool {
         self.worker
     }
     pub fn is_coordinator(&self) -> bool {
@@ -220,7 +228,7 @@ impl Zuse {
         let token = self
             .control_token
             .as_ref()
-            .context("Zapper tools require an engine-issued session credential")?;
+            .context("Intern tools require an engine-issued session credential")?;
         self.call_once(
             zuse_protocol::control::CALL,
             json!({"token":token,"method":method,"params":params}),

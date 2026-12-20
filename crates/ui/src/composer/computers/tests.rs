@@ -414,7 +414,7 @@ fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::
     }
 }
 
-/// A cloud Zapper's computer still coming up reads like a local Zapper
+/// A cloud Intern's computer still coming up reads like a local Intern
 /// starting: no offline row under its composer, and a message sent
 /// meanwhile is in the chat and waits for it, never "… is
 /// offline" with Retry (prod 0.28.2/0.28.3, 2026-12-18). Once it has been
@@ -439,7 +439,7 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
             initial_session: "session".into(),
         });
     });
-    // A local Zapper starting: connected, nothing under its composer.
+    // A local Intern starting: connected, nothing under its composer.
     let (local, _, _, _) = cloud_composer(cx, false);
     let local_row = local.read_with(cx, |c, cx| c.connection_row(cx).is_some());
     assert!(!local_row);
@@ -485,17 +485,17 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
     });
 }
 
-/// Prod 0.28.5 (2026-12-19): a cloud Zapper on a sleeping computer showed
+/// Prod 0.28.5 (2026-12-19): a cloud Intern on a sleeping computer showed
 /// "Couldn't connect: Cloud workspace is paused. Connect to resume." with
 /// Retry, and a message sent to it was held as a draft ("Sends when this
 /// computer is back"). Like a local chat now: no row about the computer
 /// (asleep or waking); the message shows in the chat at once with the
-/// working line (Sending, the Zapper loader), never Queued or Not delivered
+/// working line (Sending, the Intern loader), never Queued or Not delivered
 /// while the computer comes up, and it goes under the same id once the
 /// computer is up. A failed wake is the message's failure (Not delivered).
 /// (ZAP-27)
 #[gpui::test]
-fn a_message_to_a_sleeping_cloud_zapper_shows_at_once_and_goes_when_it_is_up(
+fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::turn_activity::{Line, TurnActivity};

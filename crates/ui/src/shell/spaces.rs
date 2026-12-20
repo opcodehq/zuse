@@ -905,7 +905,7 @@ pub(super) fn sidebar_section_heading(
         .flex()
         .items_center()
         .gap(px(SIDEBAR_HEADING_GAP))
-        // Every sidebar heading (Zappers, and Projects, Threads or Devices)
+        // Every sidebar heading (Interns, and Projects, Threads or Devices)
         // shares one inset and size.
         .pl(px(Theme::SPACE_SM))
         .pr(px(Theme::SPACE_SM))
@@ -1581,8 +1581,8 @@ impl Shell {
         space_id: String,
         cx: &mut Context<Self>,
     ) {
-        // A project added from a Zapper form stays on the form, which adopts it.
-        if matches!(self.route, Route::Zapper) {
+        // A project added from an Intern form stays on the form, which adopts it.
+        if matches!(self.route, Route::Intern) {
             cx.notify();
             return;
         }

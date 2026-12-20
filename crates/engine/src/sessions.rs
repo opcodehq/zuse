@@ -408,7 +408,7 @@ struct Inner {
     execution_admission: OnceLock<ExecutionAdmission>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
-    zappers: OnceLock<crate::zappers::Zappers>,
+    interns: OnceLock<crate::interns::Interns>,
     mcp_access: OnceLock<crate::rpc::mcp_access::Access>,
     /// Text to put before a chat's next prompt (outside activity kept as
     /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
@@ -543,9 +543,9 @@ impl SessionsEngine {
             .filter(|handle| handle.run_id == run)
             .map(|handle| handle.runtime_config.harness_id)
     }
-    /// Whether a Zapper runs this chat, so routine approvals are the engine's.
-    pub(crate) fn zapper_chat(&self, chat: &str) -> bool {
-        self.inner.zappers.get().is_some_and(|z| z.runs_chat(chat))
+    /// Whether an Intern runs this chat, so routine approvals are the engine's.
+    pub(crate) fn intern_chat(&self, chat: &str) -> bool {
+        self.inner.interns.get().is_some_and(|z| z.runs_chat(chat))
     }
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
@@ -645,7 +645,7 @@ impl SessionsEngine {
                 execution_admission: OnceLock::new(),
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
-                zappers: OnceLock::new(),
+                interns: OnceLock::new(),
                 mcp_access: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
@@ -659,17 +659,17 @@ impl SessionsEngine {
         self.inner.voice.clone()
     }
 
-    pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
-        let _ = self.inner.zappers.set(zappers);
-        // The control port may be bound before the Zapper store opens:
+    pub fn set_interns(&self, interns: crate::interns::Interns) {
+        let _ = self.inner.interns.set(interns);
+        // The control port may be bound before the Intern store opens:
         // publish discovery now, or `control.json` is never written.
         let port = self
             .inner
             .ipc_port
             .load(std::sync::atomic::Ordering::Relaxed);
         if port != 0 {
-            if let Some(zappers) = self.inner.zappers.get() {
-                if let Err(error) = zappers.publish_discovery(port) {
+            if let Some(interns) = self.inner.interns.get() {
+                if let Err(error) = interns.publish_discovery(port) {
                     tracing::warn!(%error, "control discovery publication failed");
                 }
             }
@@ -718,8 +718,8 @@ impl SessionsEngine {
             .store(true, std::sync::atomic::Ordering::Release);
     }
     pub fn set_ipc_port(&self, port: u16) {
-        if let Some(zappers) = self.inner.zappers.get() {
-            if let Err(error) = zappers.publish_discovery(port) {
+        if let Some(interns) = self.inner.interns.get() {
+            if let Err(error) = interns.publish_discovery(port) {
                 tracing::warn!(%error, "control discovery publication failed");
             }
         }
@@ -1581,13 +1581,13 @@ impl SessionsEngine {
                 account_lifetime,
             ))
             .await;
-        // A Zapper turn that never started was never seen: its next turn
+        // An Intern turn that never started was never seen: its next turn
         // carries the brief and full state again instead of a delta.
         if dispatched.is_err()
-            && let Some(zappers) = self.inner.zappers.get()
-            && let Err(err) = zappers.forget_coordinator_turn(chat_id)
+            && let Some(interns) = self.inner.interns.get()
+            && let Err(err) = interns.forget_coordinator_turn(chat_id)
         {
-            tracing::warn!(chat = %chat_id, error = %err, "Zapper turn ledger reset failed");
+            tracing::warn!(chat = %chat_id, error = %err, "Intern turn ledger reset failed");
         }
         dispatched
     }
@@ -1665,9 +1665,9 @@ impl SessionsEngine {
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
-            if let Some(zappers) = self.inner.zappers.get() {
+            if let Some(interns) = self.inner.interns.get() {
                 let masked = self.mask_secrets(&request.prompt);
-                zappers
+                interns
                     .capture_request(chat_id, user_id, &masked)
                     .map_err(|e| EngineError::Other(e.to_string()))?;
             }
@@ -1682,7 +1682,7 @@ impl SessionsEngine {
             .or_else(|| {
                 message_id.as_deref().and_then(|id| {
                     self.inner
-                        .zappers
+                        .interns
                         .get()
                         .and_then(|z| z.protect_turn(chat_id, id))
                 })
@@ -1693,11 +1693,11 @@ impl SessionsEngine {
         {
             request.prompt = format!("{text}\n\n{}", request.prompt);
         }
-        if let Some(zappers) = self.inner.zappers.get() {
+        if let Some(interns) = self.inner.interns.get() {
             let original = request.prompt.clone();
-            // Preparing takes the Zappers locks and may read the Drive, so
+            // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
-            let (store, chat) = (zappers.clone(), chat_id.to_owned());
+            let (store, chat) = (interns.clone(), chat_id.to_owned());
             request = tokio::task::spawn_blocking(move || {
                 store
                     .prepare_request(&chat, harness_id, &mut request)
@@ -1708,18 +1708,18 @@ impl SessionsEngine {
             .map_err(|e| EngineError::Other(e.to_string()))?;
             // A coordinator turn shows its user text or update summary, not
             // the assembled brief. Never fail a send over the label.
-            turn_source = zappers
+            turn_source = interns
                 .turn_source(chat_id, &original, message_id.as_deref())
                 .unwrap_or_else(|error| {
-                    tracing::warn!(chat = %chat_id, %error, "Zapper turn summary unavailable");
+                    tracing::warn!(chat = %chat_id, %error, "Intern turn summary unavailable");
                     None
                 });
-            if let (Some(zuse_protocol::slack::MessageSource::Zapper { text, .. }), Some(filter)) =
+            if let (Some(zuse_protocol::slack::MessageSource::Intern { text, .. }), Some(filter)) =
                 (turn_source.as_mut(), self.inner.secret_filter.get())
             {
                 *text = filter.mask(text);
             }
-            if zappers
+            if interns
                 .coordinator(chat_id)
                 .map_err(|e| EngineError::Other(e.to_string()))?
                 .is_some()
@@ -1926,8 +1926,8 @@ impl SessionsEngine {
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             // It never ran, so it isn't an open request either.
-            if let Some(zappers) = self.inner.zappers.get()
-                && let Err(error) = zappers.drop_request(chat_id, id)
+            if let Some(interns) = self.inner.interns.get()
+                && let Err(error) = interns.drop_request(chat_id, id)
             {
                 tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
             }
@@ -2313,8 +2313,8 @@ impl SessionsEngine {
         zuse_protocol::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
-        if let Some(zappers) = self.inner.zappers.get() {
-            zappers
+        if let Some(interns) = self.inner.interns.get() {
+            interns
                 .capture_request(chat_id, &user_id, &self.mask_secrets(prompt))
                 .map_err(|e| EngineError::Other(e.to_string()))?;
         }
@@ -2324,9 +2324,9 @@ impl SessionsEngine {
         // command (`/compact`, `/review`) stays as typed, so its provider
         // still routes it as a command.
         let framed = (!native_command(prompt, harness_id))
-            .then(|| self.inner.zappers.get())
+            .then(|| self.inner.interns.get())
             .flatten()
-            .and_then(|zappers| zappers.steered_request(chat_id, &user_id, prompt));
+            .and_then(|interns| interns.steered_request(chat_id, &user_id, prompt));
         let agent_prompt = framed.as_deref().unwrap_or(prompt);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(agent_prompt);
@@ -2366,7 +2366,7 @@ impl SessionsEngine {
             RoutedSteer {
                 turn_protection: self
                     .inner
-                    .zappers
+                    .interns
                     .get()
                     .and_then(|z| z.protect_turn(chat_id, &user_id)),
                 epoch: 0,
@@ -3624,21 +3624,21 @@ impl Inner {
                     }),
             )
             .chain(
-                self.zappers
+                self.interns
                     .get()
-                    .map(|zappers| ("ZUSE_CONTROL_TOKEN".to_owned(), zappers.grant(chat_id))),
+                    .map(|interns| ("ZUSE_CONTROL_TOKEN".to_owned(), interns.grant(chat_id))),
             )
             .chain(
-                self.zappers
+                self.interns
                     .get()
-                    .and_then(|zappers| zappers.coordinator(chat_id).ok().flatten())
-                    .map(|zapper| ("ZUSE_ZAPPER_ID".into(), zapper.id)),
+                    .and_then(|interns| interns.coordinator(chat_id).ok().flatten())
+                    .map(|intern| ("ZUSE_INTERN_ID".into(), intern.id)),
             )
             .chain(
-                self.zappers
+                self.interns
                     .get()
-                    .and_then(|zappers| zappers.worker_home(chat_id).ok().flatten())
-                    .map(|(id, _)| ("ZUSE_ZAPPER_WORKER_ID".into(), id)),
+                    .and_then(|interns| interns.worker_home(chat_id).ok().flatten())
+                    .map(|(id, _)| ("ZUSE_INTERN_WORKER_ID".into(), id)),
             )
             .collect(),
         })
@@ -4302,7 +4302,7 @@ fn is_active(session: &Session) -> bool {
 /// The one definition of activity: a turn is working (streaming, running
 /// tools). A turn waiting for the user's answer is not, however long it
 /// waits; it keeps no computer awake and holds off no update download or
-/// other agent's CLI install (2026-12-16: an unanswered Zapper question kept a
+/// other agent's CLI install (2026-12-16: an unanswered Intern question kept a
 /// cloud computer awake, and every update blocked, for 15 hours). Only an
 /// in-place restart, which would lose the waiting turn, still checks
 /// [`is_active`].
@@ -4670,7 +4670,7 @@ fn start_failure_state(not_started: bool, message: &str) -> crate::execution_pro
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
-    if !zuse_protocol::chat_bridges::ZapperRequest::is_message_id(message) && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
+    if !zuse_protocol::chat_bridges::InternRequest::is_message_id(message) && !message.starts_with("intern-report-") && !doc.read_entries().ok().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry.id == message
                 && entry
@@ -5986,11 +5986,11 @@ async fn drive_run(
         // Capacity/occupancy can settle after Done; updating it must not reopen a turn.
         if let AgentEvent::ContextUsage { tokens, window } = &event {
             let before = doc_ref.context_usage().and_then(|usage| usage.tokens);
-            if let (Some(before), Some(now), Some(zappers)) = (before, *tokens, inner.zappers.get())
+            if let (Some(before), Some(now), Some(interns)) = (before, *tokens, inner.interns.get())
                 && was_compacted(before, now)
-                && let Err(err) = zappers.context_compacted(&chat_id)
+                && let Err(err) = interns.context_compacted(&chat_id)
             {
-                tracing::warn!(%chat_id, error = %err, "Zapper memory refresh not recorded");
+                tracing::warn!(%chat_id, error = %err, "Intern memory refresh not recorded");
             }
             if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
@@ -8046,12 +8046,12 @@ mod slack_tests {
         );
         record_slack_result(
             &doc,
-            "zapper-report-worker-message",
+            "intern-report-worker-message",
             &parts,
             DoneStatus::Completed,
         );
         assert_eq!(
-            doc.slack_turn_results()["zapper-report-worker-message"].text,
+            doc.slack_turn_results()["intern-report-worker-message"].text,
             "Workers finished."
         );
     }

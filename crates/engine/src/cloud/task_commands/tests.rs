@@ -20,10 +20,10 @@ fn unresolved_machine_paths_and_unreviewed_queue_revisions_fail_closed() {
         )
         .is_err()
     );
-    // A chat whose folder the computer owns (a cloud Zapper's own chat shows
+    // A chat whose folder the computer owns (a cloud Intern's own chat shows
     // its absolute folder there) runs in that folder: the path never leaves
     // this device, and the send is not refused.
-    for owned in ["/home/zuse/.zuse-data/zappers/z1", "/Users/test/repo", "~"] {
+    for owned in ["/home/zuse/.zuse-data/interns/z1", "/Users/test/repo", "~"] {
         let sent =
             serde_json::to_value(normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap())
                 .unwrap();

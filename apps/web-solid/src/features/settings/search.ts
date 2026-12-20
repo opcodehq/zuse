@@ -111,10 +111,10 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "appearance",
-    group: "Zappers",
+    group: "Interns",
     title: "Character style",
-    description: "Draw Zapper characters flat, or shaded in 3D.",
-    keywords: ["mascot", "zapper", "avatar", "3d", "flat"],
+    description: "Draw Intern characters flat, or shaded in 3D.",
+    keywords: ["mascot", "intern", "avatar", "3d", "flat"],
   },
   {
     section: "appearance",
@@ -197,8 +197,8 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   {
     section: "experimental",
     group: "Agents",
-    title: "Zappers",
-    description: "Coordinate work across multiple threads with experimental Zappers.",
+    title: "Interns",
+    description: "Coordinate work across multiple threads with experimental Interns.",
     keywords: ["beta", "labs", "flags", "experimental", "multi-thread", "coordinator"],
   },
   // ---- Archived ----
@@ -228,7 +228,7 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     section: "slack",
     group: "Workspace",
     title: "Slack integration",
-    description: "Connect Slack to talk to agents and Zappers from your channels.",
+    description: "Connect Slack to talk to agents and Interns from your channels.",
     keywords: ["slack", "chat", "bot", "channels", "integration"],
   },
   {

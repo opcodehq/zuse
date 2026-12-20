@@ -84,20 +84,20 @@ pub(super) struct Scope {
     chat: String,
     owner: Option<String>,
     device: String,
-    zapper: String,
+    intern: String,
     current: bool,
 }
 
 impl Scope {
     fn selected(state: &AppState) -> Option<Self> {
         let chat = state.selected_chat_row()?;
-        let zapper = state.coordinator_for_chat(&chat.id)?;
+        let intern = state.coordinator_for_chat(&chat.id)?;
         if state.workspace_content_revoked
             || state.workspace_switch_requested
             || state.connection != crate::state::ConnectionStatus::Ready
             || !state.engine()?.on_this_machine()
             || chat.archived
-            || zapper.config.home_device_id != chat.device_id
+            || intern.config.home_device_id != chat.device_id
             || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
         {
             return None;
@@ -107,8 +107,8 @@ impl Scope {
             chat: chat.id.clone(),
             device: chat.device_id.clone(),
             owner: owner(state)?,
-            zapper: zapper.id.clone(),
-            current: zapper.coordinator_chat_id == chat.id,
+            intern: intern.id.clone(),
+            current: intern.coordinator_chat_id == chat.id,
         })
     }
 
@@ -117,13 +117,13 @@ impl Scope {
             &self.profile,
             &self.device,
             self.owner.as_deref(),
-            &self.zapper,
+            &self.intern,
         )
     }
 
     fn matches(&self, request: &Request) -> bool {
         self.current
-            && self.zapper == request.site.zapper_id
+            && self.intern == request.site.intern_id
             && request.matches(
                 &self.profile,
                 &self.chat,
@@ -160,7 +160,7 @@ impl Composer {
                 &scope.chat,
                 scope.owner.as_deref(),
                 &scope.device,
-                &scope.zapper,
+                &scope.intern,
             );
         }
         self.close_website_panel(cx);
@@ -340,14 +340,14 @@ impl Composer {
         Some((scope, vault))
     }
 
-    /// Whether the open conversation is a Zapper whose saved logins and cards
+    /// Whether the open conversation is an Intern whose saved logins and cards
     /// live on this device.
     pub fn offers_saved_items(&self, cx: &App) -> bool {
         self.saved_vault(cx).is_some()
     }
 
-    /// Lists this Zapper's saved logins and cards, to review or forget them.
-    /// Opened from the Zapper's More menu, never shown over the chat unasked.
+    /// Lists this Intern's saved logins and cards, to review or forget them.
+    /// Opened from the Intern's More menu, never shown over the chat unasked.
     pub fn open_saved_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((selection, vault)) = self.saved_vault(cx) else {
             return;
@@ -433,7 +433,7 @@ impl Composer {
             _ if manager.busy => body = body.child("Updating saved items…"),
             None => body = body.child("Saved items are unavailable on this device."),
             Some(items) if items.is_empty() => {
-                body = body.child(target("website-empty", "No saved items for this Zapper."))
+                body = body.child(target("website-empty", "No saved items for this Intern."))
             }
             Some(items) => {
                 for item in items.iter().cloned() {

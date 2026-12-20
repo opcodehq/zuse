@@ -479,12 +479,12 @@ fn a_retry_from_a_thread_without_a_runtime_reaches_the_controller() {
     assert_eq!(retry["workspaceId"], "workspace-one");
 }
 
-/// 0.28.0, a new cloud Zapper: its computer's runtime came up while the
+/// 0.28.0, a new cloud Intern: its computer's runtime came up while the
 /// desktop checked the computer's identity on the controller's first ready
 /// connection. The gateway ended that connection (`availability_changed`),
 /// the controller opened the next one on its own, and the desktop's first
 /// connection failed with "connection closed" and was never tried again:
-/// an empty chat while the Zapper ran. A first connection now follows the
+/// an empty chat while the Intern ran. A first connection now follows the
 /// controller to its next connection, as a reconnect does.
 #[tokio::test]
 async fn a_first_connection_follows_the_controller_when_its_computer_becomes_available() {
@@ -552,7 +552,7 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
-        initial_session: "zapper-seo-0".into(),
+        initial_session: "intern-seo-0".into(),
     };
     let engine = tokio::time::timeout(std::time::Duration::from_secs(5), bootstrap(target))
         .await
@@ -575,10 +575,10 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
     assert!(retries.iter().all(|retry| retry["failedEpoch"] == 1));
 }
 
-/// 0.28.6 on prod, a new cloud Zapper: the computer's runtime enrolled
+/// 0.28.6 on prod, a new cloud Intern: the computer's runtime enrolled
 /// ("serving workspace gateway") while the desktop checked its identity,
 /// and the check came back as an error frame rather than a closed
-/// connection. The first connection gave up and the Zapper showed
+/// connection. The first connection gave up and the Intern showed
 /// "Couldn't connect: Computer identity unavailable" with Retry. It now
 /// follows the controller to its next connection here too.
 #[tokio::test]
@@ -651,7 +651,7 @@ async fn a_first_connection_follows_the_controller_when_the_identity_check_fails
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
-        initial_session: "zapper-seo-0".into(),
+        initial_session: "intern-seo-0".into(),
     };
     let engine = tokio::time::timeout(std::time::Duration::from_secs(5), bootstrap(target))
         .await

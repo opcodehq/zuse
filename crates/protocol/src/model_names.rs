@@ -1,5 +1,5 @@
 //! What a model is called, for every surface that names one: the composer
-//! chip, the model picker, chat details and the Zapper form all ask here.
+//! chip, the model picker, chat details and the Intern form all ask here.
 //!
 //! Catalogs come and go (a cloud chat's catalog is cleared and rebuilt on
 //! every context refresh, an older catalog may lack a model, a live row may

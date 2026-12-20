@@ -4,7 +4,7 @@ import { setView, view } from "@/core/view";
 
 export const PRESETS = ["chime", "soft", "pop", "bell", "rise", "bloom"] as const;
 export type CompletionPreset = (typeof PRESETS)[number];
-/** How Zapper characters are drawn. */
+/** How Intern characters are drawn. */
 export type MascotStyle = "flat" | "solid";
 export type ReduceMotion = "system" | "on" | "off";
 /** What a plain Enter does in the composer. "auto" inserts a newline only on a software keyboard. */

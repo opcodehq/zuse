@@ -19,12 +19,12 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 pub(crate) const DRIVE_REJECTIONS: &[&str] = &[
-    "zapper_folder_already_exists",
-    "zapper_file_not_found",
-    "zapper_file_version_conflict",
-    "zapper_file_identity_conflict",
-    "zapper_folder_version_conflict",
-    "zapper_file_parent_not_folder",
+    "intern_folder_already_exists",
+    "intern_file_not_found",
+    "intern_file_version_conflict",
+    "intern_file_identity_conflict",
+    "intern_folder_version_conflict",
+    "intern_file_parent_not_folder",
     "drive_name_taken",
     "drive_tree_too_deep",
     "drive_upload_expired",
@@ -55,8 +55,8 @@ pub(crate) const ORCHESTRATION_REJECTIONS: &[&str] = &[
     "cloud_orchestration_source_policy_invalid",
     "cloud_orchestration_target_config_missing",
     "cloud_orchestration_transcript_invalid",
-    "zapper_thread_coordinator_unknown",
-    "zapper_thread_invalid",
+    "intern_thread_coordinator_unknown",
+    "intern_thread_invalid",
 ];
 /// HTTPS, or plain HTTP to this machine, without embedded credentials.
 pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
@@ -551,9 +551,9 @@ impl Authority {
                 "automation_result_not_admitted",
                 // The server has automations turned off; shown where they are saved.
                 "automations_disabled",
-                // Why a Zapper file change was refused (see `zappers::DriveFiles`).
-                "zapper_file_invalid",
-                "zapper_file_not_text",
+                // Why an Intern file change was refused (see `interns::DriveFiles`).
+                "intern_file_invalid",
+                "intern_file_not_text",
                 "drive_move_into_itself",
                 "invalid_preview_request_id",
                 "invalid_preview_configuration",

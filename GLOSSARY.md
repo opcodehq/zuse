@@ -36,6 +36,9 @@ _Avoid_: Personal connection
 
 **Agent orchestration**: Discovering agents, assigning work, exchanging messages, and collecting results across conversations and cloud threads.
 
+**Intern**: A persistent AI coordinator with its own purpose, repository scope, instructions, versioned documents, backlog of issues, and automations. It works by delegating to ordinary worker threads and escalating decisions that need the user.
+_Avoid_: Zapper, Zot
+
 **Durable command**: An accepted request whose identity and outcome can be recovered after a connection loss or restart.
 
 **External connection**: An app's revocable access to selected projects on the computer it connects to and on the account's other computers. Reading conversations and running work are separate permissions.

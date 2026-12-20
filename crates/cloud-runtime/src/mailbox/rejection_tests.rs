@@ -99,7 +99,7 @@ fn a_slack_request_on_a_team_computer_keeps_its_slack_label() {
     let member =
         json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
     let sealed = |actor: Value| {
-        let plain = serde_json::to_vec(&json!({"commandId":"slack-1","sessionId":"session","clientMessageId":"slack-1-message","text":"Request from Slack (thread 1):\n\nwhat is this repo about?","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"}})).unwrap();
+        let plain = serde_json::to_vec(&json!({"commandId":"slack-1","sessionId":"session","clientMessageId":"slack-1-message","text":"Request from Slack (thread 1):\n\nwhat is this repo about?","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"intern-staging"}})).unwrap();
         let mut envelope:CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-1","kind":"messages.send","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();
         (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
         envelope
@@ -111,7 +111,7 @@ fn a_slack_request_on_a_team_computer_keeps_its_slack_label() {
     assert!(matches!(
         &payload.source,
         Some(zuse_protocol::slack::MessageSource::Slack { text, author: Some(author), channel: Some(channel) })
-            if text == "what is this repo about?" && author == "Ada Lovelace" && channel == "zapper-staging"
+            if text == "what is this repo about?" && author == "Ada Lovelace" && channel == "intern-staging"
     ));
     // The same label from an app sender is refused: only Slack ingress may set it.
     assert!(mailbox.decode(&sealed(member)).is_err());
@@ -139,7 +139,7 @@ fn a_slack_run_keeps_its_slack_label_only_with_the_slack_marker() {
     let member =
         json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
     let sealed = |actor: Value| {
-        let plain = serde_json::to_vec(&json!({"commandId":"slack-run","sessionId":"session","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"},"payload":{"kind":"run","messageId":"message","request":{"prompt":"Request from Slack:\n\nwhat is this repo about?","cwd":".","harness":"codex","model":"fixture","sandbox":"workspace-write"}}})).unwrap();
+        let plain = serde_json::to_vec(&json!({"commandId":"slack-run","sessionId":"session","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"intern-staging"},"payload":{"kind":"run","messageId":"message","request":{"prompt":"Request from Slack:\n\nwhat is this repo about?","cwd":".","harness":"codex","model":"fixture","sandbox":"workspace-write"}}})).unwrap();
         let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-run","kind":"zuse.session.run","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();
         (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
         envelope
@@ -152,7 +152,7 @@ fn a_slack_run_keeps_its_slack_label_only_with_the_slack_marker() {
     assert!(matches!(
         &run.author,
         Some(zuse_protocol::slack::MessageSource::Slack { author: Some(author), channel: Some(channel), .. })
-            if author == "Ada Lovelace" && channel == "zapper-staging"
+            if author == "Ada Lovelace" && channel == "intern-staging"
     ));
     assert!(run.source.is_none());
     // Without the server's Slack marker the payload's label is ignored and

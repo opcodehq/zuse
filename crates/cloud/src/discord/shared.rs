@@ -1,8 +1,8 @@
-//! The shared Zuse bot: which servers it is in, which Zappers people can tag
+//! The shared Zuse bot: which servers it is in, which Interns people can tag
 //! there, and how one bot answers under several names.
 use super::{worker::Link, *};
 use sqlx::Row;
-use zuse_protocol::zappers::{Zapper, ZapperAvatar};
+use zuse_protocol::interns::{Intern, InternAvatar};
 
 /// The Discord application Zuse runs. Deployments without one still let people
 /// bring their own bots.
@@ -58,12 +58,12 @@ impl Config {
     }
 }
 
-/// A Zapper someone can ask through the shared bot.
+/// An Intern someone can ask through the shared bot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Target {
     pub(super) account: String,
     pub(super) workspace: String,
-    pub(super) zapper: String,
+    pub(super) intern: String,
     /// What people call it in Discord.
     pub(super) name: String,
 }
@@ -71,18 +71,18 @@ pub(super) struct Target {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Persona {
     pub(super) name: String,
-    avatar: ZapperAvatar,
-    /// The Zapper's own picture, shown instead of the mascot.
+    avatar: InternAvatar,
+    /// The Intern's own picture, shown instead of the mascot.
     #[serde(default)]
     picture: Option<String>,
 }
 impl Persona {
-    pub(super) fn of(workspace: &str, zapper: &Zapper) -> Self {
+    pub(super) fn of(workspace: &str, intern: &Intern) -> Self {
         Self {
-            picture: crate::zapper_chat::avatars::picture_path(workspace, zapper),
-            name: role_name(&zapper.config.name),
-            avatar: zapper.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+            picture: crate::intern_chat::avatars::picture_path(workspace, intern),
+            name: role_name(&intern.config.name),
+            avatar: intern.config.avatar.clone().unwrap_or_else(|| {
+                zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
             }),
         }
     }
@@ -98,7 +98,7 @@ impl Webhook {
     }
 }
 
-/// A server member can be called anything, so can a Zapper; keep one line and
+/// A server member can be called anything, so can an Intern; keep one line and
 /// the length Discord allows for both roles and webhook names.
 pub(super) fn role_name(name: &str) -> String {
     let name: String = name
@@ -108,12 +108,12 @@ pub(super) fn role_name(name: &str) -> String {
         .collect();
     let name = name.trim();
     if name.is_empty() {
-        "Zapper".into()
+        "Intern".into()
     } else {
         name.into()
     }
 }
-/// The Zapper `text` starts by naming ("scout, fix it", "@Scout fix it"), and
+/// The Intern `text` starts by naming ("scout, fix it", "@Scout fix it"), and
 /// the rest of the text. The longest name wins, so "Scout Two" is not "Scout".
 /// Ties are ambiguous and return `None` so the requester gets picker buttons.
 pub(super) fn named<'a>(text: &str, targets: &'a [Target]) -> Option<(&'a Target, String)> {
@@ -205,13 +205,13 @@ impl Discord {
         Ok(sqlx::query_scalar("SELECT bot_id FROM zuse_rust_discord_bots WHERE zapper_id IS NULL AND status<>'off' LIMIT 1")
             .fetch_optional(&self.pool).await?)
     }
-    /// Let people tag `zapper` in a server, as a role with its name.
+    /// Let people tag `intern` in a server, as a role with its name.
     pub(super) async fn add_to_server(
         &self,
         account: &str,
         workspace: &str,
         guild: &str,
-        zapper: &Zapper,
+        intern: &Intern,
     ) -> Result<bool, ApiError> {
         let config = self.shared.as_ref().ok_or_else(unavailable)?;
         // Held until the role is stored, so two clicks cannot make two roles.
@@ -222,11 +222,11 @@ impl Discord {
             return Err(ApiError::not_found("discord_server_not_connected"));
         }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zappers WHERE guild_id=$1 AND workspace_id=$2 AND zapper_id=$3)")
-            .bind(guild).bind(workspace).bind(&zapper.id).fetch_one(&mut *tx).await?;
+            .bind(guild).bind(workspace).bind(&intern.id).fetch_one(&mut *tx).await?;
         if exists {
             return Ok(false);
         }
-        let name = role_name(&zapper.config.name);
+        let name = role_name(&intern.config.name);
         let role = self
             .api(
                 &config.token,
@@ -242,7 +242,7 @@ impl Discord {
             })?;
         let role = role["id"].as_str().ok_or_else(unavailable)?;
         sqlx::query("INSERT INTO zuse_rust_discord_zappers(guild_id,workspace_id,zapper_id,role_id,role_name) VALUES($1,$2,$3,$4,$5)")
-            .bind(guild).bind(workspace).bind(&zapper.id).bind(role).bind(&name).execute(&mut *tx).await?;
+            .bind(guild).bind(workspace).bind(&intern.id).bind(role).bind(&name).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -251,11 +251,11 @@ impl Discord {
         account: &str,
         workspace: &str,
         guild: &str,
-        zapper: &str,
+        intern: &str,
     ) -> Result<(), ApiError> {
         let config = self.shared.as_ref().ok_or_else(unavailable)?;
         let role: Option<String> = sqlx::query_scalar("DELETE FROM zuse_rust_discord_zappers z USING zuse_rust_discord_servers s WHERE s.guild_id=z.guild_id AND s.account_id=$1 AND z.guild_id=$2 AND z.workspace_id=$3 AND z.zapper_id=$4 RETURNING z.role_id")
-            .bind(account).bind(guild).bind(workspace).bind(zapper).fetch_optional(&self.pool).await?;
+            .bind(account).bind(guild).bind(workspace).bind(intern).fetch_optional(&self.pool).await?;
         // A role left behind only looks untidy; tagging it does nothing now.
         if let Some(role) = role {
             let _ = self
@@ -269,11 +269,11 @@ impl Discord {
         }
         Ok(())
     }
-    /// Follow a Zapper's new name in every server it is in.
-    pub(super) async fn rename_roles(&self, link: &Link, zapper: &Zapper) -> Result<(), ApiError> {
-        let name = role_name(&zapper.config.name);
+    /// Follow an Intern's new name in every server it is in.
+    pub(super) async fn rename_roles(&self, link: &Link, intern: &Intern) -> Result<(), ApiError> {
+        let name = role_name(&intern.config.name);
         let rows = sqlx::query("SELECT guild_id,role_id FROM zuse_rust_discord_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND role_name<>$3")
-            .bind(&link.workspace).bind(&link.zapper).bind(&name).fetch_all(&self.pool).await?;
+            .bind(&link.workspace).bind(&link.intern).bind(&name).fetch_all(&self.pool).await?;
         for row in rows {
             let (guild, role): (String, String) = (row.get("guild_id"), row.get("role_id"));
             // Stored even when refused: the next rename tries again.
@@ -293,7 +293,7 @@ impl Discord {
         }
         Ok(())
     }
-    /// The Zappers behind the roles a message tags.
+    /// The Interns behind the roles a message tags.
     pub(super) async fn tagged(
         &self,
         bot: &str,
@@ -315,7 +315,7 @@ impl Discord {
             .map(|row| (row.get("role_id"), target(row)))
             .collect())
     }
-    /// Who the sender can ask here: the server's Zappers, or in a direct
+    /// Who the sender can ask here: the server's Interns, or in a direct
     /// message those of every server account they are linked to.
     async fn reachable(&self, bot: &str, e: &Event) -> Result<Vec<Target>, ApiError> {
         let rows = sqlx::query("SELECT DISTINCT ON (z.workspace_id,z.zapper_id) z.workspace_id,z.zapper_id,z.role_name,s.account_id FROM zuse_rust_discord_zappers z JOIN zuse_rust_discord_servers s USING(guild_id) JOIN zuse_rust_discord_members m ON m.account_id=s.account_id AND m.user_id=$2 WHERE s.bot_id=$1 AND ($3::text IS NULL OR z.guild_id=$3) ORDER BY z.workspace_id,z.zapper_id")
@@ -334,10 +334,10 @@ impl Discord {
         let targets = self.reachable(bot, e).await?;
         let last: Option<(String, String)> = sqlx::query_as("SELECT workspace_id,zapper_id FROM zuse_rust_discord_threads WHERE bot_id=$1 AND channel_id=$2 AND zapper_id IS NOT NULL")
             .bind(bot).bind(&e.channel).fetch_optional(&self.pool).await?;
-        let last = last.and_then(|(workspace, zapper)| {
+        let last = last.and_then(|(workspace, intern)| {
             targets
                 .iter()
-                .find(|t| t.workspace == workspace && t.zapper == zapper)
+                .find(|t| t.workspace == workspace && t.intern == intern)
         });
         let chosen = if let Some((target, rest)) = named(&e.text, &targets) {
             e.text = rest;
@@ -359,7 +359,7 @@ impl Discord {
             let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_members m WHERE m.user_id=$1 AND ($2::text IS NULL OR m.account_id=(SELECT account_id FROM zuse_rust_discord_servers WHERE guild_id=$2)))")
                 .bind(&e.user).bind(&e.guild).fetch_one(&self.pool).await?;
             let text = if linked {
-                "No Zapper has been added here yet. In Zuse, open a Zapper's menu → Discord and turn on this server."
+                "No Intern has been added here yet. In Zuse, open an Intern's menu → Discord and turn on this server."
             } else {
                 NOT_LINKED
             };
@@ -371,7 +371,7 @@ impl Discord {
         self.save(bot, e, "ask", 0).await?;
         Ok(None)
     }
-    /// Ask who should take a request, with a button per Zapper.
+    /// Ask who should take a request, with a button per Intern.
     pub(super) async fn ask(&self, link: &Link, e: &Event) -> Result<(), Refusal> {
         let buttons: Vec<Value> = e
             .choices
@@ -439,7 +439,7 @@ impl Discord {
                         )
                         .bind(guild)
                         .bind(&target.workspace)
-                        .bind(&target.zapper)
+                        .bind(&target.intern)
                         .fetch_one(&self.pool)
                         .await?
                     }
@@ -447,10 +447,10 @@ impl Discord {
                 };
                 if !still_enabled {
                     self.set_phase(bot, id, "dead").await?;
-                    only_you("That Zapper is no longer enabled on this server.")
+                    only_you("That Intern is no longer enabled on this server.")
                 } else {
                     sqlx::query("UPDATE zuse_rust_discord_jobs SET account_id=$3,workspace_id=$4,zapper_id=$5,phase='queued',attempts=0,next_at=$6 WHERE bot_id=$1 AND event_id=$2 AND phase='choose'")
-                        .bind(bot).bind(id).bind(&target.account).bind(&target.workspace).bind(&target.zapper).bind(now())
+                        .bind(bot).bind(id).bind(&target.account).bind(&target.workspace).bind(&target.intern).bind(now())
                         .execute(&self.pool).await?;
                     json!({"type": 7, "data": {"content": format!("{} is on it.", target.name), "components": [], "allowed_mentions": {"parse": []}}})
                 }
@@ -467,7 +467,7 @@ impl Discord {
             .await;
         Ok(true)
     }
-    /// What was said in a thread before `e`, for a Zapper joining it.
+    /// What was said in a thread before `e`, for an Intern joining it.
     pub(super) async fn earlier(&self, link: &Link, e: &Event) -> Result<String, Refusal> {
         const LIMIT: usize = 6_000;
         let messages = self
@@ -551,7 +551,7 @@ impl Discord {
             .await?;
         Ok(())
     }
-    /// Post under the Zapper's name and picture. `None` when the bot has to
+    /// Post under the Intern's name and picture. `None` when the bot has to
     /// post as itself.
     pub(super) async fn post_as(
         &self,
@@ -631,22 +631,22 @@ fn target(row: &sqlx::postgres::PgRow) -> Target {
     Target {
         account: row.get("account_id"),
         workspace: row.get("workspace_id"),
-        zapper: row.get("zapper_id"),
+        intern: row.get("zapper_id"),
         name: row.get("role_name"),
     }
 }
-pub(super) const NOT_LINKED: &str = "I only take requests from linked Zuse accounts. In Zuse, open a Zapper's menu → Discord and connect your Discord account.";
+pub(super) const NOT_LINKED: &str = "I only take requests from linked Zuse accounts. In Zuse, open an Intern's menu → Discord and connect your Discord account.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_request_can_start_with_a_zappers_name() {
+    fn a_request_can_start_with_a_interns_name() {
         let targets = ["Scout", "Scout Two", "Élan"].map(|name| Target {
             account: "a".into(),
             workspace: "w".into(),
-            zapper: name.into(),
+            intern: name.into(),
             name: name.into(),
         });
         let who = |text: &str| named(text, &targets).map(|(t, rest)| (t.name.as_str(), rest));

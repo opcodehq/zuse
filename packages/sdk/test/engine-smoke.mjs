@@ -14,11 +14,11 @@ const serveCommand = basename(serverBinary).startsWith('zuse-server') ? [] : ['s
 const controlBinary = process.env.ZUSE_CONTROL_BINARY || join(repository, 'target/debug/zuse-control');
 const root = await mkdtemp(join(tmpdir(), 'zuse-control-smoke-'));
 // The engine keeps a profile per organization and user
-// (orgs/<org>/<user>/zappers); older engines used profiles/local.
-let discoveryFile = join(root, 'profiles/local/zappers/control.json');
+// (orgs/<org>/<user>/interns); older engines used profiles/local.
+let discoveryFile = join(root, 'profiles/local/interns/control.json');
 async function findDiscovery() {
   const found = (await readdir(root, { recursive: true }).catch(() => []))
-    .find(path => path.endsWith(join('zappers', 'control.json')));
+    .find(path => path.endsWith(join('interns', 'control.json')));
   if (found) discoveryFile = join(root, found);
   return found ? readFile(discoveryFile, 'utf8') : null;
 }
@@ -75,12 +75,12 @@ async function mcpProbe() {
   });
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
-  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ZapperFiles', arguments: { zapperId: 'smoke' } } }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'InternFiles', arguments: { internId: 'smoke' } } }) + '\n');
   const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
   try {
     await probe;
     const catalog = responses.find(response => response.id === 2).result.tools;
-    assert.ok(catalog.some(tool => tool.name === 'ZapperCommand' && tool.inputSchema.properties.commandId));
+    assert.ok(catalog.some(tool => tool.name === 'InternCommand' && tool.inputSchema.properties.commandId));
     const files = JSON.parse(responses.find(response => response.id === 3).result.content[0].text);
     assert.equal(files.find(file => file.path === 'NOTES.md').content, 'Keep this across restart');
     assert.ok(!catalog.some(tool => tool.name === 'UpdateStatus' || tool.name.startsWith('Watch') || tool.name === 'SubscribeTerminal'));
@@ -94,46 +94,46 @@ try {
   await start();
   const info = await api.call('EngineInfo');
   const config = { name: 'Smoke', purpose: 'Test durable coordination', homeDeviceId: info.deviceId, repositories: [], coordinatorModel: { harness: 'mock', model: null }, workerDeviceId: info.deviceId, maxConcurrentWorkers: 4, maxFollowups: 3 };
-  const create = { commandId: 'smoke-create', zapperId: 'smoke', expectedRevision: null, action: { type: 'create', config } };
+  const create = { commandId: 'smoke-create', internId: 'smoke', expectedRevision: null, action: { type: 'create', config } };
   const unauthorized = createZuseClient({ endpoint, token: 'invalid' });
   try {
-    await assert.rejects(unauthorized.zappers.command(create, { signal: AbortSignal.timeout(10000) }), error => error.code === 'unauthorized');
+    await assert.rejects(unauthorized.interns.command(create, { signal: AbortSignal.timeout(10000) }), error => error.code === 'unauthorized');
   } finally { unauthorized.close(); }
-  const initial = await api.zappers.command(create);
-  await api.zappers.command({ commandId: 'smoke-notes', zapperId: 'smoke', expectedRevision: null, action: { type: 'writeFile', path: 'NOTES.md', content: 'Keep this across restart', expectedVersion: 1 } });
-  assert.deepEqual(await api.zappers.command(create), initial);
-  await assert.rejects(api.zappers.command({ ...create, action: { type: 'delete' } }));
-  const files = JSON.parse(execFileSync(controlBinary, ['--discovery', discoveryFile, 'call', 'ZapperFiles', '{"zapperId":"smoke"}'], { encoding: 'utf8' }));
+  const initial = await api.interns.command(create);
+  await api.interns.command({ commandId: 'smoke-notes', internId: 'smoke', expectedRevision: null, action: { type: 'writeFile', path: 'NOTES.md', content: 'Keep this across restart', expectedVersion: 1 } });
+  assert.deepEqual(await api.interns.command(create), initial);
+  await assert.rejects(api.interns.command({ ...create, action: { type: 'delete' } }));
+  const files = JSON.parse(execFileSync(controlBinary, ['--discovery', discoveryFile, 'call', 'InternFiles', '{"internId":"smoke"}'], { encoding: 'utf8' }));
   assert.equal(files.find(file => file.path === 'NOTES.md').content, 'Keep this across restart');
-  const watch = api.zappers.watch({ signal: AbortSignal.timeout(10000) });
-  assert.equal((await watch.next()).value.find(zapper => zapper.id === 'smoke').revision, 2);
+  const watch = api.interns.watch({ signal: AbortSignal.timeout(10000) });
+  assert.equal((await watch.next()).value.find(intern => intern.id === 'smoke').revision, 2);
   const decision = { id: 'approval', workerChatId: null, question: 'Ready to ship?', answer: null };
-  const decide = await api.zappers.command({ commandId: 'smoke-decision', zapperId: 'smoke', expectedRevision: 2, action: { type: 'decide', decision } });
+  const decide = await api.interns.command({ commandId: 'smoke-decision', internId: 'smoke', expectedRevision: 2, action: { type: 'decide', decision } });
   assert.deepEqual(decide.decisions, [decision]);
-  assert.equal((await watch.next()).value.find(zapper => zapper.id === 'smoke').revision, 3);
+  assert.equal((await watch.next()).value.find(intern => intern.id === 'smoke').revision, 3);
   await watch.return();
-  await assert.rejects(api.zappers.command({ commandId: 'smoke-stale', zapperId: 'smoke', expectedRevision: 2, action: { type: 'setStatus', status: 'paused' } }));
-  await assert.rejects(api.zappers.command({ commandId: 'smoke-stale-file', zapperId: 'smoke', expectedRevision: null, action: { type: 'writeFile', path: 'NOTES.md', content: 'stale', expectedVersion: 1 } }));
-  await api.zappers.command({ commandId: 'smoke-restore', zapperId: 'smoke', expectedRevision: 3, action: { type: 'restoreFile', path: 'NOTES.md', version: 1, expectedVersion: 2 } });
-  assert.equal((await api.zappers.files('smoke')).find(file => file.path === 'NOTES.md').version, 3);
-  assert.equal((await api.zappers.files('smoke', true)).filter(file => file.path === 'NOTES.md').length, 3);
-  await api.zappers.command({ commandId: 'smoke-rewrite', zapperId: 'smoke', expectedRevision: 4, action: { type: 'writeFile', path: 'NOTES.md', content: 'Keep this across restart', expectedVersion: 3 } });
-  const fresh = await api.zappers.command({ commandId: 'smoke-fresh', zapperId: 'smoke', expectedRevision: 5, action: { type: 'freshConversation' } });
+  await assert.rejects(api.interns.command({ commandId: 'smoke-stale', internId: 'smoke', expectedRevision: 2, action: { type: 'setStatus', status: 'paused' } }));
+  await assert.rejects(api.interns.command({ commandId: 'smoke-stale-file', internId: 'smoke', expectedRevision: null, action: { type: 'writeFile', path: 'NOTES.md', content: 'stale', expectedVersion: 1 } }));
+  await api.interns.command({ commandId: 'smoke-restore', internId: 'smoke', expectedRevision: 3, action: { type: 'restoreFile', path: 'NOTES.md', version: 1, expectedVersion: 2 } });
+  assert.equal((await api.interns.files('smoke')).find(file => file.path === 'NOTES.md').version, 3);
+  assert.equal((await api.interns.files('smoke', true)).filter(file => file.path === 'NOTES.md').length, 3);
+  await api.interns.command({ commandId: 'smoke-rewrite', internId: 'smoke', expectedRevision: 4, action: { type: 'writeFile', path: 'NOTES.md', content: 'Keep this across restart', expectedVersion: 3 } });
+  const fresh = await api.interns.command({ commandId: 'smoke-fresh', internId: 'smoke', expectedRevision: 5, action: { type: 'freshConversation' } });
   assert.deepEqual(fresh.decisions, [decision]);
   assert.deepEqual(fresh.previousCoordinatorChats, [initial.coordinatorChatId]);
   assert.notEqual(fresh.coordinatorChatId, initial.coordinatorChatId);
   await mcpProbe();
   await stop();
   await start();
-  assert.equal((await api.zappers.files('smoke')).find(file => file.path === 'NOTES.md').version, 4);
-  assert.deepEqual(await api.zappers.command(create), initial);
-  const afterRestart = api.zappers.watch({ signal: AbortSignal.timeout(10000) });
-  assert.deepEqual((await afterRestart.next()).value.find(zapper => zapper.id === 'smoke').decisions, [decision]);
+  assert.equal((await api.interns.files('smoke')).find(file => file.path === 'NOTES.md').version, 4);
+  assert.deepEqual(await api.interns.command(create), initial);
+  const afterRestart = api.interns.watch({ signal: AbortSignal.timeout(10000) });
+  assert.deepEqual((await afterRestart.next()).value.find(intern => intern.id === 'smoke').decisions, [decision]);
   await afterRestart.return();
-  const deletion = { commandId: 'smoke-delete', zapperId: 'smoke', expectedRevision: 6, action: { type: 'delete' } };
-  assert.equal(await api.zappers.command(deletion), null);
-  assert.equal(await api.zappers.command(deletion), null);
-  await assert.rejects(api.zappers.files('smoke'));
+  const deletion = { commandId: 'smoke-delete', internId: 'smoke', expectedRevision: 6, action: { type: 'delete' } };
+  assert.equal(await api.interns.command(deletion), null);
+  assert.equal(await api.interns.command(deletion), null);
+  await assert.rejects(api.interns.files('smoke'));
   console.log('SDK, CLI and MCP engine smoke passed, including restart and command replay.');
 } finally {
   await stop();

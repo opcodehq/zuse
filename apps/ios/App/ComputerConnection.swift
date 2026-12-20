@@ -6,8 +6,8 @@ import ZuseCore
 /// holds up the others. The workspace shows a chat through whichever one it has in focus.
 @MainActor @Observable final class ComputerConnection {
   private(set) var source: WorkspaceModel.Source
-  /// Zappers hosted here, live from `WatchZappers`.
-  let zappers = ZapperStore()
+  /// Interns hosted here, live from `WatchInterns`.
+  let interns = InternStore()
   let pullRequests: PullRequestStore
   var name: String?
   var projects: [ProjectRow] = []
@@ -52,7 +52,7 @@ import ZuseCore
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
   @ObservationIgnored private var issueTask: Task<Void, Never>?
   @ObservationIgnored private var interruptionTask: Task<Void, Never>?
-  @ObservationIgnored private weak var zappersClient: RPCClient?
+  @ObservationIgnored private weak var internsClient: RPCClient?
   @ObservationIgnored private weak var pullRequestsClient: RPCClient?
   /// Held while the connection runs through an SSH port forward.
   @ObservationIgnored private var sshLease: SSHSession?
@@ -227,7 +227,7 @@ import ZuseCore
     unreachable = false
     problem = nil
     state = "Not connected"
-    zappers.detach()
+    interns.detach()
     pullRequests.detach()
     projects = []
     sessions = []
@@ -633,9 +633,9 @@ import ZuseCore
   /// Attaches what reads from this computer beyond its lists.
   func attachStores(pullRequests wantsPullRequests: Bool) {
     guard let rpc else { return }
-    if zappersClient !== rpc {
-      zappersClient = rpc
-      zappers.attach(rpc)
+    if internsClient !== rpc {
+      internsClient = rpc
+      interns.attach(rpc)
     }
     if wantsPullRequests, pullRequestsClient !== rpc {
       pullRequestsClient = rpc

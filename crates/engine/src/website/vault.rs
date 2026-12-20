@@ -22,7 +22,7 @@ pub(crate) struct Desktop {
     path: Option<PathBuf>,
     device: String,
     account: Account,
-    zappers: crate::zappers::Zappers,
+    interns: crate::interns::Interns,
 }
 
 static DESKTOPS: LazyLock<Mutex<HashMap<String, Weak<Desktop>>>> = LazyLock::new(Default::default);
@@ -32,7 +32,7 @@ impl Desktop {
         path: &Path,
         device: &str,
         account: Account,
-        zappers: crate::zappers::Zappers,
+        interns: crate::interns::Interns,
     ) -> Arc<Self> {
         #[cfg(unix)]
         let root = path.canonicalize().ok();
@@ -42,7 +42,7 @@ impl Desktop {
             path: root.map(|root| root.join("website-vault").join("items.sqlite")),
             device: device.into(),
             account,
-            zappers,
+            interns,
         });
         let mut desktops = DESKTOPS.lock().unwrap_or_else(|e| e.into_inner());
         desktops.retain(|_, d| d.strong_count() != 0);
@@ -57,7 +57,7 @@ impl Desktop {
 #[derive(Clone)]
 pub struct Vault {
     desktop: Weak<Desktop>,
-    zapper: String,
+    intern: String,
     session: CancellationToken,
     identity: CancellationToken,
     scope: [u8; 32],
@@ -116,7 +116,7 @@ pub fn local_vault(
     profile: &str,
     device: &str,
     owner: Option<&str>,
-    zapper: &str,
+    intern: &str,
 ) -> Option<Vault> {
     let desktop = DESKTOPS.lock().ok()?.get(profile)?.upgrade()?;
     let (actor, session, identity) = desktop.account.website_session()?;
@@ -125,10 +125,10 @@ pub fn local_vault(
     }
     let vault = Vault {
         desktop: Arc::downgrade(&desktop),
-        zapper: zapper.to_owned(),
+        intern: intern.to_owned(),
         session,
         identity,
-        scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, zapper)).ok()?).into(),
+        scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, intern)).ok()?).into(),
     };
     vault.current().then_some(vault)
 }
@@ -252,8 +252,8 @@ impl Vault {
 
     pub fn manage(&self, chat: &str, forget: Option<&Item>) -> (Option<Vec<Item>>, bool) {
         let home = self.desktop.upgrade().is_some_and(|desktop| {
-            desktop.zappers.get(&self.zapper).is_ok_and(|zapper| {
-                zapper.config.home_device_id == desktop.device && zapper.coordinator_chat_id == chat
+            desktop.interns.get(&self.intern).is_ok_and(|intern| {
+                intern.config.home_device_id == desktop.device && intern.coordinator_chat_id == chat
             })
         });
         if !home || !self.current() {
@@ -420,13 +420,13 @@ impl Vault {
 #[cfg(test)]
 #[tokio::test]
 async fn checkout_cancellation_orderings() {
-    use crate::zappers::{
-        Zappers,
+    use crate::interns::{
+        Interns,
         tests::{command, create},
     };
     use std::cell::RefCell;
     use tokio::sync::oneshot;
-    use zuse_protocol::zappers::{ZapperAction, ZapperStatus};
+    use zuse_protocol::interns::{InternAction, InternStatus};
     thread_local! {
         static READER: RefCell<Option<(Connection, CancellationToken)>> = const { RefCell::new(None) };
     }
@@ -476,16 +476,16 @@ async fn checkout_cancellation_orderings() {
         );
     }
 
-    let store = Zappers::open(folder.path(), "local").unwrap();
+    let store = Interns::open(folder.path(), "local").unwrap();
     create(&store, "shop");
     let shop = store.get("shop").unwrap();
     let pause_and_resume = |phase: &str| {
-        for status in [ZapperStatus::Paused, ZapperStatus::Active] {
+        for status in [InternStatus::Paused, InternStatus::Active] {
             store
                 .command(command(
                     &shop.id,
                     &format!("{phase}-{status:?}"),
-                    ZapperAction::SetStatus { status },
+                    InternAction::SetStatus { status },
                 ))
                 .unwrap();
         }
@@ -498,7 +498,7 @@ async fn checkout_cancellation_orderings() {
             device: "local".into(),
             requested: vec![],
             owner: None,
-            zapper_id: shop.id.clone(),
+            intern_id: shop.id.clone(),
             name: shop.config.name.clone(),
             chat: shop.coordinator_chat_id.clone(),
             url: "https://shop.test/checkout".parse().unwrap(),
@@ -541,7 +541,7 @@ async fn checkout_cancellation_orderings() {
         pause_and_resume("before");
         assert_eq!(site.cancel.is_cancelled(), !replay);
         let sent = site
-            .admission(|| store.get(&shop.id).unwrap().status == ZapperStatus::Active)
+            .admission(|| store.get(&shop.id).unwrap().status == InternStatus::Active)
             .is_some_and(|_guard| {
                 Reservation::authorize(&mut reservation, || !site.cancel.is_cancelled()).is_ok()
             });

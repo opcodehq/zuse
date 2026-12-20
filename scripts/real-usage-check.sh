@@ -37,7 +37,7 @@ set -uo pipefail
 # Known failures on main: flow -> the PR or branch expected to fix it.
 # Remove a line when its fix lands and the flow passes on main.
 declare -A expected=(
-  [7]="a cloud Zapper's worker thread stays on Thread is starting: the server refused create-thread (cloud_orchestration_source_config_missing) for a coordinator whose turns all came from the computer; #1046 (drop this once flow 7 passes on main)"
+  [7]="a cloud Intern's worker thread stays on Thread is starting: the server refused create-thread (cloud_orchestration_source_config_missing) for a coordinator whose turns all came from the computer; #1046 (drop this once flow 7 passes on main)"
   [8]="team computers replace a healthy socket every ~17 s; #1037 (skips until staging has a team)"
 )
 

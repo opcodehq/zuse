@@ -421,20 +421,20 @@ impl Shell {
         })
     }
 
-    /// Keep every computer's Zappers reachable regardless of the selected conversation.
-    pub(super) fn render_computer_zappers(
+    /// Keep every computer's Interns reachable regardless of the selected conversation.
+    pub(super) fn render_computer_interns(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let choices = self.zapper_computer_choices(cx);
+        let choices = self.intern_computer_choices(cx);
         if choices.is_empty() {
             return Empty.into_any_element();
         }
-        let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
-        // Every computer's Zapper rows, each drawn from its own state.
+        let mut sections = vec![self.intern_sidebar_heading(theme, cx)];
+        // Every computer's Intern rows, each drawn from its own state.
         for on in self.row_computers(cx) {
-            sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
+            sections.push(self.render_intern_sidebar_rows(&on, theme, cx));
         }
         div()
             .flex()
@@ -443,8 +443,8 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
-        if !self.state.read(cx).zappers_enabled(cx) {
+    pub(super) fn intern_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+        if !self.state.read(cx).interns_enabled(cx) {
             return Vec::new();
         }
         let sources = self.computer_sources(cx);
@@ -458,25 +458,25 @@ impl Shell {
                         source.data.read(cx).engine().is_some_and(|engine| {
                             engine
                                 .engine_info()
-                                .supports(zuse_protocol::zappers::CAPABILITY)
+                                .supports(zuse_protocol::interns::CAPABILITY)
                         })
                     })
             })
             .collect()
     }
 
-    pub(super) fn pick_new_zapper_computer(&mut self, cx: &mut Context<Self>) {
-        let choices = self.zapper_computer_choices(cx);
+    pub(super) fn pick_new_intern_computer(&mut self, cx: &mut Context<Self>) {
+        let choices = self.intern_computer_choices(cx);
         let Some(choice) = choices
             .iter()
-            .find(|c| c.online && c.key == self.zapper_ui.computer)
+            .find(|c| c.online && c.key == self.intern_ui.computer)
             .or_else(|| choices.iter().find(|c| c.online))
             .or_else(|| choices.first())
         else {
             return;
         };
-        self.zapper_ui.computer = choice.key.clone();
-        self.open_new_zapper(cx);
+        self.intern_ui.computer = choice.key.clone();
+        self.open_new_intern(cx);
     }
 
     pub(super) fn sidebar_filter_space(&self, id: &str, cx: &App) -> Option<zuse_protocol::Space> {
@@ -552,11 +552,11 @@ impl Shell {
     /// (an alias) opens on that computer.
     pub(super) fn open_computer_chat(&mut self, target: ComputerRow, cx: &mut Context<Self>) {
         if let Some(chat) = target.row.chat()
-            && !self.state.read(cx).zappers_enabled(cx)
+            && !self.state.read(cx).interns_enabled(cx)
             && self
                 .computers
                 .client_of(&target.computer)
-                .is_some_and(|source| source.read(cx).is_zapper_chat(chat))
+                .is_some_and(|source| source.read(cx).is_intern_chat(chat))
         {
             return;
         }
@@ -622,7 +622,7 @@ impl Shell {
         let filter = thread_search::take_attention_filter(&mut terms);
         let now = Utc::now();
         let mut ranked = Vec::new();
-        let zappers = self.state.read(cx).zappers_enabled(cx);
+        let interns = self.state.read(cx).interns_enabled(cx);
         for source in sources {
             let state = source.data.read(cx);
             let attention = state.attention_view();
@@ -637,7 +637,7 @@ impl Shell {
             );
             for chat in state.chats.iter().filter(|chat| {
                 chat.is_top_level()
-                    && (zappers || !state.is_zapper_row(chat))
+                    && (interns || !state.is_intern_row(chat))
                     && state
                         .local_device_id
                         .as_deref()
@@ -1021,7 +1021,7 @@ impl Shell {
         let status = rail
             .then(|| self.render_cloud_sidebar_status(theme, cx))
             .flatten();
-        let zappers = (!rail).then(|| self.render_computer_zappers(theme, cx));
+        let interns = (!rail).then(|| self.render_computer_interns(theme, cx));
         let footer = (!rail).then(|| {
             div()
                 .px(px(8.))
@@ -1049,7 +1049,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
                     .px(px(Theme::SPACE_SM))
-                    .children(zappers)
+                    .children(interns)
                     .child(self.render_sidebar_list_heading(theme, cx))
                     .children(elements)
                     // The source slot stays in its project; paint the carried
@@ -1077,11 +1077,11 @@ impl Shell {
         cx: &App,
     ) -> Vec<(zuse_protocol::ChatIndicator, &'a zuse_protocol::Chat)> {
         let filter = self.computer_project_filter(on, filter, cx);
-        let zappers = self.state.read(cx).zappers_enabled(cx);
+        let interns = self.state.read(cx).interns_enabled(cx);
         state
             .sidebar_chats(now, filter.as_deref())
             .into_iter()
-            .filter(|(_, chat)| zappers || !state.is_zapper_row(chat))
+            .filter(|(_, chat)| interns || !state.is_intern_row(chat))
             .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
             .collect()
     }
@@ -1517,7 +1517,7 @@ impl Shell {
         let status = rail
             .then(|| self.render_cloud_sidebar_status(theme, cx))
             .flatten();
-        let zappers = (!rail).then(|| self.render_computer_zappers(theme, cx));
+        let interns = (!rail).then(|| self.render_computer_interns(theme, cx));
         let footer = (!rail).then(|| {
             div()
                 .px(px(8.))
@@ -1535,7 +1535,7 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
             .px(px(Theme::SPACE_SM))
-            .children(zappers)
+            .children(interns)
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
         div()
@@ -1822,7 +1822,7 @@ mod tests {
         })
     }
 
-    /// This computer's engine as the cloud sees it: signed in, and a Zapper's
+    /// This computer's engine as the cloud sees it: signed in, and an Intern's
     /// computer starting, or asleep when `paused`. Counts the wakes asked of
     /// it, and the non-interactive connections opened through it.
     #[derive(Default)]
@@ -1838,10 +1838,10 @@ mod tests {
         /// `cacheOnly`), and how many times it was read.
         cached: std::sync::Mutex<Option<serde_json::Value>>,
         cached_reads: std::sync::atomic::AtomicUsize,
-        /// Serve this computer's chats as a Zapper turn that saved an
+        /// Serve this computer's chats as an Intern turn that saved an
         /// automation ([`automation_turn`]).
-        zapper_transcript: bool,
-        /// Every Zapper automations call asked of this computer.
+        intern_transcript: bool,
+        /// Every Intern automations call asked of this computer.
         automation_calls: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
@@ -1855,11 +1855,11 @@ mod tests {
             use futures::StreamExt as _;
             use serde_json::json;
             use zuse_protocol::methods;
-            if method == zuse_protocol::control::ZAPPER_AUTOMATIONS {
+            if method == zuse_protocol::control::INTERN_AUTOMATIONS {
                 self.automation_calls.lock().unwrap().push(params);
                 return Ok(zuse_rpc::RpcReply::Value(json!([])));
             }
-            if self.zapper_transcript && method == methods::WATCH_DOC_MESSAGES {
+            if self.intern_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
             }
             if method == methods::CLOUD_HISTORY && params["cacheOnly"] == true {
@@ -1908,13 +1908,13 @@ mod tests {
         }
     }
 
-    /// A Zapper's cloud computer's own engine, once its relayed connection is
+    /// An Intern's cloud computer's own engine, once its relayed connection is
     /// up: each doc's live transcript (one reply, `live-<doc>`), and the
-    /// Zapper's usage.
-    struct ZapperComputer;
+    /// Intern's usage.
+    struct InternComputer;
 
     #[async_trait::async_trait]
-    impl zuse_rpc::RpcService for ZapperComputer {
+    impl zuse_rpc::RpcService for InternComputer {
         async fn handle(
             &self,
             method: &str,
@@ -1935,7 +1935,7 @@ mod tests {
                             .chain(futures::stream::pending()),
                     )))
                 }
-                zuse_protocol::usage::ZAPPER_SUMMARY => Ok(zuse_rpc::RpcReply::Value(
+                zuse_protocol::usage::INTERN_SUMMARY => Ok(zuse_rpc::RpcReply::Value(
                     serde_json::json!(zuse_protocol::usage::ScopedSummary {
                         generated_at: Utc::now(),
                         summary: zuse_protocol::usage::Summary {
@@ -1959,7 +1959,7 @@ mod tests {
         }
     }
 
-    /// A cloud Zapper's computer whose coordinator turn saved an automation;
+    /// A cloud Intern's computer whose coordinator turn saved an automation;
     /// records the automations calls asked of it.
     #[derive(Default)]
     struct AutomationComputer {
@@ -1975,17 +1975,17 @@ mod tests {
         ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
             match method {
                 zuse_protocol::methods::WATCH_DOC_MESSAGES => Ok(automation_turn_stream()),
-                zuse_protocol::control::ZAPPER_AUTOMATIONS => {
+                zuse_protocol::control::INTERN_AUTOMATIONS => {
                     self.automation_calls.lock().unwrap().push(params);
                     Ok(zuse_rpc::RpcReply::Value(serde_json::json!([])))
                 }
-                _ => ZapperComputer.handle(method, params).await,
+                _ => InternComputer.handle(method, params).await,
             }
         }
     }
 
     /// A coordinator turn that saved "Hourly SEO check" with its
-    /// `zapper_automation` tool, folded from the agent's events and
+    /// `intern_automation` tool, folded from the agent's events and
     /// sanitized as the engine does, then said so.
     fn automation_turn() -> zuse_model::SessionMessageEntry {
         use zuse_protocol::{AgentEvent, ToolCall};
@@ -2000,8 +2000,8 @@ mod tests {
                 id: "save".into(),
                 call: ToolCall::Mcp {
                     server: "zuse".into(),
-                    tool: "zapper_automation".into(),
-                    input: Some(serde_json::json!({"zapperId": "z", "action": "save",
+                    tool: "intern_automation".into(),
+                    input: Some(serde_json::json!({"internId": "z", "action": "save",
                         "automation": {"name": "Hourly SEO check", "prompt": "Check rankings",
                             "triggers": [{"_tag": "schedule", "cron": "0 * * * *"}]}})),
                 },
@@ -2057,39 +2057,39 @@ mod tests {
         }
     }
 
-    /// The owner's new cloud Zapper "seo agent" on computer `seo-computer`,
+    /// The owner's new cloud Intern "seo agent" on computer `seo-computer`,
     /// with one thread on `thread-computer` (session `s-1` there).
-    fn seo_zapper() -> zuse_protocol::zappers::Zapper {
-        let launch = serde_json::json!({"zapperId": "seo", "commandId": "zapper-launch-seo",
+    fn seo_intern() -> zuse_protocol::interns::Intern {
+        let launch = serde_json::json!({"internId": "seo", "commandId": "intern-launch-seo",
             "action": {"type": "create", "config": {"name": "seo agent", "purpose": "",
                 "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
                 "repositories": [],
                 "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
                 "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
-        let mut zapper = zuse_protocol::zappers::launch_placeholder(&launch).unwrap();
-        zapper.workers = serde_json::from_value(serde_json::json!([{"chatId": "zapper-worker-1",
+        let mut intern = zuse_protocol::interns::launch_placeholder(&launch).unwrap();
+        intern.workers = serde_json::from_value(serde_json::json!([{"chatId": "intern-worker-1",
             "deviceId": "", "spaceId": "", "objective": "Keyword research", "followups": 0}]))
         .unwrap();
-        zapper
+        intern
     }
 
-    /// The account's list now names the Zapper, its computer and its thread.
-    fn list_seo_zapper(state: &Entity<AppState>, cx: &mut gpui::VisualTestContext) {
-        let zapper = seo_zapper();
+    /// The account's list now names the Intern, its computer and its thread.
+    fn list_seo_intern(state: &Entity<AppState>, cx: &mut gpui::VisualTestContext) {
+        let intern = seo_intern();
         state.update(cx, |state, cx| {
-            let snapshot: zuse_protocol::zappers::ZapperSnapshot =
+            let snapshot: zuse_protocol::interns::InternSnapshot =
                 serde_json::from_value(serde_json::json!({
-                    "zapper": zapper, "files": [], "events": [],
-                    "threads": {"zapper-worker-1":
+                    "intern": intern, "files": [], "events": [],
+                    "threads": {"intern-worker-1":
                         {"workspaceId": "thread-computer", "sessionId": "s-1"}}}))
                 .unwrap();
             state
-                .cloud_zapper_workspaces
-                .insert(zapper.id.clone(), "seo-computer".into());
+                .cloud_intern_workspaces
+                .insert(intern.id.clone(), "seo-computer".into());
             state
-                .cloud_zapper_snapshots
-                .insert(zapper.id.clone(), snapshot);
-            state.zappers = vec![zapper];
+                .cloud_intern_snapshots
+                .insert(intern.id.clone(), snapshot);
+            state.interns = vec![intern];
             cx.notify();
         });
     }
@@ -2102,8 +2102,8 @@ mod tests {
     }
 
     /// A window whose computer is signed in to the cloud, through
-    /// `controller`, with Zappers on; the account has not listed any yet.
-    fn cloud_zapper_window(
+    /// `controller`, with Interns on; the account has not listed any yet.
+    fn cloud_intern_window(
         cx: &mut TestAppContext,
         controller: std::sync::Arc<CloudController>,
     ) -> (
@@ -2123,7 +2123,7 @@ mod tests {
         cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                settings.experimental_zappers.insert("user:owner".into());
+                settings.experimental_interns.insert("user:owner".into());
             });
         });
         let state = cx.new(|_| AppState::new());
@@ -2141,19 +2141,19 @@ mod tests {
     }
 
     /// The computer `key`'s state, connected to its relayed engine (the
-    /// `ZapperComputer` fake), with its chat `chat` selected again so its
+    /// `InternComputer` fake), with its chat `chat` selected again so its
     /// transcript streams from that engine.
-    fn connect_zapper_computer(
+    fn connect_intern_computer(
         root: &Entity<Shell>,
         key: &str,
         chat: &str,
         cx: &mut gpui::VisualTestContext,
     ) -> Entity<AppState> {
-        connect_zapper_computer_to(root, key, chat, std::sync::Arc::new(ZapperComputer), cx)
+        connect_intern_computer_to(root, key, chat, std::sync::Arc::new(InternComputer), cx)
     }
 
-    /// [`connect_zapper_computer`], with `engine` as that computer's engine.
-    fn connect_zapper_computer_to(
+    /// [`connect_intern_computer`], with `engine` as that computer's engine.
+    fn connect_intern_computer_to(
         root: &Entity<Shell>,
         key: &str,
         chat: &str,
@@ -2172,31 +2172,31 @@ mod tests {
         client
     }
 
-    /// A new cloud Zapper's conversation is its computer's chat, opened in
+    /// A new cloud Intern's conversation is its computer's chat, opened in
     /// the same views as this computer's (another computer, read through its
     /// relayed engine). Fed the same session events, it reads exactly like a
-    /// local Zapper's state: the plain thinking line from the moment it opens
+    /// local Intern's state: the plain thinking line from the moment it opens
     /// on a computer still starting (never a starting banner or word), its question still up when the owner
-    /// types instead of answering, and the Zapper working line while a turn
+    /// types instead of answering, and the Intern working line while a turn
     /// runs. (ZAP-9)
     #[gpui::test]
-    fn a_new_cloud_zapper_opens_on_its_computer_and_reads_starting(cx: &mut TestAppContext) {
+    fn a_new_cloud_intern_opens_on_its_computer_and_reads_starting(cx: &mut TestAppContext) {
         use crate::turn_activity::{Line, TurnActivity};
         let controller = std::sync::Arc::new(CloudController::default());
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
-        let zapper = seo_zapper();
-        let coordinator = zapper.coordinator_chat_id.clone();
-        // What the Zapper's creation does once the server answers.
-        list_seo_zapper(&state, cx);
+        let intern = seo_intern();
+        let coordinator = intern.coordinator_chat_id.clone();
+        // What the Intern's creation does once the server answers.
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
         let client = root.read_with(cx, |shell, cx| {
             assert_eq!(shell.front_key(cx), key, "its computer is in front");
-            assert_eq!(shell.zapper_ui.computer, key);
+            assert_eq!(shell.intern_ui.computer, key);
             assert!(
                 shell.computers.remote().is_empty(),
                 "never a sidebar computer"
@@ -2206,10 +2206,10 @@ mod tests {
                 .client_of(&key)
                 .expect("its computer is listed")
         });
-        // A local Zapper's state, fed the same session events.
+        // A local Intern's state, fed the same session events.
         let local = cx.new(|_| {
             let mut local = AppState::new();
-            local.zappers = vec![zapper.clone()];
+            local.interns = vec![intern.clone()];
             local.selected_chat = Some(coordinator.clone());
             local
         });
@@ -2226,7 +2226,7 @@ mod tests {
         client.read_with(cx, |client, _| {
             assert!(client.hosted_on_cloud_computer);
             assert_eq!(client.selected_chat.as_deref(), Some(coordinator.as_str()));
-            assert!(client.selected_chat_is_zapper_coordinator());
+            assert!(client.selected_chat_is_intern_coordinator());
             assert!(client.transcript.is_empty(), "nothing said yet");
         });
         let starting = Line::Working {
@@ -2237,7 +2237,7 @@ mod tests {
         assert_eq!(
             line(&local, cx),
             line(&client, cx),
-            "same as a local Zapper"
+            "same as a local Intern"
         );
 
         // Its hello asks where to start, and the owner types instead of
@@ -2277,7 +2277,7 @@ mod tests {
         );
         assert_eq!(question(&local, cx), question(&client, cx));
 
-        // A turn runs: the Zapper's working line on both, never a cloud
+        // A turn runs: the Intern's working line on both, never a cloud
         // stage such as "Agent working…".
         let started = Utc::now() - chrono::Duration::seconds(5);
         for state in [&client, &local] {
@@ -2308,7 +2308,7 @@ mod tests {
         assert_eq!(line(&local, cx), working);
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         root.read_with(cx, |shell, _| {
@@ -2317,29 +2317,29 @@ mod tests {
         });
     }
 
-    /// A cloud Zapper's panels read its computer's own engine, as a local
-    /// Zapper's read this computer's: a background agent's live transcript
-    /// (never the saved snapshot) and the Zapper's usage (never $0.00 from
+    /// A cloud Intern's panels read its computer's own engine, as a local
+    /// Intern's read this computer's: a background agent's live transcript
+    /// (never the saved snapshot) and the Intern's usage (never $0.00 from
     /// this computer). (ZAP-16)
     #[gpui::test]
-    fn a_cloud_zappers_panels_read_its_own_computer(cx: &mut TestAppContext) {
+    fn a_cloud_interns_panels_read_its_own_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController::default());
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
-        let coordinator = seo_zapper().coordinator_chat_id;
-        list_seo_zapper(&state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
-        let client = connect_zapper_computer(&root, &key, &coordinator, cx);
+        let client = connect_intern_computer(&root, &key, &coordinator, cx);
         pump_cloud(&runtime, cx);
         // The background agent's panel, opened from the composer's tray.
         let doc = format!("{coordinator}--sub--toolu_research");
         root.update(cx, |shell, cx| {
             assert!(
-                shell.zapper_computer_live(cx),
+                shell.intern_computer_live(cx),
                 "read live, not its snapshot"
             );
             shell.chat_surface.clone().update(cx, |surface, cx| {
@@ -2358,13 +2358,13 @@ mod tests {
             assert_eq!(rows.len(), 1, "the background agent's live transcript");
             assert_eq!(rows[0].id, format!("live-{doc}"));
         });
-        // The header's Zapper usage.
+        // The header's Intern usage.
         root.update(cx, |shell, cx| {
             shell.render_agent_usage(&Theme::default(), cx);
         });
         pump_cloud(&runtime, cx);
         root.read_with(cx, |shell, _| {
-            assert_eq!(shell.agent_usage_cost("zapper"), Some(1.25));
+            assert_eq!(shell.agent_usage_cost("intern"), Some(1.25));
         });
     }
 
@@ -2378,19 +2378,19 @@ mod tests {
     ) {
         settings_redraw(cx);
         assert!(
-            cx.debug_bounds("zapper-automation-marker").is_some(),
+            cx.debug_bounds("intern-automation-marker").is_some(),
             "the Created automation row is on screen"
         );
-        assert!(cx.debug_bounds("zapper-automation-marker-name").is_some());
+        assert!(cx.debug_bounds("intern-automation-marker-name").is_some());
         assert!(
-            cx.debug_bounds("zapper-automation-marker-off").is_some(),
-            "a Zapper's automation is saved off"
+            cx.debug_bounds("intern-automation-marker-off").is_some(),
+            "an Intern's automation is saved off"
         );
         let transcript = root.read_with(cx, |shell, cx| {
             shell.chat_surface.read(cx).chat.transcript().clone()
         });
         transcript.update(cx, |_, cx| {
-            cx.emit(crate::transcript::TranscriptEvent::OpenZapperAutomation {
+            cx.emit(crate::transcript::TranscriptEvent::OpenInternAutomation {
                 automation_id: "auto-1".into(),
             })
         });
@@ -2421,37 +2421,37 @@ mod tests {
         });
     }
 
-    /// A Zapper's saved automation reads as one "Created automation" row with
-    /// its name and Off, and a click opens it on that Zapper's page (its
-    /// Overview, the automation expanded) read from the Zapper's own engine:
-    /// the same row and the same opening for a local and a cloud Zapper.
+    /// An Intern's saved automation reads as one "Created automation" row with
+    /// its name and Off, and a click opens it on that Intern's page (its
+    /// Overview, the automation expanded) read from the Intern's own engine:
+    /// the same row and the same opening for a local and a cloud Intern.
     /// (ZAP-21)
     #[gpui::test]
-    fn a_created_automation_row_opens_it_on_the_zapper_page_local_and_cloud(
+    fn a_created_automation_row_opens_it_on_the_intern_page_local_and_cloud(
         cx: &mut TestAppContext,
     ) {
-        use zuse_protocol::presentation::zapper_panel::{ZapperPage, ZapperTab};
+        use zuse_protocol::presentation::intern_panel::{InternPage, InternTab};
         let controller = std::sync::Arc::new(CloudController {
-            zapper_transcript: true,
+            intern_transcript: true,
             ..Default::default()
         });
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
         cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
         let opened = |root: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
             root.read_with(cx, |shell, _| {
                 (
-                    shell.zapper_ui.automations.open.clone(),
+                    shell.intern_ui.automations.open.clone(),
                     shell
-                        .zapper_ui
+                        .intern_ui
                         .tabs
-                        .is_active(&ZapperPage::Section(ZapperTab::Overview)),
+                        .is_active(&InternPage::Section(InternTab::Overview)),
                 )
             })
         };
 
-        // A local Zapper, on this computer.
-        let local: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
+        // A local Intern, on this computer.
+        let local: zuse_protocol::interns::Intern = serde_json::from_value(serde_json::json!({
             "id": "local-seo", "revision": 1, "status": "active",
             "config": {"name": "local seo", "purpose": "", "homeDeviceId": "local",
                 "repositories": [], "coordinatorModel": {"harness": "mock"},
@@ -2463,7 +2463,7 @@ mod tests {
         cx.update(|_, cx| seed_state(&state, "local", "Laptop", cx));
         root.update(cx, |shell, _| shell.reduced_motion = true);
         state.update(cx, |state, cx| {
-            state.zappers = vec![local];
+            state.interns = vec![local];
             state.chats.push(
                 serde_json::from_value(serde_json::json!({
                     "id": "local-coordinator", "title": "local seo", "spaceId": "project",
@@ -2492,82 +2492,82 @@ mod tests {
         {
             let calls = controller.automation_calls.lock().unwrap();
             let read = calls.last().expect("the list is read on open");
-            assert_eq!(read["zapperId"], "local-seo");
+            assert_eq!(read["internId"], "local-seo");
             assert_eq!(read["action"], "list");
         }
 
-        // A cloud Zapper: its conversation comes from its computer's engine,
+        // A cloud Intern: its conversation comes from its computer's engine,
         // and so does the list.
-        let coordinator = seo_zapper().coordinator_chat_id;
-        list_seo_zapper(&state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
         let computer = std::sync::Arc::new(AutomationComputer::default());
-        connect_zapper_computer_to(&root, &key, &coordinator, computer.clone(), cx);
+        connect_intern_computer_to(&root, &key, &coordinator, computer.clone(), cx);
         pump_cloud(&runtime, cx);
-        root.update(cx, |shell, _| shell.zapper_ui.automations.open = None);
+        root.update(cx, |shell, _| shell.intern_ui.automations.open = None);
         assert_automation_row(&root, cx);
         open_automation_from_row(&root, &runtime, cx);
         assert_eq!(opened(&root, cx), (Some("auto-1".into()), true));
         let calls = computer.automation_calls.lock().unwrap();
         let read = calls
             .last()
-            .expect("the list is read from the Zapper's computer");
-        assert_eq!(read["zapperId"], "seo");
+            .expect("the list is read from the Intern's computer");
+        assert_eq!(read["internId"], "seo");
         assert_eq!(read["action"], "list");
     }
 
-    /// A cloud Zapper's thread opens from its strip on the thread's own
-    /// computer, as the Zapper's thread, and streams its live transcript.
+    /// A cloud Intern's thread opens from its strip on the thread's own
+    /// computer, as the Intern's thread, and streams its live transcript.
     #[gpui::test]
-    fn a_cloud_zapper_thread_opens_live_on_its_own_computer(cx: &mut TestAppContext) {
+    fn a_cloud_intern_thread_opens_live_on_its_own_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController::default());
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
-        let coordinator = seo_zapper().coordinator_chat_id;
-        list_seo_zapper(&state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         // The strip's click: its thread, on the computer in front.
         let front = crate::computers::cloud_key("seo-computer");
         root.update(cx, |shell, cx| {
-            shell.open_zapper_chat_on(&front, "zapper-worker-1".into(), cx)
+            shell.open_intern_chat_on(&front, "intern-worker-1".into(), cx)
         });
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("thread-computer");
         root.read_with(cx, |shell, cx| assert_eq!(shell.front_key(cx), key));
-        let client = connect_zapper_computer(&root, &key, "s-1", cx);
+        let client = connect_intern_computer(&root, &key, "s-1", cx);
         pump_cloud(&runtime, cx);
         client.read_with(cx, |client, _| {
             assert_eq!(client.selected_chat.as_deref(), Some("s-1"));
             assert!(
-                client.is_zapper_chat("s-1"),
-                "dressed as the Zapper's thread"
+                client.is_intern_chat("s-1"),
+                "dressed as the Intern's thread"
             );
             assert_eq!(client.transcript.len(), 1, "its live transcript");
             assert_eq!(client.transcript[0].id, "live-s-1");
         });
     }
 
-    /// The cloud Zapper chat in front when the app quit comes back in front
-    /// once the account lists its Zapper again, through its computer like
+    /// The cloud Intern chat in front when the app quit comes back in front
+    /// once the account lists its Intern again, through its computer like
     /// any computer's saved chat in front.
     #[gpui::test]
-    fn a_cloud_zapper_in_front_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    fn a_cloud_intern_in_front_comes_back_after_a_restart(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController::default());
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
-        let coordinator = seo_zapper().coordinator_chat_id;
+        let coordinator = seo_intern().coordinator_chat_id;
         let key = crate::computers::cloud_key("seo-computer");
         root.update(cx, |shell, _| {
             shell.computers.saved.front = Some(ChatRef::new(key.clone(), coordinator.clone()));
         });
-        list_seo_zapper(&state, cx);
+        list_seo_intern(&state, cx);
         pump_cloud(&runtime, cx);
         root.read_with(cx, |shell, cx| {
             assert_eq!(shell.front_key(cx), key);
@@ -2580,20 +2580,20 @@ mod tests {
         });
     }
 
-    /// A message sent to a cloud Zapper whose computer sleeps wakes it, and
+    /// A message sent to a cloud Intern whose computer sleeps wakes it, and
     /// waits held for it, to go once it is back.
     #[gpui::test]
-    fn sending_to_a_sleeping_cloud_zapper_wakes_its_computer(cx: &mut TestAppContext) {
+    fn sending_to_a_sleeping_cloud_intern_wakes_its_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController {
             paused: true.into(),
             ..Default::default()
         });
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
-        let coordinator = seo_zapper().coordinator_chat_id;
-        list_seo_zapper(&state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
@@ -2626,23 +2626,23 @@ mod tests {
         });
     }
 
-    /// Prod 0.28.5: a cloud Zapper on a sleeping computer read "Couldn't
+    /// Prod 0.28.5: a cloud Intern on a sleeping computer read "Couldn't
     /// connect: Cloud workspace is paused" and held "yoo" as a draft. Sent
     /// from its composer now, the message is in the chat at once with the
     /// working line, its computer is woken, and the composer shows no row
     /// about the computer, as a regular chat. (ZAP-27)
     #[gpui::test]
-    fn a_message_to_a_sleeping_cloud_zapper_shows_and_wakes_its_computer(cx: &mut TestAppContext) {
+    fn a_message_to_a_sleeping_cloud_intern_shows_and_wakes_its_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController {
             paused: true.into(),
             ..Default::default()
         });
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
-        let coordinator = seo_zapper().coordinator_chat_id;
-        list_seo_zapper(&state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
@@ -2683,11 +2683,11 @@ mod tests {
         );
     }
 
-    /// A cloud Zapper on `seo-computer`, opened after a fresh start (no
+    /// A cloud Intern on `seo-computer`, opened after a fresh start (no
     /// local copy of its chat) while its computer sleeps, its saved history
     /// ending with `saved` (`None`: the read fails): the controller, the
     /// window's state, the cloud computer's state and the coordinator's id.
-    fn sleeping_cloud_zapper<'a>(
+    fn sleeping_cloud_intern<'a>(
         cx: &'a mut TestAppContext,
         saved: Option<&str>,
     ) -> (
@@ -2703,14 +2703,14 @@ mod tests {
             paused: true.into(),
             ..Default::default()
         });
-        let coordinator = seo_zapper().coordinator_chat_id;
+        let coordinator = seo_intern().coordinator_chat_id;
         *controller.history.lock().unwrap() =
-            saved.map(|last| saved_zapper_history(&coordinator, "paused", last));
-        let (dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+            saved.map(|last| saved_intern_history(&coordinator, "paused", last));
+        let (dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let entered = runtime.enter();
-        list_seo_zapper(&state, cx);
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let client = root.read_with(cx, |shell, _| {
@@ -2727,28 +2727,28 @@ mod tests {
         (controller, dir, runtime, state, client, coordinator, cx)
     }
 
-    /// A cloud Zapper opened after a restart paints at once from the copy
+    /// A cloud Intern opened after a restart paints at once from the copy
     /// this disk saved (`CloudHistory` with `cacheOnly`), the way a regular
     /// cloud chat opens, before its computer answers or its saved history is
     /// read fresh: never a blank chat or a loader. (ZAP-27)
     #[gpui::test]
-    fn a_cloud_zapper_opened_after_a_restart_paints_its_saved_copy_at_once(
+    fn a_cloud_intern_opened_after_a_restart_paints_its_saved_copy_at_once(
         cx: &mut TestAppContext,
     ) {
         let controller = std::sync::Arc::new(CloudController {
             paused: true.into(),
             ..Default::default()
         });
-        let coordinator = seo_zapper().coordinator_chat_id;
-        let mut cached = saved_zapper_history(&coordinator, "paused", "from this disk");
+        let coordinator = seo_intern().coordinator_chat_id;
+        let mut cached = saved_intern_history(&coordinator, "paused", "from this disk");
         cached["provisional"] = serde_json::json!(true);
         *controller.cached.lock().unwrap() = Some(cached);
         // The fresh read never answers here: only the saved copy can paint.
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
-        list_seo_zapper(&state, cx);
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
         let client = root.read_with(cx, |shell, _| {
@@ -2776,9 +2776,9 @@ mod tests {
         });
     }
 
-    /// What `CloudHistory` answers for the Zapper's computer: its row in
+    /// What `CloudHistory` answers for the Intern's computer: its row in
     /// `state`, and the coordinator's saved turns ending with `last`.
-    fn saved_zapper_history(coordinator: &str, state: &str, last: &str) -> serde_json::Value {
+    fn saved_intern_history(coordinator: &str, state: &str, last: &str) -> serde_json::Value {
         let turn = |id: &str, role: &str| {
             serde_json::json!({"id": id, "role": role, "createdAt": 1, "deviceId": "cloud-device",
                 "parts": [{"id": format!("text:{id}"), "kind": "text", "text": id}]})
@@ -2800,20 +2800,20 @@ mod tests {
         })
     }
 
-    /// ZUSE-70: the server woke a sleeping cloud Zapper's computer (a
-    /// Discord message), the Zapper ran its turns, they were saved, and the
-    /// computer slept again, all while the app showed that Zapper. The
+    /// ZUSE-70: the server woke a sleeping cloud Intern's computer (a
+    /// Discord message), the Intern ran its turns, they were saved, and the
+    /// computer slept again, all while the app showed that Intern. The
     /// account's `conversation` event is the only signal: its transcript and
-    /// chat row show the saved turns, as a local Zapper's would, and the
+    /// chat row show the saved turns, as a local Intern's would, and the
     /// computer is neither woken nor reconnected.
     #[gpui::test]
-    fn a_sleeping_cloud_zapper_shows_turns_saved_while_it_slept(cx: &mut TestAppContext) {
+    fn a_sleeping_cloud_intern_shows_turns_saved_while_it_slept(cx: &mut TestAppContext) {
         use std::sync::atomic::Ordering::SeqCst;
         let (controller, _dir, runtime, state, client, coordinator, cx) =
-            sleeping_cloud_zapper(cx, Some("Started"));
+            sleeping_cloud_intern(cx, Some("Started"));
         let _entered = runtime.enter();
         let connections = controller.connections.load(SeqCst);
-        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+        *controller.history.lock().unwrap() = Some(saved_intern_history(
             &coordinator,
             "paused",
             "Report posted",
@@ -2866,20 +2866,20 @@ mod tests {
         assert_eq!(controller.history_reads.lock().unwrap().len(), 2);
     }
 
-    /// The server woke the Zapper's computer and it stays up: its
+    /// The server woke the Intern's computer and it stays up: its
     /// `workspace` event reads its row as running, and the computer is
     /// connected again the way Retry does it (never a wake), still shown as
     /// it was until its live watches attach, with no error.
     #[gpui::test]
-    fn a_cloud_zapper_whose_computer_woke_by_itself_reconnects(cx: &mut TestAppContext) {
+    fn a_cloud_intern_whose_computer_woke_by_itself_reconnects(cx: &mut TestAppContext) {
         use std::sync::atomic::Ordering::SeqCst;
         let (controller, _dir, runtime, state, client, coordinator, cx) =
-            sleeping_cloud_zapper(cx, Some("Started"));
+            sleeping_cloud_intern(cx, Some("Started"));
         let _entered = runtime.enter();
         let connections = controller.connections.load(SeqCst);
         controller.paused.store(false, SeqCst);
         *controller.history.lock().unwrap() =
-            Some(saved_zapper_history(&coordinator, "ready", "Working on it"));
+            Some(saved_intern_history(&coordinator, "ready", "Working on it"));
         state.update(cx, |_, cx| {
             cx.emit(crate::state::CloudComputersChanged::Named(vec![
                 "seo-computer".into(),
@@ -2934,25 +2934,25 @@ mod tests {
     }
 
     /// Owner, 2026-12-18 14:36Z: finished threads ("✓ ZAP-4 …") stayed
-    /// above the Zapper's composer forever. A Zapper's threads show in the
+    /// above the Intern's composer forever. An Intern's threads show in the
     /// composer's Background work row, the one subagents use, only while
     /// they work; once all are done the row is gone. A click opens the
     /// thread beside the chat, as a subagent opens, never as a page.
     #[gpui::test]
-    fn a_zappers_threads_show_above_its_composer_only_while_they_work(cx: &mut TestAppContext) {
+    fn a_interns_threads_show_above_its_composer_only_while_they_work(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController::default());
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller);
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
-        let zapper = seo_zapper();
-        let coordinator = zapper.coordinator_chat_id.clone();
+        let intern = seo_intern();
+        let coordinator = intern.coordinator_chat_id.clone();
         state.update(cx, |state, cx| {
-            state.zappers = vec![zapper.clone()];
+            state.interns = vec![intern.clone()];
             state.apply_chats(vec![
                 started_chat(&coordinator),
-                started_chat("zapper-worker-1"),
+                started_chat("intern-worker-1"),
             ]);
             state.apply_sessions(vec![thread_session(
-                "zapper-worker-1",
+                "intern-worker-1",
                 zuse_protocol::SessionStatus::Working,
             )]);
             state.select_chat(Some(coordinator.clone()), cx);
@@ -2962,14 +2962,14 @@ mod tests {
             shell.chat_surface.read(cx).chat.composer().clone()
         });
         let working = root.read_with(cx, |shell, cx| {
-            shell.chat_surface.read(cx).working_zapper_threads(cx)
+            shell.chat_surface.read(cx).working_intern_threads(cx)
         });
         assert_eq!(
             working
                 .iter()
                 .map(|t| t.chat_id.as_str())
                 .collect::<Vec<_>>(),
-            ["zapper-worker-1"]
+            ["intern-worker-1"]
         );
         assert!(
             composer.update(cx, |composer, cx| composer
@@ -2980,8 +2980,8 @@ mod tests {
 
         // A click on its row opens it beside the chat, as a subagent opens.
         composer.update(cx, |_, cx| {
-            cx.emit(crate::composer::ComposerEvent::OpenZapperThread {
-                thread: "zapper-worker-1".into(),
+            cx.emit(crate::composer::ComposerEvent::OpenInternThread {
+                thread: "intern-worker-1".into(),
                 title: "Keyword research".into(),
             })
         });
@@ -2993,7 +2993,7 @@ mod tests {
                     .chat
                     .subagent_tabs
                     .values()
-                    .any(|tab| tab.doc_id == "zapper-worker-1"),
+                    .any(|tab| tab.doc_id == "intern-worker-1"),
                 "opened in the side panel"
             );
         });
@@ -3001,14 +3001,14 @@ mod tests {
             assert_eq!(
                 state.selected_chat.as_deref(),
                 Some(coordinator.as_str()),
-                "the Zapper's chat stays in front, never a thread page"
+                "the Intern's chat stays in front, never a thread page"
             );
         });
 
         // Done: it leaves the row, and the row goes.
         state.update(cx, |state, cx| {
             state.apply_sessions(vec![thread_session(
-                "zapper-worker-1",
+                "intern-worker-1",
                 zuse_protocol::SessionStatus::Idle,
             )]);
             cx.notify();
@@ -3018,7 +3018,7 @@ mod tests {
             root.read_with(cx, |shell, cx| shell
                 .chat_surface
                 .read(cx)
-                .working_zapper_threads(cx))
+                .working_intern_threads(cx))
                 .is_empty()
         );
         assert!(
@@ -3029,8 +3029,8 @@ mod tests {
         );
     }
 
-    /// A finished cloud Zapper thread whose computer is asleep, opened from
-    /// the Zapper: it opens beside the Zapper's chat and shows the thread's
+    /// A finished cloud Intern thread whose computer is asleep, opened from
+    /// the Intern: it opens beside the Intern's chat and shows the thread's
     /// saved transcript through the one saved-history loader, never
     /// "Starting", and its computer is never woken.
     #[gpui::test]
@@ -3039,9 +3039,9 @@ mod tests {
     ) {
         use std::sync::atomic::Ordering::SeqCst;
         let (controller, _dir, runtime, _state, client, coordinator, cx) =
-            sleeping_cloud_zapper(cx, Some("Started"));
+            sleeping_cloud_intern(cx, Some("Started"));
         let _entered = runtime.enter();
-        let mut thread = saved_zapper_history("s-1", "paused", "Keywords done");
+        let mut thread = saved_intern_history("s-1", "paused", "Keywords done");
         thread["workspace"]["workspaceId"] = "thread-computer".into();
         thread["head"]["workspaceId"] = "thread-computer".into();
         *controller.history.lock().unwrap() = Some(thread);
@@ -3052,7 +3052,7 @@ mod tests {
                 .expect("the window's shell")
         });
         root.update(cx, |shell, cx| {
-            shell.open_zapper_thread_beside("zapper-worker-1", "Keyword research".into(), cx)
+            shell.open_intern_thread_beside("intern-worker-1", "Keyword research".into(), cx)
         });
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("thread-computer");
@@ -3060,7 +3060,7 @@ mod tests {
             assert_eq!(
                 shell.front_key(cx),
                 crate::computers::cloud_key("seo-computer"),
-                "the Zapper stays in front"
+                "the Intern stays in front"
             );
             let tab = shell
                 .chat_surface
@@ -3113,30 +3113,30 @@ mod tests {
     }
 
     /// Owner on prod, desktop 0.28.1, 2026-12-18 14:13Z: after a fresh app
-    /// start (no local copy), opening a sleeping cloud Zapper showed a blank
+    /// start (no local copy), opening a sleeping cloud Intern showed a blank
     /// chat. Its saved history is read the moment it opens, through the one
     /// loader, and shown like a live chat's, with the transcript's loading
     /// state while the read runs, never woken and never reconnected. Waking
     /// it afterwards hands over to the live transcript with nothing blanked
     /// or shown twice.
     #[gpui::test]
-    fn a_sleeping_cloud_zapper_opened_fresh_shows_its_saved_turns(cx: &mut TestAppContext) {
+    fn a_sleeping_cloud_intern_opened_fresh_shows_its_saved_turns(cx: &mut TestAppContext) {
         use std::sync::atomic::Ordering::SeqCst;
         let controller = std::sync::Arc::new(CloudController {
             paused: true.into(),
             ..Default::default()
         });
-        let coordinator = seo_zapper().coordinator_chat_id;
-        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+        let coordinator = seo_intern().coordinator_chat_id;
+        *controller.history.lock().unwrap() = Some(saved_intern_history(
             &coordinator,
             "paused",
             "Report posted",
         ));
-        let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
-        list_seo_zapper(&state, cx);
+        list_seo_intern(&state, cx);
         assert!(root.update(cx, |shell, cx| {
-            shell.open_cloud_zapper_chat(&coordinator, cx)
+            shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         let key = crate::computers::cloud_key("seo-computer");
         let client = root.read_with(cx, |shell, _| shell.computers.client_of(&key).unwrap());
@@ -3194,7 +3194,7 @@ mod tests {
             ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
                 use futures::StreamExt as _;
                 if method != zuse_protocol::methods::WATCH_DOC_MESSAGES {
-                    return ZapperComputer.handle(method, params).await;
+                    return InternComputer.handle(method, params).await;
                 }
                 let frame = serde_json::json!(zuse_doc::TranscriptUpdate {
                     frame: zuse_doc::TranscriptFrame::reset(&[
@@ -3213,7 +3213,7 @@ mod tests {
             }
         }
         let client =
-            connect_zapper_computer_to(&root, &key, &coordinator, std::sync::Arc::new(Woken), cx);
+            connect_intern_computer_to(&root, &key, &coordinator, std::sync::Arc::new(Woken), cx);
         assert_eq!(
             shown_ids(&client, cx),
             ["hello", "from discord", "Report posted"],
@@ -3232,13 +3232,13 @@ mod tests {
         );
     }
 
-    /// A saved history read that fails leaves the sleeping Zapper's chat
+    /// A saved history read that fails leaves the sleeping Intern's chat
     /// saying so with Try again, never blank; Try again reads it through
     /// the same loader and shows it.
     #[gpui::test]
     fn a_failed_saved_history_read_offers_try_again(cx: &mut TestAppContext) {
         let (controller, _dir, runtime, _state, client, coordinator, cx) =
-            sleeping_cloud_zapper(cx, None);
+            sleeping_cloud_intern(cx, None);
         let _entered = runtime.enter();
         assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
         client.read_with(cx, |client, _| {
@@ -3256,7 +3256,7 @@ mod tests {
         client.update(cx, |_, cx| cx.notify());
         pump_cloud(&runtime, cx);
         assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
-        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+        *controller.history.lock().unwrap() = Some(saved_intern_history(
             &coordinator,
             "paused",
             "Report posted",
@@ -4380,9 +4380,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn experimental_zappers_gate_remote_routes_and_keep_saved_chats(cx: &mut TestAppContext) {
+    fn experimental_interns_gate_remote_routes_and_keep_saved_chats(cx: &mut TestAppContext) {
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
-        let chat = "zapper-worker-staging";
+        let chat = "intern-worker-staging";
         server.update(cx, |state, cx| {
             state.chats[0].id = chat.into();
             cx.notify();
@@ -4390,16 +4390,16 @@ mod tests {
         open_on(&root, "server", chat, cx);
         assert_ne!(front(&root, cx), Some(ChatRef::new("server", chat)));
         root.update(cx, |root, cx| {
-            root.open_new_zapper(cx);
-            assert_ne!(root.route, Route::Zapper);
+            root.open_new_intern(cx);
+            assert_ne!(root.route, Route::Intern);
         });
         for enabled in [true, false] {
             root.update(cx, |root, cx| {
                 root.open_settings(SettingsSection::Experimental, cx)
             });
-            settings_click("experimental-zappers-toggle", cx);
+            settings_click("experimental-interns-toggle", cx);
             root.update(cx, |root, cx| {
-                assert_eq!(root.state.read(cx).zappers_enabled(cx), enabled);
+                assert_eq!(root.state.read(cx).interns_enabled(cx), enabled);
                 root.close_settings(cx);
             });
             settings_redraw(cx);
@@ -4413,13 +4413,13 @@ mod tests {
         }
     }
 
-    /// A Zapper row the root draws for another computer opens its chat on
+    /// An Intern row the root draws for another computer opens its chat on
     /// that computer, never on this computer.
     #[gpui::test]
-    fn zapper_rows_act_on_their_own_computer(cx: &mut TestAppContext) {
+    fn intern_rows_act_on_their_own_computer(cx: &mut TestAppContext) {
         let (_dir, root, server, cx) = composer_menu_fixture(cx);
         root.update(cx, |root, cx| {
-            root.open_zapper_chat_on("server", "server-chat".into(), cx);
+            root.open_intern_chat_on("server", "server-chat".into(), cx);
         });
         settings_redraw(cx);
         assert_eq!(
@@ -4431,7 +4431,7 @@ mod tests {
         });
         root.read_with(cx, |root, cx| {
             assert!(root.state.read(cx).selected_chat.is_none());
-            assert_eq!(root.zapper_state(cx), server);
+            assert_eq!(root.intern_state(cx), server);
         });
     }
 

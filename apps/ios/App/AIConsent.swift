@@ -57,7 +57,7 @@ final class AIConsent {
   }
 }
 
-extension ZapperAction {
+extension InternAction {
   /// Carries something you wrote to an agent, or starts one working.
   var sharesWithAI: Bool {
     switch self {

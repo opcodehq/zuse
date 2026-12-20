@@ -6,7 +6,7 @@
 //! Run it with `scripts/desktop-release-gate.sh`; release.yml waits for it
 //! before publishing. Each flow is one test, so a failure names its flow:
 //!
-//! 1. New Zapper → Runs on Cloud → project → Create; its computer comes
+//! 1. New Intern → Runs on Cloud → project → Create; its computer comes
 //!    up and its coordinator replies; then it is deleted.
 //! 2. New chat → Run on Cloud: a connected Cloud model is picked by
 //!    itself, credit models are listed, the message gets a reply, and the
@@ -20,7 +20,7 @@
 //!    the launch offers can run each of them.
 //!
 //! Flows 6-10 are the everyday flows from AGENTS.md that 1-5 miss (see
-//! `everyday`): a new cloud Zapper's kickoff, question and answer; a Zapper
+//! `everyday`): a new cloud Intern's kickoff, question and answer; an Intern
 //! worker thread; a team computer's chat staying connected; a deploy under
 //! an open chat with no reconnect strip; a Slack-started chat. Run them
 //! against a branch with `scripts/real-usage-check.sh <ref>`.
@@ -39,8 +39,8 @@ use std::time::{Duration, Instant};
 
 mod cloud_chat;
 mod everyday;
+mod intern;
 mod settings_flows;
-mod zapper;
 
 const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
 /// The staging account the gate signs in as, and its Cloud project.
@@ -411,14 +411,14 @@ impl Gate<'_> {
                 })
             },
         )?;
-        // Zappers are an experiment the account turns on in Settings.
+        // Interns are an experiment the account turns on in Settings.
         let scope = self
             .cx
             .update(|_, cx| state.read(cx).experiment_scope())
-            .ok_or_else(|| self.failure("an account scope for Zappers", "none"))?;
+            .ok_or_else(|| self.failure("an account scope for Interns", "none"))?;
         self.cx.update(|_, cx| {
             settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                settings.experimental_zappers.insert(scope);
+                settings.experimental_interns.insert(scope);
             });
         });
         self.tick();
@@ -564,8 +564,8 @@ impl Gate<'_> {
 }
 
 #[gpui::test]
-fn flow_1_new_zapper_on_cloud(cx: &mut TestAppContext) {
-    run("1 New Zapper on Cloud", cx, zapper::new_zapper_on_cloud);
+fn flow_1_new_intern_on_cloud(cx: &mut TestAppContext) {
+    run("1 New Intern on Cloud", cx, intern::new_intern_on_cloud);
 }
 
 #[gpui::test]
@@ -593,17 +593,17 @@ fn flow_5_agent_accounts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn flow_6_zapper_kickoff_and_question(cx: &mut TestAppContext) {
+fn flow_6_intern_kickoff_and_question(cx: &mut TestAppContext) {
     run(
-        "6 Zapper kickoff and question",
+        "6 Intern kickoff and question",
         cx,
-        everyday::zapper_kickoff,
+        everyday::intern_kickoff,
     );
 }
 
 #[gpui::test]
-fn flow_7_zapper_worker_thread(cx: &mut TestAppContext) {
-    run("7 Zapper worker thread", cx, everyday::zapper_worker_thread);
+fn flow_7_intern_worker_thread(cx: &mut TestAppContext) {
+    run("7 Intern worker thread", cx, everyday::intern_worker_thread);
 }
 
 #[gpui::test]

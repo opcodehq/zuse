@@ -1,10 +1,10 @@
 import type { Chat } from "@/core/protocol";
-import { captainTarget, isZapperWorker, type AttentionView } from "@/core/attention-model";
+import { captainTarget, isInternWorker, type AttentionView } from "@/core/attention-model";
 
 /**
- * Quiet regular roots remain eligible; Zapper roles stay in the existing Zappers section. A
- * coordinator no loaded Zapper or binding claims is an orphan Standard lists in its project, so
- * Activity lists it among regular roots too (candidates wait for every Zapper list).
+ * Quiet regular roots remain eligible; Intern roles stay in the existing Interns section. A
+ * coordinator no loaded Intern or binding claims is an orphan Standard lists in its project, so
+ * Activity lists it among regular roots too (candidates wait for every Intern list).
  */
 export function selectActivityCandidates(
   chats: Chat[],
@@ -17,5 +17,5 @@ export function selectActivityCandidates(
     && !chat.id.startsWith("voice-orchestrator-")
     && (!chat.spaceId || hasSpace(chat.spaceId))
     && !captainTarget(view, chat.id)
-    && !isZapperWorker(view, chat.id));
+    && !isInternWorker(view, chat.id));
 }

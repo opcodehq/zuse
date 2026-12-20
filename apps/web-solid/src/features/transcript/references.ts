@@ -1,6 +1,6 @@
-import type { Zapper, ZapperDecision } from "@/core/zapper-types";
+import type { Intern, InternDecision } from "@/core/intern-types";
 
-export type ReferenceKind = "issue" | "pr" | "thread" | "agent" | "file" | "commit" | "branch" | "attachment" | "zapper";
+export type ReferenceKind = "issue" | "pr" | "thread" | "agent" | "file" | "commit" | "branch" | "attachment" | "intern";
 
 export interface InlineReference {
   kind: ReferenceKind;
@@ -21,7 +21,7 @@ export interface ReferenceSources {
   files?: readonly { path: string; directory?: boolean; icon?: string }[];
   branches?: readonly { name: string; chatId: string }[];
   attachments?: readonly { name: string; path: string }[];
-  zappers?: readonly { id: string; name: string; status: string }[];
+  interns?: readonly { id: string; name: string; status: string }[];
 }
 
 export interface ReferenceCatalog {
@@ -39,7 +39,7 @@ export interface OpenAsk {
   key: string;
   text: string;
   issueId?: string;
-  decision?: ZapperDecision;
+  decision?: InternDecision;
 }
 
 export const REFERENCE_LIMIT = 1024;
@@ -95,7 +95,7 @@ export function referenceCatalog(sources: ReferenceSources): ReferenceCatalog {
   for (const [base, file] of basenames) if (file && !index.has(base)) add({ kind: "file", label: base, title: file.path, target: file.path, icon: file.icon, status: file.directory ? "directory" : undefined });
   for (const branch of sources.branches ?? []) if (branch.name.length >= 3 && /[/\-_.\d]/.test(branch.name)) add({ kind: "branch", label: branch.name, title: `Branch ${branch.name}`, target: branch.chatId });
   for (const attachment of sources.attachments ?? []) if (/\.\w{2,5}$/.test(attachment.name)) add({ kind: "attachment", label: attachment.name, title: attachment.name, target: attachment.path });
-  for (const zapper of sources.zappers ?? []) if (zapper.name.trim().length >= 3) add({ kind: "zapper", label: zapper.name.trim(), title: `Zapper ${zapper.name.trim()}`, target: zapper.id, status: zapper.status });
+  for (const intern of sources.interns ?? []) if (intern.name.trim().length >= 3) add({ kind: "intern", label: intern.name.trim(), title: `Intern ${intern.name.trim()}`, target: intern.id, status: intern.status });
   const labels = [...index.keys()].sort((a, b) => b.length - a.length).map(label => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = labels.length ? new RegExp(`(?<![\\p{L}\\p{N}_/#.-])(?:${labels.join("|")})(?![\\p{L}\\p{N}_/-]|#(?!L\\d)|\\.[\\p{L}\\p{N}])`, "gu") : null;
   return { index, pattern };
@@ -158,17 +158,17 @@ export function decodeFileHref(href: string) {
   }
 }
 
-export function openAsks(zapper: Zapper | undefined, chatId: string): OpenAsk[] {
-  if (!zapper) return [];
-  const coordinator = zapper.coordinatorChatId === chatId || zapper.previousCoordinatorChats.includes(chatId);
+export function openAsks(intern: Intern | undefined, chatId: string): OpenAsk[] {
+  if (!intern) return [];
+  const coordinator = intern.coordinatorChatId === chatId || intern.previousCoordinatorChats.includes(chatId);
   const asks: OpenAsk[] = [];
-  for (const issue of zapper.issues) {
+  for (const issue of intern.issues) {
     if (issue.details.status !== "needsYou" || (issue.details.owner && issue.details.owner.type !== "user")) continue;
     if (!coordinator && !issue.threads.includes(chatId)) continue;
     const question = [...issue.activity].reverse().find(event => event.kind === "question");
     asks.push({ key: question ? `question:${question.id}` : `issue:${issue.id}:${issue.updatedAt}`, text: question?.text.trim() || issue.details.title, issueId: issue.id });
   }
-  for (const decision of zapper.decisions) {
+  for (const decision of intern.decisions) {
     if (decision.answer !== null || (!coordinator && decision.workerChatId !== chatId)) continue;
     asks.push({ key: `decision:${decision.id}`, text: decision.question.trim(), decision });
   }

@@ -15,7 +15,7 @@ CHILD_MERGED_AT = '2026-12-16T20:27:04Z'
 
 class StackedBaseTests(unittest.TestCase):
     def test_refuses_a_base_whose_pr_already_merged(self):
-        ok, why = base_verdict('swarajbachu/cloud-zapper-repo-and-access', PARENT_MERGED)
+        ok, why = base_verdict('swarajbachu/cloud-intern-repo-and-access', PARENT_MERGED)
         self.assertFalse(ok)
         self.assertIn('#1017', why)
 
@@ -29,7 +29,7 @@ class StackedBaseTests(unittest.TestCase):
         self.assertTrue(base_verdict('feature', [pr(1, 'MERGED', 'x'), pr(2, 'OPEN')])[0])
 
     def test_reports_a_merge_that_landed_on_a_dead_base(self):
-        ok, why = landed_verdict('swarajbachu/cloud-zapper-repo-and-access', PARENT_MERGED,
+        ok, why = landed_verdict('swarajbachu/cloud-intern-repo-and-access', PARENT_MERGED,
                                  on_default=False, merged_at=CHILD_MERGED_AT)
         self.assertFalse(ok)
         self.assertIn('did NOT reach main', why)

@@ -1,12 +1,12 @@
-//! Whether a conversation's owner is gone: its Zapper was deleted, its cloud
+//! Whether a conversation's owner is gone: its Intern was deleted, its cloud
 //! computer was deleted, or its chat was archived. It is answered here once,
 //! and every surface follows the answer: open tabs and the conversation in
-//! front close, the sidebar, Zappers and recents leave it out, and the
+//! front close, the sidebar, Interns and recents leave it out, and the
 //! connection strip says so quietly instead of offering Reconnect.
 //!
 //! Three things learn that a conversation ended, and each writes it here:
-//! deleting a Zapper (this app's own command, or another app's, which the
-//! Zapper computer list shows as gone), and a cloud conversation reading its
+//! deleting an Intern (this app's own command, or another app's, which the
+//! Intern computer list shows as gone), and a cloud conversation reading its
 //! computer's row or its controller's stop as deleted or archived. A record
 //! never ends on its own: only reopening an archived chat lifts its mark.
 use serde_json::Value;
@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 /// Why a conversation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// Its Zapper was deleted, and the computers it ran on with it.
-    ZapperDeleted,
+    /// Its Intern was deleted, and the computers it ran on with it.
+    InternDeleted,
     /// Its cloud computer was deleted (or is being deleted).
     Deleted,
     /// Its chat was archived; restoring it from Archived brings it back.
@@ -50,10 +50,10 @@ impl Ended {
             _ => None,
         }
     }
-    /// A Zapper's conversation says its Zapper went, not its computer.
-    pub(crate) fn for_zapper(self, zapper: bool) -> Self {
+    /// An Intern's conversation says its Intern went, not its computer.
+    pub(crate) fn for_intern(self, intern: bool) -> Self {
         match self {
-            Self::Deleted if zapper => Self::ZapperDeleted,
+            Self::Deleted if intern => Self::InternDeleted,
             other => other,
         }
     }
@@ -61,20 +61,20 @@ impl Ended {
     /// nothing a connection does brings it back.
     pub(crate) fn text(self) -> &'static str {
         match self {
-            Self::ZapperDeleted => "This Zapper was deleted.",
+            Self::InternDeleted => "This Intern was deleted.",
             Self::Deleted => "This computer was deleted.",
             Self::Archived => "This chat is archived. Restore it from Settings → Archived.",
         }
     }
 }
 
-/// The cloud computers whose conversations ended, and the Zappers deleted,
+/// The cloud computers whose conversations ended, and the Interns deleted,
 /// as this app learned them. `revision` moves with every change so surfaces
 /// reconcile only when something ended.
 #[derive(Debug, Default)]
 pub(crate) struct EndedConversations {
     workspaces: HashMap<String, Ended>,
-    zappers: HashSet<String>,
+    interns: HashSet<String>,
     revision: u64,
 }
 
@@ -89,7 +89,7 @@ impl EndedConversations {
         let rank = |ended: Ended| match ended {
             Ended::Archived => 0,
             Ended::Deleted => 1,
-            Ended::ZapperDeleted => 2,
+            Ended::InternDeleted => 2,
         };
         match self.workspaces.get(workspace) {
             Some(known) if rank(*known) >= rank(why) => false,
@@ -100,9 +100,9 @@ impl EndedConversations {
             }
         }
     }
-    /// Zapper `zapper` was deleted.
-    pub(crate) fn end_zapper(&mut self, zapper: &str) -> bool {
-        let added = !zapper.is_empty() && self.zappers.insert(zapper.to_owned());
+    /// Intern `intern` was deleted.
+    pub(crate) fn end_intern(&mut self, intern: &str) -> bool {
+        let added = !intern.is_empty() && self.interns.insert(intern.to_owned());
         if added {
             self.revision += 1;
         }
@@ -121,8 +121,8 @@ impl EndedConversations {
     pub(crate) fn workspace(&self, workspace: &str) -> Option<Ended> {
         self.workspaces.get(workspace).copied()
     }
-    pub(crate) fn zapper_deleted(&self, zapper: &str) -> bool {
-        self.zappers.contains(zapper)
+    pub(crate) fn intern_deleted(&self, intern: &str) -> bool {
+        self.interns.contains(intern)
     }
     pub(crate) fn revision(&self) -> u64 {
         self.revision
@@ -130,9 +130,9 @@ impl EndedConversations {
     /// Another account or organization: nothing learned under the old one
     /// applies.
     pub(crate) fn clear(&mut self) {
-        if !self.workspaces.is_empty() || !self.zappers.is_empty() {
+        if !self.workspaces.is_empty() || !self.interns.is_empty() {
             self.workspaces.clear();
-            self.zappers.clear();
+            self.interns.clear();
             self.revision += 1;
         }
     }
@@ -190,7 +190,7 @@ mod tests {
             Ended::of_lifecycle(super::super::Lifecycle::of_row(&json!({"state":"paused"}))),
             None
         );
-        for ended in [Ended::ZapperDeleted, Ended::Deleted, Ended::Archived] {
+        for ended in [Ended::InternDeleted, Ended::Deleted, Ended::Archived] {
             assert!(!ended.text().contains("Unarchive"), "{ended:?}");
             assert!(!ended.text().contains("Reconnect"), "{ended:?}");
         }
@@ -202,18 +202,18 @@ mod tests {
         assert!(ended.end_workspace("computer", Ended::Archived));
         assert!(ended.reopen("computer"), "a restored chat comes back");
         assert_eq!(ended.workspace("computer"), None);
-        assert!(ended.end_workspace("computer", Ended::ZapperDeleted));
+        assert!(ended.end_workspace("computer", Ended::InternDeleted));
         let revision = ended.revision();
         assert!(!ended.end_workspace("computer", Ended::Archived));
         assert!(!ended.end_workspace("computer", Ended::Deleted));
         assert!(!ended.reopen("computer"), "deletion is final");
-        assert_eq!(ended.workspace("computer"), Some(Ended::ZapperDeleted));
+        assert_eq!(ended.workspace("computer"), Some(Ended::InternDeleted));
         assert_eq!(ended.revision(), revision);
-        assert!(ended.end_zapper("seo"));
-        assert!(!ended.end_zapper("seo"));
-        assert!(ended.zapper_deleted("seo"));
+        assert!(ended.end_intern("seo"));
+        assert!(!ended.end_intern("seo"));
+        assert!(ended.intern_deleted("seo"));
         ended.clear();
         assert_eq!(ended.workspace("computer"), None);
-        assert!(!ended.zapper_deleted("seo"));
+        assert!(!ended.intern_deleted("seo"));
     }
 }

@@ -327,9 +327,9 @@ impl Pickers {
     }
 }
 
-/// Why a cloud Zapper's create request can't be built yet.
+/// Why a cloud Intern's create request can't be built yet.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CloudZapperRequestError {
+pub(crate) enum CloudInternRequestError {
     /// The Cloud offers it launches on are still being read.
     Loading,
     /// Something the member must change, said as such.
@@ -342,7 +342,7 @@ impl Pickers {
     /// ([`crate::computers::local_engine`]). The account itself is the same
     /// in every state (`state::cloud_account`), but only this computer's
     /// state reads the plan. Never the computer the picker is shown on: in
-    /// 0.28.0 a picker on a cloud Zapper's computer read no account and no
+    /// 0.28.0 a picker on a cloud Intern's computer read no account and no
     /// plan, so every Cloud Create was refused as "nothing connected".
     pub(super) fn cloud_account<'a>(&self, cx: &'a App) -> &'a AppState {
         match crate::computers::this_computer_state(cx) {
@@ -1105,36 +1105,36 @@ impl Pickers {
         self.cloud_request_for_project(project, &choice, mode, cx)
     }
 
-    /// Reload the offers a new cloud Zapper launches from. The New Zapper
+    /// Reload the offers a new cloud Intern launches from. The New Intern
     /// page keeps its draft while the member connects an agent elsewhere
     /// (Settings), so offers loaded earlier may still list it unconnected.
-    pub(crate) fn prepare_cloud_zapper(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_cloud_intern(&mut self, cx: &mut Context<Self>) {
         if self.cloud.task.is_none() {
             self.cloud.refresh();
         }
         self.ensure_cloud(cx);
     }
 
-    /// The create request of a cloud Zapper on `project`. Its coordinator
+    /// The create request of a cloud Intern on `project`. Its coordinator
     /// follows the Launch choice like a new cloud chat: `default` (the
     /// remembered default model, if any) is used when this workspace can run
     /// it, else the offers pick a connected agent.
     ///
-    /// `project` is the one the New Zapper form chose, from the account's
+    /// `project` is the one the New Intern form chose, from the account's
     /// project catalog; this picker only adds what it launches on (agent,
     /// provider, size). While those offers are still being read the answer
-    /// is [`CloudZapperRequestError::Loading`]: Create waits for them rather
+    /// is [`CloudInternRequestError::Loading`]: Create waits for them rather
     /// than refusing a project the form lists.
-    pub(crate) fn cloud_zapper_request(
+    pub(crate) fn cloud_intern_request(
         &mut self,
         project: &Value,
-        default: Option<&zuse_protocol::zappers::ZapperModel>,
+        default: Option<&zuse_protocol::interns::InternModel>,
         cx: &mut Context<Self>,
-    ) -> Result<Value, CloudZapperRequestError> {
+    ) -> Result<Value, CloudInternRequestError> {
         self.ensure_cloud(cx);
         if project["projectId"].as_str().is_none_or(str::is_empty) || project["canCreate"] == false
         {
-            return Err(CloudZapperRequestError::Refused(
+            return Err(CloudInternRequestError::Refused(
                 "Choose an available Cloud project".into(),
             ));
         }
@@ -1148,22 +1148,22 @@ impl Pickers {
             .cloned()
             .unwrap_or_else(|| project.clone());
         let request = self
-            .cloud_zapper_choice(default)
+            .cloud_intern_choice(default)
             .and_then(|choice| self.cloud_request_for_project(project, &choice, None, cx));
         match request {
-            Err(_) if self.cloud_offers_loading() => Err(CloudZapperRequestError::Loading),
+            Err(_) if self.cloud_offers_loading() => Err(CloudInternRequestError::Loading),
             // The read failed: offers that were never read are not
             // "nothing connected". Say why; the next try reads them again.
             Err(_) if self.cloud.context.is_null() => {
                 self.cloud.refresh();
-                Err(CloudZapperRequestError::Refused(
+                Err(CloudInternRequestError::Refused(
                     self.cloud
                         .error
                         .clone()
                         .unwrap_or_else(|| "Could not load Cloud destinations. Try again.".into()),
                 ))
             }
-            request => request.map_err(CloudZapperRequestError::Refused),
+            request => request.map_err(CloudInternRequestError::Refused),
         }
     }
 
@@ -1177,10 +1177,10 @@ impl Pickers {
         )
     }
 
-    /// The Launch choice a new cloud Zapper's coordinator runs on.
-    pub(crate) fn cloud_zapper_choice(
+    /// The Launch choice a new cloud Intern's coordinator runs on.
+    pub(crate) fn cloud_intern_choice(
         &self,
-        default: Option<&zuse_protocol::zappers::ZapperModel>,
+        default: Option<&zuse_protocol::interns::InternModel>,
     ) -> Result<zuse_protocol::cloud_launch::LaunchChoice, String> {
         let preference = default
             .and_then(|model| {
@@ -1193,7 +1193,7 @@ impl Pickers {
                 ))
             })
             .unwrap_or_default();
-        self.cloud_new_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Zapper)
+        self.cloud_new_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Intern)
     }
 
     fn cloud_request_for_project(

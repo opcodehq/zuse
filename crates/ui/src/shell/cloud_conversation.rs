@@ -60,7 +60,7 @@ pub(super) enum CloudConversationEvent {
     RefreshOpenTargets,
     /// The chat moved to a device: open it there.
     OpenLocalChat(String),
-    /// Its computer was deleted (with its Zapper, perhaps) or its chat
+    /// Its computer was deleted (with its Intern, perhaps) or its chat
     /// archived: every tab of it closes.
     Ended(crate::state::Ended),
     /// The composer's background-work tray asked for a running subagent.
@@ -864,17 +864,17 @@ impl CloudConversation {
         if let Some(ended) = self.availability.ended()
             && !std::mem::replace(&mut self.ended_reported, true)
         {
-            let zapper = !self.state.read(cx).zappers.is_empty();
-            tracing::info!(workspace = %self.target.workspace, ?ended, zapper, "Cloud chat: conversation ended");
-            cx.emit(CloudConversationEvent::Ended(ended.for_zapper(zapper)));
+            let intern = !self.state.read(cx).interns.is_empty();
+            tracing::info!(workspace = %self.target.workspace, ?ended, intern, "Cloud chat: conversation ended");
+            cx.emit(CloudConversationEvent::Ended(ended.for_intern(intern)));
         }
     }
     /// Why this conversation ended, if it has.
     pub(super) fn ended(&self, cx: &App) -> Option<crate::state::Ended> {
-        let zapper = !self.state.read(cx).zappers.is_empty();
+        let intern = !self.state.read(cx).interns.is_empty();
         self.availability
             .ended()
-            .map(|ended| ended.for_zapper(zapper))
+            .map(|ended| ended.for_intern(intern))
     }
     fn run(&mut self, command: availability::Command, cx: &mut Context<Self>) {
         use availability::Command;
@@ -1874,10 +1874,10 @@ impl CloudConversation {
     /// controller retries either way; nothing here does.
     pub(super) fn connection_notice(&self, cx: &App) -> Option<availability::Notice> {
         let facts = self.availability_facts(cx);
-        let zapper = !self.state.read(cx).zappers.is_empty();
+        let intern = !self.state.read(cx).interns.is_empty();
         self.availability
             .notice(facts, cx.background_executor().now())
-            .map(|notice| notice.for_zapper(zapper))
+            .map(|notice| notice.for_intern(intern))
     }
     /// The live transcript is flowing: a computer connection is attached and
     /// connected. An attached connection that is reconnecting delivers

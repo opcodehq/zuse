@@ -63,7 +63,7 @@ impl Lifecycle {
 /// asleep, or nothing watches it). Then the connection is opened again,
 /// non-interactively, so its live data resumes with no visible reconnect.
 /// One answer for a cloud chat and for a cloud computer opened as another
-/// computer (a cloud Zapper's). A computer still asleep or still starting
+/// computer (a cloud Intern's). A computer still asleep or still starting
 /// never is: nothing that asks this wakes one.
 pub(crate) fn woke_on_its_own(row: Lifecycle, stopped: bool) -> bool {
     stopped && row.up()

@@ -485,7 +485,7 @@ impl Store {
         &self,
         access: &Access,
         project: Option<&str>,
-        knows_zapper_rows: bool,
+        knows_intern_rows: bool,
     ) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND ($2::text IS NULL OR project_id=$2) AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint) ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).bind(project).fetch_all(&self.pool).await?;
@@ -493,13 +493,13 @@ impl Store {
         let mut visible = Vec::new();
         let mut sharing = Vec::new();
         for row in rows {
-            // A Zapper's computer belongs to its Zapper (see `zapper_computers`),
-            // never to a chat list. Apps from before Zapper computers can't
+            // An Intern's computer belongs to its Intern (see `intern_computers`),
+            // never to a chat list. Apps from before Intern computers can't
             // tell one from a chat, so no app is sent one here, asked or not.
-            // A thread computer is listed (the Zapper shows it) only to apps
+            // A thread computer is listed (the Intern shows it) only to apps
             // that ask for chats only: older ones would list it as a chat.
-            if Workspace::zapper_computer(&row)
-                || (!knows_zapper_rows && Workspace::zapper_thread(&row).is_some())
+            if Workspace::intern_computer(&row)
+                || (!knows_intern_rows && Workspace::intern_thread(&row).is_some())
             {
                 continue;
             }
@@ -555,41 +555,41 @@ impl Store {
         Ok(visible)
     }
 
-    /// The Zapper computers the caller may talk to: one per Zapper, keyed by
-    /// it, each with the launch that creates its Zapper. A team's Zappers
-    /// are listed for every member; a personal Zapper only for its owner.
-    pub async fn zapper_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
+    /// The Intern computers the caller may talk to: one per Intern, keyed by
+    /// it, each with the launch that creates its Intern. A team's Interns
+    /// are listed for every member; a personal Intern only for its owner.
+    pub async fn intern_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose'='zapper' OR idempotency_key LIKE 'zapper:%') ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
-            .filter_map(|row| zapper_computer_entry(access, row))
+            .filter_map(|row| intern_computer_entry(access, row))
             .collect())
     }
 
-    /// The caller's computer for Zapper `zapper`, if it still has one.
-    pub async fn zapper_computer(
+    /// The caller's computer for Intern `intern`, if it still has one.
+    pub async fn intern_computer(
         &self,
         access: &Access,
-        zapper: &str,
+        intern: &str,
     ) -> Result<Option<Value>, ApiError> {
         Ok(self
-            .zapper_computers(access)
+            .intern_computers(access)
             .await?
             .into_iter()
-            .find(|entry| entry["zapperId"] == zapper))
+            .find(|entry| entry["internId"] == intern))
     }
 
-    /// The computers running threads of Zapper `zapper`, whose own computer
+    /// The computers running threads of Intern `intern`, whose own computer
     /// is `computer`: linked to it, or stamped with it when created (the
     /// link goes when its computer does; the stamp stays). Deleting the
-    /// Zapper deletes them, so none lingers as a chat or a machine. With no
-    /// Zapper computer left (`computer` is `None`) only the caller's own
+    /// Intern deletes them, so none lingers as a chat or a machine. With no
+    /// Intern computer left (`computer` is `None`) only the caller's own
     /// leftover threads are found: a teammate never deletes another's.
-    pub async fn zapper_thread_computers(
+    pub async fn intern_thread_computers(
         &self,
         access: &Access,
-        zapper: &str,
+        intern: &str,
         computer: Option<&str>,
     ) -> Result<Vec<String>, ApiError> {
         let linked = crate::db::schema::present(
@@ -599,7 +599,7 @@ impl Store {
         .await?;
         let sql = format!(
             "SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND state NOT IN ('deleting','deleted') AND COALESCE(desired_state,'')<>'deleted' AND (request_config->'{field}'->>'zapperId'=$2{linked}) AND ($3::text IS NOT NULL OR request_config->>'rustActorId'=$4) ORDER BY created_at, workspace_id",
-            field = zuse_protocol::zappers::THREAD_FIELD,
+            field = zuse_protocol::interns::THREAD_FIELD,
             linked = if linked {
                 " OR workspace_id IN (SELECT child_workspace FROM zuse_rust_zapper_threads WHERE parent_workspace=$3 AND zapper_id=$2)"
             } else {
@@ -608,7 +608,7 @@ impl Store {
         );
         Ok(sqlx::query_scalar(&sql)
             .bind(&access.owner_id)
-            .bind(zapper)
+            .bind(intern)
             .bind(computer)
             .bind(&access.actor.account_id)
             .fetch_all(&self.pool)
@@ -680,76 +680,101 @@ impl Store {
     }
 }
 
-/// A listed Zapper computer, or `None` when the caller may not talk to it.
+/// A listed Intern computer, or `None` when the caller may not talk to it.
 /// `owned` says whether the caller may manage it (change, link or delete
 /// it): its owner, never a teammate.
-pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value> {
+pub(crate) fn intern_computer_entry(access: &Access, row: Value) -> Option<Value> {
     if row["account_id"].as_str() != Some(access.owner_id.as_str()) {
         return None;
     }
-    let zapper = Workspace::zapper_id(&row)?.to_owned();
+    let intern = Workspace::intern_id(&row)?.to_owned();
     let chat = crate::access::WorkspaceChat::from_row(&row).ok()?;
     chat.permission(access).ok()?;
     let owned = chat
-        .authorize(access, crate::access::ChatOperation::ManageZapper)
+        .authorize(access, crate::access::ChatOperation::ManageIntern)
         .is_ok();
-    let launch = row["request_config"][zuse_protocol::zappers::LAUNCH_KEY].clone();
+    let launch = row["request_config"]
+        .get(zuse_protocol::interns::LAUNCH_KEY)
+        .or_else(|| row["request_config"].get(zuse_protocol::interns::legacy::LAUNCH_KEY))
+        .cloned()
+        .unwrap_or(Value::Null);
     let workspace = Workspace { row }.public();
-    Some(json!({"zapperId": zapper, "workspace": workspace, "launch": launch, "owned": owned}))
+    Some(json!({"internId": intern, "workspace": workspace, "launch": launch, "owned": owned}))
 }
 
 impl Workspace {
-    /// A Zapper's computer: it belongs to its Zapper and is never a chat.
-    pub(crate) fn zapper_computer(row: &Value) -> bool {
-        row["request_config"]["computerPurpose"] == zuse_protocol::zappers::COMPUTER_PURPOSE
-            || row["idempotency_key"]
-                .as_str()
-                .is_some_and(|key| key.starts_with("zapper:"))
+    /// An Intern's computer: it belongs to its Intern and is never a chat.
+    pub(crate) fn intern_computer(row: &Value) -> bool {
+        matches!(
+            row["request_config"]["computerPurpose"].as_str(),
+            Some(
+                zuse_protocol::interns::COMPUTER_PURPOSE
+                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
+            )
+        ) || row["idempotency_key"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("intern:") || key.starts_with("zapper:"))
     }
-    /// The Zapper owning this computer: its sealed launch names it, and
+    /// The Intern owning this computer: its sealed launch names it, and
     /// computers from before the launch carried it keep it in their key.
-    pub(crate) fn zapper_id(row: &Value) -> Option<&str> {
-        if !Self::zapper_computer(row) {
+    pub(crate) fn intern_id(row: &Value) -> Option<&str> {
+        if !Self::intern_computer(row) {
             return None;
         }
-        row["request_config"][zuse_protocol::zappers::LAUNCH_KEY]["zapperId"]
-            .as_str()
-            .or_else(|| row["idempotency_key"].as_str()?.strip_prefix("zapper:"))
+        let launch = row["request_config"]
+            .get(zuse_protocol::interns::LAUNCH_KEY)
+            .or_else(|| row["request_config"].get(zuse_protocol::interns::legacy::LAUNCH_KEY));
+        launch
+            .and_then(|l| {
+                l.get("internId")
+                    .or_else(|| l.get("zapperId"))
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| {
+                let key = row["idempotency_key"].as_str()?;
+                key.strip_prefix("intern:")
+                    .or_else(|| key.strip_prefix("zapper:"))
+            })
             .filter(|id| !id.is_empty())
     }
-    /// The Zapper a thread computer works for, from the link stamped when
+    /// The Intern a thread computer works for, from the link stamped when
     /// it was created.
-    pub(crate) fn zapper_thread(
+    pub(crate) fn intern_thread(
         row: &Value,
-    ) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
-        Self::zapper_thread_config(&row["request_config"])
+    ) -> Option<zuse_protocol::cloud_orchestration::InternThread> {
+        Self::intern_thread_config(&row["request_config"])
     }
-    /// [`Self::zapper_thread`] from the computer's `request_config`.
-    pub(crate) fn zapper_thread_config(
+    /// [`Self::intern_thread`] from the computer's `request_config`.
+    pub(crate) fn intern_thread_config(
         config: &Value,
-    ) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
-        (config[zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD]
-            == zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE)
-            .then(|| zuse_protocol::zappers::thread_link(config))
-            .flatten()
+    ) -> Option<zuse_protocol::cloud_orchestration::InternThread> {
+        matches!(
+            config[zuse_protocol::interns::COMPUTER_PURPOSE_FIELD].as_str(),
+            Some(
+                zuse_protocol::interns::THREAD_COMPUTER_PURPOSE
+                    | zuse_protocol::interns::legacy::THREAD_COMPUTER_PURPOSE
+            )
+        )
+        .then(|| zuse_protocol::interns::thread_link(config))
+        .flatten()
     }
     pub fn public(&self) -> Value {
         let row = &self.row;
         let config = &row["request_config"];
         let mut out = json!({});
-        if Self::zapper_computer(row) {
-            use zuse_protocol::zappers::{
-                COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD, COMPUTER_ZAPPER_FIELD,
+        if Self::intern_computer(row) {
+            use zuse_protocol::interns::{
+                COMPUTER_INTERN_FIELD, COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD,
             };
             out[COMPUTER_PURPOSE_FIELD] = json!(COMPUTER_PURPOSE);
-            if let Some(zapper) = Self::zapper_id(row) {
-                out[COMPUTER_ZAPPER_FIELD] = json!(zapper);
+            if let Some(intern) = Self::intern_id(row) {
+                out[COMPUTER_INTERN_FIELD] = json!(intern);
             }
         }
-        // A computer running one of a Zapper's threads lists with its link,
-        // so apps show it under its Zapper and never as a project chat.
-        if let Some(link) = Self::zapper_thread(row) {
-            use zuse_protocol::zappers::{
+        // A computer running one of an Intern's threads lists with its link,
+        // so apps show it under its Intern and never as a project chat.
+        if let Some(link) = Self::intern_thread(row) {
+            use zuse_protocol::interns::{
                 COMPUTER_PURPOSE_FIELD, THREAD_COMPUTER_PURPOSE, THREAD_FIELD,
             };
             out[COMPUTER_PURPOSE_FIELD] = json!(THREAD_COMPUTER_PURPOSE);
@@ -1178,4 +1203,4 @@ mod archive_projection_tests {
     }
 }
 #[cfg(test)]
-pub(crate) mod zapper_computer_tests;
+pub(crate) mod intern_computer_tests;

@@ -1,5 +1,5 @@
-import { isZapperChat } from "@/core/zappers";
-import { zappersEnabled } from "@/core/experiments";
+import { isInternChat } from "@/core/interns";
+import { internsEnabled } from "@/core/experiments";
 // Global search over commands, threads and the selected chat's workspace, grouped in sections.
 // Mirrors crates/ui/src/shell/command_palette.rs: tabs narrow to one kind, rows keep identity across refreshes.
 import { chatRequest } from "@/core/chat";
@@ -170,9 +170,9 @@ export function Palette() {
         run: () => setView(draft => { draft["preferences"]!["theme"] = isDark() ? "light" : "dark"; }),
       },
     ];
-    if (zappersEnabled() && state.zappersSupported !== false) {
-      list.push({ id: "new-zapper", label: "New Zapper", icon: "plus", run: () => navigate({ kind: "newZapper" }) });
-      for (const zapper of state.zappers.filter(z => z.status !== "archived")) list.push({ id: `zapper-${zapper.id}`, label: `Open Zapper ${zapper.config.name}`, icon: "chat-round-line", run: () => openChat(zapper.coordinatorChatId) });
+    if (internsEnabled() && state.internsSupported !== false) {
+      list.push({ id: "new-intern", label: "New Intern", icon: "plus", run: () => navigate({ kind: "newIntern" }) });
+      for (const intern of state.interns.filter(z => z.status !== "archived")) list.push({ id: `intern-${intern.id}`, label: `Open Intern ${intern.config.name}`, icon: "chat-round-line", run: () => openChat(intern.coordinatorChatId) });
     }
     if (view.preferences.theme !== "system")
       list.push({ id: "theme-system", label: "Switch to system theme", icon: "monitor", stayOpen: true, run: () => setView(draft => { draft["preferences"]!["theme"] = "system"; }) });
@@ -194,7 +194,7 @@ export function Palette() {
 
   const recentThreads = (limit: number) =>
     Object.values(state.chats)
-      .filter((chat) => isTopLevel(chat) && !isZapperChat(chat.id) && !chat.archived && chat.id !== view.selectedChatId)
+      .filter((chat) => isTopLevel(chat) && !isInternChat(chat.id) && !chat.archived && chat.id !== view.selectedChatId)
       .sort((a, b) => activityAt(b) - activityAt(a))
       .slice(0, limit)
       .map((chat) => chat.id);
@@ -204,7 +204,7 @@ export function Palette() {
     const scored: [string, number, number][] = [];
     // Global history ignores the sidebar's filters; archived threads stay searchable.
     for (const chat of Object.values(state.chats)) {
-      if (!isTopLevel(chat) || isZapperChat(chat.id)) continue;
+      if (!isTopLevel(chat) || isInternChat(chat.id)) continue;
       const score = scoreThread(
         {
           title: chatTitle(chat),
@@ -310,7 +310,7 @@ export function Palette() {
   }
 
   function searchWorkspace() {
-    const chatId = (view.route.kind === "chat" || view.route.kind === "zappers") ? view.selectedChatId : null;
+    const chatId = (view.route.kind === "chat" || view.route.kind === "interns") ? view.selectedChatId : null;
     const text = query().trim();
     filesGeneration++;
     contentGeneration++;

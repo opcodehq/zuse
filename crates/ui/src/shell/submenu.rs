@@ -1,12 +1,12 @@
 //! Shared hover-submenu machinery and neutral cloud-link RPC helper for context menus.
 //!
-//! Used by the chat menu (Copy, Slack) and the Zapper menu (Slack, Discord) so
+//! Used by the chat menu (Copy, Slack) and the Intern menu (Slack, Discord) so
 //! Slack and Discord remain peer modules with no cross-dependencies.
 use super::*;
 
-/// Hover-intent keys of the Zapper menu's rows that own a submenu.
-pub(super) const ZAPPER_MENU_ROW_SLACK: u8 = 3;
-pub(super) const ZAPPER_MENU_ROW_DISCORD: u8 = 5;
+/// Hover-intent keys of the Intern menu's rows that own a submenu.
+pub(super) const INTERN_MENU_ROW_SLACK: u8 = 3;
+pub(super) const INTERN_MENU_ROW_DISCORD: u8 = 5;
 /// A row key that owns no submenu: switching to it closes any open one.
 const NO_SUBMENU: u8 = u8::MAX;
 const COPY_SUBMENU_WIDTH: f32 = 232.0;
@@ -15,7 +15,7 @@ const COPY_SUBMENU_WIDTH: f32 = 232.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum SubmenuHost {
     Chat,
-    Zapper,
+    Intern,
 }
 
 /// Pointer intent and geometry of a context menu's open submenu.
@@ -55,21 +55,21 @@ impl Shell {
     pub(super) fn submenu(&mut self, host: SubmenuHost) -> &mut Submenu {
         match host {
             SubmenuHost::Chat => &mut self.chat_submenu,
-            SubmenuHost::Zapper => &mut self.zapper_ui.submenu,
+            SubmenuHost::Intern => &mut self.intern_ui.submenu,
         }
     }
 
     pub(super) fn submenu_ref(&self, host: SubmenuHost) -> &Submenu {
         match host {
             SubmenuHost::Chat => &self.chat_submenu,
-            SubmenuHost::Zapper => &self.zapper_ui.submenu,
+            SubmenuHost::Intern => &self.intern_ui.submenu,
         }
     }
 
     fn host_menu_open(&self, host: SubmenuHost) -> bool {
         match host {
             SubmenuHost::Chat => self.chat_menu.is_open(),
-            SubmenuHost::Zapper => self.zapper_ui.menu.is_open(),
+            SubmenuHost::Intern => self.intern_ui.menu.is_open(),
         }
     }
 
@@ -81,11 +81,11 @@ impl Shell {
                 ChatMenuPage::Copy => Some(CHAT_MENU_ROW_COPY),
                 ChatMenuPage::Slack => Some(CHAT_MENU_ROW_SLACK),
             }),
-            SubmenuHost::Zapper => self
-                .zapper_ui
+            SubmenuHost::Intern => self
+                .intern_ui
                 .menu
                 .as_open()
-                .and(self.zapper_ui.open_submenu),
+                .and(self.intern_ui.open_submenu),
         }
     }
 
@@ -106,11 +106,11 @@ impl Shell {
                     _ => false,
                 }
             }
-            SubmenuHost::Zapper => {
+            SubmenuHost::Intern => {
                 let open =
-                    matches!(key, ZAPPER_MENU_ROW_SLACK | ZAPPER_MENU_ROW_DISCORD).then_some(key);
-                if self.zapper_ui.menu.is_open() && self.zapper_ui.open_submenu != open {
-                    self.zapper_ui.open_submenu = open;
+                    matches!(key, INTERN_MENU_ROW_SLACK | INTERN_MENU_ROW_DISCORD).then_some(key);
+                if self.intern_ui.menu.is_open() && self.intern_ui.open_submenu != open {
+                    self.intern_ui.open_submenu = open;
                     true
                 } else {
                     false
@@ -128,7 +128,7 @@ impl Shell {
     pub(super) fn close_submenu_host(&mut self, host: SubmenuHost, cx: &mut Context<Self>) {
         match host {
             SubmenuHost::Chat => self.close_chat_menu(cx),
-            SubmenuHost::Zapper => self.close_zapper_menu(cx),
+            SubmenuHost::Intern => self.close_intern_menu(cx),
         }
     }
 
@@ -188,7 +188,7 @@ impl Shell {
     ) -> AnyElement {
         let id = match host {
             SubmenuHost::Chat => "chat-menu-hover",
-            SubmenuHost::Zapper => "zapper-menu-hover",
+            SubmenuHost::Intern => "intern-menu-hover",
         };
         div()
             .id((id, key as usize))
@@ -376,7 +376,7 @@ impl Shell {
 
     /// Run a cloud-link RPC (Slack or Discord) on the engine hosting the active
     /// menu target; `apply` receives the response's `data`.
-    pub(super) fn spawn_zapper_link_rpc(
+    pub(super) fn spawn_intern_link_rpc(
         &mut self,
         method: &'static str,
         params: serde_json::Value,
@@ -385,17 +385,17 @@ impl Shell {
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let mut params = params;
-        let cloud = self.zapper_ui.menu.as_open().and_then(|(_, zapper, _)| {
+        let cloud = self.intern_ui.menu.as_open().and_then(|(_, intern, _)| {
             self.state
                 .read(cx)
-                .cloud_zapper_workspaces
-                .get(zapper)
+                .cloud_intern_workspaces
+                .get(intern)
                 .filter(|workspace| !workspace.trim().is_empty())
-                .map(|workspace| (workspace.clone(), zapper.clone()))
+                .map(|workspace| (workspace.clone(), intern.clone()))
         });
-        if let Some((workspace, zapper)) = &cloud {
+        if let Some((workspace, intern)) = &cloud {
             params["cloudWorkspaceId"] = serde_json::json!(workspace);
-            params["zapperId"] = serde_json::json!(zapper);
+            params["internId"] = serde_json::json!(intern);
         }
         let state = if cloud.is_some() {
             self.state.clone()

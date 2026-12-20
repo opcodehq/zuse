@@ -111,7 +111,7 @@ impl RuntimeControl {
         let access = target_access.map(|(access, _)| access).unwrap_or(access);
         access.workspace_permission(owner, &target["request_config"])?;
         // A message without an agent choice may only go to this computer's
-        // own Zapper thread, which continues on what it was started with.
+        // own Intern thread, which continues on what it was started with.
         let own_thread = match &request.action {
             Action::Submit { request: submit }
                 if matches!(
@@ -121,7 +121,7 @@ impl RuntimeControl {
                         if input.run_selection.is_none()
                 ) =>
             {
-                self.zapper_thread_of(id, &request.workspace_id)
+                self.intern_thread_of(id, &request.workspace_id)
                     .await?
                     .is_some()
             }
@@ -168,7 +168,7 @@ impl RuntimeControl {
                             ));
                         }
                     }
-                    // A Zapper's own thread continues on the agent it started
+                    // An Intern's own thread continues on the agent it started
                     // with and the access its link fixed when it was created.
                     None if own_thread => {}
                     None => {
@@ -221,10 +221,10 @@ impl RuntimeControl {
             return Err(ApiError::unavailable("cloud_task_command_schema_not_ready"));
         }
         let source_id = required(source_snapshot, "workspace_id")?;
-        // Only a Zapper may wake a computer it messages, and only its own
+        // Only an Intern may wake a computer it messages, and only its own
         // worker thread: a follow-up must reach a thread that went to sleep.
         if request.wake != wire::WakePolicy::PreserveSleep
-            && self.zapper_thread_of(source_id, target_id).await?.is_none()
+            && self.intern_thread_of(source_id, target_id).await?.is_none()
         {
             return Err(ApiError::forbidden(
                 "cloud_orchestration_explicit_resume_unsupported",
@@ -555,17 +555,17 @@ mod database_tests {
                 .is_err(),
             "an empty session cannot impersonate an executing agent"
         );
-        // CONFIG-1: a launched Zapper's coordinator, whose turns its computer
+        // CONFIG-1: a launched Intern's coordinator, whose turns its computer
         // started (the introduction, then an answered question), acts on the
         // launch settings without any message having recorded them.
         sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
         let mut launched = config.clone();
         launched["agent"] = json!("codex");
-        launched["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
-        launched[zuse_protocol::zappers::LAUNCH_KEY] = json!({"zapperId": "seo"});
-        launched["runtimeBootstrapReceipt"]["workspaceId"] = json!("zapper-computer");
+        launched["computerPurpose"] = json!(zuse_protocol::interns::COMPUTER_PURPOSE);
+        launched[zuse_protocol::interns::LAUNCH_KEY] = json!({"internId": "seo"});
+        launched["runtimeBootstrapReceipt"]["workspaceId"] = json!("intern-computer");
         sqlx::query("INSERT INTO api_cloud_workspaces VALUES('zapper-computer','owner','zapper-thread','ready','ready',$1,$2)").bind(hash("credential")).bind(launched).execute(&pool).await.unwrap();
-        let policy = control.master.seal_api("task-command-v2:owner:zapper-computer::policy:1", &json!({"agent":"codex","runtimeMode":"auto","initialModel":"fixture","modelOptions":{},"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}).to_string()).unwrap();
+        let policy = control.master.seal_api("task-command-v2:owner:intern-computer::policy:1", &json!({"agent":"codex","runtimeMode":"auto","initialModel":"fixture","modelOptions":{},"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}).to_string()).unwrap();
         sqlx::query(
             "INSERT INTO zuse_rust_task_command_policies VALUES('zapper-computer','owner',1,$1)",
         )
@@ -573,10 +573,10 @@ mod database_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let coordinator = zuse_protocol::zappers::first_coordinator_chat("seo");
+        let coordinator = zuse_protocol::interns::first_coordinator_chat("seo");
         sqlx::query("INSERT INTO zuse_rust_task_command_sessions VALUES('zapper-computer',$1,'zapper-thread','active',NULL),('zapper-computer','registered-only','zapper-thread','active',NULL)").bind(&coordinator).execute(&pool).await.unwrap();
         let (_, _, launch) = control
-            .orchestration_authorize("zapper-computer", "credential", &coordinator, &queue, 1000)
+            .orchestration_authorize("intern-computer", "credential", &coordinator, &queue, 1000)
             .await
             .expect("the coordinator runs on its launch settings");
         assert_eq!(
@@ -586,7 +586,7 @@ mod database_tests {
         assert!(
             control
                 .orchestration_authorize(
-                    "zapper-computer",
+                    "intern-computer",
                     "credential",
                     "registered-only",
                     &queue,
@@ -616,7 +616,7 @@ mod database_tests {
                 .is_err()
         );
         // A follow-up without an agent choice: refused to an ordinary
-        // computer, accepted to this computer's own Zapper thread, which
+        // computer, accepted to this computer's own Intern thread, which
         // continues on the agent and access it was started with.
         sqlx::query("INSERT INTO api_cloud_workspaces SELECT 'worker-computer',account_id,chat_id,state,desired_state,runtime_credential_hash,request_config FROM api_cloud_workspaces WHERE workspace_id='source'").execute(&pool).await.unwrap();
         let mut follow_up = serde_json::to_value(&queue).unwrap();
@@ -662,21 +662,21 @@ mod database_tests {
                 .orchestration_authorize("source", "credential", "origin", &follow_up, 1000)
                 .await
                 .is_ok(),
-            "a follow-up to the Zapper's own thread needs no selection"
+            "a follow-up to the Intern's own thread needs no selection"
         );
         let link = control
-            .zapper_thread_of("source", "worker-computer")
+            .intern_thread_of("source", "worker-computer")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
             (link.coordinator_chat.as_str(), link.worker_chat.as_str()),
-            ("origin", "zapper-worker-1")
+            ("origin", "intern-worker-1")
         );
         // Another computer's thread is not this one's to message.
         assert!(
             control
-                .zapper_thread_of("worker-computer", "source")
+                .intern_thread_of("worker-computer", "source")
                 .await
                 .unwrap()
                 .is_none()

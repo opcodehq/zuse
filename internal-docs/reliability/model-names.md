@@ -11,7 +11,7 @@ lost the name it had shown a moment before.
   Mid-chat, while a catalog refresh was in flight (spinner beside the chip),
   it switched to `chatgpt/gpt-6.3-astra Medium`.
 - Other places that named a model (chat details, the automation model field,
-  the Zapper form, the connection policy summary) showed raw ids such as
+  the Intern form, the connection policy summary) showed raw ids such as
   `chatgpt/gpt-6.3-astra` or `custom` for any model their own table did not
   know.
 
@@ -36,7 +36,7 @@ id as the label, so the bug was encoded as the expected result.
      catalogs filled it, never cloud catalogs.
    - The client kept a third table, keyed by harness (`LEARNED_LABELS`).
 2. **Every fallback chain ended in the raw id.** These copies each had their own
-   chain: the selection label, the settings chip, chat details, the Zapper
+   chain: the selection label, the settings chip, chat details, the Intern
    form, the automation field and the connection policy summary.
 3. **A cloud catalog is cleared and rebuilt on every context refresh.** These
    all reset the catalog: `bind_cloud_task`, `ensure_cloud`, `apply_cloud` and
@@ -68,7 +68,7 @@ Worked (#1039):
   `remember_model_labels`, `ComposerDefaults::label_for`, `LEARNED_LABELS` and
   `learned_label`.
 - **Every surface calls the resolver:** the composer chip, picker rows, chat
-  details, the automation field, the Zapper form, the connection policy summary
+  details, the automation field, the Intern form, the connection policy summary
   and client chat rows.
 
 Didn't:
@@ -117,5 +117,5 @@ NAME-5 spec:
 ## Related
 
 - [README.md](README.md), rule 1: one resolver per concept.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): the same per-surface drift, for Zapper state.
+- [cloud-intern-parity.md](cloud-intern-parity.md): the same per-surface drift, for Intern state.
 - [version-skew.md](version-skew.md): an older server's catalog rows may carry only ids; the resolver keeps them readable.

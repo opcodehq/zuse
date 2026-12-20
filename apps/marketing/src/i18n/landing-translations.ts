@@ -43,7 +43,7 @@ const fr: LandingCopy = {
 			body: "Slack, Linear, GitHub, Notion, Sentry et plus encore. Les agents lisent le ticket, le fil et l'erreur avant de commencer.",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "Des orchestrateurs qui découpent un objectif en fils pour vos agents et ne vous sollicitent qu'au besoin.",
 		},
 		{
@@ -139,7 +139,7 @@ const de: LandingCopy = {
 			body: "Slack, Linear, GitHub, Notion, Sentry und mehr. Agenten lesen Ticket, Thread und Fehler, bevor sie loslegen.",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "Orchestratoren, die ein Ziel in Threads für Ihre Agenten aufteilen und sich nur melden, wenn nötig.",
 		},
 		{
@@ -235,7 +235,7 @@ const zhHans: LandingCopy = {
 			body: "Slack、Linear、GitHub、Notion、Sentry 等。智能体开工前会先读工单、对话和报错。",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "把一个目标拆成多个线程交给你的智能体，只在需要你时才提醒你的编排者。",
 		},
 		{
@@ -331,7 +331,7 @@ const zhHant: LandingCopy = {
 			body: "Slack、Linear、GitHub、Notion、Sentry 等。代理開工前會先讀工單、對話與錯誤。",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "把一個目標拆成多個執行緒交給你的代理，只在需要你時才通知你的協調者。",
 		},
 		{
@@ -429,7 +429,7 @@ const ja: LandingCopy = {
 			body: "Slack、Linear、GitHub、Notion、Sentry など。エージェントは着手前にチケット、スレッド、エラーを読み込みます。",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "目標をスレッドに分けてエージェントに任せ、必要なときだけ声をかけるオーケストレーター。",
 		},
 		{
@@ -526,7 +526,7 @@ const ko: LandingCopy = {
 			body: "Slack, Linear, GitHub, Notion, Sentry 등. 에이전트는 시작 전에 티켓, 스레드, 오류를 읽습니다.",
 		},
 		{
-			title: "Zappers",
+			title: "Interns",
 			body: "목표를 스레드로 나눠 에이전트에게 맡기고, 필요할 때만 알려 주는 오케스트레이터.",
 		},
 		{

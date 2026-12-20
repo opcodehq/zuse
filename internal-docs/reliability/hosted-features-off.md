@@ -6,7 +6,7 @@ user uses the feature as designed, nothing happens, and no error appears.
 
 ## Symptom (what the user saw)
 
-- 2026-12-17, Slack, staging: a cloud Zapper ("seo agent") created "Hourly
+- 2026-12-17, Slack, staging: a cloud Intern ("seo agent") created "Hourly
   SEO/AEO regression check". The reply said it was saved off, waiting for
   approval. Nothing said it could never run. The owner reported that "staging
   automations don't work".
@@ -15,7 +15,7 @@ user uses the feature as designed, nothing happens, and no error appears.
 
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
-| 2026-12-17 | this PR (`swarajbachu/run-cloud-automation-worker`) | No scheduled or event automation ever ran on a hosted server. `infra/cloud/single-host/compose.yaml` had no `automation-worker` service, and `ZUSE_AUTOMATIONS_ENABLED` was unset on the staging and production API containers. The API therefore refused every cloud computer's registration with `automations_disabled` (`zuse_rust_automation_registrations` on staging had 0 rows). The runtime bridge logged "Automation synchronization deferred" without the code and retried. The engine said "not ready; save disabled until its bridge connects", which reads as a temporary problem. A Zapper's own save (always off until approved) passed with no warning. The feature had been documented as "run a dedicated worker" (`automations.md`) since the port, but no deploy file ever ran one. | Compose gains an `automation-worker` service under the `automations` profile. `deploy.py` selects it when `runtime.env` has `ZUSE_AUTOMATIONS_ENABLED=true` and rejects any value other than `true`/`false` (the binaries only accept `true`). The runtime passes `automations_disabled` to the engine. The engine then returns `cannotRun` on a Zapper's save and `cloudUnavailable` in capabilities, and refuses a switch-on with a clear message. Owner decision in the same PR: what a Zapper creates is on at once (Zappers run with full access); on a cloud computer that can't run it yet it is saved off with `cannotRun`. The hosts still need the env line and `deploy.py up` (operator step). |
+| 2026-12-17 | this PR (`swarajbachu/run-cloud-automation-worker`) | No scheduled or event automation ever ran on a hosted server. `infra/cloud/single-host/compose.yaml` had no `automation-worker` service, and `ZUSE_AUTOMATIONS_ENABLED` was unset on the staging and production API containers. The API therefore refused every cloud computer's registration with `automations_disabled` (`zuse_rust_automation_registrations` on staging had 0 rows). The runtime bridge logged "Automation synchronization deferred" without the code and retried. The engine said "not ready; save disabled until its bridge connects", which reads as a temporary problem. An Intern's own save (always off until approved) passed with no warning. The feature had been documented as "run a dedicated worker" (`automations.md`) since the port, but no deploy file ever ran one. | Compose gains an `automation-worker` service under the `automations` profile. `deploy.py` selects it when `runtime.env` has `ZUSE_AUTOMATIONS_ENABLED=true` and rejects any value other than `true`/`false` (the binaries only accept `true`). The runtime passes `automations_disabled` to the engine. The engine then returns `cannotRun` on an Intern's save and `cloudUnavailable` in capabilities, and refuses a switch-on with a clear message. Owner decision in the same PR: what an Intern creates is on at once (Interns run with full access); on a cloud computer that can't run it yet it is saved off with `cannotRun`. The hosts still need the env line and `deploy.py up` (operator step). |
 
 ## Root causes
 
@@ -52,9 +52,9 @@ Didn't:
 | ID | Invariant | Enforced by | Status |
 |---|---|---|---|
 | HOSTED-1 | `ZUSE_AUTOMATIONS_ENABLED=true` in an environment's `runtime.env` runs the automation worker in that environment only. Any value other than `true`/`false` is refused before deploy. | `infra/cloud/tests/single-host.py` `test_automations_flag_runs_the_automation_worker` (CI `cloud.yml`) | ADDED |
-| HOSTED-2 | While a cloud computer's server hasn't accepted automations (connecting, or `automations_disabled`), a Zapper's new automation is saved off with `cannotRun` giving the reason; with `automations_disabled`, capabilities report `cloudUnavailable` and switching one on fails with the same reason. All of it clears once registration succeeds, and a new one is then on. | `crates/engine/src/automations/tests.rs` `a_cloud_server_with_automations_off_says_so_where_they_are_saved` | ADDED |
+| HOSTED-2 | While a cloud computer's server hasn't accepted automations (connecting, or `automations_disabled`), an Intern's new automation is saved off with `cannotRun` giving the reason; with `automations_disabled`, capabilities report `cloudUnavailable` and switching one on fails with the same reason. All of it clears once registration succeeds, and a new one is then on. | `crates/engine/src/automations/tests.rs` `a_cloud_server_with_automations_off_says_so_where_they_are_saved` | ADDED |
 | HOSTED-3 | Every long-running `zuse-cloud-api` subcommand that the product depends on (`worker`, `automation-worker`, `billing-worker`, `auth-worker`, ...) is a service in `infra/cloud/single-host/compose.yaml`, or is listed as deliberately not deployed. | MISSING spec: in `infra/cloud/tests/single-host.py`, parse the `Command` enum variants in `apps/cloud/src/main.rs` whose names end in `Worker`, map them to kebab-case, and assert that each appears as a `command:` in `compose.yaml` or in an explicit allow-list with a reason. It catches this incident: `AutomationWorker` with no service. | MISSING |
-| HOSTED-4 | The desktop Zapper and Automations pages show `cloudUnavailable` on the rows of an affected computer, not only in the toast on switch-on. | MISSING spec: UI test in `crates/ui/src/shell/automations/zapper.rs`: give a cloud Zapper capabilities `cloudUnavailable`, render its Automations section and assert that the notice text is shown. It needs the UI to read capabilities for Zapper rows first. | MISSING |
+| HOSTED-4 | The desktop Intern and Automations pages show `cloudUnavailable` on the rows of an affected computer, not only in the toast on switch-on. | MISSING spec: UI test in `crates/ui/src/shell/automations/intern.rs`: give a cloud Intern capabilities `cloudUnavailable`, render its Automations section and assert that the notice text is shown. It needs the UI to read capabilities for Intern rows first. | MISSING |
 
 ## Before you add a worker, a feature switch or a hosted-only feature, read this
 
@@ -78,4 +78,4 @@ Didn't:
 - [machine-cost.md](machine-cost.md): what an automation wake may cost and how it ends.
 - [verification-gaps.md](verification-gaps.md): green tests with a configuration the hosts don't have.
 - [silent-turn-failures.md](silent-turn-failures.md): the same "no error shown" pattern for turns.
-- `internal-docs/automations.md` (Cloud setup) and `internal-docs/zappers.md` (Automations).
+- `internal-docs/automations.md` (Cloud setup) and `internal-docs/interns.md` (Automations).

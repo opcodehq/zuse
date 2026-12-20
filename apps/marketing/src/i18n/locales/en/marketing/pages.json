@@ -130,13 +130,13 @@
 					}
 				]
 			},
-			"zappers": {
-				"name": "Zappers",
+			"interns": {
+				"name": "Interns",
 				"blurb": "Split a big goal across your agents.",
-				"seoTitle": "Zappers: orchestrate many coding agents",
-				"seoDescription": "Zappers split a goal into threads across your coding agents, keep them moving and ask you only when they need a decision.",
+				"seoTitle": "Interns: orchestrate many coding agents",
+				"seoDescription": "Interns split a goal into threads across your coding agents, keep them moving and ask you only when they need a decision.",
 				"title": "One goal in, many pull requests out.",
-				"body": "A Zapper takes a big goal, splits it into threads, hands each one to an agent and keeps them moving. It only asks you when it needs a decision.",
+				"body": "An Intern takes a big goal, splits it into threads, hands each one to an agent and keeps them moving. It only asks you when it needs a decision.",
 				"steps": [
 					{
 						"title": "Give it a goal",
@@ -153,8 +153,8 @@
 				],
 				"faq": [
 					{
-						"q": "How is a Zapper different from an automation?",
-						"a": "An automation runs one saved task. A Zapper plans and runs many threads toward one goal."
+						"q": "How is an Intern different from an automation?",
+						"a": "An automation runs one saved task. An Intern plans and runs many threads toward one goal."
 					}
 				]
 			},
@@ -388,7 +388,7 @@
 				"seoTitle": "Run large code migrations with coding agents",
 				"seoDescription": "Split a framework upgrade or a large refactor into threads, run them in parallel, and review one pull request at a time.",
 				"title": "Big migrations, in small pull requests.",
-				"body": "Give a Zapper the migration. It splits the work by package or folder, runs each part on its own agent and worktree, and hands you pull requests small enough to review.",
+				"body": "Give an Intern the migration. It splits the work by package or folder, runs each part on its own agent and worktree, and hands you pull requests small enough to review.",
 				"steps": [
 					{
 						"title": "Describe the migration",
@@ -762,12 +762,12 @@
 					}
 				]
 			},
-			"zappers": {
-				"lead": "Big goals don't fit in one chat. You end up splitting the work by hand, babysitting five agents and losing track of who's stuck. A Zapper does the splitting and the babysitting, and only pulls you in when a thread needs a decision.",
+			"interns": {
+				"lead": "Big goals don't fit in one chat. You end up splitting the work by hand, babysitting five agents and losing track of who's stuck. An Intern does the splitting and the babysitting, and only pulls you in when a thread needs a decision.",
 				"stories": [
 					{
 						"title": "One goal, split into threads",
-						"body": "Give a Zapper the goal. It plans the threads and hands each one to an agent.",
+						"body": "Give an Intern the goal. It plans the threads and hands each one to an agent.",
 						"scene": {
 							"title": "Ship the Q4 roadmap",
 							"meta": "4 threads",
@@ -812,9 +812,9 @@
 					},
 					{
 						"title": "Rules and notes it remembers",
-						"body": "Give each Zapper its own rules, so every thread follows how your team works.",
+						"body": "Give each Intern its own rules, so every thread follows how your team works.",
 						"scene": {
-							"title": "Zapper rules",
+							"title": "Intern rules",
 							"rows": [
 								{
 									"label": "One pull request per thread"
@@ -1643,7 +1643,7 @@
 				"stories": [
 					{
 						"title": "One goal, split into pieces",
-						"body": "A Zapper turns the migration into threads by package or folder, each on its own branch.",
+						"body": "An Intern turns the migration into threads by package or folder, each on its own branch.",
 						"scene": {
 							"title": "Move to React 19",
 							"meta": "5 threads",

@@ -20,7 +20,7 @@ enum ChatsView: Hashable {
 }
 
 /// The Chats tab: every ordinary chat on the open computer and in Zuse Cloud, most recent first.
-/// Zapper conversations and their threads live under the Zappers tab instead.
+/// Intern conversations and their threads live under the Interns tab instead.
 struct ChatsListView: View {
   @Bindable var workspace: WorkspaceModel
   @Binding var selection: SessionRow?
@@ -58,7 +58,7 @@ struct ChatsListView: View {
   private var chatRows: [ChatListRow] {
     let excluded = Set(
       (workspace.listedSessions + workspace.listedArchivedSessions).map(\.id).filter {
-        workspace.zapperKeepsChat($0)
+        workspace.internKeepsChat($0)
       })
     return ChatList.homeRows(
       projects: workspace.listedProjects,
@@ -356,21 +356,21 @@ struct ChatsListView: View {
 
   @ViewBuilder private var emptyState: some View {
     if view == .archived {
-      ZappersEmptyState(
+      InternsEmptyState(
         symbol: "archivebox", title: "No archived chats",
         detail: "Chats you archive show up here, ready to restore.")
     } else if case .project(let name) = view {
-      ZappersEmptyState(
+      InternsEmptyState(
         symbol: "folder", title: "No chats in \(name)",
         detail: "Start one from the field below.")
     } else if !showsConnectionBanner && hasPlaceToWork {
-      ZappersEmptyState(
+      InternsEmptyState(
         symbol: "bubble.left.and.bubble.right", title: "No chats yet",
         detail:
           "Ask anything below to start one. Chats you start on your computer show up here too."
       )
     } else if !showsConnectionBanner {
-      ZappersEmptyState(
+      InternsEmptyState(
         symbol: "bubble.left.and.bubble.right", title: "No chats yet",
         detail: workspace.account.signedIn
           ? "Ask anything below, or connect a computer to see its chats."

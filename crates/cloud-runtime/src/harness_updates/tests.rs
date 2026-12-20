@@ -318,7 +318,7 @@ async fn missing_bundles_are_permanent_failures_while_server_outages_are_retryab
     }
 }
 
-/// INVARIANT (2026-12-16: a Claude Zapper's unanswered question held a Codex
+/// INVARIANT (2026-12-16: a Claude Intern's unanswered question held a Codex
 /// update back for 15 hours): an agent's bundle waits only for a working turn
 /// of that same agent. Another agent's working turn, or a turn waiting for the
 /// user's answer, never holds it.

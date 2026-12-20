@@ -816,7 +816,7 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 /// Keeps: command / path / pattern / url / query / todo items / server+tool names,
 /// and a subagent spawn's model/type (see [`spawn_badge`] — a couple of short
 /// identifiers the chip names the child by), a computer command's target, and
-/// the fixed action name for Zapper progress.
+/// the fixed action name for Intern progress.
 /// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, and
 /// Mcp/Unknown input beyond the short identifiers above.
 /// Full inputs remain only in the host's local run journal. Idempotent.
@@ -838,7 +838,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         ToolCall::Mcp { server, tool, .. } => ToolCall::Mcp {
             server: server.clone(),
             tool: tool.clone(),
-            input: zapper_badge(call)
+            input: intern_badge(call)
                 .or_else(|| automation_badge(call))
                 .or_else(|| computer_badge(call))
                 .or_else(|| child_chat_badge(call))
@@ -861,7 +861,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
 
 // Keep only known display categories. Never forward issue content,
 // file paths, worker prompts, or arbitrary model-provided labels.
-fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
+fn intern_badge(call: &ToolCall) -> Option<serde_json::Value> {
     let ToolCall::Mcp {
         server,
         tool,
@@ -870,7 +870,7 @@ fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
     else {
         return None;
     };
-    if server != "zuse" || tool != "zapper_command" {
+    if server != "zuse" || tool != "intern_command" {
         return None;
     }
     let action = input.get("action")?;
@@ -889,16 +889,16 @@ fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
     }
 }
 
-/// Whether `call` is a Zapper's `zapper_automation` tool, under any
+/// Whether `call` is an Intern's `intern_automation` tool, under any
 /// harness's naming.
 fn is_automation_call(call: &ToolCall) -> bool {
     match call {
         ToolCall::Mcp { server, tool, .. } => {
-            server == "zuse" && tool.rsplit("__").next() == Some("zapper_automation")
+            server == "zuse" && tool.rsplit("__").next() == Some("intern_automation")
         }
         ToolCall::Unknown { name, .. } => matches!(
             name.as_str(),
-            "mcp__zuse__zapper_automation" | "zuse_zapper_automation"
+            "mcp__zuse__intern_automation" | "zuse_intern_automation"
         ),
         _ => false,
     }
@@ -919,7 +919,7 @@ fn display_field(value: &serde_json::Value, max_len: usize) -> Option<serde_json
 }
 
 /// Keep only what the transcript's "Created automation" row shows from a
-/// `zapper_automation` save: the action and the saved automation's id, name,
+/// `intern_automation` save: the action and the saved automation's id, name,
 /// revision and whether it is on. The prompt, triggers and description never
 /// stay in the transcript. Idempotent.
 fn automation_badge(call: &ToolCall) -> Option<serde_json::Value> {
@@ -954,7 +954,7 @@ fn automation_badge(call: &ToolCall) -> Option<serde_json::Value> {
     Some(kept.into())
 }
 
-/// Stamp the automation a successful `zapper_automation` save returned onto
+/// Stamp the automation a successful `intern_automation` save returned onto
 /// the call's badge (see [`automation_badge`]).
 fn merge_automation_result(call: &mut ToolCall, output: &str) {
     if automation_badge(call).is_none() {
@@ -972,7 +972,7 @@ fn merge_automation_result(call: &mut ToolCall, output: &str) {
     });
     let next = automation_badge(&ToolCall::Mcp {
         server: "zuse".into(),
-        tool: "zapper_automation".into(),
+        tool: "intern_automation".into(),
         input: Some(serde_json::json!({"action": "save", "saved": saved})),
     });
     if let (Some(next), ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. }) =
@@ -982,19 +982,19 @@ fn merge_automation_result(call: &mut ToolCall, output: &str) {
     }
 }
 
-/// An automation a Zapper saved with its `zapper_automation` tool, as the
+/// An automation an Intern saved with its `intern_automation` tool, as the
 /// transcript shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedAutomation {
     pub id: String,
     pub name: String,
-    /// On when saved. What a Zapper creates is on unless its cloud server
+    /// On when saved. What an Intern creates is on unless its cloud server
     /// can't run automations yet.
     pub enabled: bool,
     pub revision: Option<u64>,
 }
 
-/// The automation a resolved `zapper_automation` save created or changed;
+/// The automation a resolved `intern_automation` save created or changed;
 /// `None` for any other call, a failed save, or a save without its result.
 pub fn saved_automation(call: &ToolCall) -> Option<SavedAutomation> {
     if !is_automation_call(call) {
@@ -1486,10 +1486,10 @@ mod tests {
     }
 
     #[test]
-    fn zapper_badge_only_keeps_known_actions() {
+    fn intern_badge_only_keeps_known_actions() {
         let call = |action| ToolCall::Mcp {
             server: "zuse".into(),
-            tool: "zapper_command".into(),
+            tool: "intern_command".into(),
             input: Some(serde_json::json!({"action":action,"commandId":"private"})),
         };
         let action = serde_json::json!({"type":"delegate","prompt":"private"});
@@ -1543,9 +1543,9 @@ mod tests {
             id: id.into(),
             call: ToolCall::Mcp {
                 server: "zuse".into(),
-                tool: "zapper_automation".into(),
+                tool: "intern_automation".into(),
                 input: Some(serde_json::json!({
-                    "zapperId": "z1",
+                    "internId": "z1",
                     "action": "save",
                     "automation": {
                         "name": "Hourly SEO check",
@@ -1594,7 +1594,7 @@ mod tests {
             panic!("mcp call");
         };
         let claude = ToolCall::Unknown {
-            name: "mcp__zuse__zapper_automation".into(),
+            name: "mcp__zuse__intern_automation".into(),
             input: input.clone(),
         };
         assert_eq!(
@@ -1625,8 +1625,8 @@ mod tests {
         // Other actions keep no badge.
         let list = ToolCall::Mcp {
             server: "zuse".into(),
-            tool: "zapper_automation".into(),
-            input: Some(serde_json::json!({"zapperId":"z1","action":"list"})),
+            tool: "intern_automation".into(),
+            input: Some(serde_json::json!({"internId":"z1","action":"list"})),
         };
         assert!(matches!(
             sanitize_tool_call(&list),

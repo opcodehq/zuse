@@ -32,7 +32,7 @@ DESKTOP = [
     'history', 'model-favorite-filled', 'panel-bottom', 'restore', 'skill',
     'status-failed', 'status-permission', 'status-plan', 'status-question',
     'status-queued', 'tool-agent', 'tool-edit', 'tool-generic', 'tool-thinking',
-    'tool-todo', 'tool-web', 'tool-zapper', 'upload',
+    'tool-todo', 'tool-web', 'tool-intern', 'upload',
 ]
 
 

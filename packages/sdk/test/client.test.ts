@@ -14,7 +14,7 @@ function client() { return createZuseClient({ endpoint:'ws://127.0.0.1:27654', t
 async function sent() { await new Promise(resolve => setImmediate(resolve)); return FakeSocket.last; }
 
 test('authenticates envelopes and preserves a nullable result', async () => {
-  const api=client(); const result=api.call('ZapperCommand',{commandId:'same-id'}); const socket=await sent();
+  const api=client(); const result=api.call('InternCommand',{commandId:'same-id'}); const socket=await sent();
   const request=socket.sent[0]; assert.equal(request.method,'ControlCall'); assert.equal(request.params.token,'private');
   assert.equal(request.params.params.commandId,'same-id'); socket.receive({id:request.id,ok:null}); assert.equal(await result,null);api.close();
 });
@@ -24,7 +24,7 @@ test('cancellation sends cancellation without replay', async () => {
   assert.deepEqual(socket.sent[1],{id:socket.sent[0].id,cancel:true});api.close();
 });
 test('transport failure rejects writes and never replays them', async () => {
-  const api=client();const result=api.call('ZapperCommand',{});const rejected=assert.rejects(result,(e:any)=>e.code==='transport');const socket=await sent();
+  const api=client();const result=api.call('InternCommand',{});const rejected=assert.rejects(result,(e:any)=>e.code==='transport');const socket=await sent();
   socket.close();await rejected;assert.equal(socket.sent.length,1);
 });
 test('remote connections require TLS and credentials stay out of URLs',()=>{

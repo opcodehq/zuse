@@ -33,7 +33,7 @@ export const ACTIVITY_RUNNING: Record<Exclude<ToolActivity, "other">, string> = 
 
 export type Activity = ToolActivity | "thinking" | "stream" | "build" | "delegate" | "wait";
 
-export function zapperActivity(entry?: SessionMessageEntry): Activity {
+export function internActivity(entry?: SessionMessageEntry): Activity {
   if (entry?.role !== "assistant" || entry.status !== "streaming") return "thinking";
   let passedTool = false;
   for (let i = entry.parts.length - 1; i >= 0; i--) {

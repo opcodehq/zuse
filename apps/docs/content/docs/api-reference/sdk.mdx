@@ -83,33 +83,33 @@ Every method accepts an optional last argument:
 | `signal` | `AbortSignal` that cancels the request. The SDK tells the engine to stop and rejects with `cancelled`. |
 | `targetDeviceId` | Runs the operation on another of your devices. The engine forwards it to that device. |
 
-## Zapper helpers
+## Intern helpers
 
-`zuse.zappers` wraps the Zapper operations with types:
+`zuse.interns` wraps the Intern operations with types:
 
 | Helper | Operation | Returns |
 | --- | --- | --- |
-| `watch(options?)` | `WatchZappers` | Async iterator of `Zapper[]` |
-| `command(command, options?)` | `ZapperCommand` | `Zapper \| null` |
-| `files(zapperId, history = false, options?)` | `ZapperFiles` | `ZapperFile[]` |
-| `events(zapperId, options?)` | `ZapperEvents` | `ZapperEvent[]` |
-| `issue(zapperId, issueId, options?)` | `ZapperIssue` | `ZapperIssue` |
-| `acknowledge(zapperId, eventIds, options?)` | `AckZapperEvents` | Operation result |
+| `watch(options?)` | `WatchInterns` | Async iterator of `Intern[]` |
+| `command(command, options?)` | `InternCommand` | `Intern \| null` |
+| `files(internId, history = false, options?)` | `InternFiles` | `InternFile[]` |
+| `events(internId, options?)` | `InternEvents` | `InternEvent[]` |
+| `issue(internId, issueId, options?)` | `InternIssue` | `InternIssue` |
+| `acknowledge(internId, eventIds, options?)` | `AckInternEvents` | Operation result |
 
 ```ts
-await zuse.zappers.command({
+await zuse.interns.command({
   commandId: crypto.randomUUID(),
-  zapperId: 'release',
+  internId: 'release',
   expectedRevision: null,
   action: { type: 'setStatus', status: 'paused' },
 });
 ```
 
-See [Zapper commands](/api-reference/operations#zapper-commands) for every action.
+See [Intern commands](/api-reference/operations#intern-commands) for every action.
 
 ## Types
 
-The SDK exports TypeScript types generated from the engine's Rust definitions, including `ControlInfo`, `ControlMethod`, `Zapper`, `ZapperConfig`, `ZapperCommand`, `ZapperAction`, `ZapperFile`, `ZapperEvent`, `ZapperIssue`, and `Json`. It also exports the constants `API_VERSION` and `METHODS`.
+The SDK exports TypeScript types generated from the engine's Rust definitions, including `ControlInfo`, `ControlMethod`, `Intern`, `InternConfig`, `InternCommand`, `InternAction`, `InternFile`, `InternEvent`, `InternIssue`, and `Json`. It also exports the constants `API_VERSION` and `METHODS`.
 
 ## Errors
 
@@ -128,7 +128,7 @@ Every failure is a `ZuseError` with a stable `code`:
 import { ZuseError } from '@zuse/sdk';
 
 try {
-  await zuse.call('ZapperFiles', { zapperId: 'release' });
+  await zuse.call('InternFiles', { internId: 'release' });
 } catch (error) {
   if (error instanceof ZuseError && error.code === 'transport') {
     // Reconnect, check the current state, then decide whether to retry.
@@ -136,4 +136,4 @@ try {
 }
 ```
 
-The SDK never resends a request after a disconnect. For `ZapperCommand`, retry with the same `commandId` and identical input; the engine returns the original result instead of applying it twice.
+The SDK never resends a request after a disconnect. For `InternCommand`, retry with the same `commandId` and identical input; the engine returns the original result instead of applying it twice.

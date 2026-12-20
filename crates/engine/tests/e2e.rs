@@ -1141,7 +1141,7 @@ async fn respond_input_resolves_pending_question() {
     .await;
 }
 
-/// INVARIANT (2026-12-16: an unanswered Zapper question kept a cloud computer
+/// INVARIANT (2026-12-16: an unanswered Intern question kept a cloud computer
 /// awake and every update blocked for 15 hours): a turn waiting for the
 /// user's answer is not work. Nothing that waits for work (idle sleep, update
 /// downloads, CLI installs) waits for it; only the in-place runtime swap,

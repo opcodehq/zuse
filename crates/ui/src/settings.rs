@@ -512,17 +512,17 @@ pub fn current(cx: &App) -> UiSettings {
         .unwrap_or_default()
 }
 
-pub(crate) fn zapper_reaction<'a>(key: &str, cx: &'a App) -> Option<&'a str> {
+pub(crate) fn intern_reaction<'a>(key: &str, cx: &'a App) -> Option<&'a str> {
     cx.try_global::<SettingsStore>()?
         .current
-        .zapper_reactions
+        .intern_reactions
         .get(key)
         .map(String::as_str)
 }
 
-pub(crate) fn zappers_enabled(scope: &str, cx: &App) -> bool {
+pub(crate) fn interns_enabled(scope: &str, cx: &App) -> bool {
     cx.try_global::<SettingsStore>()
-        .is_some_and(|store| store.current.experimental_zappers.contains(scope))
+        .is_some_and(|store| store.current.experimental_interns.contains(scope))
 }
 
 pub(crate) fn navigation_rail_enabled(cx: &App) -> bool {
@@ -1362,13 +1362,13 @@ pub struct UiSettings {
     pub pull_requests: zuse_protocol::pull_request_settings::PullRequestSettings,
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
-    pub experimental_zappers: std::collections::BTreeSet<String>,
+    pub experimental_interns: std::collections::BTreeSet<String>,
     /// Show the extra vertical icon rail beside the sidebar (experimental).
     #[serde(default)]
     pub experimental_navigation_rail: bool,
     /// Local feedback only. No message text is stored.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub zapper_reactions: HashMap<String, String>,
+    pub intern_reactions: HashMap<String, String>,
     pub right_pane_width: f32,
     /// Width of the pull request pane beside the board.
     pub pull_request_pane_width: f32,
@@ -1496,8 +1496,8 @@ pub struct UiSettings {
     /// Non-destructive treatment composited inside the artwork's fade mask.
     pub new_thread_background_effect: NewThreadBackgroundEffect,
     pub wallpaper_look: WallpaperLook,
-    /// Flat or 3D Zapper characters.
-    pub mascot_style: zuse_protocol::presentation::zapper_mascots::MascotStyle,
+    /// Flat or 3D Intern characters.
+    pub mascot_style: zuse_protocol::presentation::intern_mascots::MascotStyle,
     /// Snap animations to rest. Defaults to following the OS.
     pub reduce_motion: crate::motion::ReduceMotion,
     /// Also snap animations while the main window is not focused.
@@ -1573,9 +1573,9 @@ impl Default for UiSettings {
             pr_auto_fix: Default::default(),
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
-            experimental_zappers: Default::default(),
+            experimental_interns: Default::default(),
             experimental_navigation_rail: false,
-            zapper_reactions: Default::default(),
+            intern_reactions: Default::default(),
             right_pane_width: RIGHT_PANE_DEFAULT,
             pull_request_pane_width: PULL_REQUEST_PANE_DEFAULT,
             right_pane_open: false,
@@ -2523,9 +2523,9 @@ impl UiSettings {
             pr_auto_fix,
             pull_requests,
             cloud_desktop_enabled,
-            experimental_zappers,
+            experimental_interns,
             experimental_navigation_rail,
-            zapper_reactions,
+            intern_reactions,
             right_pane_width,
             pull_request_pane_width,
             right_pane_open,
@@ -2813,12 +2813,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zapper_reactions_survive_restart_and_unrelated_changes() {
+    fn intern_reactions_survive_restart_and_unrelated_changes() {
         let dir = tempfile::tempdir().unwrap();
         let base = UiSettings::default();
         let mut edited = base.clone();
         edited
-            .zapper_reactions
+            .intern_reactions
             .insert("chat:turn".into(), "🎉".into());
         let mut current = base.clone();
         current.sidebar_collapsed = !base.sidebar_collapsed;
@@ -2826,7 +2826,7 @@ mod tests {
             .save(dir.path())
             .unwrap();
         let saved = UiSettings::load(dir.path());
-        assert_eq!(saved.zapper_reactions["chat:turn"], "🎉");
+        assert_eq!(saved.intern_reactions["chat:turn"], "🎉");
         assert_ne!(saved.sidebar_collapsed, base.sidebar_collapsed);
     }
 
@@ -2893,22 +2893,22 @@ mod tests {
     }
 
     #[test]
-    fn experimental_zappers_opt_in_survives_restart_and_other_windows_saves() {
+    fn experimental_interns_opt_in_survives_restart_and_other_windows_saves() {
         let dir = tempfile::tempdir().unwrap();
         let base = UiSettings::load(dir.path());
-        assert!(base.experimental_zappers.is_empty());
+        assert!(base.experimental_interns.is_empty());
         let mut opted_in = base.clone();
-        opted_in.experimental_zappers.insert("user:alice".into());
+        opted_in.experimental_interns.insert("user:alice".into());
         opted_in.save(dir.path()).unwrap();
         let restored = UiSettings::load(dir.path());
         let mut geometry = base.clone();
         geometry.sidebar_collapsed = !base.sidebar_collapsed;
         let mut merged = UiSettings::merge_changes(&base, &geometry, restored);
-        assert!(merged.experimental_zappers.contains("user:alice"));
-        assert!(!merged.experimental_zappers.contains("user:bob"));
-        merged.experimental_zappers.remove("user:alice");
+        assert!(merged.experimental_interns.contains("user:alice"));
+        assert!(!merged.experimental_interns.contains("user:bob"));
+        merged.experimental_interns.remove("user:alice");
         merged.save(dir.path()).unwrap();
-        assert!(UiSettings::load(dir.path()).experimental_zappers.is_empty());
+        assert!(UiSettings::load(dir.path()).experimental_interns.is_empty());
     }
 
     #[test]

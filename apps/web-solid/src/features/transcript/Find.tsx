@@ -17,7 +17,7 @@ registerShortcut({
   label: "Find in chat",
   inInputs: true,
   // Editors and the terminal keep their own find; elsewhere there is no transcript to search.
-  when: (event) => (view.route.kind === "chat" || view.route.kind === "zappers") && !!state.transcript?.chatId && !(event.target as HTMLElement | null)?.closest(".cm-editor, .xterm"),
+  when: (event) => (view.route.kind === "chat" || view.route.kind === "interns") && !!state.transcript?.chatId && !(event.target as HTMLElement | null)?.closest(".cm-editor, .xterm"),
   run: () => setRequests((n) => n + 1),
 });
 

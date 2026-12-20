@@ -95,7 +95,7 @@ impl Scenario {
     }
 
     /// This window holds the composer alone; the shell opens saved items from
-    /// the Zapper's More menu through the same calls.
+    /// the Intern's More menu through the same calls.
     fn offers_vault(&self, cx: &mut AsyncApp) -> bool {
         self.window
             .update(cx, |root, _, cx| {
@@ -176,7 +176,7 @@ impl Scenario {
             _ => serde_json::json!([{"name":"member","type":"textarea","label":"Member number"}]),
         };
         let mut args = serde_json::json!({
-            "zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields
+            "internId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields
         });
         if path == "oversize" {
             args["purpose"] = concat!(
@@ -205,7 +205,7 @@ impl Scenario {
     fn call(&self, tools: Arc<zuse_mcp::Tools>, args: serde_json::Value) -> JoinHandle<String> {
         self.runtime.spawn(async move {
             let result =
-                tokio::time::timeout(Duration::from_secs(90), tools.call("zapper_website", args))
+                tokio::time::timeout(Duration::from_secs(90), tools.call("intern_website", args))
                     .await
                     .unwrap()
                     .unwrap();
@@ -216,7 +216,7 @@ impl Scenario {
     }
 
     fn request(&self, path: &str, kind: &str) -> serde_json::Value {
-        serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order",
+        serde_json::json!({"internId":"orchard","purpose":"Prepare my order",
             "url":format!("https://shop.test:{}/{path}", self.port), "kind":kind})
     }
 
@@ -399,17 +399,17 @@ impl Scenario {
     async fn other_prompt(&self, cx: &mut AsyncApp) -> (String, JoinHandle<String>) {
         let core = self.core.clone();
         let coordinator = self.coordinator.clone();
-        let (zapper, tools) = self
+        let (intern, tools) = self
             .runtime
             .spawn(async move { coordinator.other_shop(&core).await.unwrap() })
             .await
             .unwrap();
-        let chat = zapper.coordinator_chat_id.clone();
+        let chat = intern.coordinator_chat_id.clone();
         let mut args = Self::args("shop.test", self.port, "login");
-        args["zapperId"] = zapper.id.clone().into();
+        args["internId"] = intern.id.clone().into();
         self.state.update(cx, |state, cx| {
             state.chats = self.core.workspace.read_chats().unwrap();
-            state.zappers.push(zapper);
+            state.interns.push(intern);
             cx.notify();
         });
         let task = self.call(tools, args);
@@ -538,7 +538,7 @@ impl Scenario {
         let status = serde_json::to_value(self.core.account.status()).unwrap();
         self.state.update(cx, |state, cx| {
             state.apply_cloud_account(status);
-            assert!(state.zappers_enabled(cx));
+            assert!(state.interns_enabled(cx));
             cx.notify();
         });
         self.frame(cx).await;
@@ -570,7 +570,7 @@ impl Scenario {
                     let client = coordinator::client(&core, &chat, &merchant, true);
                     let result =
                         tokio::spawn(
-                            async move { client.call("zapper_website", args).await.unwrap() },
+                            async move { client.call("intern_website", args).await.unwrap() },
                         );
                     match ready.await.unwrap() {
                         ReviewEnd::Expire => {
@@ -1322,11 +1322,11 @@ impl Scenario {
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
         self.ready("website-submitted", cx).await;
-        let zapper = coordinator::fresh_conversation(&self.core).unwrap();
+        let intern = coordinator::fresh_conversation(&self.core).unwrap();
         self.state.update(cx, |state, cx| {
             state.chats = self.core.workspace.read_chats().unwrap();
-            state.selected_chat = Some(zapper.coordinator_chat_id.clone());
-            state.zappers = vec![zapper];
+            state.selected_chat = Some(intern.coordinator_chat_id.clone());
+            state.interns = vec![intern];
             cx.notify();
         });
         self.frame(cx).await;
@@ -1429,9 +1429,9 @@ fn main() -> anyhow::Result<()> {
         std::fs::write(port_file, site_port.to_string())?;
     }
     let store = EngineProfile::local(&data)?.store_root().to_owned();
-    let (core, zapper, coordinator) =
+    let (core, intern, coordinator) =
         runtime.block_on(runtime.spawn(coordinator::start(data.clone(), merchant.clone())))??;
-    let chat = zapper.coordinator_chat_id.clone();
+    let chat = intern.coordinator_chat_id.clone();
     let chats = core.workspace.read_chats()?;
     let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let ipc_port = listener.local_addr()?.port();
@@ -1461,7 +1461,7 @@ fn main() -> anyhow::Result<()> {
             let mut prefs = settings::UiSettings::default();
             prefs.onboarding_completed = true;
             prefs
-                .experimental_zappers
+                .experimental_interns
                 .insert(format!("user:{}", auth.user().unwrap().id));
             settings::init(prefs.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);
@@ -1502,7 +1502,7 @@ fn main() -> anyhow::Result<()> {
                 state.local_device_id = Some(device.clone());
                 state.selected_chat = Some(chat.clone());
                 state.chats = chats;
-                state.zappers = vec![zapper];
+                state.interns = vec![intern];
                 state
             });
             let view = cx.new(|cx| composer::Composer::new(state.clone(), cx));

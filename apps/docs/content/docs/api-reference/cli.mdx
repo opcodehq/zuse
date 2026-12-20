@@ -29,12 +29,12 @@ On macOS and Linux, packaged Zuse apps install and update it for you at `~/.zuse
 
 | Option | Environment variable | Meaning |
 | --- | --- | --- |
-| `--discovery <path>` | `ZUSE_CONTROL_FILE` | Discovery file to read. Defaults to the local profile's `zappers/control.json`. |
+| `--discovery <path>` | `ZUSE_CONTROL_FILE` | Discovery file to read. Defaults to the local profile's `interns/control.json`. |
 | `--endpoint <url>` | `ZUSE_CONTROL_ENDPOINT` | Overrides the endpoint in the discovery file. The token still comes from the file. |
 | `--version` | | Prints the CLI version. |
 | `--help` | | Prints help. |
 
-Without `--discovery`, the CLI checks `~/.zuse/profiles/local/zappers/control.json` and then `~/.zuse-native/profiles/local/zappers/control.json`.
+Without `--discovery`, the CLI checks `~/.zuse/profiles/local/interns/control.json` and then `~/.zuse-native/profiles/local/interns/control.json`.
 
 Before running any command, the CLI checks that:
 
@@ -83,7 +83,7 @@ Serves the control API as MCP tools over stdin and stdout.
 Run `zuse-control mcp` as a local stdio MCP server in any MCP client. It uses the same discovery options as every other command, so set `ZUSE_CONTROL_FILE` in the server's environment if you need a profile other than the default.
 
 - Each operation in the catalog becomes a tool with the same name, except subscriptions, which MCP tools can't stream.
-- `ZapperCommand` publishes its full JSON Schema as its input schema. Other tools accept any JSON object.
+- `InternCommand` publishes its full JSON Schema as its input schema. Other tools accept any JSON object.
 - A tool's result is the operation's JSON result as text. A failed operation returns an error result with the message.
 - Up to 64 requests can run at once, and `notifications/cancelled` cancels one.
 

@@ -1,7 +1,7 @@
 // The one client-side store. The engine owns the data; this is its normalized projection.
 import { createStore, reconcile, snapshot } from "solid-js";
 import type { Chat, ContextUsage, Device, Harness, Repo, Session, SessionMessageEntry, Space } from "./protocol";
-import type { Zapper } from "./zapper-types";
+import type { Intern } from "./intern-types";
 
 export type ConnectionStatus =
   | { kind: "connecting" }
@@ -22,10 +22,10 @@ export interface Transcript {
 }
 
 export interface AppState {
-  zappers: Zapper[];
-  zappersReady: boolean;
-  zappersSupported: boolean | null;
-  zappersError: string | null;
+  interns: Intern[];
+  internsReady: boolean;
+  internsSupported: boolean | null;
+  internsError: string | null;
   connection: ConnectionStatus;
   /** Bumps on every new connection, so views can drop work from an earlier one. */
   epoch: number;
@@ -50,10 +50,10 @@ export interface AppState {
 }
 
 export const [state, setState] = createStore<AppState>({
-  zappers: [],
-  zappersReady: false,
-  zappersSupported: null,
-  zappersError: null,
+  interns: [],
+  internsReady: false,
+  internsSupported: null,
+  internsError: null,
   connection: { kind: "connecting" },
   epoch: 0,
   localDeviceId: null,

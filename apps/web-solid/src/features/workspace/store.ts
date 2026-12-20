@@ -410,7 +410,7 @@ createRoot(() => {
   keyedWatch(
     () => {
       const t = selectedTarget();
-      const visible = view.rightPanel === "git" && (view.route.kind === "chat" || view.route.kind === "zappers");
+      const visible = view.rightPanel === "git" && (view.route.kind === "chat" || view.route.kind === "interns");
       return [visible && t?.cwd && !t.archived ? t.chatId : null, t?.cwd, t?.deviceId, state.epoch, connected()] as const;
     },
     ([chatId, cwd, deviceId, , live]) =>

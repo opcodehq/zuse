@@ -13,7 +13,7 @@ use gpui::{
     KeyDownEvent, Pixels, Point, Render, ScrollDelta, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
-use zuse_protocol::presentation::zapper_mascots::MascotStyle;
+use zuse_protocol::presentation::intern_mascots::MascotStyle;
 use zuse_theme::vscode::{ImportReport, SourceCompilation};
 use zuse_theme::{
     AccentSelection, CustomThemeEntry, CustomThemeStatus, InstallMode, SurfacePreference,
@@ -4758,7 +4758,7 @@ impl Render for AppearancePage {
         .width(128.0)
         .on_select(|_, ix, _, cx| {
             let style = MascotStyle::ALL[ix];
-            zuse_viewport::zapper_avatar::set_mascot_style(style, cx);
+            zuse_viewport::intern_avatar::set_mascot_style(style, cx);
             crate::settings::update(crate::settings::SavePolicy::Immediate, cx, |settings| {
                 settings.mascot_style = style;
             });
@@ -4775,7 +4775,7 @@ impl Render for AppearancePage {
                         &theme,
                         vec![
                             div()
-                                .child("Draw Zapper characters flat, or shaded in 3D.")
+                                .child("Draw Intern characters flat, or shaded in 3D.")
                                 .into_any_element(),
                         ],
                     )),
@@ -5057,7 +5057,7 @@ impl Render for AppearancePage {
                                         .child(code_layout)
                                         .child(widgets::section(
                                             &theme,
-                                            "Zappers",
+                                            "Interns",
                                             widgets::section_card(&theme)
                                                 .mt_0()
                                                 .child(mascot_style_row),

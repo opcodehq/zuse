@@ -194,10 +194,10 @@ pub const ENTRIES: &[SettingEntry] = &[
     },
     SettingEntry {
         section: SettingsSection::Appearance,
-        group: "Zappers",
+        group: "Interns",
         title: "Character style",
-        description: "Draw Zapper characters flat, or shaded in 3D.",
-        keywords: &["mascot", "zapper", "avatar", "3d", "flat"],
+        description: "Draw Intern characters flat, or shaded in 3D.",
+        keywords: &["mascot", "intern", "avatar", "3d", "flat"],
     },
     SettingEntry {
         section: SettingsSection::Appearance,
@@ -345,8 +345,8 @@ pub const ENTRIES: &[SettingEntry] = &[
     SettingEntry {
         section: SettingsSection::Experimental,
         group: "Experimental",
-        title: "Zappers",
-        description: "Show Zappers in the sidebar to coordinate work across multiple threads.",
+        title: "Interns",
+        description: "Show Interns in the sidebar to coordinate work across multiple threads.",
         keywords: &[
             "beta",
             "labs",

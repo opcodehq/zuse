@@ -59,7 +59,7 @@ async fn agent_session_credentials_cannot_change_attention() {
         None,
     );
     for op in [mutation.clone()] {
-        let grant = core.zappers.grant("root");
+        let grant = core.interns.grant("root");
         let denied = call(
             &service,
             zuse_protocol::control::CALL,
@@ -75,7 +75,7 @@ async fn agent_session_credentials_cannot_change_attention() {
             .is_empty()
     );
     // The user's own control credential may.
-    let token = std::fs::read_to_string(store_root.join("zappers/control-token")).unwrap();
+    let token = std::fs::read_to_string(store_root.join("interns/control-token")).unwrap();
     call(
         &service,
         zuse_protocol::control::CALL,

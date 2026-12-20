@@ -108,6 +108,7 @@ mod harness_local;
 mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
+pub mod interns;
 mod model_catalogs;
 pub mod model_connections;
 #[cfg(unix)]
@@ -147,7 +148,6 @@ pub mod workspace_folders;
 pub mod workspace_host;
 pub mod workspace_search;
 mod worktree_settings;
-pub mod zappers;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{Auth, AuthConfig, AuthState, AuthUser};
@@ -243,9 +243,9 @@ pub struct EngineCore {
     pub relay_access: relay_access::Owner,
     pub direct_access: direct_access::Owner,
     pub tailscale_access: tailscale_access::Owner,
-    pub zappers: zappers::Zappers,
+    pub interns: interns::Interns,
     mcp_access: rpc::mcp_access::Access,
-    _zapper_supervisor: Option<zappers::ZapperSupervisor>,
+    _intern_supervisor: Option<interns::InternSupervisor>,
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
     pull_request_links: pull_request_links::PullRequestLinks,
@@ -411,20 +411,20 @@ impl EngineCore {
             DocsStore::open(profile.store_root())?
         });
         boot.mark("docs_store");
-        let zappers = zappers::Zappers::open(profile.store_root(), &device_id)
+        let interns = interns::Interns::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
         if let Some(thread) = automation_thread {
-            zappers.set_hosted(thread);
+            interns.set_hosted(thread);
         }
         let mcp_access = rpc::mcp_access::Access::open(profile.store_root())
             .map_err(|e| EngineError::Other(e.to_string()))?;
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
-        boot.mark("zappers_journals");
+        boot.mark("interns_journals");
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
         if profile.preparation_pending() {
             sessions.require_preparation();
         }
-        sessions.set_zappers(zappers.clone());
+        sessions.set_interns(interns.clone());
         sessions.set_mcp_access(mcp_access.clone());
         let doc_host = DocHost::new(
             store.clone(),
@@ -456,8 +456,8 @@ impl EngineCore {
             profile.chat_ownership(),
         )?;
         boot.mark("workspace");
-        workspace.set_zappers(zappers.clone());
-        zappers.set_projects(workspace.space_lookup());
+        workspace.set_interns(interns.clone());
+        interns.set_projects(workspace.space_lookup());
         doc_host.set_workspace(workspace.clone());
         let chat_runtime = ChatRuntime::new(
             doc_host.clone(),
@@ -727,7 +727,7 @@ impl EngineCore {
                 device_id.clone(),
                 harness_models.clone(),
                 uploads.clone(),
-                zappers.clone(),
+                interns.clone(),
             )
             .map_err(|error| EngineError::Other(error.to_string()))?,
         ));
@@ -823,8 +823,8 @@ impl EngineCore {
         boot.mark("analytics");
         let memory_watchdog =
             memory_watchdog::MemoryWatchdog::start(sessions.clone(), doc_host.clone());
-        let zapper_supervisor = zappers::ZapperSupervisor::start(
-            zappers.clone(),
+        let intern_supervisor = interns::InternSupervisor::start(
+            interns.clone(),
             sessions.clone(),
             workspace.clone(),
             doc_host.clone(),
@@ -841,7 +841,7 @@ impl EngineCore {
         );
         let slack_links = slack_links::SlackLinks::new(
             profile.store_root(),
-            zappers.clone(),
+            interns.clone(),
             workspace.clone(),
             doc_host.clone(),
             chat_runtime.clone(),
@@ -852,7 +852,7 @@ impl EngineCore {
                 profile.store_root(),
                 &device_id,
                 account.clone(),
-                zappers.clone(),
+                interns.clone(),
             ),
             analytics,
             pr_watches,
@@ -862,11 +862,11 @@ impl EngineCore {
             tailscale_access,
             browser_access,
             pairings,
-            _zapper_supervisor: zapper_supervisor,
+            _intern_supervisor: intern_supervisor,
             _memory_watchdog: memory_watchdog,
             slack_links,
             pull_request_links,
-            zappers,
+            interns,
             mcp_access,
             harness_models,
             model_connections,
@@ -925,10 +925,10 @@ impl EngineCore {
     }
 
     /// This engine is a cloud computer whose chats live in `thread`.
-    /// Automation and Zapper chats join it.
+    /// Automation and Intern chats join it.
     pub fn set_hosted_thread(&self, thread: &str) {
         self.automations.set_hosted(thread);
-        self.zappers.set_hosted(thread);
+        self.interns.set_hosted(thread);
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -990,7 +990,7 @@ impl EngineCore {
     /// Attach the peer link cache — enables `targetDeviceId` routing,
     /// [`Self::dial_device`], and the doc host's queued-attachment transfers.
     pub fn set_links(&self, links: Arc<zuse_rpc::LinkCache>) {
-        self.zappers.set_peers(links.clone());
+        self.interns.set_peers(links.clone());
         self.doc_host.set_links(links.clone());
         *self
             .links
@@ -1102,7 +1102,7 @@ impl EngineCore {
         .with_relay_access(self.relay_access.control())
         .with_direct_access(self.direct_access.control())
         .with_tailscale_access(self.tailscale_access.control())
-        .with_zappers(self.zappers.clone())
+        .with_interns(self.interns.clone())
         .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())
@@ -1149,7 +1149,7 @@ impl EngineCore {
         self.browser_access.begin_close();
         self.relay_access.begin_close();
         self.pairings.close();
-        if let Some(supervisor) = &self._zapper_supervisor {
+        if let Some(supervisor) = &self._intern_supervisor {
             supervisor.stop();
         }
         // Freeze admission before any awaited cleanup: an Idle transition must

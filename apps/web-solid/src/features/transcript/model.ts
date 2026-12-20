@@ -193,7 +193,7 @@ export function toolGroupSummary(tools: ToolItem[], live: boolean): GroupSummary
   return { text, running: false };
 }
 
-export function zapperResults(tools: ToolItem[]): string {
+export function internResults(tools: ToolItem[]): string {
   const calls = tools.filter(t => t.kind === "call");
   const completed = calls.filter(t => (t.part as ToolPart).resolved && !(t.part as ToolPart).isError && !isAgentItem(t));
   const failed = calls.filter(t => agentStatus(t.part as ToolPart) === "failed").length;

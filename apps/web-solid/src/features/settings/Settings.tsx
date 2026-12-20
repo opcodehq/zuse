@@ -1,7 +1,7 @@
 // Settings: section navigation on the window surface and the section in a rounded pane (crates/ui/src/shell.rs
 // render_settings_page). Sections owned by other areas are mounted from their exports.
 import { navigate, view } from "@/core/view";
-import { experimentScope, setZappersEnabled, zappersEnabled } from "@/core/experiments";
+import { experimentScope, setInternsEnabled, internsEnabled } from "@/core/experiments";
 import { DevicesSettings } from "@/features/connection";
 import { hostedBrowser } from "@/core/auth";
 import { CloudArchives, Plugins } from "@/features/plugins-cloud";
@@ -372,8 +372,8 @@ function Experimental() {
     <div class="st-stack">
       <Group title="Agents">
         <Card>
-          <Row title="Zappers" description="Coordinate work across multiple threads. Turning this off hides Zappers without deleting data or stopping running tasks.">
-            <Toggle checked={zappersEnabled()} disabled={!experimentScope()} label="Zappers" onChange={setZappersEnabled} />
+          <Row title="Interns" description="Coordinate work across multiple threads. Turning this off hides Interns without deleting data or stopping running tasks.">
+            <Toggle checked={internsEnabled()} disabled={!experimentScope()} label="Interns" onChange={setInternsEnabled} />
           </Row>
         </Card>
       </Group>

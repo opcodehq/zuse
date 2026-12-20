@@ -1,4 +1,4 @@
-//! A cloud computer this app opens as another computer (a cloud Zapper's,
+//! A cloud computer this app opens as another computer (a cloud Intern's,
 //! or one of its threads'), while it is asleep or out of reach.
 //!
 //! Its transcript and chat rows come from its live watches, which stop
@@ -65,7 +65,7 @@ pub(super) struct SavedHistory {
     /// while the computer was offline: opening another one, or this one
     /// again after it was connected, reads it.
     read_for: Option<String>,
-    /// Chats opened beside another (a Zapper's thread, as a subagent opens)
+    /// Chats opened beside another (an Intern's thread, as a subagent opens)
     /// whose saved history was read.
     beside_read: HashSet<String>,
     /// The last read of the chat in front failed: (chat, reason). Shown
@@ -203,7 +203,7 @@ impl AppState {
     /// regular cloud chat opens (`CloudHistory` with `cacheOnly`: the
     /// engine decrypts the page it saved for this account, never asking the
     /// server or the computer). It runs as soon as the chat is opened, while
-    /// the computer is still connecting, asleep or waking, so a cloud Zapper
+    /// the computer is still connecting, asleep or waking, so a cloud Intern
     /// opened after a restart shows its history at once instead of a blank
     /// chat or a loader. Once per chat; anything live or fresh replaces it.
     fn paint_cached_history(state: Entity<Self>, cx: &mut App) {
@@ -323,7 +323,7 @@ impl AppState {
 
     /// The one loader for "show a sleeping (or unreachable) cloud chat's
     /// saved history", whether it is the chat in front or one opened beside
-    /// it (a Zapper's thread). It reads it with `CloudHistory`, which never
+    /// it (an Intern's thread). It reads it with `CloudHistory`, which never
     /// resumes the computer, and shows it in the same transcript views as a
     /// live chat. While the read runs, a chat in front with nothing on
     /// screen shows the transcript's loading state; a read that fails says
@@ -494,7 +494,7 @@ impl AppState {
         }
     }
 
-    /// Show a chat opened beside another (a Zapper's thread) as it was
+    /// Show a chat opened beside another (an Intern's thread) as it was
     /// saved, in the same subagent transcript view a live one fills. A live
     /// watch, once one attaches, replaces it.
     fn show_saved_beside(&mut self, doc: &str, head: zuse_model::cloud::Head) {

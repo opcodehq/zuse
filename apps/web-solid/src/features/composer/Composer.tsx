@@ -21,7 +21,7 @@ import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBloc
 import { ContextRow } from "./Targets";
 import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
-import { coordinatorOf } from "@/features/zappers/state";
+import { coordinatorOf } from "@/features/interns/state";
 import { ChatMachineSetup } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
@@ -92,9 +92,9 @@ function Live() {
   const live = () => runLive();
   const editing = () => !!queueEdit() && queueEdit()!.chatId === view.selectedChatId;
   const mode = (): SendMode => (editing() ? "send" : live() && !hasContent() ? "stop" : live() ? "queue" : "send");
-  // A Zapper hears a message while it works; nothing waits in line for its turn to end.
-  const zapper = () => coordinatorOf(view.selectedChatId);
-  const sendLabel = () => (editing() ? "Save to queue" : mode() === "queue" && !zapper() ? "Queue message" : "Send message");
+  // An Intern hears a message while it works; nothing waits in line for its turn to end.
+  const intern = () => coordinatorOf(view.selectedChatId);
+  const sendLabel = () => (editing() ? "Save to queue" : mode() === "queue" && !intern() ? "Queue message" : "Send message");
 
   // Up/Down recall of sent prompts while the draft is empty or still a recalled prompt.
   let recall: { index: number; text: string } | null = null;
@@ -109,7 +109,7 @@ function Live() {
       if (sendCloud(canonicalText(snapshotDraft(key())))) clearDraft(key());
       return;
     }
-    void submit({ steer: steer || !!zapper(), openModelPicker });
+    void submit({ steer: steer || !!intern(), openModelPicker });
   };
 
   let lastEscape = 0;
@@ -303,7 +303,7 @@ function Live() {
           >
             <Editor
               draftKey={key()}
-              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : zapper() ? "Message your Zapper…" : "Do anything…"}
+              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : intern() ? "Message your Intern…" : "Do anything…"}
               suppressSuggestion={editing() || !!composerList()}
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}

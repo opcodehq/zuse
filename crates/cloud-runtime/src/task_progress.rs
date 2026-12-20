@@ -177,7 +177,7 @@ impl Publisher {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
         let Some(command) = command else {
-            // A turn this computer started itself (a Zapper, an automation)
+            // A turn this computer started itself (an Intern, an automation)
             // was never admitted by the server, so it has nothing to report.
             // A server command seen under another generation or disk is a
             // fence violation, not an internal turn.
@@ -299,7 +299,7 @@ impl Publisher {
     }
     /// A live run is working a turn. A run parked between turns or waiting
     /// for the user's answer does no work and must not keep the computer
-    /// awake (2026-12-16: an unanswered Zapper question beat for 15 hours).
+    /// awake (2026-12-16: an unanswered Intern question beat for 15 hours).
     fn any_working_run(&self, now: i64) -> bool {
         self.core
             .upgrade()
@@ -374,7 +374,7 @@ impl Publisher {
                         }
                         let boot = updates.borrow().clone();
                         self.report_background_work(&authority, &boot).await;
-                        // Turns this computer started itself (Zappers,
+                        // Turns this computer started itself (Interns,
                         // automations) have no server command to beat; keep
                         // the computer awake while any turn is working.
                         if self.any_working_run(now) {
@@ -602,8 +602,8 @@ mod tests {
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
         let internal = zuse_engine::execution_progress::Fact {
             chat_id: "session".into(),
-            message_id: "zapper-delivery".into(),
-            command_id: Some("zapper-delivery".into()),
+            message_id: "intern-delivery".into(),
+            command_id: Some("intern-delivery".into()),
             assistant_message_id: None,
             state: zuse_engine::execution_progress::State::Running,
             at: 1,

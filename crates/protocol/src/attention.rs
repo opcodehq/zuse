@@ -1,4 +1,4 @@
-//! Personal attention: whether a conversation, Zapper or cloud workspace
+//! Personal attention: whether a conversation, Intern or cloud workspace
 //! currently asks for the user's attention. It is independent of execution,
 //! archive and issue state; quiet targets keep running, they just leave the
 //! sidebar and stop producing human-facing alerts.
@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use crate::zappers::Zapper;
+use crate::interns::Intern;
 use crate::{Chat, Session};
 
 /// Engine/device capability for attention preferences.
@@ -36,10 +36,10 @@ const MAX_HOPS: usize = 128;
 pub enum AttentionTarget {
     /// The root conversation of a thread; every tab shares it.
     Thread { thread_id: String },
-    /// A Zapper captain, independent of its current coordinator conversation.
-    Zapper {
+    /// An Intern captain, independent of its current coordinator conversation.
+    Intern {
         home_device_id: String,
-        zapper_id: String,
+        intern_id: String,
     },
     /// A cloud workspace catalog entry (never a synthetic local chat).
     CloudWorkspace { workspace_id: String },
@@ -60,10 +60,10 @@ impl AttentionTarget {
         }
     }
 
-    pub fn zapper(zapper: &Zapper) -> Self {
-        Self::Zapper {
-            home_device_id: zapper.config.home_device_id.clone(),
-            zapper_id: zapper.id.clone(),
+    pub fn intern(intern: &Intern) -> Self {
+        Self::Intern {
+            home_device_id: intern.config.home_device_id.clone(),
+            intern_id: intern.id.clone(),
         }
     }
 
@@ -83,10 +83,10 @@ impl AttentionTarget {
     pub fn validate(&self) -> Result<(), &'static str> {
         let ok = match self {
             Self::Thread { thread_id } => valid_id(thread_id),
-            Self::Zapper {
+            Self::Intern {
                 home_device_id,
-                zapper_id,
-            } => valid_id(home_device_id) && valid_id(zapper_id),
+                intern_id,
+            } => valid_id(home_device_id) && valid_id(intern_id),
             Self::CloudWorkspace { workspace_id } => valid_id(workspace_id),
         };
         ok.then_some(()).ok_or("Invalid attention target")
@@ -270,17 +270,17 @@ pub fn change_schema() -> serde_json::Value {
 /// Rejection reason when a change's precondition does not hold.
 pub const CONFLICT_MESSAGE: &str = "Attention changed on another device; refresh and try again";
 
-/// What a conversation is to a Zapper.
+/// What a conversation is to an Intern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ZapperRole {
+pub enum InternRole {
     /// A coordinator conversation (current or earlier) of the captain.
     Captain,
-    /// A thread the Zapper started or adopted.
+    /// A thread the Intern started or adopted.
     Worker,
 }
 
-/// Trusted link from a conversation to its Zapper, projected into the user's
+/// Trusted link from a conversation to its Intern, projected into the user's
 /// registry by the engines that hold the authoritative records (the captain's
 /// home for its coordinators, workers and issue threads; a worker host for
 /// the revision-checked binding it was handed). It lets every client resolve
@@ -288,24 +288,24 @@ pub enum ZapperRole {
 /// from conversation ids or reusing `parentChatId`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ZapperBinding {
+pub struct InternBinding {
     pub chat_id: String,
     pub home_device_id: String,
-    pub zapper_id: String,
-    pub role: ZapperRole,
+    pub intern_id: String,
+    pub role: InternRole,
 }
 
-impl ZapperBinding {
-    pub const REGISTRY_PREFIX: &str = "zapperBinding:";
+impl InternBinding {
+    pub const REGISTRY_PREFIX: &str = "internBinding:";
 
     pub fn registry_id(chat_id: &str) -> String {
         format!("{}{chat_id}", Self::REGISTRY_PREFIX)
     }
 
     pub fn captain(&self) -> AttentionTarget {
-        AttentionTarget::Zapper {
+        AttentionTarget::Intern {
             home_device_id: self.home_device_id.clone(),
-            zapper_id: self.zapper_id.clone(),
+            intern_id: self.intern_id.clone(),
         }
     }
 
@@ -314,28 +314,28 @@ impl ZapperBinding {
     }
 }
 
-pub fn binding_for<'a>(bindings: &'a [ZapperBinding], chat_id: &str) -> Option<&'a ZapperBinding> {
+pub fn binding_for<'a>(bindings: &'a [InternBinding], chat_id: &str) -> Option<&'a InternBinding> {
     bindings.iter().find(|b| b.chat_id == chat_id)
 }
 
-/// Every binding the authoritative Zapper records imply for captains homed on
+/// Every binding the authoritative Intern records imply for captains homed on
 /// `device_id`: coordinator conversations (current and earlier), current
 /// workers, and threads still linked to an issue.
-pub fn home_bindings(zappers: &[Zapper], device_id: &str) -> Vec<ZapperBinding> {
-    let mut out: Vec<ZapperBinding> = Vec::new();
-    for z in zappers
+pub fn home_bindings(interns: &[Intern], device_id: &str) -> Vec<InternBinding> {
+    let mut out: Vec<InternBinding> = Vec::new();
+    for z in interns
         .iter()
         .filter(|z| z.config.home_device_id == device_id)
     {
-        let bind = |chat_id: &str, role| ZapperBinding {
+        let bind = |chat_id: &str, role| InternBinding {
             chat_id: chat_id.to_owned(),
             home_device_id: z.config.home_device_id.clone(),
-            zapper_id: z.id.clone(),
+            intern_id: z.id.clone(),
             role,
         };
         let captains = std::iter::once(&z.coordinator_chat_id)
             .chain(&z.previous_coordinator_chats)
-            .map(|c| bind(c, ZapperRole::Captain));
+            .map(|c| bind(c, InternRole::Captain));
         let workers = z
             .workers
             .iter()
@@ -345,7 +345,7 @@ pub fn home_bindings(zappers: &[Zapper], device_id: &str) -> Vec<ZapperBinding> 
                     .iter()
                     .flat_map(|i| i.threads.iter().map(String::as_str)),
             )
-            .map(|c| bind(c, ZapperRole::Worker));
+            .map(|c| bind(c, InternRole::Worker));
         for binding in captains.chain(workers) {
             if binding.valid() && !out.iter().any(|b| b.chat_id == binding.chat_id) {
                 out.push(binding);
@@ -385,17 +385,17 @@ pub fn thread_root<'a>(chat_id: &'a str, chats: &'a [Chat]) -> Option<&'a str> {
     None
 }
 
-/// The Zapper whose captain conversation (current or historical) is `root`.
-pub fn captain_of<'a>(root: &str, zappers: &'a [Zapper]) -> Option<&'a Zapper> {
-    zappers.iter().find(|z| {
+/// The Intern whose captain conversation (current or historical) is `root`.
+pub fn captain_of<'a>(root: &str, interns: &'a [Intern]) -> Option<&'a Intern> {
+    interns.iter().find(|z| {
         z.coordinator_chat_id == root || z.previous_coordinator_chats.iter().any(|c| c == root)
     })
 }
 
-/// The Zapper that started or adopted the thread rooted at `root`, including
+/// The Intern that started or adopted the thread rooted at `root`, including
 /// finished threads still linked to one of its issues.
-pub fn worker_zapper<'a>(root: &str, zappers: &'a [Zapper]) -> Option<&'a Zapper> {
-    zappers.iter().find(|z| {
+pub fn worker_intern<'a>(root: &str, interns: &'a [Intern]) -> Option<&'a Intern> {
+    interns.iter().find(|z| {
         z.workers.iter().any(|w| w.chat_id == root)
             || z.issues.iter().any(|i| i.threads.iter().any(|t| t == root))
     })
@@ -403,14 +403,14 @@ pub fn worker_zapper<'a>(root: &str, zappers: &'a [Zapper]) -> Option<&'a Zapper
 
 /// A captain conversation's stable target when the captain itself is not in
 /// view (it is hosted on another device): its stored policy, matched by the
-/// `zapper-<id>-<n>` coordinator id shape and the conversation's host device.
+/// `intern-<id>-<n>` coordinator id shape and the conversation's host device.
 pub fn stored_captain_target<'a>(
     root: &Chat,
     entries: &'a [AttentionEntry],
 ) -> Option<&'a AttentionTarget> {
-    use crate::presentation::zapper_panel::zapper_thread_chat_id;
-    use crate::zappers::{COORDINATOR_CHAT_PREFIX, legacy};
-    if zapper_thread_chat_id(&root.id) {
+    use crate::interns::{COORDINATOR_CHAT_PREFIX, legacy};
+    use crate::presentation::intern_panel::intern_thread_chat_id;
+    if intern_thread_chat_id(&root.id) {
         return None;
     }
     let rest = root
@@ -418,13 +418,13 @@ pub fn stored_captain_target<'a>(
         .strip_prefix(COORDINATOR_CHAT_PREFIX)
         .or_else(|| root.id.strip_prefix(legacy::COORDINATOR_CHAT_PREFIX))?;
     entries.iter().map(|e| &e.target).find(|t| match t {
-        AttentionTarget::Zapper {
+        AttentionTarget::Intern {
             home_device_id,
-            zapper_id,
+            intern_id,
         } => {
             home_device_id == &root.device_id
                 && rest
-                    .strip_prefix(zapper_id.as_str())
+                    .strip_prefix(intern_id.as_str())
                     .and_then(|n| n.strip_prefix('-'))
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         }
@@ -436,9 +436,9 @@ pub fn stored_captain_target<'a>(
 #[derive(Clone, Copy)]
 pub struct AttentionView<'a> {
     pub chats: &'a [Chat],
-    pub zappers: &'a [Zapper],
+    pub interns: &'a [Intern],
     pub entries: &'a [AttentionEntry],
-    pub bindings: &'a [ZapperBinding],
+    pub bindings: &'a [InternBinding],
     /// Session rows, for waking a snooze on a new question, approval or
     /// failure ([`Self::woken`]). Empty means snoozes end only at `until`.
     pub sessions: &'a [Session],
@@ -447,14 +447,14 @@ pub struct AttentionView<'a> {
 impl<'a> AttentionView<'a> {
     pub fn new(
         chats: &'a [Chat],
-        zappers: &'a [Zapper],
+        interns: &'a [Intern],
         preferences: &'a crate::SidebarPreferencesState,
     ) -> Self {
         Self {
             chats,
-            zappers,
+            interns,
             entries: &preferences.attention,
-            bindings: &preferences.zapper_bindings,
+            bindings: &preferences.intern_bindings,
             sessions: &[],
         }
     }
@@ -475,7 +475,7 @@ impl<'a> AttentionView<'a> {
             AttentionTarget::Thread { thread_id } => {
                 root == thread_id && self.captain_target(root).is_none()
             }
-            AttentionTarget::Zapper { .. } => {
+            AttentionTarget::Intern { .. } => {
                 self.captain_target(root).as_ref() == Some(target)
                     || self.worker_captain(root).as_ref() == Some(target)
             }
@@ -530,11 +530,11 @@ impl<'a> AttentionView<'a> {
     /// else the trusted synced binding, else the stored captain policy (for a
     /// captain hosted on a device that is offline right now).
     pub fn captain_target(&self, root: &str) -> Option<AttentionTarget> {
-        if let Some(z) = captain_of(root, self.zappers) {
-            return Some(AttentionTarget::zapper(z));
+        if let Some(z) = captain_of(root, self.interns) {
+            return Some(AttentionTarget::intern(z));
         }
         if let Some(b) = binding_for(self.bindings, root)
-            && b.role == ZapperRole::Captain
+            && b.role == InternRole::Captain
         {
             return Some(b.captain());
         }
@@ -544,12 +544,12 @@ impl<'a> AttentionView<'a> {
 
     /// The captain a worker thread rooted at `root` belongs to.
     pub fn worker_captain(&self, root: &str) -> Option<AttentionTarget> {
-        if let Some(z) = worker_zapper(root, self.zappers) {
-            return Some(AttentionTarget::zapper(z));
+        if let Some(z) = worker_intern(root, self.interns) {
+            return Some(AttentionTarget::intern(z));
         }
         binding_for(self.bindings, root)
-            .filter(|b| b.role == ZapperRole::Worker)
-            .map(ZapperBinding::captain)
+            .filter(|b| b.role == InternRole::Worker)
+            .map(InternBinding::captain)
     }
 
     /// The stable target a chat's Snooze/Settle/Reopen acts on: its captain
@@ -567,11 +567,11 @@ impl<'a> AttentionView<'a> {
         Some(AttentionTarget::thread(root))
     }
 
-    /// Whether a chat is (a tab of) a Zapper worker thread.
+    /// Whether a chat is (a tab of) an Intern worker thread.
     pub fn is_worker(&self, chat_id: &str) -> bool {
         let root = thread_root(chat_id, self.chats).unwrap_or(chat_id);
         self.worker_captain(root).is_some()
-            || crate::presentation::zapper_panel::zapper_thread_chat_id(root)
+            || crate::presentation::intern_panel::intern_thread_chat_id(root)
     }
 
     /// The explicit policy that silences `chat_id`, if any: its own thread or
@@ -700,7 +700,7 @@ impl<'a> AttentionView<'a> {
     }
 
     /// Whether a chat may take a row in sidebar routes (regular lists, pins,
-    /// sections and projects). Detail views, search and Zapper views ignore
+    /// sections and projects). Detail views, search and Intern views ignore
     /// this.
     pub fn sidebar_row(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         !self.quiet(chat_id, now)
@@ -734,12 +734,12 @@ impl<'a> AttentionView<'a> {
     }
 }
 
-/// A coordinator-shaped conversation id (`zapper-<id>-<n>`, legacy `zot-…`)
+/// A coordinator-shaped conversation id (`intern-<id>-<n>`, legacy `zot-…`)
 /// that is not a worker thread id. Such a conversation belongs to a captain
 /// and is never a thread target, even when the captain cannot be resolved.
 pub fn coordinator_shaped(chat_id: &str) -> bool {
-    crate::presentation::zapper_panel::zapper_chat_id(chat_id)
-        && !crate::presentation::zapper_panel::zapper_thread_chat_id(chat_id)
+    crate::presentation::intern_panel::intern_chat_id(chat_id)
+        && !crate::presentation::intern_panel::intern_thread_chat_id(chat_id)
 }
 
 /// The longest delay a client should arm a single timer for. Deadlines further

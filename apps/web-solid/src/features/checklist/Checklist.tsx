@@ -1,7 +1,7 @@
 // The sidebar's "Get started" checklist for the hosted web app
 // (crates/ui/src/shell/setup_checklist.rs).
 import { hostedBrowser } from "@/core/auth";
-import { zappersEnabled } from "@/core/experiments";
+import { internsEnabled } from "@/core/experiments";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
 import { draftCloudChat } from "@/features/composer/cloud";
@@ -12,7 +12,7 @@ import { cloud, loadRepositories, loadSubscription, loadWorkspaces } from "@/fea
 import { plugins } from "@/features/plugins-cloud/plugins/state";
 import { newChat } from "@/features/sidebar/actions";
 import { canInvite, hasInvitedAnyone, loadTeam, team } from "@/features/team/state";
-import { cloudZappers } from "@/features/zappers/cloud";
+import { cloudInterns } from "@/features/interns/cloud";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { createEffect, createMemo, createRoot, createSignal, createStore, For, Show } from "solid-js";
@@ -36,7 +36,7 @@ import {
   withChoice,
   withToggledCollapse,
   workspaceKey,
-  zapperSignal,
+  internSignal,
   type SetupTaskId,
   type StoredChecklistState,
 } from "./model";
@@ -131,8 +131,8 @@ function runTask(id: SetupTaskId) {
     case "chat":
       newChat();
       return;
-    case "zapper":
-      if (zappersEnabled()) navigate({ kind: "newZapper" });
+    case "intern":
+      if (internsEnabled()) navigate({ kind: "newIntern" });
       return;
     case "invite":
       navigate({ kind: "settings", section: "workspace" });
@@ -148,7 +148,7 @@ export function SetupChecklist() {
   const listsReady = () => !!key() && settled.key === key() && settled.repos && settled.workspaces;
   const hasProject = () => cloud.repos.projects.length > 0;
   const hasChat = () => hasActiveCloudChat(cloud.workspaces.rows);
-  const hasZapper = () => cloudZappers.rows.length > 0 || cloudZappers.computers.length > 0 || state.zappers.length > 0;
+  const hasIntern = () => cloudInterns.rows.length > 0 || cloudInterns.computers.length > 0 || state.interns.length > 0;
   const baseComputer = () => baseComputerConfigured(machine.value, cloud.billing.subscribed);
   const choice = () => {
     const k = key();
@@ -164,7 +164,7 @@ export function SetupChecklist() {
       hasProject: hasProject(),
       hasChat: hasChat(),
       baseComputer: baseComputer(),
-      zapper: zapperSignal(zappersEnabled(), hasZapper()),
+      intern: internSignal(internsEnabled(), hasIntern()),
       invite: inviteSignal(canInvite(), hasInvitedAnyone()),
       plugin: hasInstalledPlugin(plugins.snapshot),
     }),

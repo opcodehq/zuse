@@ -55,11 +55,11 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
             // Every tablet tab is one full-width list; what it opens covers the window.
             ShellLayout.Tablet -> adaptive.copy(maxHorizontalPartitions = 1, defaultPanePreferredWidth = 360.dp)
             // The sidebar and its list sit beside the conversation.
-            // Beside a Zapper's conversation only the sidebar stays, leaving room for its overview.
+            // Beside an Intern's conversation only the sidebar stays, leaving room for its overview.
             ShellLayout.Regular ->
                 adaptive.copy(
                     maxHorizontalPartitions = 2,
-                    defaultPanePreferredWidth = if (shell.section == ShellSection.Zapper) RegularSidebarWidth else 633.dp,
+                    defaultPanePreferredWidth = if (shell.section == ShellSection.Intern) RegularSidebarWidth else 633.dp,
                 )
         }
     val navigator = rememberListDetailPaneScaffoldNavigator<String>(scaffoldDirective = directive)
@@ -87,7 +87,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
     // A new chat opens on its own page, running on a computer or in Zuse Cloud as last time.
     val newChat = { inCloud: Boolean ->
         val preview = BuildConfig.DEBUG && workspace.selectedSession?.id == "preview-session"
-        if (layout == ShellLayout.Regular && (shell.section.ownsDetail || shell.section == ShellSection.Zapper))
+        if (layout == ShellLayout.Regular && (shell.section.ownsDetail || shell.section == ShellSection.Intern))
             shell.section = ShellSection.Chats
         when {
             workspace.source != null || preview || workspace.signedIn -> {
@@ -163,10 +163,10 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                         RegularDetail(workspace, shell, openUri, onCloud = { newChat(true) })
                         return@AnimatedPane
                     }
-                    // A Zapper's overview sits beside its conversation when there is room for both.
+                    // An Intern's overview sits beside its conversation when there is room for both.
                     val inspected =
-                        if (layout == ShellLayout.Regular && shell.section == ShellSection.Zapper && !workspace.newChatOpen)
-                            workspace.pagerChat?.id?.let(workspace.zappers::owner)
+                        if (layout == ShellLayout.Regular && shell.section == ShellSection.Intern && !workspace.newChatOpen)
+                            workspace.pagerChat?.id?.let(workspace.interns::owner)
                         else null
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     val roomy = maxWidth >= 760.dp
@@ -197,7 +197,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                     }
                     if (inspector && inspected != null) {
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        ZapperInspector(
+                        InternInspector(
                             workspace,
                             inspected.id,
                             close = { shell.inspector = false },
@@ -247,15 +247,15 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         )
     AccountDeletedAlert(workspace)
     AIConsentHost(openUri)
-    // In the wide layout a chat opened from anywhere shows in the detail column: a Zapper's beside
+    // In the wide layout a chat opened from anywhere shows in the detail column: an Intern's beside
     // its overview, any other in place of a list's selection.
     if (layout == ShellLayout.Regular)
         LaunchedEffect(shell) {
             snapshotFlow { workspace.pagerChat?.id }.drop(1).collect { id ->
                 if (id == null) return@collect
-                if (workspace.zappers.owner(id) != null) {
-                    if (shell.section != ShellSection.Zapper) shell.section = ShellSection.Zapper
-                } else if (shell.section.ownsDetail || shell.section == ShellSection.Zapper) shell.section = ShellSection.Chats
+                if (workspace.interns.owner(id) != null) {
+                    if (shell.section != ShellSection.Intern) shell.section = ShellSection.Intern
+                } else if (shell.section.ownsDetail || shell.section == ShellSection.Intern) shell.section = ShellSection.Chats
             }
         }
     LaunchedEffect(workspace.selectedSession?.id) {
@@ -984,7 +984,7 @@ private fun ConversationPane(
     onBack: () -> Unit,
     showBack: Boolean,
     onNewChat: () -> Unit,
-    /** Whether the Zapper's overview shows beside the chat; null where it can't. */
+    /** Whether the Intern's overview shows beside the chat; null where it can't. */
     overview: Boolean? = null,
     toggleOverview: () -> Unit = {},
 ) {
@@ -1062,8 +1062,8 @@ private fun ConversationPane(
     LaunchedEffect(actions, session?.id) {
         if (actions && session != null) access = workspace.currentAccess(session)
     }
-    // A thread opened on its Zapper's stack goes back to the Zapper.
-    BackHandler(workspace.zappers.returnsTo != null) { workspace.zappers.back() }
+    // A thread opened on its Intern's stack goes back to the Intern.
+    BackHandler(workspace.interns.returnsTo != null) { workspace.interns.back() }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
         PaneHeader(
             session?.title ?: "Zuse",
@@ -1089,9 +1089,9 @@ private fun ConversationPane(
                     }
                 } else null,
             leading = {
-                val under = workspace.zappers.returnsTo
+                val under = workspace.interns.returnsTo
                 if (under != null)
-                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${under.title}", { workspace.zappers.back() })
+                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${under.title}", { workspace.interns.back() })
                 else if (showBack)
                     SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
             },
@@ -1441,8 +1441,8 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             }
                         }
                 }
-                // A Zapper's conversation with nothing in it yet says the Zapper is ready.
-                val coordinator = workspace.zappers.coordinating(session.id)
+                // An Intern's conversation with nothing in it yet says the Intern is ready.
+                val coordinator = workspace.interns.coordinating(session.id)
                 if (
                     coordinator != null &&
                         workspace.synced &&
@@ -1450,7 +1450,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         workspace.pending.isEmpty() &&
                         workspace.activeTurnId == null
                 )
-                    ZapperChatEmpty(coordinator, Modifier.align(Alignment.Center))
+                    InternChatEmpty(coordinator, Modifier.align(Alignment.Center))
                 // Messages dissolve into the header and toward the composer.
                 Box(
                     Modifier.align(Alignment.TopCenter)

@@ -1,0 +1,82 @@
+import type { SessionMessageEntry } from "@/core/protocol";
+import type { InternAvatar } from "@/core/intern-types";
+export interface InternSender {
+  internId: string;
+  chatId: string;
+  name: string;
+  avatar?: InternAvatar;
+  activity?: boolean;
+}
+// Interns were once called Zots; stored messages keep the old word.
+const PREFIXES = ["[Message from Intern ", "[Message from Zot "];
+const CONTEXT = /\n\n\[(?:Intern|Zot) execution context\]\n/;
+
+function readSender(value: unknown): InternSender | null {
+  const row = value as (Partial<InternSender> & { zotId?: string }) | null;
+  const internId = row?.internId ?? row?.zotId;
+  if (!row || typeof row.name !== "string" || !row.name.trim() || typeof internId !== "string" || !internId || typeof row.chatId !== "string" || !row.chatId) return null;
+  return { internId, chatId: row.chatId, name: row.name, ...(row.avatar ? { avatar: row.avatar } : {}), ...(row.activity ? { activity: true } : {}) };
+}
+
+/** Display-only projection of the durable engine envelope. Original prompts stay intact. */
+export function internMessage(text: string): { sender: InternSender; text: string } | null {
+  const prefix = PREFIXES.find(prefix => text.startsWith(prefix));
+  if (!prefix) return null;
+  const end = text.indexOf("]\n\n", prefix.length);
+  if (end < 0) return null;
+  try {
+    const sender = readSender(JSON.parse(text.slice(prefix.length, end)));
+    return sender && { sender, text: text.slice(end + 3).split(CONTEXT)[0]! };
+  } catch {
+    return null;
+  }
+}
+
+/** A chat title that is only the envelope of its first message. */
+export const isEnvelopeTitle = (title: string) => PREFIXES.some(prefix => title.startsWith(prefix));
+
+type Source = { _tag: string; text?: string; typed?: boolean; sender?: unknown; author?: string | null; channel?: string | null; repository?: string; number?: number };
+const sourceOf = (entry: SessionMessageEntry) =>
+  (entry.parts as unknown as { kind: string; source?: Source }[]).find(part => part.kind === "messageSource")?.source ?? null;
+
+export interface Attribution {
+  /** Shown instead of the stored prompt, which also carries the agent's brief. */
+  text: string;
+  sender: InternSender | null;
+  /** Who sent it when that isn't an Intern. */
+  label: string | null;
+}
+/** Who a user entry is from; null when the person typed it here. `raw` is its stored text. */
+export function attribution(entry: SessionMessageEntry, raw: string): Attribution | null {
+  const source = sourceOf(entry);
+  if (source?._tag === "intern" && typeof source.text === "string")
+    return { text: source.text, sender: source.typed ? null : readSender(source.sender), label: null };
+  if (source?._tag === "slack" && typeof source.text === "string") {
+    const channel = source.channel ? `#${source.channel}` : null;
+    const who = source.author && channel ? `${source.author} in ${channel}` : source.author || channel;
+    return { text: source.text, sender: null, label: who ? `${who} · Slack` : "Slack" };
+  }
+  if (source?._tag === "github" && typeof source.text === "string") {
+    const where = `${source.repository}#${source.number} · GitHub`;
+    return { text: source.text, sender: null, label: source.author ? `${source.author} on ${where}` : where };
+  }
+  const message = internMessage(raw);
+  return message && { text: message.text, sender: message.sender, label: null };
+}
+
+/** The prompt that has a new Intern introduce itself: the engine wrote it, so nobody should see it. */
+export const isIntroduction = (entry: SessionMessageEntry) => {
+  const source = sourceOf(entry);
+  return entry.role === "user" && entry.id.startsWith("intern-introduction-") && source?._tag === "intern" && source.typed !== true;
+};
+
+export const REACTIONS = [["👍", "Like"], ["👎", "Dislike"], ["❤️", "Love"], ["😂", "Laugh"], ["🎉", "Celebrate"]] as const;
+/** The emoji of a finished Intern reply that is nothing but a reaction to the message before it. */
+export function reactionReply(entry: SessionMessageEntry, previous: SessionMessageEntry | undefined): string | null {
+  if (entry.role !== "assistant" || entry.status !== "complete" || previous?.role !== "user") return null;
+  const shown = entry.parts.filter(part => part.kind !== "reasoning" && part.kind !== "agentContext");
+  const only = shown.length === 1 ? shown[0]! : null;
+  const raw = previous.parts.flatMap(part => (part.kind === "text" ? [part.text] : [])).join("\n\n");
+  if (only?.kind !== "text" || attribution(previous, raw)?.sender) return null;
+  return REACTIONS.find(([emoji]) => emoji === only.text.trim())?.[0] ?? null;
+}

@@ -1,5 +1,5 @@
 // The sidebar scrolls from the nav to the project list as one region; the title and footer stay fixed.
-// A tall Zappers section must grow inside that region (no height cap, no nested scroll), at desktop and
+// A tall Interns section must grow inside that region (no height cap, no nested scroll), at desktop and
 // narrow widths, and typing in Search must keep the search box and the first result in view.
 import { buildApp, openBrowser, startEngine } from "./harness.mjs";
 import assert from "node:assert/strict";
@@ -162,14 +162,14 @@ try {
     await settle();
     assert.equal(await page.eval(`document.querySelector('.sb-slab').scrollTop`), 0, `${label}: an empty chat starts at the top`);
 
-    // A Zappers section taller than the region: same class as the real section, so the same CSS applies.
-    await page.eval(`(() => { const section = document.createElement("section"); section.className = "zp-sidebar"; section.id = "tall-zappers"; section.innerHTML = Array.from({ length: 30 }, (_, i) => '<div style="height:28px">zapper ' + i + '</div>').join(""); document.querySelector(".sb-nav").after(section); return true })()`);
+    // A Interns section taller than the region: same class as the real section, so the same CSS applies.
+    await page.eval(`(() => { const section = document.createElement("section"); section.className = "zp-sidebar"; section.id = "tall-interns"; section.innerHTML = Array.from({ length: 30 }, (_, i) => '<div style="height:28px">intern ' + i + '</div>').join(""); document.querySelector(".sb-nav").after(section); return true })()`);
     await settle();
-    const geometry = await page.eval(`(() => { const z = document.querySelector("#tall-zappers"), style = getComputedStyle(z); return { maxHeight: style.maxHeight, overflowY: style.overflowY, height: z.offsetHeight, content: z.scrollHeight, headingBelow: document.querySelector(".sb-heading").getBoundingClientRect().top >= z.getBoundingClientRect().bottom - 1, head: document.querySelector(".sb-slab-head").offsetHeight, slab: document.querySelector(".sb-slab").clientHeight } })()`);
-    assert.equal(geometry.maxHeight, "none", `${label}: the Zappers section has no height cap`);
-    assert.equal(geometry.overflowY, "visible", `${label}: the Zappers section has no own scroll`);
-    assert.equal(geometry.height, geometry.content, `${label}: the Zappers section shows all its rows`);
-    assert.equal(geometry.headingBelow, true, `${label}: the heading starts below the Zappers section`);
+    const geometry = await page.eval(`(() => { const z = document.querySelector("#tall-interns"), style = getComputedStyle(z); return { maxHeight: style.maxHeight, overflowY: style.overflowY, height: z.offsetHeight, content: z.scrollHeight, headingBelow: document.querySelector(".sb-heading").getBoundingClientRect().top >= z.getBoundingClientRect().bottom - 1, head: document.querySelector(".sb-slab-head").offsetHeight, slab: document.querySelector(".sb-slab").clientHeight } })()`);
+    assert.equal(geometry.maxHeight, "none", `${label}: the Interns section has no height cap`);
+    assert.equal(geometry.overflowY, "visible", `${label}: the Interns section has no own scroll`);
+    assert.equal(geometry.height, geometry.content, `${label}: the Interns section shows all its rows`);
+    assert.equal(geometry.headingBelow, true, `${label}: the heading starts below the Interns section`);
     assert.ok(geometry.head > geometry.slab, `${label}: the header is taller than the region, so the query reset is exercised`);
     assert.equal(await page.eval(`(() => { const f = document.querySelector(".sb-slab").firstElementChild.getBoundingClientRect(), l = document.querySelector(".sb-list").getBoundingClientRect(); return Math.round(l.top - f.bottom) })()`), 0, `${label}: the list starts where the header ends`);
 

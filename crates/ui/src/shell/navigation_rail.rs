@@ -1,5 +1,5 @@
 //! The icon rail at the window's left edge. It holds the app's sections, so
-//! the list beside it shows one thing at a time: threads, or Zappers. The
+//! the list beside it shows one thing at a time: threads, or Interns. The
 //! pages without a list (Automations, Pull requests, Plugins) take the list's
 //! room. The rail stays while the list is hidden; only Settings, which takes
 //! over the whole window, replaces it.
@@ -40,7 +40,7 @@ const BUTTON: f32 = zuse_viewport::sidebar_controls::STACKED_SIZE;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListSection {
     Threads,
-    Zappers,
+    Interns,
 }
 
 /// A thread the rail can return to.
@@ -55,7 +55,7 @@ enum LastThread {
 pub(super) struct LastConversations {
     thread: Option<LastThread>,
     /// The computer's key and the chat on it.
-    zapper: Option<(String, String)>,
+    intern: Option<(String, String)>,
 }
 
 impl Route {
@@ -103,18 +103,18 @@ impl Shell {
 
     /// The section the front conversation belongs to, regardless of rail visibility.
     fn front_section(&self, cx: &App) -> ListSection {
-        let zapper = matches!(self.route, Route::Zapper)
+        let intern = matches!(self.route, Route::Intern)
             || match self.chat(cx).front.cloud() {
                 Some(view) => {
                     let chat = &view.read(cx).target.initial_session;
-                    self.state.read(cx).is_zapper_chat(chat)
+                    self.state.read(cx).is_intern_chat(chat)
                 }
                 None => self.front_chat(cx).is_some_and(|front| {
-                    self.front_source(cx).read(cx).is_zapper_chat(&front.chat)
+                    self.front_source(cx).read(cx).is_intern_chat(&front.chat)
                 }),
             };
-        if zapper {
-            ListSection::Zappers
+        if intern {
+            ListSection::Interns
         } else {
             ListSection::Threads
         }
@@ -122,7 +122,7 @@ impl Shell {
 
     /// The list follows the conversation in front, however it was opened.
     pub(super) fn list_section(&self, cx: &App) -> ListSection {
-        if !self.rail_enabled() || !self.state.read(cx).zappers_enabled(cx) {
+        if !self.rail_enabled() || !self.state.read(cx).interns_enabled(cx) {
             return ListSection::Threads;
         }
         self.front_section(cx)
@@ -139,8 +139,8 @@ impl Shell {
         });
         let front = self.front_chat(cx);
         match self.front_section(cx) {
-            ListSection::Zappers => {
-                self.last_conversations.zapper = match cloud {
+            ListSection::Interns => {
+                self.last_conversations.intern = match cloud {
                     Some((_, chat)) => Some((crate::computers::LOCAL.to_owned(), chat)),
                     None => front.map(|front| (front.computer, front.chat)),
                 }
@@ -223,12 +223,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn open_zappers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_interns(&mut self, cx: &mut Context<Self>) {
         self.set_voice_stage_open(false, cx);
         self.close_chat_menu(cx);
-        if self.list_section(cx) == ListSection::Zappers {
-            // New Zapper is a page of its own; a click on it only shows the list.
-            if matches!(self.route, Route::Zapper) {
+        if self.list_section(cx) == ListSection::Interns {
+            // New Intern is a page of its own; a click on it only shows the list.
+            if matches!(self.route, Route::Intern) {
                 if self.settings.sidebar_collapsed {
                     self.toggle_sidebar(cx);
                 }
@@ -237,25 +237,25 @@ impl Shell {
             }
             return;
         }
-        let last = self.last_conversations.zapper.clone();
+        let last = self.last_conversations.intern.clone();
         let mut first = None;
         let mut last_listed = false;
         for on in self.row_computers(cx) {
             let state = on.source.client(cx);
             let state = state.read(cx);
-            for zapper in self.listed_zappers(state) {
-                let chat = &zapper.coordinator_chat_id;
+            for intern in self.listed_interns(state) {
+                let chat = &intern.coordinator_chat_id;
                 first.get_or_insert_with(|| (on.key.clone(), chat.clone()));
                 last_listed |= last.as_ref().is_some_and(|(_, last)| {
                     last == chat
-                        || zapper.previous_coordinator_chats.contains(last)
-                        || zapper.workers.iter().any(|worker| worker.chat_id == *last)
+                        || intern.previous_coordinator_chats.contains(last)
+                        || intern.workers.iter().any(|worker| worker.chat_id == *last)
                 });
             }
         }
         match last.filter(|_| last_listed).or(first) {
-            Some((computer, chat)) => self.open_zapper_chat_on(&computer, chat, cx),
-            None => self.pick_new_zapper_computer(cx),
+            Some((computer, chat)) => self.open_intern_chat_on(&computer, chat, cx),
+            None => self.pick_new_intern_computer(cx),
         }
     }
 
@@ -282,14 +282,14 @@ impl Shell {
         chats + clouds
     }
 
-    /// Decisions and issues the listed Zappers left for the user.
-    fn waiting_zapper_items(&self, cx: &App) -> usize {
+    /// Decisions and issues the listed Interns left for the user.
+    fn waiting_intern_items(&self, cx: &App) -> usize {
         self.row_computers(cx)
             .iter()
             .map(|on| {
                 let state = on.source.client(cx);
-                self.listed_zappers(state.read(cx))
-                    .map(super::zappers::waiting_items)
+                self.listed_interns(state.read(cx))
+                    .map(super::interns::waiting_items)
                     .sum::<usize>()
             })
             .sum()
@@ -326,14 +326,14 @@ impl Shell {
     }
 
     fn render_rail_items(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let zappers =
-            self.state.read(cx).zappers_enabled(cx) && !self.zapper_computer_choices(cx).is_empty();
+        let interns =
+            self.state.read(cx).interns_enabled(cx) && !self.intern_computer_choices(cx).is_empty();
         let section = self.route.shows_list().then(|| self.list_section(cx));
         let threads_active = section == Some(ListSection::Threads);
-        let zappers_active = section == Some(ListSection::Zappers);
+        let interns_active = section == Some(ListSection::Interns);
         let waiting_threads = self.waiting_threads(cx);
-        let waiting_zappers = if zappers {
-            self.waiting_zapper_items(cx)
+        let waiting_interns = if interns {
+            self.waiting_intern_items(cx)
         } else {
             0
         };
@@ -377,17 +377,17 @@ impl Shell {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_threads(cx))),
             )
-            .when(zappers, |rail| {
+            .when(interns, |rail| {
                 rail.child(
                     rail_button(
-                        "rail-zappers",
+                        "rail-interns",
                         icons::BOT,
-                        "Zappers",
-                        zappers_active,
-                        waiting_zappers,
+                        "Interns",
+                        interns_active,
+                        waiting_interns,
                         theme,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.open_zappers(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_interns(cx))),
                 )
             })
             .child(
@@ -456,19 +456,19 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The list column on Zappers: every computer's Zappers and nothing else.
-    pub(super) fn render_zappers_column(
+    /// The list column on Interns: every computer's Interns and nothing else.
+    pub(super) fn render_interns_column(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rows = Vec::new();
         for on in self.row_computers(cx) {
-            rows.push(self.render_zapper_sidebar_rows(&on, theme, cx));
+            rows.push(self.render_intern_sidebar_rows(&on, theme, cx));
         }
         let list = div()
-            .id("zappers-list")
-            .debug_selector(|| "zappers-list".into())
+            .id("interns-list")
+            .debug_selector(|| "interns-list".into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

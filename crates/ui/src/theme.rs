@@ -1278,8 +1278,8 @@ impl Theme {
         }
     }
 
-    /// The viewer's own bubble in a Zapper's chat, where teammates and the
-    /// Zapper speak too: the accent, tinted so every body color still reads.
+    /// The viewer's own bubble in an Intern's chat, where teammates and the
+    /// Intern speak too: the accent, tinted so every body color still reads.
     pub fn own_bubble_fill(&self) -> Hsla {
         let tint = if self.appearance == Appearance::Dark {
             0.2

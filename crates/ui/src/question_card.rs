@@ -1,7 +1,7 @@
 //! The agent's question card, from open to answered, as one module.
 //!
 //! An open question shows in the composer: in a chat as the tray docked on
-//! the composer, in a Zapper as the inline card above it. Either way it is the
+//! the composer, in an Intern as the inline card above it. Either way it is the
 //! question, then its options as rows with a key badge. Once answered, the
 //! transcript keeps one answered card for both: the question muted, and the
 //! answer as the one row left under it, its badge filled. Answering moves
@@ -81,7 +81,7 @@ impl Keys {
     }
 }
 
-/// Everything that differs between the open tray, the inline Zapper card and
+/// Everything that differs between the open tray, the inline Intern card and
 /// the answered card. The move interpolates between two of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Look {
@@ -162,7 +162,7 @@ impl Look {
         }
     }
 
-    /// The open question in a Zapper: the inline card above the composer.
+    /// The open question in an Intern: the inline card above the composer.
     pub(crate) fn inline(theme: &Theme) -> Self {
         Self {
             fill: theme.user_bubble_fill(),
@@ -170,8 +170,8 @@ impl Look {
             pad_x: 12.,
             pad_top: 12.,
             pad_bottom: 12.,
-            radius_top: crate::transcript::ZAPPER_BUBBLE_RADIUS,
-            radius_bottom: crate::transcript::ZAPPER_BUBBLE_RADIUS,
+            radius_top: crate::transcript::INTERN_BUBBLE_RADIUS,
+            radius_bottom: crate::transcript::INTERN_BUBBLE_RADIUS,
             text_inset: 0.,
             question_size: 14.,
             question_line: 20.,
@@ -198,7 +198,7 @@ impl Look {
         }
     }
 
-    /// The answered card the transcript keeps, chats and Zappers alike.
+    /// The answered card the transcript keeps, chats and Interns alike.
     pub(crate) fn answered(theme: &Theme) -> Self {
         let accent = crate::popover::action_fill(theme);
         let on_accent = crate::popover::action_text(theme);
@@ -208,8 +208,8 @@ impl Look {
             pad_x: 14.,
             pad_top: 12.,
             pad_bottom: 12.,
-            radius_top: crate::transcript::ZAPPER_BUBBLE_RADIUS,
-            radius_bottom: crate::transcript::ZAPPER_BUBBLE_RADIUS,
+            radius_top: crate::transcript::INTERN_BUBBLE_RADIUS,
+            radius_bottom: crate::transcript::INTERN_BUBBLE_RADIUS,
             text_inset: 0.,
             question_size: 14.,
             question_line: 21.,
@@ -581,7 +581,7 @@ fn settled_card(answered: &[AnsweredQuestion], theme: &Theme) -> Div {
 pub(crate) enum Source {
     /// A chat's tray, docked on the composer.
     Tray,
-    /// A Zapper's inline card above the composer.
+    /// An Intern's inline card above the composer.
     Inline,
 }
 

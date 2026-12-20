@@ -25,7 +25,7 @@ refused request stayed up with nothing to do.
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
 | 2026-12-14 | #911 (`720647c69`) | Slack tasks for team workspaces store the sender as `{"kind":"slack","member":{...}}`. The lease re-check in `crates/cloud/src/runtime/mailbox.rs` (`command_lease`) kept reading `actor.subject`, `membershipId` and `organizationId` at the top level. | None at the time. Tests used personal workspaces or app-sent commands, so nothing failed. |
-| 2026-12-14 to 2026-12-17 | `crates/cloud/src/routes.rs` `attach_command_authors`, `crates/cloud/src/runtime/zapper_calls.rs` | The same top-level read in the command author lookup and in Zapper call status. Slack senders went unnamed. | None until 2026-12-17. |
+| 2026-12-14 to 2026-12-17 | `crates/cloud/src/routes.rs` `attach_command_authors`, `crates/cloud/src/runtime/intern_calls.rs` | The same top-level read in the command author lookup and in Intern call status. Slack senders went unnamed. | None until 2026-12-17. |
 | 2026-12-17 | found on production after the preview.11 rollout | Every Slack `messages.send` to a team computer was marked `state=rejected`, `category=organization-access-revoked`, `ever_leased=false`. The computer Slack had created for the request stayed up with no command to run. | #1040 (`swarajbachu/slack-sender-org-access`): one resolver and one admission, described below. Staging deploy `cloud-staging-slkorg-bc63c03d` (2026-12-17 05:17Z). |
 
 The runtime side (`crates/cloud-runtime/src/mailbox/sender.rs`) already
@@ -56,7 +56,7 @@ Worked (#1040):
 - **One type for every actor kind.** `CommandActor` and `command_principal`
   in `crates/protocol/src/cloud_commands.rs` resolve an app member and a Slack
   sender to the same `CommandPrincipal`. Enqueue, the lease re-check,
-  `attach_command_authors`, Zapper call status and the computer's execution
+  `attach_command_authors`, Intern call status and the computer's execution
   identity all use it, and the hand-written reads are deleted.
 - **One sender admission, run twice.** `admit_command_sender` runs when Slack
   takes a request, before any computer, chat or message is created, and again
@@ -117,5 +117,5 @@ the Slack label carried on task commands (capability-gated).
 
 - [slack-delivery.md](slack-delivery.md): the wider Slack class; SLACK-4, SLACK-5 and SLACK-8 track the same bug from the Slack side.
 - [machine-cost.md](machine-cost.md): the stuck computer is a machine-cost occurrence.
-- [cloud-zapper-parity.md](cloud-zapper-parity.md): the same "one resolver per concept" lesson.
+- [cloud-intern-parity.md](cloud-intern-parity.md): the same "one resolver per concept" lesson.
 - [verification-gaps.md](verification-gaps.md): found on production after a script-verified rollout.

@@ -3,16 +3,16 @@ import { M } from "@/core/methods";
 import type { SessionMessageEntry, ToolCall } from "@/core/protocol";
 import { state } from "@/core/store";
 import { openChat, setView, view } from "@/core/view";
-import { Decision } from "@/features/zappers/Decision";
-import { hiddenZapperChat, zapperForChat } from "@/core/zappers";
-import { zappersEnabled } from "@/core/experiments";
+import { Decision } from "@/features/interns/Decision";
+import { hiddenInternChat, internForChat } from "@/core/interns";
+import { internsEnabled } from "@/core/experiments";
 import { openSubagent } from "@/features/workspace/agents";
 import { fileIconUrl } from "@/features/workspace/fileIcons";
 import { files, openFileInPanel } from "@/features/workspace/files/model";
 import { openPanel, workspace } from "@/features/workspace/store";
 import type { WorkspaceFileSearchMatch } from "@/features/workspace/types";
-import { showPage } from "@/features/zappers/panel";
-import { setInspectorOpen } from "@/features/zappers/state";
+import { showPage } from "@/features/interns/panel";
+import { setInspectorOpen } from "@/features/interns/state";
 import { iconSvg } from "@/ui/Icon";
 import { isIssueStatus, ISSUE_STATUS_LABELS, StatusIcon, statusIconHtml } from "@/ui/StatusIcon";
 import { type Accessor, createMemo, createSignal, createStore, For, Show } from "solid-js";
@@ -23,11 +23,11 @@ import "./references.css";
 
 const HTML_LIMIT = 200_000;
 
-export function ownerZapper(chatId: string) {
-  if (!zappersEnabled()) return undefined;
-  const direct = zapperForChat(chatId);
+export function ownerIntern(chatId: string) {
+  if (!internsEnabled()) return undefined;
+  const direct = internForChat(chatId);
   if (direct) return direct;
-  const linked = state.zappers.filter(zapper => zapper.issues.some(issue => issue.threads.includes(chatId)));
+  const linked = state.interns.filter(intern => intern.issues.some(issue => issue.threads.includes(chatId)));
   return linked.length === 1 ? linked[0] : undefined;
 }
 
@@ -87,8 +87,8 @@ function toolPaths(messages: readonly SessionMessageEntry[], cwd: string | null 
 export function chatReferences(source: { chatId: string }): Accessor<ReferenceCatalog> {
   return createMemo(() => {
     const id = source.chatId;
-    const owner = ownerZapper(id);
-    const visibleChats = Object.values(state.chats).filter(chat => !hiddenZapperChat(chat.id));
+    const owner = ownerIntern(id);
+    const visibleChats = Object.values(state.chats).filter(chat => !hiddenInternChat(chat.id));
     const messages = state.transcript?.chatId === id ? state.transcript.messages : [];
     return referenceCatalog({
       issues: (owner?.issues ?? []).map(issue => ({ id: issue.id, number: issue.number, title: issue.details.title, status: issue.details.status })),
@@ -111,7 +111,7 @@ export function chatReferences(source: { chatId: string }): Accessor<ReferenceCa
         }),
       ],
       attachments: messages.flatMap(entry => entry.role === "user" ? parseAttachments(userRawText(entry)).attachments.filter(item => isImagePath(item.path)) : []),
-      zappers: zappersEnabled() ? state.zappers.map(zapper => ({ id: zapper.id, name: zapper.config.name, status: zapper.status })) : [],
+      interns: internsEnabled() ? state.interns.map(intern => ({ id: intern.id, name: intern.config.name, status: intern.status })) : [],
     });
   }, { equals: (a, b) => signature(a) === signature(b) });
 }
@@ -123,7 +123,7 @@ const PR_ICONS: Record<string, [string, string]> = {
   closed: ["git-state-closed", "danger"],
 };
 const AGENT_TONES: Record<string, string> = { running: "accent", done: "success", failed: "danger" };
-const ZAPPER_TONES: Record<string, string> = { active: "success", paused: "warning" };
+const INTERN_TONES: Record<string, string> = { active: "success", paused: "warning" };
 const STATUS_LABELS: Record<string, string> = {
   ...ISSUE_STATUS_LABELS,
   open: "Open", draft: "Draft", merged: "Merged", closed: "Closed", running: "Running", failed: "Failed", active: "Active", paused: "Paused", stopped: "Stopped", archived: "Archived",
@@ -151,7 +151,7 @@ function presentation(reference: InlineReference): [string, string | undefined] 
     case "commit": return [COMMIT_SVG, "muted"];
     case "branch": return [svg("git-lane-branch"), "muted"];
     case "attachment": return [svg("gallery"), "muted"];
-    case "zapper": return [svg("tool-agent"), ZAPPER_TONES[status] ?? "muted"];
+    case "intern": return [svg("tool-agent"), INTERN_TONES[status] ?? "muted"];
     default: return [svg("chat-round-line"), undefined];
   }
 }
@@ -267,19 +267,19 @@ export function openReference(kind: string, target: string, chatId: string, line
   if (kind === "agent") return openSubagent(chatId, target);
   if (kind === "file") return openFileInPanel(target, { line, directory });
   if (kind === "commit") return void window.open(target, "_blank", "noopener,noreferrer");
-  if (kind === "zapper") {
-    if (!zappersEnabled()) return;
-    const zapper = state.zappers.find(item => item.id === target);
-    if (zapper) setView(draft => { draft.route = { kind: "zappers", zapperId: zapper.id }; draft.selectedChatId = zapper.coordinatorChatId; });
+  if (kind === "intern") {
+    if (!internsEnabled()) return;
+    const intern = state.interns.find(item => item.id === target);
+    if (intern) setView(draft => { draft.route = { kind: "interns", internId: intern.id }; draft.selectedChatId = intern.coordinatorChatId; });
     return;
   }
   if (kind === "branch") {
     if (target === chatId) return openPanel("git");
-    if (!state.chats[target] || hiddenZapperChat(target)) return;
+    if (!state.chats[target] || hiddenInternChat(target)) return;
     openChat(target);
     return openPanel("git");
   }
-  const owner = ownerZapper(chatId);
+  const owner = ownerIntern(chatId);
   if (!owner) {
     if (kind === "pr" && workspace.changeRequests[chatId]?.changeRequest?.url.replace(/\/$/, "") === target) return openPanel("pullRequest");
     if (kind === "pr") window.open(target, "_blank", "noopener,noreferrer");
@@ -289,7 +289,7 @@ export function openReference(kind: string, target: string, chatId: string, line
   showPage(owner.id, kind === "issue" ? { kind: "issue", id: target } : { kind: "pr", url: target, chatId: selected });
   setInspectorOpen(true);
   setView(draft => {
-    draft.route = { kind: "zappers", zapperId: owner.id };
+    draft.route = { kind: "interns", internId: owner.id };
     draft.rightPanel = null;
     draft.selectedChatId = selected;
   });
@@ -345,7 +345,7 @@ function dismiss(key: string) {
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function WaitingBar(props: { chatId: string; references: ReferenceCatalog }) {
-  const owner = () => ownerZapper(props.chatId);
+  const owner = () => ownerIntern(props.chatId);
   const asks = createMemo(() => openAsks(owner(), props.chatId).filter(ask => !dismissed().has(ask.key)));
   const issueChip = (issueId: string) => {
     const reference = [...props.references.index.values()].find(item => item.kind === "issue" && item.target === issueId);
@@ -354,7 +354,7 @@ export function WaitingBar(props: { chatId: string; references: ReferenceCatalog
   return (
     <For each={asks()} keyed={item => item.key}>
       {(ask) => (
-        <Show when={view.route.kind === "zappers" && ask().decision} fallback={
+        <Show when={view.route.kind === "interns" && ask().decision} fallback={
           <div class="t-waiting" role="status" onClick={(event) => referenceClick(event, props.references, props.chatId)}>
             <StatusIcon status="needsYou" class="t-waiting-icon" />
             {/* eslint-disable-next-line solid/no-innerhtml -- escaped text; chips are built with DOM APIs and bundled SVGs */}
@@ -362,7 +362,7 @@ export function WaitingBar(props: { chatId: string; references: ReferenceCatalog
             <button type="button" class="t-waiting-dismiss" onClick={() => dismiss(ask().key)}>Dismiss</button>
           </div>
         }>
-          {decision => <Decision zapper={owner()!} decision={decision()} onDismiss={() => dismiss(ask().key)} />}
+          {decision => <Decision intern={owner()!} decision={decision()} onDismiss={() => dismiss(ask().key)} />}
         </Show>
       )}
     </For>

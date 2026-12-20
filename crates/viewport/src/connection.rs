@@ -288,8 +288,8 @@ impl WorkspaceView {
         if watch_preferences {
             self.call(methods::WATCH_SIDEBAR_PREFERENCES, json!({}));
         }
-        self.zappers.watches.clear();
-        self.watch_zapper_home(device.to_owned());
+        self.interns.watches.clear();
+        self.watch_intern_home(device.to_owned());
         self.call(methods::ENGINE_INFO, json!({}));
         for method in [
             methods::WATCH_WORKSPACE_CONTENT_ACCESS,
@@ -691,7 +691,7 @@ mod hosted_session_tests {
                         if let Some(method)=frame["method"].as_str(){
                             // Retry classification is deliberately more conservative
                             // than read-only startup metadata (e.g. WatchDevices).
-                            let bootstrap = matches!(method,methods::WATCH_DEVICES|methods::WATCH_HARNESS_UPDATES|methods::LIST_PAIRINGS|methods::BROWSER_ACCESS_STATUS|methods::RELAY_ACCESS_STATUS|methods::GET_TITLE_SETTINGS|methods::GET_WORKTREE_SETTINGS|methods::PLUGINS|methods::ENGINE_INFO|zuse_protocol::control::WATCH_ZAPPERS) || methods::current_name(method)==Some(zuse_protocol::control::WATCH_ZAPPERS);
+                            let bootstrap = matches!(method,methods::WATCH_DEVICES|methods::WATCH_HARNESS_UPDATES|methods::LIST_PAIRINGS|methods::BROWSER_ACCESS_STATUS|methods::RELAY_ACCESS_STATUS|methods::GET_TITLE_SETTINGS|methods::GET_WORKTREE_SETTINGS|methods::PLUGINS|methods::ENGINE_INFO|zuse_protocol::control::WATCH_INTERNS) || methods::current_name(method)==Some(zuse_protocol::control::WATCH_INTERNS);
                             assert!(methods::request(method,&frame["params"]).retryable_read()||bootstrap,"unexpected startup RPC: {method}");
                         }
                     }

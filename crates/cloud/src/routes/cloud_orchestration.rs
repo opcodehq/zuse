@@ -33,15 +33,15 @@ pub(super) async fn handle(
             request_id,
             prompt,
             branch,
-            zapper,
+            intern,
         } => {
             if target != source["workspace_id"].as_str().unwrap_or_default() {
                 return Err(ApiError::bad_request(
                     "cloud_orchestration_create_source_required",
                 ));
             }
-            if let Some(link) = &zapper {
-                control.validate_zapper_thread(&id, link).await?;
+            if let Some(link) = &intern {
+                control.validate_intern_thread(&id, link).await?;
             }
             let (value, created) = control
                 .orchestration_create_thread(
@@ -53,17 +53,17 @@ pub(super) async fn handle(
                     &request_id,
                     &prompt,
                     branch,
-                    zapper.as_ref(),
+                    intern.as_ref(),
                     now,
                 )
                 .await?;
-            // A Zapper's worker reports each finished turn to its coordinator.
-            if let Some(link) = &zapper {
+            // An Intern's worker reports each finished turn to its coordinator.
+            if let Some(link) = &intern {
                 let child = value["workspace"]["workspaceId"]
                     .as_str()
                     .ok_or_else(|| ApiError::unavailable("cloud_workspace_response_invalid"))?;
                 control
-                    .link_zapper_thread(&id, child, link, &request_id, now)
+                    .link_intern_thread(&id, child, link, &request_id, now)
                     .await?;
             }
             let mut response = Json(value.clone()).into_response();
@@ -80,7 +80,7 @@ pub(super) async fn handle(
             return Ok(response);
         }
         Action::ArchiveThread { request_id } => {
-            if control.zapper_thread_of(&id, target).await?.is_none() {
+            if control.intern_thread_of(&id, target).await?.is_none() {
                 return Err(ApiError::forbidden(
                     "cloud_orchestration_archive_target_invalid",
                 ));

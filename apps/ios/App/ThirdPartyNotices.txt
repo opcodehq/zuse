@@ -72,7 +72,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Zapper mascots
+Intern mascots
 
 The morphing bodies and the way faces turn on them follow Bloub
 (https://github.com/jeremy-prt/bloub).

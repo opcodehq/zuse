@@ -24,7 +24,7 @@ import sh.zuse.core.*
 
 internal enum class HomeTab(val title: String, val icon: ImageVector) {
     Chats("Chats", Icons.Outlined.ChatBubbleOutline),
-    Zappers("Zappers", Icons.Outlined.Bolt),
+    Interns("Interns", Icons.Outlined.Bolt),
     PRs("PRs", Icons.Outlined.MergeType),
     More("More", Icons.Outlined.PersonOutline),
     Search("Search", Icons.Outlined.Search),
@@ -66,7 +66,7 @@ internal fun HomePane(
     ) {
         Box(Modifier.weight(1f)) {
             if (tab == HomeTab.Search && tablet)
-                    ZapperStack(workspace, { depth = it }) { push ->
+                    InternStack(workspace, { depth = it }) { push ->
                         TabletSearch(
                             workspace,
                             search,
@@ -76,7 +76,7 @@ internal fun HomePane(
                                 tab = beforeSearch
                             },
                             openChat = onOpen,
-                            openIssue = { push(ZapperRoute.Issue(it.zapperID, it.issue.id)) },
+                            openIssue = { push(InternRoute.Issue(it.internID, it.issue.id)) },
                             bottomPadding = 16.dp,
                         )
                     }
@@ -134,14 +134,14 @@ internal fun HomePane(
                             )
                     }
                 HomeTab.More ->
-                    ZapperStack(workspace, { depth = it }) { push ->
-                        MoreHome(workspace, onSettings, onComputers, openUri, { push(ZapperRoute.Issues) }) {
+                    InternStack(workspace, { depth = it }) { push ->
+                        MoreHome(workspace, onSettings, onComputers, openUri, { push(InternRoute.Issues) }) {
                             workspace.archiveFilter = ArchiveFilter.Archived
                             workspace.loadArchivedChats()
                             tab = HomeTab.Chats
                         }
                     }
-                HomeTab.Zappers -> ZappersTab(workspace, onPair, { depth = it }, outline = tablet)
+                HomeTab.Interns -> InternsTab(workspace, onPair, { depth = it }, outline = tablet)
                 HomeTab.PRs -> PullRequestsTab(workspace, onPair) { depth = it }
             }
         }
@@ -248,11 +248,11 @@ private fun NativeTabBar(selected: HomeTab, select: (HomeTab) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     when (tab) {
-                        HomeTab.Zappers,
+                        HomeTab.Interns,
                         HomeTab.PRs ->
                             Icon(
                                 androidx.compose.ui.res.painterResource(
-                                    if (tab == HomeTab.Zappers) R.drawable.ic_zapper
+                                    if (tab == HomeTab.Interns) R.drawable.ic_intern
                                     else R.drawable.ic_pull_request
                                 ),
                                 null,
@@ -379,8 +379,8 @@ private fun MoreHome(
             }
             MoreGroup {
                 val waiting =
-                    workspace.zappers.zappers.sumOf { zapper ->
-                        zapper.issues.count { it.details.status == ZapperIssueStatus.NeedsYou }
+                    workspace.interns.interns.sumOf { intern ->
+                        intern.issues.count { it.details.status == InternIssueStatus.NeedsYou }
                     }
                 MoreLink(
                     Icons.Outlined.Adjust,
@@ -430,7 +430,7 @@ private fun MoreHome(
                     Box {
                         MoreLink(
                             Icons.Outlined.Palette,
-                            "Zapper characters",
+                            "Intern characters",
                             { mascotMenu = true },
                             value = if (appearance.mascots == "solid") "3D" else "Flat",
                         )

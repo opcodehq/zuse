@@ -3,7 +3,7 @@
 //! The cloud service owns the Slack installation and posts on our behalf; this
 //! engine decides what to post. It keeps a small per-profile record of which of
 //! its chats are linked, posts each newly finished reply of a synced chat into
-//! its thread (as the chat's Zapper when it belongs to one), and turns replies
+//! its thread (as the chat's Intern when it belongs to one), and turns replies
 //! written in a linked thread into ordinary queued messages of that chat.
 //!
 //! Only chats hosted on this engine are mirrored. Delivery is idempotent on
@@ -35,7 +35,7 @@ pub struct SlackLinks {
 struct Inner {
     path: PathBuf,
     state: Mutex<State>,
-    zappers: crate::zappers::Zappers,
+    interns: crate::interns::Interns,
     workspace: WorkspaceHost,
     docs: DocHost,
     chats: ChatRuntime,
@@ -44,7 +44,7 @@ struct Inner {
     started: OnceLock<()>,
     wake: Arc<tokio::sync::Notify>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Zapper worker chats whose automatic link failed this session; retried after restart.
+    /// Intern worker chats whose automatic link failed this session; retried after restart.
     auto_link_failed: Mutex<HashSet<String>>,
 }
 
@@ -92,7 +92,7 @@ pub fn handles(method: &str) -> bool {
 impl SlackLinks {
     pub fn new(
         store_root: &std::path::Path,
-        zappers: crate::zappers::Zappers,
+        interns: crate::interns::Interns,
         workspace: WorkspaceHost,
         docs: DocHost,
         chats: ChatRuntime,
@@ -107,7 +107,7 @@ impl SlackLinks {
             inner: Arc::new(Inner {
                 path,
                 state: Mutex::new(state),
-                zappers,
+                interns,
                 workspace,
                 docs,
                 chats,
@@ -121,7 +121,7 @@ impl SlackLinks {
         };
         links
             .inner
-            .zappers
+            .interns
             .set_slack(Arc::new(LinkedChannel(Arc::downgrade(&links.inner))));
         links
     }
@@ -155,13 +155,13 @@ impl SlackLinks {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        if let (Some(workspace), Some(zapper)) = (
+        if let (Some(workspace), Some(intern)) = (
             params["cloudWorkspaceId"].as_str(),
-            params["zapperId"].as_str(),
+            params["internId"].as_str(),
         ) {
             let query = vec![
                 ("workspaceId".into(), workspace.to_owned()),
-                ("zapperId".into(), zapper.to_owned()),
+                ("internId".into(), intern.to_owned()),
             ];
             let (verb, path, body, query) = match method {
                 methods::SLACK_CHANNELS => (
@@ -172,7 +172,7 @@ impl SlackLinks {
                 ),
                 methods::SLACK_CHAT_LINK => (
                     reqwest::Method::GET,
-                    vec!["v1", "cloud", "slack", "zappers"],
+                    vec!["v1", "cloud", "slack", "interns"],
                     None,
                     query,
                 ),
@@ -183,9 +183,9 @@ impl SlackLinks {
                         method == methods::SLACK_CHAT_LINK_REMOVE || params["sync"] == false;
                     (
                         reqwest::Method::POST,
-                        vec!["v1", "cloud", "slack", "zappers"],
+                        vec!["v1", "cloud", "slack", "interns"],
                         Some(
-                            json!({"workspaceId":workspace,"zapperId":zapper,"teamId":params["teamId"],"channelId":params["channelId"],"remove":remove}),
+                            json!({"workspaceId":workspace,"internId":intern,"teamId":params["teamId"],"channelId":params["channelId"],"remove":remove}),
                         ),
                         vec![],
                     )
@@ -348,22 +348,22 @@ impl SlackLinks {
         }
     }
 
-    /// Chats that belong to a Zapper post under its name and avatar.
+    /// Chats that belong to an Intern post under its name and avatar.
     fn persona(&self, chat: &str) -> Option<Persona> {
-        let zapper = self.zapper_of(chat)?;
+        let intern = self.intern_of(chat)?;
         Some(Persona {
-            name: zapper.config.name.chars().take(80).collect(),
-            avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+            name: intern.config.name.chars().take(80).collect(),
+            avatar: Some(intern.config.avatar.clone().unwrap_or_else(|| {
+                zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
             })),
-            // A local Zapper's picture never leaves this device.
+            // A local Intern's picture never leaves this device.
             picture: None,
         })
     }
 
-    fn zapper_of(&self, chat: &str) -> Option<zuse_protocol::zappers::Zapper> {
-        self.inner.zappers.list().ok()?.into_iter().find(|zapper| {
-            zapper.coordinator_chat_id == chat || zapper.workers.iter().any(|w| w.chat_id == chat)
+    fn intern_of(&self, chat: &str) -> Option<zuse_protocol::interns::Intern> {
+        self.inner.interns.list().ok()?.into_iter().find(|intern| {
+            intern.coordinator_chat_id == chat || intern.workers.iter().any(|w| w.chat_id == chat)
         })
     }
 
@@ -374,9 +374,9 @@ impl SlackLinks {
             .and_then(|c| c.title.clone())
             .filter(|t| !t.trim().is_empty())
             .or_else(|| {
-                self.zapper_of(chat)
-                    .filter(|zapper| zapper.coordinator_chat_id == chat)
-                    .map(|zapper| zapper.config.name)
+                self.intern_of(chat)
+                    .filter(|intern| intern.coordinator_chat_id == chat)
+                    .map(|intern| intern.config.name)
             })
             .unwrap_or_else(|| "Zuse chat".into());
         match persona {
@@ -396,7 +396,7 @@ impl SlackLinks {
     }
 
     /// Everything the assistant wrote after the last person's message. A
-    /// Zapper's scheduled check-in has none: it posts on purpose or not at all.
+    /// Intern's scheduled check-in has none: it posts on purpose or not at all.
     fn last_reply(&self, chat: &str) -> Option<String> {
         let entries = self
             .inner
@@ -410,7 +410,7 @@ impl SlackLinks {
             .iter()
             .rposition(|e| e.role == MessageRole::User)
             .map_or(0, |i| i + 1);
-        if start > 0 && self.inner.zappers.check_in_turn(&entries[start - 1].id) {
+        if start > 0 && self.inner.interns.check_in_turn(&entries[start - 1].id) {
             return None;
         }
         let text = entries[start..]
@@ -452,7 +452,7 @@ impl SlackLinks {
                 tracing::debug!(%error, "Slack mirror deferred");
             }
             if poll {
-                this.link_zapper_workers(&identity).await;
+                this.link_intern_workers(&identity).await;
                 if let Err(error) = this.receive(&identity).await {
                     tracing::debug!(%error, "Slack inbox deferred");
                 }
@@ -512,22 +512,22 @@ impl SlackLinks {
         Ok(())
     }
 
-    /// Worker threads of a linked Zapper get their own thread in the Zapper's channel.
-    async fn link_zapper_workers(&self, identity: &CloudIdentity) {
-        let Ok(zappers) = self.inner.zappers.list() else {
+    /// Worker threads of a linked Intern get their own thread in the Intern's channel.
+    async fn link_intern_workers(&self, identity: &CloudIdentity) {
+        let Ok(interns) = self.inner.interns.list() else {
             return;
         };
         let device = self.inner.docs.device_id().to_owned();
-        for zapper in zappers {
+        for intern in interns {
             let Some(home) = lock(&self.inner.state)
                 .chats
-                .get(&zapper.coordinator_chat_id)
+                .get(&intern.coordinator_chat_id)
                 .filter(|local| local.sync)
                 .cloned()
             else {
                 continue;
             };
-            for worker in zapper.workers.iter().filter(|w| w.device_id == device) {
+            for worker in intern.workers.iter().filter(|w| w.device_id == device) {
                 if lock(&self.inner.state).chats.contains_key(&worker.chat_id)
                     || lock(&self.inner.auto_link_failed).contains(&worker.chat_id)
                 {
@@ -537,7 +537,7 @@ impl SlackLinks {
                     .create(identity, &worker.chat_id, &home.team_id, &home.channel_id)
                     .await
                 {
-                    tracing::debug!(%error, "Zapper worker could not be linked to Slack");
+                    tracing::debug!(%error, "Intern worker could not be linked to Slack");
                     lock(&self.inner.auto_link_failed).insert(worker.chat_id.clone());
                 }
             }
@@ -592,15 +592,15 @@ impl SlackLinks {
     }
 }
 
-/// A Zapper on this computer reaches the channel its conversation is linked to.
+/// An Intern on this computer reaches the channel its conversation is linked to.
 struct LinkedChannel(Weak<Inner>);
-impl crate::zappers::RemoteSlack for LinkedChannel {
+impl crate::interns::RemoteSlack for LinkedChannel {
     fn call(
         &self,
-        zapper: &zuse_protocol::zappers::Zapper,
-        mut request: zuse_protocol::slack::ZapperSlackRequest,
+        intern: &zuse_protocol::interns::Intern,
+        mut request: zuse_protocol::slack::InternSlackRequest,
     ) -> futures::future::BoxFuture<'static, Result<Value>> {
-        let chat = zapper.coordinator_chat_id.clone();
+        let chat = intern.coordinator_chat_id.clone();
         let inner = self.0.upgrade();
         Box::pin(async move {
             let links = SlackLinks {

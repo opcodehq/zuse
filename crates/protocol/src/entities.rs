@@ -69,9 +69,9 @@ pub struct SidebarPreferencesState {
     pub thread_groups: Vec<crate::ThreadGroup>,
     #[serde(default)]
     pub attention: Vec<crate::attention::AttentionEntry>,
-    /// Trusted conversation→Zapper links (see [`crate::attention::ZapperBinding`]).
+    /// Trusted conversation→Intern links (see [`crate::attention::InternBinding`]).
     #[serde(default)]
-    pub zapper_bindings: Vec<crate::attention::ZapperBinding>,
+    pub intern_bindings: Vec<crate::attention::InternBinding>,
 }
 
 impl SidebarPreferencesState {

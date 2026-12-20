@@ -116,19 +116,19 @@ pub struct Workspace {
     /// leave it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machine_setup: bool,
-    /// `"zapper"` for a Zapper's computer, which is never a chat
-    /// (`zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD`). Older servers
+    /// `"intern"` for an Intern's computer, which is never a chat
+    /// (`zuse_protocol::interns::COMPUTER_PURPOSE_FIELD`). Older servers
     /// leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_purpose: Option<String>,
-    /// The Zapper owning this computer, when it is one.
+    /// The Intern owning this computer, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zapper_id: Option<String>,
-    /// The Zapper whose thread this computer runs
-    /// (`zuse_protocol::zappers::THREAD_FIELD`): it is that Zapper's, never
+    pub intern_id: Option<String>,
+    /// The Intern whose thread this computer runs
+    /// (`zuse_protocol::interns::THREAD_FIELD`): it is that Intern's, never
     /// a project chat. Older servers leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zapper_thread: Option<zuse_protocol::cloud_orchestration::ZapperThread>,
+    pub intern_thread: Option<zuse_protocol::cloud_orchestration::InternThread>,
     /// How this chat is shared in its workspace, from the caller's point of view.
     #[serde(
         default,
@@ -378,8 +378,8 @@ mod tests {
             archive_status: None,
             machine_setup: false,
             computer_purpose: None,
-            zapper_id: None,
-            zapper_thread: None,
+            intern_id: None,
+            intern_thread: None,
             sharing: None,
         }
     }

@@ -1,4 +1,4 @@
-//! The Zapper menu's Discord settings: tag it through the shared bot or
+//! The Intern menu's Discord settings: tag it through the shared bot or
 //! give it a bot of its own, and link an account.
 use super::*;
 use axum::{
@@ -23,7 +23,7 @@ const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
     pub(super) workspace_id: String,
-    pub(super) zapper_id: String,
+    pub(super) intern_id: String,
 }
 #[derive(Deserialize)]
 #[serde(
@@ -41,12 +41,12 @@ pub(super) enum Change {
         pending_id: String,
         accept: bool,
     },
-    /// Let people tag this Zapper in a connected server, or stop.
+    /// Let people tag this Intern in a connected server, or stop.
     Place {
         guild_id: String,
         on: bool,
     },
-    /// Give this Zapper the bot behind `token`, or replace its token.
+    /// Give this Intern the bot behind `token`, or replace its token.
     Connect {
         token: String,
     },
@@ -59,7 +59,7 @@ pub(super) enum Change {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Request {
     workspace_id: String,
-    zapper_id: String,
+    intern_id: String,
     #[serde(flatten)]
     change: Change,
 }
@@ -67,7 +67,7 @@ pub(super) struct Request {
 impl Discord {
     async fn view(&self, access: &Access, target: &Target) -> Result<Value, ApiError> {
         let bot = sqlx::query("SELECT bot_id,application_id,bot_name,status,content_intent FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
-            .bind(&target.workspace_id).bind(&target.zapper_id).bind(&access.owner_id).fetch_optional(&self.pool).await?
+            .bind(&target.workspace_id).bind(&target.intern_id).bind(&access.owner_id).fetch_optional(&self.pool).await?
             .map(|row| {
                 let application: String = row.get("application_id");
                 json!({
@@ -88,9 +88,9 @@ impl Discord {
         let mut view = json!({"bot": bot, "member": member, "shared": null});
         if let Some(shared) = self.shared_bot().await? {
             let servers = sqlx::query("SELECT s.guild_id,s.guild_name,z.role_name FROM zuse_rust_discord_servers s LEFT JOIN zuse_rust_discord_zappers z ON z.guild_id=s.guild_id AND z.workspace_id=$3 AND z.zapper_id=$4 WHERE s.account_id=$1 AND s.bot_id=$2 ORDER BY lower(s.guild_name),s.guild_id")
-                .bind(&access.owner_id).bind(&shared).bind(&target.workspace_id).bind(&target.zapper_id).fetch_all(&self.pool).await?;
+                .bind(&access.owner_id).bind(&shared).bind(&target.workspace_id).bind(&target.intern_id).fetch_all(&self.pool).await?;
             let pending = sqlx::query("SELECT pending_id,user_name,guild_name FROM zuse_rust_discord_pending WHERE account_id=$1 AND actor_id=$2 AND expires_at>$3 AND (zapper_id IS NULL OR (workspace_id=$4 AND zapper_id=$5)) ORDER BY expires_at DESC LIMIT 1")
-                .bind(&access.owner_id).bind(&access.actor.account_id).bind(now()).bind(&target.workspace_id).bind(&target.zapper_id).fetch_optional(&self.pool).await?;
+                .bind(&access.owner_id).bind(&access.actor.account_id).bind(now()).bind(&target.workspace_id).bind(&target.intern_id).fetch_optional(&self.pool).await?;
             view["shared"] = json!({
                 "servers": servers.iter().map(|row| json!({
                     "id": row.get::<String, _>("guild_id"),
@@ -141,8 +141,8 @@ impl Discord {
         if token.is_empty() || token.len() > 200 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ApiError::bad_request("discord_token_invalid"));
         }
-        let zapper = self
-            .cloud_zapper(access, &target.workspace_id, &target.zapper_id)
+        let intern = self
+            .cloud_intern(access, &target.workspace_id, &target.intern_id)
             .await?;
         let user = self.api(token, Method::GET, "/users/@me", None).await?;
         let (application, content) = self.allow_message_content(token).await?;
@@ -155,27 +155,27 @@ impl Discord {
             return Err(ApiError::bad_request("discord_token_invalid"));
         }
         let mut tx = self.pool.begin().await?;
-        // A different bot replaces the one this Zapper had.
+        // A different bot replaces the one this Intern had.
         sqlx::query("DELETE FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3 AND bot_id<>$4")
-            .bind(&target.workspace_id).bind(&target.zapper_id).bind(&access.owner_id).bind(bot).execute(&mut *tx).await?;
+            .bind(&target.workspace_id).bind(&target.intern_id).bind(&access.owner_id).bind(bot).execute(&mut *tx).await?;
         let saved = sqlx::query("INSERT INTO zuse_rust_discord_bots(bot_id,application_id,bot_name,account_id,workspace_id,zapper_id,credentials,generation,content_intent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(bot_id) DO UPDATE SET application_id=$2,bot_name=$3,credentials=$7,generation=$8,content_intent=$9,status='connecting',resume=NULL WHERE zuse_rust_discord_bots.account_id=$4 AND zuse_rust_discord_bots.workspace_id=$5 AND zuse_rust_discord_bots.zapper_id=$6")
-            .bind(bot).bind(application_id).bind(name).bind(&access.owner_id).bind(&target.workspace_id).bind(&target.zapper_id)
+            .bind(bot).bind(application_id).bind(name).bind(&access.owner_id).bind(&target.workspace_id).bind(&target.intern_id)
             .bind(self.seal(&bot_context(bot), &token)?).bind(uuid::Uuid::new_v4().to_string()).bind(content)
             .execute(&mut *tx).await?.rows_affected();
         if saved == 0 {
             return Err(ApiError::conflict("discord_bot_already_connected"));
         }
         tx.commit().await?;
-        // A bot without a picture takes the Zapper's. Cosmetic, so a refusal
+        // A bot without a picture takes the Intern's. Cosmetic, so a refusal
         // does not fail the connection.
         if user["avatar"].is_null() {
-            let picture = match zapper.config.avatar_image.clone() {
+            let picture = match intern.config.avatar_image.clone() {
                 Some(image) => Ok(image),
                 None => {
-                    let avatar = zapper.config.avatar.clone().unwrap_or_else(|| {
-                        zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+                    let avatar = intern.config.avatar.clone().unwrap_or_else(|| {
+                        zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
                     });
-                    crate::zapper_chat::avatars::render_avatar(&avatar)
+                    crate::intern_chat::avatars::render_avatar(&avatar)
                         .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)))
                 }
             };
@@ -194,7 +194,7 @@ impl Discord {
     }
     async fn pair(&self, access: &Access, target: &Target) -> Result<Value, ApiError> {
         let bot: String = sqlx::query_scalar("SELECT bot_id FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
-            .bind(&target.workspace_id).bind(&target.zapper_id).bind(&access.owner_id).fetch_optional(&self.pool).await?
+            .bind(&target.workspace_id).bind(&target.intern_id).bind(&access.owner_id).fetch_optional(&self.pool).await?
             .ok_or_else(|| ApiError::conflict("discord_bot_not_connected"))?;
         let code = format!(
             "{CODE_PREFIX}{}",
@@ -210,9 +210,9 @@ impl Discord {
         tx.commit().await?;
         Ok(json!({"code": code, "expiresAt": expires}))
     }
-    /// Changing a Zapper's bot or server placement requires Zapper management
+    /// Changing an Intern's bot or server placement requires Intern management
     /// permission (owner or workspace admin), not merely visibility.
-    async fn require_zapper_manager(
+    async fn require_intern_manager(
         &self,
         access: &Access,
         workspace: &str,
@@ -226,8 +226,8 @@ impl Discord {
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
         crate::access::WorkspaceChat::from_row(&row)?
-            .authorize(access, crate::access::ChatOperation::ManageZapper)
-            .map_err(|_| ApiError::forbidden("zapper_owner_required"))
+            .authorize(access, crate::access::ChatOperation::ManageIntern)
+            .map_err(|_| ApiError::forbidden("intern_owner_required"))
     }
 }
 
@@ -237,7 +237,7 @@ pub(super) async fn get(
     Query(target): Query<Target>,
 ) -> Result<Json<Value>, ApiError> {
     let access = s.access(&headers).await?;
-    s.cloud_zapper(&access, &target.workspace_id, &target.zapper_id)
+    s.cloud_intern(&access, &target.workspace_id, &target.intern_id)
         .await?;
     Ok(Json(s.view(&access, &target).await?))
 }
@@ -249,45 +249,45 @@ pub(super) async fn change(
     let access = s.access(&headers).await?;
     let target = Target {
         workspace_id: request.workspace_id,
-        zapper_id: request.zapper_id,
+        intern_id: request.intern_id,
     };
-    let zapper = s
-        .cloud_zapper(&access, &target.workspace_id, &target.zapper_id)
+    let intern = s
+        .cloud_intern(&access, &target.workspace_id, &target.intern_id)
         .await?;
     let mut pairing = Value::Null;
     let mut url = None;
     match request.change {
         Change::Begin { install } => {
             if install {
-                s.require_zapper_manager(&access, &target.workspace_id)
+                s.require_intern_manager(&access, &target.workspace_id)
                     .await?;
             }
             url = Some(s.begin(&access, Some(&target), install).await?);
         }
         Change::Confirm { pending_id, accept } => {
-            // Place the Zapper that started the installation, only if the
-            // caller may manage that Zapper.
+            // Place the Intern that started the installation, only if the
+            // caller may manage that Intern.
             if let Some((guild, origin)) = s.confirm(&access, &pending_id, accept).await? {
                 let place_target = origin.as_ref().unwrap_or(&target);
-                let place_zapper = if place_target.workspace_id == target.workspace_id
-                    && place_target.zapper_id == target.zapper_id
+                let place_intern = if place_target.workspace_id == target.workspace_id
+                    && place_target.intern_id == target.intern_id
                 {
-                    Ok(zapper.clone())
+                    Ok(intern.clone())
                 } else {
-                    s.cloud_zapper(&access, &place_target.workspace_id, &place_target.zapper_id)
+                    s.cloud_intern(&access, &place_target.workspace_id, &place_target.intern_id)
                         .await
                 };
-                if s.require_zapper_manager(&access, &place_target.workspace_id)
+                if s.require_intern_manager(&access, &place_target.workspace_id)
                     .await
                     .is_ok()
-                    && let Ok(place_zapper) = place_zapper
+                    && let Ok(place_intern) = place_intern
                 {
                     match s
                         .add_to_server(
                             &access.owner_id,
                             &place_target.workspace_id,
                             &guild,
-                            &place_zapper,
+                            &place_intern,
                         )
                         .await
                     {
@@ -301,11 +301,11 @@ pub(super) async fn change(
                             .ok()
                             .flatten()
                             .unwrap_or_else(|| guild.clone());
-                            crate::zapper_chat::wake_channel_joined(
+                            crate::intern_chat::wake_channel_joined(
                                 &s.app,
                                 &access,
                                 &place_target.workspace_id,
-                                &place_zapper,
+                                &place_intern,
                                 "Discord",
                                 &server_name,
                                 &guild,
@@ -317,7 +317,7 @@ pub(super) async fn change(
                         Err(error) => {
                             tracing::warn!(
                                 code = error.code,
-                                "Zapper not added to its new Discord server"
+                                "Intern not added to its new Discord server"
                             );
                         }
                     }
@@ -325,10 +325,10 @@ pub(super) async fn change(
             }
         }
         Change::Place { guild_id, on: true } => {
-            s.require_zapper_manager(&access, &target.workspace_id)
+            s.require_intern_manager(&access, &target.workspace_id)
                 .await?;
             let created = s
-                .add_to_server(&access.owner_id, &target.workspace_id, &guild_id, &zapper)
+                .add_to_server(&access.owner_id, &target.workspace_id, &guild_id, &intern)
                 .await?;
             if created {
                 let server_name: String = sqlx::query_scalar(
@@ -340,11 +340,11 @@ pub(super) async fn change(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| guild_id.clone());
-                crate::zapper_chat::wake_channel_joined(
+                crate::intern_chat::wake_channel_joined(
                     &s.app,
                     &access,
                     &target.workspace_id,
-                    &zapper,
+                    &intern,
                     "Discord",
                     &server_name,
                     &guild_id,
@@ -357,26 +357,26 @@ pub(super) async fn change(
             guild_id,
             on: false,
         } => {
-            s.require_zapper_manager(&access, &target.workspace_id)
+            s.require_intern_manager(&access, &target.workspace_id)
                 .await?;
             s.remove_from_server(
                 &access.owner_id,
                 &target.workspace_id,
                 &guild_id,
-                &target.zapper_id,
+                &target.intern_id,
             )
             .await?;
         }
         Change::Connect { token } => {
-            s.require_zapper_manager(&access, &target.workspace_id)
+            s.require_intern_manager(&access, &target.workspace_id)
                 .await?;
             s.connect_bot(&access, &target, &token).await?;
         }
         Change::Disconnect => {
-            s.require_zapper_manager(&access, &target.workspace_id)
+            s.require_intern_manager(&access, &target.workspace_id)
                 .await?;
             sqlx::query("DELETE FROM zuse_rust_discord_bots WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
-                .bind(&target.workspace_id).bind(&target.zapper_id).bind(&access.owner_id).execute(&s.pool).await?;
+                .bind(&target.workspace_id).bind(&target.intern_id).bind(&access.owner_id).execute(&s.pool).await?;
         }
         Change::Pair => pairing = s.pair(&access, &target).await?,
         Change::Unpair => {

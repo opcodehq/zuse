@@ -9,7 +9,7 @@ pub(super) enum SetupTask {
     BaseComputer,
     Project,
     Chat,
-    Zapper,
+    Intern,
     Invite,
     Plugin,
 }
@@ -21,7 +21,7 @@ impl SetupTask {
             Self::BaseComputer => "Set up base computer",
             Self::Project => "Add a project",
             Self::Chat => "Start your first chat",
-            Self::Zapper => "Create a Zapper",
+            Self::Intern => "Create an Intern",
             Self::Invite => "Invite a teammate",
             Self::Plugin => "Connect a plugin",
         }
@@ -37,7 +37,7 @@ impl SetupTask {
             }
             Self::Project => "Add a folder on this computer or a repository.",
             Self::Chat => "Ask an agent to fix a bug, explain some code or build something.",
-            Self::Zapper => "An agent that keeps working on its own and remembers what it learns.",
+            Self::Intern => "An agent that keeps working on its own and remembers what it learns.",
             Self::Invite => "Share repositories, agents and billing with your team.",
             Self::Plugin => "Connect your agents to the services your projects use.",
         }
@@ -54,7 +54,7 @@ struct Signals {
     github: Option<bool>,
     has_chat: bool,
     base_computer: Option<bool>,
-    zapper: Option<bool>,
+    intern: Option<bool>,
     invite: Option<bool>,
     plugin: Option<bool>,
 }
@@ -84,7 +84,7 @@ fn tasks(signals: Signals) -> Vec<(SetupTask, bool)> {
         (SetupTask::BaseComputer, signals.base_computer),
         (SetupTask::Project, Some(signals.has_project)),
         (SetupTask::Chat, Some(signals.has_chat)),
-        (SetupTask::Zapper, signals.zapper),
+        (SetupTask::Intern, signals.intern),
         (SetupTask::Invite, signals.invite),
         (SetupTask::Plugin, signals.plugin),
     ]
@@ -393,7 +393,7 @@ impl Shell {
                     .update(cx, |state, cx| state.select_space(None, cx));
                 self.focus_composer(cx);
             }
-            SetupTask::Zapper => self.pick_new_zapper_computer(cx),
+            SetupTask::Intern => self.pick_new_intern_computer(cx),
             SetupTask::Invite => {
                 if let Some(card) = self.workspace_card.clone() {
                     card.update(cx, |card, cx| card.invite_people(cx));
@@ -448,10 +448,10 @@ impl Shell {
     fn setup_signals(&self, has_project: bool, cx: &App) -> Signals {
         let state = self.state.read(cx);
         let cloud = zuse_viewport::cloud_gate::enabled();
-        let zapper = (!self.zapper_computer_choices(cx).is_empty()).then(|| {
+        let intern = (!self.intern_computer_choices(cx).is_empty()).then(|| {
             self.row_computers(cx)
                 .iter()
-                .any(|on| !on.source.read(cx).zappers.is_empty())
+                .any(|on| !on.source.read(cx).interns.is_empty())
         });
         let invite = self.workspace_card.as_ref().and_then(|card| {
             let card = card.read(cx);
@@ -469,7 +469,7 @@ impl Shell {
             base_computer: cloud
                 .then(|| self.setup_cloud.as_ref()?.base_computer)
                 .flatten(),
-            zapper,
+            intern,
             invite,
             plugin: cloud.then(|| {
                 self.setup_plugins_observation
@@ -698,7 +698,7 @@ mod tests {
         let everything = Signals {
             github: Some(false),
             base_computer: Some(false),
-            zapper: Some(false),
+            intern: Some(false),
             invite: Some(true),
             plugin: Some(false),
             ..Default::default()
@@ -710,7 +710,7 @@ mod tests {
                 SetupTask::BaseComputer,
                 SetupTask::Project,
                 SetupTask::Chat,
-                SetupTask::Zapper,
+                SetupTask::Intern,
                 SetupTask::Invite,
                 SetupTask::Plugin
             ]

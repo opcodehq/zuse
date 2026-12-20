@@ -68,7 +68,7 @@
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 24px), transparent 100%);
 }
 .sb-scroll[data-top="true"] { mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%); }
-/* The slab scrolls the nav, zappers, heading, search and list together; the title and footer stay put. */
+/* The slab scrolls the nav, interns, heading, search and list together; the title and footer stay put. */
 .sb-slab { padding: 0; }
 .sb-slab-head { display: flow-root; }
 .sb-list { padding: 0 8px; }

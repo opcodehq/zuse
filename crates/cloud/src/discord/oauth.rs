@@ -10,7 +10,7 @@ use axum::{
 use sqlx::Row;
 
 /// What a person's own bot needs, plus managing the roles and webhooks that
-/// stand for Zappers.
+/// stand for Interns.
 const PERMISSIONS: u64 = http::PERMISSIONS | (1 << 28) | (1 << 29);
 const STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const PENDING_TTL_MS: i64 = 30 * 60 * 1000;
@@ -21,11 +21,11 @@ struct Started {
     actor: String,
     /// Choose a server too, not only prove who the person is.
     install: bool,
-    /// Originating Zapper when `install` is true, so confirmation enables that Zapper.
+    /// Originating Intern when `install` is true, so confirmation enables that Intern.
     #[serde(default)]
     workspace_id: Option<String>,
     #[serde(default)]
-    zapper_id: Option<String>,
+    intern_id: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct StateQuery {
@@ -116,8 +116,8 @@ impl Discord {
                 } else {
                     None
                 },
-                zapper_id: if install {
-                    target.map(|t| t.zapper_id.clone())
+                intern_id: if install {
+                    target.map(|t| t.intern_id.clone())
                 } else {
                     None
                 },
@@ -174,7 +174,7 @@ impl Discord {
         Ok((user, granted["guild"].clone()))
     }
     /// Accept or decline a finished sign-in. Returns the added server and the
-    /// originating Zapper target (if any).
+    /// originating Intern target (if any).
     pub(super) async fn confirm(
         &self,
         access: &Access,
@@ -193,9 +193,9 @@ impl Discord {
         let origin = row
             .get::<Option<String>, _>("workspace_id")
             .zip(row.get::<Option<String>, _>("zapper_id"))
-            .map(|(workspace_id, zapper_id)| http::Target {
+            .map(|(workspace_id, intern_id)| http::Target {
                 workspace_id,
-                zapper_id,
+                intern_id,
             });
         if let Some(guild) = &guild {
             if !administers(access) {
@@ -255,7 +255,7 @@ pub(super) async fn start(
                 "Connect",
                 zuse_browser_page::Tone::Waiting,
                 "Connect Discord to Zuse",
-                "Requests from your Discord account will use this Zuse account's Zappers and cloud usage.",
+                "Requests from your Discord account will use this Zuse account's Interns and cloud usage.",
             )
         },
         &browser,
@@ -316,7 +316,7 @@ pub(super) async fn callback(
     sqlx::query("INSERT INTO zuse_rust_discord_pending(pending_id,account_id,actor_id,user_id,user_name,guild_id,guild_name,workspace_id,zapper_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind(nonce()).bind(&started.account).bind(&started.actor).bind(user_id).bind(gateway::display_name(&user))
         .bind(guild_id).bind(guild_id.map(|_| shared::role_name(guild["name"].as_str().unwrap_or("Discord server"))))
-        .bind(started.workspace_id.as_deref()).bind(started.zapper_id.as_deref())
+        .bind(started.workspace_id.as_deref()).bind(started.intern_id.as_deref())
         .bind(now() + PENDING_TTL_MS).execute(&s.pool).await?;
     page(
         &zuse_browser_page::Card {
@@ -326,7 +326,7 @@ pub(super) async fn callback(
                 "Confirm in Zuse",
                 zuse_browser_page::Tone::Waiting,
                 "One more step",
-                "Return to Zuse, open the Zapper's menu → Discord and confirm there.",
+                "Return to Zuse, open the Intern's menu → Discord and confirm there.",
             )
         },
         "",

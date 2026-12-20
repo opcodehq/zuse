@@ -6,7 +6,7 @@ with its date and PR, the real root causes, which fixes worked and which did
 not, the invariants that keep the class closed, and a checklist to read before
 touching that area.
 
-Before changing cloud, Zapper, Slack, runtime, update or start code, read this
+Before changing cloud, Intern, Slack, runtime, update or start code, read this
 page and the class file for the area. Keep its invariants and their tests
 green. Every new incident gets a row in the class's Occurrences table, or a new
 class file when it fits none.
@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 33 | 13 | 17 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 33 | 13 | 17 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
@@ -67,10 +67,10 @@ of them needs a written reason in its PR.
 1. **One resolver per concept, no per-surface copies.** Which computer a call
    targets, who owns a thread, which model a launch runs on, who sent a command,
    whether a chat is busy: each has exactly one function, and every surface
-   calls it. Cloud Zapper drift (#1005, #1006, #1029, #1035), the Slack
+   calls it. Cloud Intern drift (#1005, #1006, #1029, #1035), the Slack
    nested-actor rejection (#911) and the 15-hour awake computer (busy defined
    in seven places) all came from the same concept being re-derived.
-2. **Policy follows the thing, never the transport.** "Is this a Zapper chat?"
+2. **Policy follows the thing, never the transport.** "Is this an Intern chat?"
    decides access, admission and UI chrome. "Is this a cloud chat?" never does.
    A cloud surface is the local surface fed by a relayed data source. Do not
    add cloud-only branches next to local ones.

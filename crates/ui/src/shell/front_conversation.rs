@@ -85,8 +85,8 @@ impl ChatSurface {
     /// on the computer in front: a remote conversation stays in front.
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
         if let Front::Chat(id) = &front
-            && !self.local_state.read(cx).zappers_enabled(cx)
-            && self.source().read(cx).is_zapper_chat(id)
+            && !self.local_state.read(cx).interns_enabled(cx)
+            && self.source().read(cx).is_intern_chat(id)
         {
             return;
         }
@@ -206,14 +206,14 @@ impl ChatSurface {
             .unwrap_or_else(|| self.source().client(cx))
     }
 
-    /// Whether the conversation in front is a Zapper's coordinator, wherever
-    /// the Zapper runs: this computer, another, or its cloud computer (read
-    /// like another computer, see `Shell::cloud_zapper_computer`).
-    /// The one test for the Zapper surface; never which transport is in front.
-    pub(super) fn front_is_zapper_coordinator(&self, cx: &App) -> bool {
+    /// Whether the conversation in front is an Intern's coordinator, wherever
+    /// the Intern runs: this computer, another, or its cloud computer (read
+    /// like another computer, see `Shell::cloud_intern_computer`).
+    /// The one test for the Intern surface; never which transport is in front.
+    pub(super) fn front_is_intern_coordinator(&self, cx: &App) -> bool {
         self.conversation_state(cx)
             .read(cx)
-            .selected_chat_is_zapper_coordinator()
+            .selected_chat_is_intern_coordinator()
     }
 
     /// Conversation tabs share their thread's panels and surface tabs: a
@@ -256,11 +256,11 @@ impl ChatSurface {
             if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
                 return;
             }
-            let zappers = self.local_state.read(cx).zappers_enabled(cx);
+            let interns = self.local_state.read(cx).interns_enabled(cx);
             state
                 .overview_chats(Utc::now())
                 .into_iter()
-                .find(|(_, chat)| zappers || !state.is_zapper_row(chat))
+                .find(|(_, chat)| interns || !state.is_intern_row(chat))
                 .map(|(_, c)| c.id.clone())
         };
         if let Some(first) = first {
@@ -357,7 +357,7 @@ impl ChatSurface {
                     event,
                     TranscriptEvent::OpenSubagent { .. }
                         | TranscriptEvent::OpenChildChat { .. }
-                        | TranscriptEvent::OpenZapperAutomation { .. }
+                        | TranscriptEvent::OpenInternAutomation { .. }
                         | TranscriptEvent::OpenWorkflowAgent { .. }
                         | TranscriptEvent::UiBlockPlugin(_)
                 ) {
@@ -628,17 +628,17 @@ mod tests {
             .unwrap();
         let _entered = runtime.enter();
         let setup = setup(&runtime, cx);
-        let zapper = format!("{}z", zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX);
+        let intern = format!("{}z", zuse_protocol::interns::COORDINATOR_CHAT_PREFIX);
         let mut settings = crate::settings::UiSettings::default();
-        settings.experimental_zappers.insert("user:owner".into());
+        settings.experimental_interns.insert("user:owner".into());
         settings.experimental_navigation_rail = true;
         cx.update(|cx| crate::settings::init(settings, setup._dir.path(), cx));
-        let id = zapper.clone();
+        let id = intern.clone();
         step(&setup, cx, |shell, cx| {
             shell.settings.experimental_navigation_rail = true;
             shell.state.update(cx, |state, _| {
-                let mut record = zuse_protocol::zappers::launch_placeholder(&json!({
-                    "zapperId": "z", "commandId": "zapper-launch-z",
+                let mut record = zuse_protocol::interns::launch_placeholder(&json!({
+                    "internId": "z", "commandId": "intern-launch-z",
                     "action": {"type": "create", "config": {"name": "Z", "purpose": "",
                         "homeDeviceId": "local-device", "workerDeviceId": "local-device",
                         "repositories": [],
@@ -647,7 +647,7 @@ mod tests {
                 }))
                 .unwrap();
                 record.coordinator_chat_id = id.clone();
-                state.zappers.push(record);
+                state.interns.push(record);
                 state.chats.push(local(&id, None));
             })
         });
@@ -663,14 +663,14 @@ mod tests {
                 .unwrap()
         };
         let threads = (Route::Chat, ListSection::Threads, false);
-        let zappers = (Route::Chat, ListSection::Zappers, false);
+        let interns = (Route::Chat, ListSection::Interns, false);
 
         assert_eq!(
             go(cx, &|shell, cx| shell.open_chat("a".into(), cx)),
             threads
         );
-        let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.open_chat(zapper.clone(), cx);
-        assert_eq!(go(cx, &open), zappers);
+        let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.open_chat(intern.clone(), cx);
+        assert_eq!(go(cx, &open), interns);
         assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
         assert_eq!(seen(&setup, cx).active, "a");
 
@@ -687,7 +687,7 @@ mod tests {
 
         // A cloud thread comes back too, though history never records it.
         go(cx, &|shell, cx| shell.open_cloud_workspace("w", cx));
-        assert_eq!(go(cx, &open), zappers);
+        assert_eq!(go(cx, &open), interns);
         assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
         assert_eq!(seen(&setup, cx).cloud.as_deref(), Some("s"));
 

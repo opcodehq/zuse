@@ -4,15 +4,15 @@
 //! never clobber a choice (and vice versa).
 use super::*;
 use zuse_protocol::attention::{CONFLICT_MESSAGE, validate_policy};
-use zuse_protocol::zappers::Zapper;
+use zuse_protocol::interns::Intern;
 use zuse_protocol::{
-    AttentionChange, AttentionEntry, AttentionPolicy, AttentionTarget, AttentionView, ZapperBinding,
+    AttentionChange, AttentionEntry, AttentionPolicy, AttentionTarget, AttentionView, InternBinding,
 };
 
 /// Preference rows that a push decision for a session depends on.
 pub(super) fn gates_notifications(op: &RowOp) -> bool {
     op.kind == KIND_PREFERENCES
-        && (op.id.starts_with("attention:") || op.id.starts_with(ZapperBinding::REGISTRY_PREFIX))
+        && (op.id.starts_with("attention:") || op.id.starts_with(InternBinding::REGISTRY_PREFIX))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -125,12 +125,12 @@ impl RegistryDoc {
         if self.overlay_row(KIND_PREFERENCES, &key).is_some() {
             keys.push(key);
         }
-        if matches!(target, AttentionTarget::Zapper { .. }) {
+        if matches!(target, AttentionTarget::Intern { .. }) {
             keys.extend(
-                self.zapper_bindings()
+                self.intern_bindings()
                     .into_iter()
                     .filter(|b| &b.captain() == target)
-                    .map(|b| ZapperBinding::registry_id(&b.chat_id)),
+                    .map(|b| InternBinding::registry_id(&b.chat_id)),
             );
         }
         if keys.is_empty() {
@@ -154,14 +154,14 @@ impl RegistryDoc {
         self.delete_row_ops(&keys);
     }
 
-    /// Trusted conversation→Zapper links (see [`ZapperBinding`]).
-    pub fn zapper_bindings(&self) -> Vec<ZapperBinding> {
-        let mut bindings: Vec<ZapperBinding> = self
+    /// Trusted conversation→Intern links (see [`InternBinding`]).
+    pub fn intern_bindings(&self) -> Vec<InternBinding> {
+        let mut bindings: Vec<InternBinding> = self
             .overlay_rows(KIND_PREFERENCES)
             .into_iter()
             .filter_map(|row| {
-                let chat_id = row.id.strip_prefix(ZapperBinding::REGISTRY_PREFIX)?;
-                let binding: ZapperBinding =
+                let chat_id = row.id.strip_prefix(InternBinding::REGISTRY_PREFIX)?;
+                let binding: InternBinding =
                     serde_json::from_value(row.fields.get("binding")?.clone()).ok()?;
                 (binding.chat_id == chat_id && binding.valid()).then_some(binding)
             })
@@ -173,11 +173,11 @@ impl RegistryDoc {
     /// Project bindings from an authoritative source. Only conversations that
     /// exist get one, and only missing or changed bindings are written, so a
     /// steady catalog costs nothing. Returns whether anything was written.
-    pub fn sync_zapper_bindings(&mut self, bindings: &[ZapperBinding]) -> bool {
-        let missing = self.missing_zapper_bindings(bindings);
+    pub fn sync_intern_bindings(&mut self, bindings: &[InternBinding]) -> bool {
+        let missing = self.missing_intern_bindings(bindings);
         let wrote = !missing.is_empty();
         for binding in missing {
-            let key = ZapperBinding::registry_id(&binding.chat_id);
+            let key = InternBinding::registry_id(&binding.chat_id);
             self.observe_sidebar_row(KIND_PREFERENCES, &key);
             self.write(
                 KIND_PREFERENCES,
@@ -189,12 +189,12 @@ impl RegistryDoc {
         wrote
     }
 
-    /// The bindings [`Self::sync_zapper_bindings`] would write.
-    pub fn missing_zapper_bindings<'b>(
+    /// The bindings [`Self::sync_intern_bindings`] would write.
+    pub fn missing_intern_bindings<'b>(
         &self,
-        bindings: &'b [ZapperBinding],
-    ) -> Vec<&'b ZapperBinding> {
-        let current = self.zapper_bindings();
+        bindings: &'b [InternBinding],
+    ) -> Vec<&'b InternBinding> {
+        let current = self.intern_bindings();
         bindings
             .iter()
             .filter(|b| {
@@ -206,7 +206,7 @@ impl RegistryDoc {
     /// Drop a deleted conversation's thread policy and binding.
     pub(super) fn delete_chat_attention(&mut self, chat_id: &str) {
         self.delete_attention(&AttentionTarget::thread(chat_id));
-        let key = ZapperBinding::registry_id(chat_id);
+        let key = InternBinding::registry_id(chat_id);
         if self.overlay_row(KIND_PREFERENCES, &key).is_some() {
             self.delete_preference_rows(&[key]);
         }
@@ -218,14 +218,14 @@ impl RegistryDoc {
     pub fn chat_attention_target(
         &self,
         chat_id: &str,
-        zappers: &[Zapper],
+        interns: &[Intern],
     ) -> Option<AttentionTarget> {
         let chats = self.read_chats().ok()?;
         let entries = self.attention_preferences();
-        let bindings = self.zapper_bindings();
+        let bindings = self.intern_bindings();
         AttentionView {
             chats: &chats,
-            zappers,
+            interns,
             entries: &entries,
             bindings: &bindings,
             sessions: &[],
@@ -238,10 +238,10 @@ impl RegistryDoc {
     pub fn reopen_chat_attention(
         &mut self,
         chat_id: &str,
-        zappers: &[Zapper],
+        interns: &[Intern],
         now: DateTime<Utc>,
     ) -> bool {
-        self.chat_attention_target(chat_id, zappers)
+        self.chat_attention_target(chat_id, interns)
             .is_some_and(|target| self.reopen_attention(&target, now))
     }
 }

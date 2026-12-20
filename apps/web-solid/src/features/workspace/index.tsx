@@ -7,7 +7,7 @@ import "./workspace.css";
 export { RightPanel } from "./RightPanel";
 export { TopBar } from "./TopBar";
 
-const inChat = () => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.selectedChatId;
+const inChat = () => (view.route.kind === "chat" || view.route.kind === "interns") && !!view.selectedChatId;
 
 // Desktop defaults (crates/protocol/src/keybindings.rs, crates/ui/src/settings.rs).
 registerShortcut({

@@ -112,7 +112,7 @@ pub trait Extensions: Send + Sync {
 pub struct NativeOptions {
     pub cwd: PathBuf,
     /// Folders linked to the checkout that file tools may read and commands
-    /// may start in, such as a Zapper's repositories. Edits stay in `cwd`.
+    /// may start in, such as an Intern's repositories. Edits stay in `cwd`.
     pub linked: Vec<PathBuf>,
     pub lock_directory: PathBuf,
     pub processes: ProcessOptions,

@@ -33,8 +33,8 @@ agent and schedule before enabling. Alerts-only Slack rules require an explicit
 channel, allowed bot IDs and bot-message opt-in. They accept actionable production
 errors and exclude resolved/recovered/status/deployment notices.
 
-**Send to Zapper** wakes a Zapper instead of starting a session. Zappers also own
-automations of their own, shown on their page: see `zappers.md`.
+**Send to Intern** wakes an Intern instead of starting a session. Interns also own
+automations of their own, shown on their page: see `interns.md`.
 
 A schedule whose last three runs failed is turned off, and its row says why. Turning it on
 again starts the count over.
@@ -110,7 +110,7 @@ in the environment's `runtime.env` and run `deploy.py up <environment>`. That on
 line turns on the API's routes and starts the `automation-worker` service
 (compose profile `automations`). Slack signing and automation email settings
 go in `api.env`, which the API and the worker both read. While the flag is off,
-the server answers `automations_disabled`: a cloud Zapper's save returns
+the server answers `automations_disabled`: a cloud Intern's save returns
 `cannotRun`, capabilities report `cloudUnavailable`, and switching an
 automation on fails with that reason.
 

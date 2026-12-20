@@ -165,7 +165,7 @@ async fn thread_conversations_persist_and_archive_with_their_checkout() {
     reopened.shutdown().await;
 }
 
-/// A conversation the computer started itself (a Zapper's coordinator) is
+/// A conversation the computer started itself (an Intern's coordinator) is
 /// registered with the server in milliseconds. A message to it later carries
 /// that registration, and it must bind to the existing conversation even
 /// though the computer recorded its start more precisely.
@@ -191,9 +191,9 @@ async fn a_conversation_registered_in_milliseconds_binds_to_the_one_this_compute
         .unwrap();
     let root = core.workspace.chat("thread").unwrap().unwrap();
     core.workspace
-        .create_thread_session(&root, "zapper-coordinator")
+        .create_thread_session(&root, "intern-coordinator")
         .unwrap();
-    let started = core.workspace.chat("zapper-coordinator").unwrap().unwrap();
+    let started = core.workspace.chat("intern-coordinator").unwrap().unwrap();
     let config: zuse_protocol::ChatConfig = serde_json::from_value(
         json!({"harness":"mock","model":null,"reasoning":null,"sandbox":"workspace-write"}),
     )

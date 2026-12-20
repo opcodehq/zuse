@@ -1,5 +1,5 @@
 // One geometric icon per issue status, keyed by the status type so renamed labels keep their icon.
-import type { IssueStatus } from "@/core/zapper-types";
+import type { IssueStatus } from "@/core/intern-types";
 import "./status-icon.css";
 
 export { ISSUE_STATUS_LABELS, ISSUE_STATUS_ORDER } from "./issue-status";

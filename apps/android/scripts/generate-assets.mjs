@@ -47,7 +47,7 @@ const notices = await Promise.all(
 		],
 		["Zod", join(dirname(repositoryRequire.resolve("zod")), "LICENSE")],
 		["Mermaid", join(dirname(dirname(mermaid)), "LICENSE")],
-		["Zapper mascots", join(root, "../../assets/zapper-mascots/LICENSE")],
+		["Intern mascots", join(root, "../../assets/intern-mascots/LICENSE")],
 	].map(async ([name, path]) => `${name}\n${await readFile(path, "utf8")}`),
 );
 await writeFile(join(output, "ThirdPartyNotices.txt"), notices.join("\n\n"));

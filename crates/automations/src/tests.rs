@@ -20,7 +20,7 @@ fn config(trigger: AutomationTrigger) -> AutomationConfig {
         triggers: vec![trigger],
         action: AutomationAction::NewSession,
         session_id: None,
-        zapper_id: None,
+        intern_id: None,
         worktree: false,
         reuse_session: false,
         prompt: "Review this project".into(),
@@ -169,16 +169,16 @@ fn legacy_read_only_automation_keeps_plan_mode_on_upgrade() {
 }
 
 #[test]
-fn zapper_action_requires_a_single_stable_destination() {
+fn intern_action_requires_a_single_stable_destination() {
     let mut c = config(AutomationTrigger::Manual {});
-    assert!(serde_json::to_value(&c).unwrap().get("zapperId").is_none());
-    c.action = AutomationAction::Zapper;
+    assert!(serde_json::to_value(&c).unwrap().get("internId").is_none());
+    c.action = AutomationAction::Intern;
     assert!(validate_config(&c).is_err());
-    c.zapper_id = Some("release".into());
+    c.intern_id = Some("release".into());
     validate_config(&c).unwrap();
     let value = serde_json::to_value(&c).unwrap();
-    assert_eq!(value["action"], "zapper");
-    assert_eq!(value["zapperId"], "release");
+    assert_eq!(value["action"], "intern");
+    assert_eq!(value["internId"], "release");
     c.session_id = Some("old".into());
     assert!(validate_config(&c).is_err());
     c.session_id = None;

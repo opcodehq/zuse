@@ -3,12 +3,12 @@
 mod channel;
 mod formatting;
 mod http;
+mod interns;
 mod links;
 mod mentions;
 #[cfg(test)]
 mod tests;
 mod worker;
-mod zappers;
 use crate::{
     access::{Access, AccessKind},
     crypto::MasterKey,
@@ -20,12 +20,12 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
 };
+pub(crate) use interns::queue_worker_reply;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");
@@ -146,10 +146,10 @@ impl Slack {
             scoped,
             "Apply 0104_slack_workspaces.sql before enabling Slack"
         );
-        let zappers: bool = sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_threads' AND column_name='zapper_id')").fetch_one(&pool).await?;
+        let interns: bool = sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_threads' AND column_name='zapper_id')").fetch_one(&pool).await?;
         anyhow::ensure!(
-            zappers,
-            "Apply 0105_slack_cloud_zappers.sql before enabling Slack"
+            interns,
+            "Apply 0105_slack_cloud_interns.sql before enabling Slack"
         );
         let posts: bool =
             sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zapper_posts') IS NOT NULL")
@@ -157,7 +157,7 @@ impl Slack {
                 .await?;
         anyhow::ensure!(
             posts,
-            "Apply 0106_slack_zapper_posts.sql before enabling Slack"
+            "Apply 0106_slack_intern_posts.sql before enabling Slack"
         );
         let scopes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_installs' AND column_name='granted_scopes')").fetch_one(&pool).await?;
         anyhow::ensure!(
@@ -167,7 +167,7 @@ impl Slack {
         let routes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='zuse_rust_slack_zappers'::regclass AND conname='slack_zapper_routes_pkey')").fetch_one(&pool).await?;
         anyhow::ensure!(
             routes,
-            "Apply 0109_slack_channel_zappers.sql before enabling Slack"
+            "Apply 0109_slack_channel_interns.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
@@ -202,8 +202,8 @@ impl Slack {
             .route("/v1/cloud/slack/update", post(http::update))
             .route("/v1/cloud/slack/channels", get(links::channels))
             .route(
-                "/v1/cloud/slack/zappers",
-                get(zappers::get).post(zappers::change),
+                "/v1/cloud/slack/interns",
+                get(interns::get).post(interns::change),
             )
             .route(
                 "/v1/cloud/slack/links",
@@ -221,9 +221,9 @@ impl Slack {
             .route("/v1/cloud/slack/inbox/ack", post(links::ack))
             .route(
                 "/slack/avatars/{mascot}/{file}",
-                get(crate::zapper_chat::avatars::avatar),
+                get(crate::intern_chat::avatars::avatar),
             )
-            .route("/slack/pictures/{workspace}/{zapper}/{file}", get(picture))
+            .route("/slack/pictures/{workspace}/{intern}/{file}", get(picture))
             .layer(DefaultBodyLimit::max(256 * 1024))
             .with_state(self)
     }
@@ -474,9 +474,9 @@ struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_command: Option<String>,
     #[serde(default)]
-    zapper: Option<String>,
+    intern: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    zapper_routes: Vec<zappers::Route>,
+    intern_routes: Vec<interns::Route>,
     #[serde(default)]
     persona: Option<zuse_protocol::slack::Persona>,
     team: String,
@@ -527,7 +527,7 @@ struct Event {
     #[serde(default)]
     asked: Option<String>,
     /// The install granted `chat:write.customize`, so posts and the loading
-    /// status may carry a Zapper's name and icon. Read from the install on
+    /// status may carry an Intern's name and icon. Read from the install on
     /// every pass, never stored.
     #[serde(skip)]
     customize: bool,
@@ -557,7 +557,7 @@ fn job_context(team: &str, id: &str) -> String {
 
 async fn picture(
     axum::extract::State(slack): axum::extract::State<Slack>,
-    axum::extract::Path((workspace, zapper, file)): axum::extract::Path<(String, String, String)>,
+    axum::extract::Path((workspace, intern, file)): axum::extract::Path<(String, String, String)>,
 ) -> axum::response::Response {
-    crate::zapper_chat::avatars::picture(&slack.app, &workspace, &zapper, &file).await
+    crate::intern_chat::avatars::picture(&slack.app, &workspace, &intern, &file).await
 }

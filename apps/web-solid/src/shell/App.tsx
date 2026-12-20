@@ -1,6 +1,6 @@
 import { Seam } from "./Seam";
-import { zappersEnabled } from "@/core/experiments";
-import { hiddenZapperChat } from "@/core/zappers";
+import { internsEnabled } from "@/core/experiments";
+import { hiddenInternChat } from "@/core/interns";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
 import { narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
@@ -26,8 +26,8 @@ import "@/features/projects/projects.css";
 const loadSettings = () => import("@/features/settings");
 const loadProjects = () => import("@/features/projects");
 const loadPlugins = () => import("@/features/plugins-cloud");
-const Zappers = lazy(() => import("@/features/zappers/Page").then(m => ({ default: m.ZapperPage })));
-const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({ default: m.ConfigPage })));
+const Interns = lazy(() => import("@/features/interns/Page").then(m => ({ default: m.InternPage })));
+const InternConfig = lazy(() => import("@/features/interns/Config").then(m => ({ default: m.ConfigPage })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
@@ -107,7 +107,7 @@ function Frame() {
   // (typing in the composer marks the snapshot dirty), and a plain function would re-run them each time.
   const sidebarShown = createMemo(() => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout());
   const sidebarWidth = () => clamp(view.preferences.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
-  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.rightPanel);
+  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "interns") && !!view.rightPanel);
   // The width app-main shares between its cards once the sidebar settles: the window less the sidebar and three gutters.
   const space = () => windowWidth() - (sidebarShown() ? sidebarWidth() : 0) - 3 * GUTTER;
   const rightMax = () => Math.max(RIGHT_MIN, space() - CHAT_MIN);
@@ -237,15 +237,15 @@ function Frame() {
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
               <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
-              <Match when={view.route.kind === "zappers" && zappersEnabled()}><Zappers /></Match>
-              <Match when={view.route.kind === "newZapper" && zappersEnabled()}><ZapperConfig /></Match>
+              <Match when={view.route.kind === "interns" && internsEnabled()}><Interns /></Match>
+              <Match when={view.route.kind === "newIntern" && internsEnabled()}><InternConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>
               <Match when={view.route.kind === "archive"}><ProjectArchive /></Match>
-              <Match when={view.route.kind === "chat" && !hiddenZapperChat(view.selectedChatId)}>
+              <Match when={view.route.kind === "chat" && !hiddenInternChat(view.selectedChatId)}>
                 <TopBar />
                 <div class="app-chat">
                   <Transcript showTabs={false} />
@@ -274,7 +274,7 @@ function Frame() {
               class="app-right-slot"
               open={rightOpen()}
               width={rightWidth() + GUTTER}
-              direct={() => direct() || (view.route.kind !== "chat" && view.route.kind !== "zappers")}
+              direct={() => direct() || (view.route.kind !== "chat" && view.route.kind !== "interns")}
               enter={take("right")}
               onClosed={() => setRightMounted(false)}
             >

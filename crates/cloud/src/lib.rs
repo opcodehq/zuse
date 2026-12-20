@@ -37,6 +37,7 @@ pub mod error;
 pub mod events;
 pub mod harness_bundles;
 pub mod host_link;
+pub(crate) mod intern_chat;
 pub mod jobs;
 #[cfg(feature = "local-acceptance")]
 pub mod local_acceptance;
@@ -50,7 +51,6 @@ pub mod runtime_releases;
 pub mod store;
 pub mod tickets;
 pub mod tunnels;
-pub(crate) mod zapper_chat;
 
 pub const REFERENCE_COMMIT: &str = "2016cf4f0cc240e6797916dd5cab1d8bebab89ae";
 

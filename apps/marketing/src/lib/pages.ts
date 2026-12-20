@@ -37,7 +37,7 @@ export type ArtName =
 	| "parallel"
 	| "cloud"
 	| "automations"
-	| "zappers"
+	| "interns"
 	| "phones"
 	| "team"
 	| "review"
@@ -124,7 +124,7 @@ export type Section = "product" | "use-cases";
 /* ------------------------------------------------------------------ */
 
 export const PRODUCT_GROUPS: { label: string; slugs: string[] }[] = [
-	{ label: "Run agents", slugs: ["parallel-agents", "cloud", "automations", "zappers", "mobile", "teams"] },
+	{ label: "Run agents", slugs: ["parallel-agents", "cloud", "automations", "interns", "mobile", "teams"] },
 	{ label: "Build and ship", slugs: ["review", "handoff", "plugins", "computer-use", "simulators"] },
 ];
 
@@ -214,16 +214,16 @@ export const PRODUCT_PAGES: Page[] = [
 		related: ["use-cases/bug-fixing", "use-cases/maintenance", "product/plugins"],
 	},
 	{
-		slug: "zappers",
-		name: "Zappers",
+		slug: "interns",
+		name: "Interns",
 		blurb: "Split a big goal across your agents.",
 		icon: "bolt",
-		seoTitle: "Zappers: orchestrate many coding agents",
+		seoTitle: "Interns: orchestrate many coding agents",
 		seoDescription:
-			"Zappers split a goal into threads across your coding agents, keep them moving and ask you only when they need a decision.",
+			"Interns split a goal into threads across your coding agents, keep them moving and ask you only when they need a decision.",
 		title: "One goal in, many pull requests out.",
-		body: "A Zapper takes a big goal, splits it into threads, hands each one to an agent and keeps them moving. It only asks you when it needs a decision.",
-		art: "zappers",
+		body: "An Intern takes a big goal, splits it into threads, hands each one to an agent and keeps them moving. It only asks you when it needs a decision.",
+		art: "interns",
 		steps: [
 			{ title: "Give it a goal", body: "A roadmap item, a migration, or a list of issues." },
 			{ title: "It plans the threads", body: "Each thread goes to the agent best suited for it." },
@@ -231,8 +231,8 @@ export const PRODUCT_PAGES: Page[] = [
 		],
 		faq: [
 			{
-				q: "How is a Zapper different from an automation?",
-				a: "An automation runs one saved task. A Zapper plans and runs many threads toward one goal.",
+				q: "How is an Intern different from an automation?",
+				a: "An automation runs one saved task. An Intern plans and runs many threads toward one goal.",
 			},
 		],
 		related: ["use-cases/migrations", "product/parallel-agents", "product/automations"],
@@ -438,15 +438,15 @@ export const USE_CASE_PAGES: Page[] = [
 		seoDescription:
 			"Split a framework upgrade or a large refactor into threads, run them in parallel, and review one pull request at a time.",
 		title: "Big migrations, in small pull requests.",
-		body: "Give a Zapper the migration. It splits the work by package or folder, runs each part on its own agent and worktree, and hands you pull requests small enough to review.",
-		art: "zappers",
+		body: "Give an Intern the migration. It splits the work by package or folder, runs each part on its own agent and worktree, and hands you pull requests small enough to review.",
+		art: "interns",
 		steps: [
 			{ title: "Describe the migration", body: "The upgrade, the rules, and what done looks like." },
 			{ title: "It's split into threads", body: "One per package, folder or route, each on its own branch." },
 			{ title: "Review piece by piece", body: "Merge each pull request when its checks pass." },
 		],
 		faq: [],
-		related: ["product/zappers", "product/parallel-agents", "product/cloud"],
+		related: ["product/interns", "product/parallel-agents", "product/cloud"],
 	},
 	{
 		slug: "maintenance",

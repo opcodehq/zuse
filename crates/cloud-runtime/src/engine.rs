@@ -142,12 +142,12 @@ impl crate::mailbox::Executor for EngineExecutor {
             .await?;
         Ok(())
     }
-    async fn admit_zapper_call(
+    async fn admit_intern_call(
         &self,
-        call: &zuse_protocol::zapper_relay::Call,
+        call: &zuse_protocol::intern_relay::Call,
         _fingerprint: &str,
-    ) -> Result<zuse_protocol::zapper_relay::Reply> {
-        crate::mailbox::run_zapper_call(&*self.core.rpc_service(), call).await
+    ) -> Result<zuse_protocol::intern_relay::Reply> {
+        crate::mailbox::run_intern_call(&*self.core.rpc_service(), call).await
     }
     async fn admitted(
         &self,

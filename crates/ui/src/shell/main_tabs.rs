@@ -122,8 +122,8 @@ impl ChatSurface {
 impl ChatSurface {
     /// The current chat's review surface, if it is open in the right pane.
     pub(super) fn review_surface(&self, cx: &App) -> Option<u64> {
-        if self.zapper_hosts_surfaces(cx) {
-            return self.zapper_review_page(cx);
+        if self.intern_hosts_surfaces(cx) {
+            return self.intern_review_page(cx);
         }
         self.chat
             .right_tabs

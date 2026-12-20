@@ -3,7 +3,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type Accessor } from 
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
-import { zappersEnabled } from "@/core/experiments";
+import { internsEnabled } from "@/core/experiments";
 import { openChat } from "@/core/view";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { DitherMeter } from "@/features/plugins-cloud/cloud/Dither";
@@ -30,7 +30,7 @@ type Scope = {
   threadId?: string;
   machineId?: string;
   targetDeviceId?: string;
-  zapperId?: string;
+  internId?: string;
   cloud?: boolean;
   cloudOnly?: boolean;
   since?: string;
@@ -64,7 +64,7 @@ async function report(scope: Scope): Promise<Report> {
     });
     return reply.data;
   }
-  return rpc.call<Report>(scope.zapperId ? M.ZAPPER_USAGE_SUMMARY : M.USAGE_SUMMARY, params);
+  return rpc.call<Report>(scope.internId ? M.INTERN_USAGE_SUMMARY : M.USAGE_SUMMARY, params);
 }
 
 function useReport(scope: Accessor<Scope | null>, activity?: Accessor<unknown>) {
@@ -108,7 +108,7 @@ function Switch<T extends string>(props: { label: string; value: T; options: rea
   </div>;
 }
 
-export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "chat" | "machine" | "zapper"; activity?: unknown; billing?: () => void }) {
+export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "chat" | "machine" | "intern"; activity?: unknown; billing?: () => void }) {
   const [view, setView] = createSignal<"chats" | "models">("chats");
   const [open, setOpen] = createSignal(false);
   const read = useReport(() => !props.lazy || open() ? props.scope : null, () => props.activity);
@@ -116,22 +116,22 @@ export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "
   const machineScope = (): Scope | null => props.scope.cloud && props.scope.chatId && props.scope.machineId
     ? { cloud: true, machineId: props.scope.machineId } : null;
   const machine = useReport(() => open() ? machineScope() : null, () => props.activity);
-  const switchable = () => props.breakdown === "zapper" || !!machineScope();
+  const switchable = () => props.breakdown === "intern" || !!machineScope();
   const models = () => switchable() && view() === "models";
   const lines = (value: Report): Line[] => {
-    if (models()) return [...value.byModel, ...(props.breakdown === "zapper" ? value.byMachine : [])].map(group => line(group));
+    if (models()) return [...value.byModel, ...(props.breakdown === "intern" ? value.byMachine : [])].map(group => line(group));
     if (machineScope()) {
       const rows = (machine.result()?.byChat ?? []).map(group => line(group, props.scope.chatId));
       return rows.sort((a, b) => Number(!!b.current) - Number(!!a.current));
     }
-    if (props.breakdown === "machine" || props.breakdown === "zapper") return value.byChat.map(group => line(group));
+    if (props.breakdown === "machine" || props.breakdown === "intern") return value.byChat.map(group => line(group));
     return value.byModel.map(group => line(group));
   };
-  const title = () => props.breakdown === "zapper" ? "Zapper cost" : props.breakdown === "machine" ? "Machine cost" : "Chat cost";
+  const title = () => props.breakdown === "intern" ? "Intern cost" : props.breakdown === "machine" ? "Machine cost" : "Chat cost";
   return (
     <Popover placement="bottom-end" gutter={6} open={open()} onOpenChange={setOpen}>
       <Popover.Trigger class="au-trigger" data-empty={read.result() ? undefined : "true"} aria-label="Agent usage" title="Estimated model cost">
-        {read.result() ? spend(read.result()!.summary.costUsd) : props.breakdown === "zapper" ? "Usage" : "$—"}
+        {read.result() ? spend(read.result()!.summary.costUsd) : props.breakdown === "intern" ? "Usage" : "$—"}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content class="ws-popover au-card" aria-label="Agent usage">
@@ -139,7 +139,7 @@ export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "
             <span class="au-eyebrow"><i aria-hidden="true" />{title()}</span>
             <Show when={switchable()}>
               <Switch label="Breakdown" value={view()} onChange={setView}
-                options={[{ id: "chats", label: "Chats" }, { id: "models", label: props.breakdown === "zapper" ? "Models · machines" : "Models" }]} />
+                options={[{ id: "chats", label: "Chats" }, { id: "models", label: props.breakdown === "intern" ? "Models · machines" : "Models" }]} />
             </Show>
           </div>
           <div class="au-inner">
@@ -167,7 +167,7 @@ export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "
                   <div class="au-rows">
                     <Show when={rows().length} fallback={<p class="au-note au-row-empty">{machineScope() && !machine.result() && !models() ? "Loading…" : "No recorded usage yet"}</p>}>
                       <For each={rows()}>{(row, index) => {
-                        const link = () => !row.current && !models() && (props.breakdown === "machine" || props.breakdown === "zapper" || !!machineScope()) && !!state.chats[row.key];
+                        const link = () => !row.current && !models() && (props.breakdown === "machine" || props.breakdown === "intern" || !!machineScope()) && !!state.chats[row.key];
                         return <div class="au-row" data-current={row.current ? "true" : undefined} data-link={link() ? "true" : undefined}
                           title={`${row.label} · ${tokens(row.tokens)} tokens`}
                           onClick={() => { if (link()) { setOpen(false); openChat(row.key); } }}>
@@ -205,7 +205,7 @@ const TABS = [
   { id: "chat", label: "Chats", column: "Chat" },
   { id: "machine", label: "Machines", column: "Machine" },
   { id: "model", label: "Models", column: "Model" },
-  { id: "zapper", label: "Zappers", column: "Zapper" },
+  { id: "intern", label: "Interns", column: "Intern" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -226,45 +226,45 @@ export function CloudUsage(props: { days: number; range: { since: string; until:
     return props.range ?? { since: new Date(Date.now() - props.days * 86400_000).toISOString() };
   };
   const read = useReport(() => ({ cloud: true, ...dates(), machineId: machine(), chatId: chat() }), () => props.refresh);
-  const zappers = () => zappersEnabled() ? state.zappers : [];
-  const [zapperRows, setZapperRows] = createSignal<UsageGroup[]>([]);
-  createEffect(() => [dates(), state.epoch, zappers(), tab(), machine(), props.refresh] as const, ([filter, epoch, z, selected, selectedMachine]) => {
+  const interns = () => internsEnabled() ? state.interns : [];
+  const [internRows, setInternRows] = createSignal<UsageGroup[]>([]);
+  createEffect(() => [dates(), state.epoch, interns(), tab(), machine(), props.refresh] as const, ([filter, epoch, z, selected, selectedMachine]) => {
     let active = true;
     onCleanup(() => { active = false; });
-    setZapperRows([]);
-    if (selected !== "zapper" || selectedMachine) return;
+    setInternRows([]);
+    if (selected !== "intern" || selectedMachine) return;
     void Promise.allSettled(z.map(async item => {
-      const value = await report({ ...filter, zapperId: item.id, targetDeviceId: item.config.homeDeviceId, cloudOnly: true });
+      const value = await report({ ...filter, internId: item.id, targetDeviceId: item.config.homeDeviceId, cloudOnly: true });
       return { ...value.summary, key: item.id, label: item.config.name, startedAt: null, endedAt: null, sourceIds: [] };
     })).then(results => {
-      if (active && epoch === state.epoch) setZapperRows(results.flatMap(result => result.status === "fulfilled" && result.value.recordCount ? [result.value] : []));
+      if (active && epoch === state.epoch) setInternRows(results.flatMap(result => result.status === "fulfilled" && result.value.recordCount ? [result.value] : []));
     });
   });
-  const [zapper, setZapper] = createSignal<string>();
-  const zapperReport = useReport(() => {
-    const item = zappers().find(item => item.id === zapper());
-    return item ? { ...dates(), zapperId: item.id, targetDeviceId: item.config.homeDeviceId, cloudOnly: true } : null;
+  const [intern, setIntern] = createSignal<string>();
+  const internReport = useReport(() => {
+    const item = interns().find(item => item.id === intern());
+    return item ? { ...dates(), internId: item.id, targetDeviceId: item.config.homeDeviceId, cloudOnly: true } : null;
   }, () => props.refresh);
-  const current = () => zapper() ? zapperReport.result() : read.result();
+  const current = () => intern() ? internReport.result() : read.result();
   createEffect(current, value => { for (const group of [...(value?.byMachine ?? []), ...(value?.byChat ?? [])]) names.set(group.key, group.label); });
   const crumbs = () => [
-    zapper() ? zappers().find(item => item.id === zapper())?.config.name ?? "Zapper" : null,
+    intern() ? interns().find(item => item.id === intern())?.config.name ?? "Intern" : null,
     machine() ? names.get(machine()!) ?? machine()! : null,
     chat() ? names.get(chat()!) ?? "Chat" : null,
   ].filter((value): value is string => !!value);
-  const reset = () => { setMachine(undefined); setChat(undefined); setZapper(undefined); setTab("chat"); };
-  createEffect(zappersEnabled, enabled => { if (!enabled && (tab() === "zapper" || zapper())) reset(); });
-  const tabs = () => TABS.filter(item => item.id !== "zapper" || (!zapper() && zappers().length > 0));
+  const reset = () => { setMachine(undefined); setChat(undefined); setIntern(undefined); setTab("chat"); };
+  createEffect(internsEnabled, enabled => { if (!enabled && (tab() === "intern" || intern())) reset(); });
+  const tabs = () => TABS.filter(item => item.id !== "intern" || (!intern() && interns().length > 0));
   const rows = (value: Report) => {
-    const groups = tab() === "machine" ? value.byMachine : tab() === "model" ? value.byModel : tab() === "zapper" ? zapperRows() : value.byChat;
+    const groups = tab() === "machine" ? value.byMachine : tab() === "model" ? value.byModel : tab() === "intern" ? internRows() : value.byChat;
     return [...groups].sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || total(b) - total(a));
   };
   const select = (value: Report, key: string) => {
     if (tab() === "machine") { setMachine(key); setChat(undefined); setTab("chat"); }
-    else if (tab() === "zapper") { setZapper(key); setTab("chat"); }
-    else if (tab() === "chat" && !chat() && !zapper() && value.chatMachines[key]) { setMachine(value.chatMachines[key]); setChat(key); setTab("model"); }
+    else if (tab() === "intern") { setIntern(key); setTab("chat"); }
+    else if (tab() === "chat" && !chat() && !intern() && value.chatMachines[key]) { setMachine(value.chatMachines[key]); setChat(key); setTab("model"); }
   };
-  const selectable = (value: Report, key: string) => tab() === "machine" || tab() === "zapper" || (tab() === "chat" && !chat() && !zapper() && !!value.chatMachines[key]);
+  const selectable = (value: Report, key: string) => tab() === "machine" || tab() === "intern" || (tab() === "chat" && !chat() && !intern() && !!value.chatMachines[key]);
   const range = () => {
     const { since, until } = dates() as { since: string; until?: string };
     const format = (date: Date) => date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -277,7 +277,7 @@ export function CloudUsage(props: { days: number; range: { since: string; until:
         <For each={crumbs()}>{(crumb, index) => <><span aria-hidden="true">/</span><span data-last={index() === crumbs().length - 1 ? "true" : undefined}>{crumb}</span></>}</For>
       </nav>
     </Show>
-    <Show when={current()} fallback={<Show when={(zapper() ? zapperReport.loading() : read.loading())} fallback={<div class="us-empty"><span>Cloud usage unavailable</span></div>}>
+    <Show when={current()} fallback={<Show when={(intern() ? internReport.loading() : read.loading())} fallback={<div class="us-empty"><span>Cloud usage unavailable</span></div>}>
       <div class="us-body" style={{ padding: 0 }} aria-busy="true"><div class="st-skeleton" style={{ height: "320px" }} /><div class="st-skeleton" style={{ height: "96px" }} /><div class="st-skeleton" style={{ height: "208px" }} /></div>
     </Show>}>
       {value => {

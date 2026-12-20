@@ -8,7 +8,7 @@
 //! doc host weakly, so a retired runtime frees without severing anything.
 //! Embedders (the cloud guest, its mailbox) drive the lifecycle through this
 //! interface instead of reaching into either half. Messages from outside a
-//! chat (Slack, pull requests, Zappers) come in through [`ChatRuntime::deliver`].
+//! chat (Slack, pull requests, Interns) come in through [`ChatRuntime::deliver`].
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

@@ -65,7 +65,7 @@ without `reactions:write` keep the earlier “Preparing…”/“Task accepted�
 progress message, edited into the result. Questions and approvals the agent
 asks mid-turn are posted once in the thread, read from the saved projection
 while polling. The next reply in that thread is delivered as the answer
-(`zuse.session.respond-input`, or a task-command `RespondInput` for Zappers)
+(`zuse.session.respond-input`, or a task-command `RespondInput` for Interns)
 instead of a new request: an option number or label picks it, yes/no answers an
 approval, anything else is the answer's own text, and several questions take
 one line each. Computers without session commands receive the reply as a
@@ -81,7 +81,7 @@ recorded and it carries the thread's attribution (in the text) and context.
 A Zuse chat on a desktop engine can be linked to a Slack channel. Linking posts
 a parent message ("{title} · Started from Zuse by {member}") and the chat's
 finished replies are posted into that thread, optionally under a persona (a
-display name plus an avatar rendered by the cloud, used for Zappers).
+display name plus an avatar rendered by the cloud, used for Interns).
 Replies the linked Slack member writes in that thread wait in an inbox the
 engine polls and acknowledges. Nothing runs in the cloud runtime; the existing
 installation token and member links are reused.
@@ -254,41 +254,41 @@ Personal account deletion removes its tenant installation after member links.
 A personal-to-team workspace migration carries the installation binding with the
 workspace; reconnect Slack to refresh the linked member's organization identity.
 
-### Cloud Zapper channels
+### Cloud Intern channels
 
-A cloud Zapper's Slack menu links one channel to its published coordinator.
-`GET/POST /v1/cloud/slack/zappers` takes `workspaceId` and `zapperId`; creation
+A cloud Intern's Slack menu links one channel to its published coordinator.
+`GET/POST /v1/cloud/slack/interns` takes `workspaceId` and `internId`; creation
 also takes `teamId`/`channelId`, and unlinking takes `remove: true`. The caller
 must have computer access; linking also requires a confirmed Slack member in
 an installation whose scope owner equals the computer's owner. Bindings are
 workspace records, independent of the member who made them.
 
-Mentions in a bound channel and replies in its registered Zapper threads enter
+Mentions in a bound channel and replies in its registered Intern threads enter
 the existing durable Slack worker. Each sender's linked account and current
 workspace access are checked again before delivery. Requests include the
 Slack display name and team/channel/thread reference
-(`slack::ZapperRequest`); apps parse that line and show the channel beside the
+(`slack::InternRequest`); apps parse that line and show the channel beside the
 sender instead of the ids. The worker queues the
 coordinator message with `ExplicitResume`; no desktop inbox is involved.
 Unbound channels retain Slack task behavior. Existing task threads cannot be
-converted into Zapper conversations: start a new thread after linking.
+converted into Intern conversations: start a new thread after linking.
 
 Results use saved completion receipts and the Slack worker's stable message
-IDs/retry handling, under the Zapper's name and mascot. Worker reports wake the
+IDs/retry handling, under the Intern's name and mascot. Worker reports wake the
 coordinator as usual; its response is mirrored into the originating Slack
 thread. Correlation uses the coordinator execution which created the worker,
 not whichever Slack conversation happened most recently. No tool streams are
-posted. Unlinking stops outstanding deliveries. One Zapper currently binds one
+posted. Unlinking stops outstanding deliveries. One Intern currently binds one
 channel. Delivery jobs expire after 48 hours (status polling times out at 24).
 
-Multiple cloud Zappers can share a channel. Apply **0109_slack_channel_zappers.sql**
+Multiple cloud Interns can share a channel. Apply **0109_slack_channel_interns.sql**
 after 0106 and before deploying the new Slack worker. Drain old workers before
-adding a second binding: they assume one Zapper per channel. `@Zuse Name task`
+adding a second binding: they assume one Intern per channel. `@Zuse Name task`
 or `@Zuse 2 task` chooses a binding; ambiguous mentions return a numbered list.
 No new Slack scopes or slash commands are needed. Replies use native Slack
 Markdown blocks with top-level text for notifications and accessibility.
 
-Original release order: apply **0105_slack_cloud_zappers.sql** and deploy the cloud
+Original release order: apply **0105_slack_cloud_interns.sql** and deploy the cloud
 server; release a runtime/base with the engine's `cloud-slack-` completion
 receipts (update existing coordinator computers); release desktop with the
 cloud channel menu forwarding. The server handles channel bindings, ingress,
@@ -299,29 +299,29 @@ No new Slack scopes are needed beyond the existing channel events/read scopes,
 `users:read`, and `chat:write.customize`. Verify the app's channel message event
 subscriptions for public/private thread replies and its reachable avatar URL.
 
-### A Zapper in its channel
+### An Intern in its channel
 
-`zapper_slack` lets a Zapper read recent messages or one thread, and post. The
-channel always comes from its link. A cloud Zapper calls
-`POST /v1/cloud/workspaces/{id}/runtime/slack` with the runtime credential; a
-Zapper on a desktop calls `POST /v1/cloud/slack/channel` for the channel its
+`intern_slack` lets an Intern read recent messages or one thread, and post. The
+channel always comes from its link. A cloud Intern calls
+`POST /v1/cloud/workspaces/{id}/runtime/slack` with the runtime credential; an
+Intern on a desktop calls `POST /v1/cloud/slack/channel` for the channel its
 conversation is linked to. Private channels are read only for someone whose
 linked Slack member is in them.
 
 The engine says whether a person asked for a post: it did not if the coordinator
 turn was one the engine queued (an automation, check-in or thread report), another
-agent's message or pull request activity. The server bounds those posts in `zuse_rust_slack_zapper_posts`:
+agent's message or pull request activity. The server bounds those posts in `zuse_rust_slack_intern_posts`:
 
 - one per turn, whatever the retry says;
 - after `slack::UNPROMPTED_POSTS` (3) that nobody answered, no more until a
   person writes in one of their threads or mentions the app in the channel.
   Unanswered posts stop counting after 30 days.
 
-A conversation a cloud Zapper starts is registered as its thread, so replies
+A conversation a cloud Intern starts is registered as its thread, so replies
 reach it without a mention. Replying in someone else's thread doesn't claim it.
-A desktop Zapper's posts go to its linked thread unless it names another.
+A desktop Intern's posts go to its linked thread unless it names another.
 
-Apply **0106_slack_zapper_posts.sql** before deploying the server, which refuses
+Apply **0106_slack_intern_posts.sql** before deploying the server, which refuses
 to enable Slack without it. Then release the runtime/base and desktop. Slack
 limits `conversations.history` and `conversations.replies` strictly for some
 apps outside its marketplace; a limited read fails that check-in without holding

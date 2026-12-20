@@ -127,7 +127,7 @@ fn an_unconnected_agent_is_named_not_swapped() {
 
 #[test]
 fn a_default_on_an_unconnected_agent_runs_on_a_connected_one() {
-    // A cloud Zapper seeded with Claude while only Codex is connected.
+    // A cloud Intern seeded with Claude while only Codex is connected.
     let claude = Preference {
         agent: Some(HarnessId::ClaudeCode),
         model: Some("opus".into()),
@@ -271,13 +271,13 @@ fn several_defaults_fall_through_in_order() {
 }
 
 #[test]
-fn zapper_wording_never_mentions_handoff() {
+fn intern_wording_never_mentions_handoff() {
     let empty = Offers::default();
     let message = empty
         .choose(&Preference::default())
         .unwrap_err()
-        .message(Purpose::Zapper);
-    assert!(message.contains("run this Zapper on Cloud"), "{message}");
+        .message(Purpose::Intern);
+    assert!(message.contains("run this Intern on Cloud"), "{message}");
     assert!(!message.contains("hand off"));
 }
 

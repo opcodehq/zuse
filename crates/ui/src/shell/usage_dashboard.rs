@@ -52,8 +52,8 @@ impl Shell {
             target: project
                 .map(|s| s.device_id.clone())
                 .or_else(|| state.effective_device_id()),
-            zappers: if state.zappers_enabled(cx) {
-                state.zappers.iter().map(Into::into).collect()
+            interns: if state.interns_enabled(cx) {
+                state.interns.iter().map(Into::into).collect()
             } else {
                 Vec::new()
             },

@@ -70,9 +70,9 @@ pub mod workflow;
 pub mod workspace;
 pub mod workspace_account;
 pub use workspace_account::ChatOwnership;
+pub mod intern_relay;
+pub mod interns;
 pub mod workspace_agreement;
-pub mod zapper_relay;
-pub mod zappers;
 
 pub use agent::*;
 pub use chat_config::ChatConfigPatch;
@@ -141,7 +141,7 @@ pub mod activity;
 pub mod attention;
 pub use attention::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
-    AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
+    AttentionTarget, AttentionView, InternBinding, InternRole,
 };
 
 pub mod publications;

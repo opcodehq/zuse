@@ -68,10 +68,10 @@ pub(super) const ACTIONS: &[(a::AutomationAction, bool, &str, &str)] = &[
         "Send each trigger to one ongoing session.",
     ),
     (
-        a::AutomationAction::Zapper,
+        a::AutomationAction::Intern,
         false,
-        "Send to Zapper",
-        "Deliver each trigger to the Zapper's current coordinator.",
+        "Send to Intern",
+        "Deliver each trigger to the Intern's current coordinator.",
     ),
     (
         a::AutomationAction::AutoTriage,
@@ -613,10 +613,10 @@ pub(super) fn status(record: &a::Automation) -> String {
 }
 
 /// What the owner should know before turning a row back on: why Zuse turned
-/// it off, or that its Zapper wrote it.
+/// it off, or that its Intern wrote it.
 pub(super) fn attention(record: &a::Automation) -> Option<String> {
     if record.needs_approval {
-        return Some("Its Zapper wrote this. Read it before turning it on.".into());
+        return Some("Its Intern wrote this. Read it before turning it on.".into());
     }
     (!record.config.enabled)
         .then(|| record.paused_reason.clone())

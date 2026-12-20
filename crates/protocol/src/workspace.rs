@@ -36,8 +36,8 @@ pub mod capabilities {
     pub const MCP_DELEGATION_V1: &str = "mcp-delegation-v1";
 
     pub const CURRENT: &[&str] = &[
-        crate::zappers::CAPABILITY,
-        crate::zappers::legacy::CAPABILITY,
+        crate::interns::CAPABILITY,
+        crate::interns::legacy::CAPABILITY,
         THREAD_ATTENTION_V1,
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,

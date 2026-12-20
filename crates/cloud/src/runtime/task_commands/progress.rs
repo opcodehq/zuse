@@ -215,7 +215,7 @@ impl RuntimeControl {
             self.enqueue_task_drain_tx(&mut tx, &row, required(&existing, "session_id")?, now)
                 .await?;
         }
-        self.queue_zapper_report_tx(
+        self.queue_intern_report_tx(
             &mut tx,
             id,
             &report.command_id,

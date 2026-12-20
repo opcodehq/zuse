@@ -1,5 +1,5 @@
 // Issue status order and labels, kept free of components so plain modules and tests can use them.
-import type { IssueStatus } from "@/core/zapper-types";
+import type { IssueStatus } from "@/core/intern-types";
 
 export const ISSUE_STATUS_ORDER: IssueStatus[] = ["needsYou", "inReview", "inProgress", "blocked", "todo", "backlog", "done", "canceled"];
 

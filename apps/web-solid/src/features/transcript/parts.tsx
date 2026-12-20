@@ -7,9 +7,9 @@ import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { pendingInput } from "./Input";
-import { LiveMascot } from "@/features/zappers/LiveMascot";
-import { selectedZapper } from "@/features/zappers/state";
-import { activityLabel, zapperActivity } from "./turn-activity";
+import { LiveMascot } from "@/features/interns/LiveMascot";
+import { selectedIntern } from "@/features/interns/state";
+import { activityLabel, internActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
@@ -294,7 +294,7 @@ function AnimeWorkingWord() {
 function turnWorking(chatId: string) {
   const status = state.sessions[chatId]?.status;
   if (status === "working") return true;
-  if (view.route.kind !== "zappers" || status === "awaitingInput" || status === "error") return false;
+  if (view.route.kind !== "interns" || status === "awaitingInput" || status === "error") return false;
   const transcript = state.transcript;
   const entry = transcript?.messages.at(-1);
   return transcript?.chatId === chatId && transcript.ready && state.connection.kind === "connected"
@@ -302,9 +302,9 @@ function turnWorking(chatId: string) {
 }
 
 export function WorkingTrailer(props: { chatId: string }) {
-  const zapper = () => view.route.kind === "zappers";
+  const intern = () => view.route.kind === "interns";
   const session = () => state.sessions[props.chatId];
-  const current = createMemo(() => zapper() ? zapperActivity(state.transcript?.messages.at(-1)) : "thinking");
+  const current = createMemo(() => intern() ? internActivity(state.transcript?.messages.at(-1)) : "thinking");
   const working = () => turnWorking(props.chatId);
   const waiting = () => (working() ? 0 : Number(session()?.runningSubagents ?? 0));
   const phase = () => working() ? current() : "wait";
@@ -314,9 +314,9 @@ export function WorkingTrailer(props: { chatId: string }) {
     return typeof at === "string" ? Date.parse(at) : NaN;
   };
   return (
-    <Show when={(working() || waiting() > 0) && !(zapper() && pendingInput())}>
+    <Show when={(working() || waiting() > 0) && !(intern() && pendingInput())}>
       <div class="t-working">
-        <Show when={zapper() && selectedZapper()} fallback={<>
+        <Show when={intern() && selectedIntern()} fallback={<>
           <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />
           <Show when={working()} fallback={<span class="t-working-word">{activity()}</span>}><AnimeWorkingWord /></Show>
           <Show when={working() && Number.isFinite(started())}><Elapsed since={started()} /></Show>

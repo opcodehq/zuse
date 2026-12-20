@@ -79,18 +79,18 @@ Debug builds read these to open a screen in a given state, for screenshots and m
 | Argument | Shows |
 | --- | --- |
 | `--native-preview` | Sample chat, projects and models, offline |
-| `--home-preview`, `--zapper-preview` | Sample chat list, sample Zappers |
-| `--tab=<zappers\|chats\|prs\|more\|search>`, `--more=<page>` | A tab, a More page |
+| `--home-preview`, `--intern-preview` | Sample chat list, sample Interns |
+| `--tab=<interns\|chats\|prs\|more\|search>`, `--more=<page>` | A tab, a More page |
 | `--focus-composer`, `--draft=<text>` | The open chat (or `--new-chat-preview`) with the keyboard up and a draft |
 | `--model-sheet-preview` | Model and reasoning settings |
 | `--new-chat-preview`, `--setup-progress-preview`, `--cloud-preview` | New chat, its setup progress, cloud launch with a signed-in account |
 | `--pairing-preview`, `--connection-preview=<connecting\|reconnecting\|attention>` | Add computer, a computer connecting, dropping out or unreachable |
 | `--cloud-chats-preview` | Cloud chats loaded in the Chats list, independent of the computer (pair with `--connection-preview=connecting` to show them while a computer connects) |
-| `--empty-preview` | A computer with no chats, Zappers or pull requests |
+| `--empty-preview` | A computer with no chats, Interns or pull requests |
 | `--loading-preview` | The same computer while its lists are still arriving |
-| `--new-zapper-preview`, `--new-zapper-starter=<0-2>` | New Zapper, blank or from a first-run idea |
-| `--new-zapper-submit=<model>` | Picks that model and presses Create (checks creating against a paired computer) |
-| `--zapper-thread-preview` | The first Zapper's working thread, opened from the iPad Zappers list |
+| `--new-intern-preview`, `--new-intern-starter=<0-2>` | New Intern, blank or from a first-run idea |
+| `--new-intern-submit=<model>` | Picks that model and presses Create (checks creating against a paired computer) |
+| `--intern-thread-preview` | The first Intern's working thread, opened from the iPad Interns list |
 | `--show-sidebar` | The Mac sidebar over a narrow window |
 | `--expand-activity`, `--expand-steps`, `--running-preview` | Open activity, open steps, a turn in progress |
 
@@ -125,7 +125,7 @@ reattach after a relaunch.
 
 | Pane | Shown for | Engine methods |
 | --- | --- | --- |
-| Threads, Pull requests, Issues, Docs, Overview | A Zapper's conversation | `WatchZappers`, `ZapperFiles` |
+| Threads, Pull requests, Issues, Docs, Overview | An Intern's conversation | `WatchInterns`, `InternFiles` |
 | Changes, Pull request | An ordinary chat with a checkout (pull request only when it has one) | `GetCheckoutDiff`, pull request methods |
 | Terminals | Any chat on a current engine | `ListTerminals`, `OpenTerminal`, `SubscribeTerminal`, `WriteTerminal`, `ResizeTerminal`, `CloseTerminal` |
 | Files, and each file opened from it | Any chat on a current engine | `ListWorkspaceDirectory`, `SearchWorkspaceFiles`, `ReadWorkspaceFile` |
@@ -139,8 +139,8 @@ and attributes, cursor movement and erasing, scroll regions, the alternate scree
 paste, application cursor keys and cursor and device queries. It doesn't draw line-drawing
 charsets, report the mouse or rewrap lines on resize.
 
-Debug arguments for every state, offline with `--native-preview` (add `--zapper-preview
---zapper-detail-preview --zapper-chat-preview` for a Zapper's conversation, or
+Debug arguments for every state, offline with `--native-preview` (add `--intern-preview
+--intern-detail-preview --intern-chat-preview` for an Intern's conversation, or
 `--conversation-preview` for an ordinary chat), or with a paired computer and
 `--open-chat=<id>`:
 

@@ -196,7 +196,7 @@ impl Slack {
     }
     /// Best effort: a missing status never holds back the task.
     ///
-    /// A request routed to a Zapper shows the status under the Zapper's own
+    /// A request routed to an Intern shows the status under the Intern's own
     /// name and icon, as its replies do, when the install may customize them
     /// (`chat:write.customize`); otherwise under the app's.
     async fn set_status(&self, e: &mut Event, token: &str, status: &str) {
@@ -281,12 +281,12 @@ impl Slack {
         if e.user == bot {
             return self.save(e, "done", 0).await;
         }
-        let is_zapper = e.zapper.is_some() || !e.zapper_routes.is_empty();
+        let is_intern = e.intern.is_some() || !e.intern_routes.is_empty();
         let member = self.member(&e.team, &e.user).await?;
         let Some(member) = member else {
             // Only a Slack user we cannot map to a member is asked to connect.
-            let prompt = if is_zapper {
-                super::zappers::CONNECT
+            let prompt = if is_intern {
+                super::interns::CONNECT
             } else {
                 "Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again."
             };
@@ -306,8 +306,8 @@ impl Slack {
         let access = match self.member_access(&member).await {
             Ok(access) => access,
             Err(error) if error.status.is_client_error() => {
-                let text = if is_zapper {
-                    super::zappers::refusal(&error)
+                let text = if is_intern {
+                    super::interns::refusal(&error)
                 } else {
                     "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
                 };
@@ -319,7 +319,7 @@ impl Slack {
         // Check the sender exactly as delivery will before anything is
         // created or queued, so a refused request never leaves a computer.
         if matches!(phase, "queued" | "context" | "dispatch" | "enqueue") {
-            let workspace: Option<String> = if is_zapper {
+            let workspace: Option<String> = if is_intern {
                 None
             } else {
                 sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3")
@@ -338,12 +338,12 @@ impl Slack {
                 Err(error) => return Err(error),
             }
         }
-        if is_zapper {
+        if is_intern {
             if phase == "queued" {
                 e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
                 e.text = self.readable(token, &e.team, &e.text).await;
             }
-            return self.process_zapper(e, &access, token, &bot, phase).await;
+            return self.process_intern(e, &access, token, &bot, phase).await;
         }
         if phase == "queued" {
             self.acknowledge(e, token).await;
@@ -720,7 +720,7 @@ impl Slack {
                         command_id: command.clone(),
                         session_id: session.into(),
                         payload: SessionCommandPayload::RespondInput {
-                            answers: crate::zapper_chat::questions::answers(
+                            answers: crate::intern_chat::questions::answers(
                                 &pending.questions,
                                 &e.text,
                             ),
@@ -785,7 +785,7 @@ impl Slack {
         self.save(e, "poll", 3000).await
     }
     /// Whether the chat takes commands through the server (credit tasks and
-    /// Zapper computers) rather than its mailbox.
+    /// Intern computers) rather than its mailbox.
     pub(super) async fn server_commands(&self, workspace: &str) -> Result<bool, ApiError> {
         let row: Option<Value> = sqlx::query_scalar(
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
@@ -802,12 +802,12 @@ impl Slack {
         access: &Access,
         workspace: &str,
         session: &str,
-    ) -> Option<crate::zapper_chat::questions::Pending> {
+    ) -> Option<crate::intern_chat::questions::Pending> {
         self.head(access, workspace, session)
             .await
             .ok()
             .flatten()
-            .and_then(|head| crate::zapper_chat::questions::pending(&head, None))
+            .and_then(|head| crate::intern_chat::questions::pending(&head, None))
     }
     /// Answer the agent's question with a thread reply, as a task command.
     pub(super) async fn submit_answer(
@@ -816,10 +816,10 @@ impl Slack {
         access: &Access,
         session: &str,
         command: &str,
-        pending: crate::zapper_chat::questions::Pending,
+        pending: crate::intern_chat::questions::Pending,
         reply: &str,
     ) -> Result<(), ApiError> {
-        crate::zapper_chat::answer_question(
+        crate::intern_chat::answer_question(
             &self.app,
             access,
             workspace,
@@ -839,7 +839,7 @@ impl Slack {
         workspace: &str,
         session: &str,
     ) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
-        crate::zapper_chat::read_head(&self.app.store, access, workspace, session).await
+        crate::intern_chat::read_head(&self.app.store, access, workspace, session).await
     }
     /// A thread reply delivered as the answer to the agent's question: no
     /// message of its own, the request's turn posts the result.
@@ -861,12 +861,12 @@ impl Slack {
         &self,
         e: &mut Event,
         token: &str,
-        pending: crate::zapper_chat::questions::Pending,
+        pending: crate::intern_chat::questions::Pending,
     ) -> Result<(), ApiError> {
         if e.asked.as_deref() == Some(pending.request_id.as_str()) {
             return Ok(());
         }
-        let text = crate::zapper_chat::questions::prompt(&pending.questions);
+        let text = crate::intern_chat::questions::prompt(&pending.questions);
         let mut body = super::formatting::reply(
             json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))}),
             &text,
@@ -890,12 +890,12 @@ impl Slack {
         message: &str,
     ) -> Result<(), ApiError> {
         if let Some(head) = self.head(access, workspace, session).await? {
-            if let Some((result, succeeded)) = crate::zapper_chat::turn_result(&head, message) {
+            if let Some((result, succeeded)) = crate::intern_chat::turn_result(&head, message) {
                 e.result = Some(result);
                 e.succeeded = succeeded;
                 return self.save(e, "finish", 0).await;
             }
-            match crate::zapper_chat::questions::pending(&head, Some(message)) {
+            match crate::intern_chat::questions::pending(&head, Some(message)) {
                 // Posting the question clears the loading status; it stays
                 // cleared until the question is answered.
                 Some(pending) => {
@@ -925,7 +925,7 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-pub(super) use crate::zapper_chat::{ACCESS_CHANGED, TRY_AGAIN, refusal_text, task_failed};
+pub(super) use crate::intern_chat::{ACCESS_CHANGED, TRY_AGAIN, refusal_text, task_failed};
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("16 bytes"))

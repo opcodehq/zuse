@@ -1,7 +1,7 @@
 //! Encrypted command delivery into the existing engine queue and SQLite receipts.
 pub mod cold_recovery;
+mod intern_call;
 mod pacing;
-mod zapper_call;
 use crate::{Authority, authority::Failure, now_ms};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -11,6 +11,7 @@ use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use hmac::{Hmac, Mac};
+pub use intern_call::run_intern_call;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +24,6 @@ use std::{
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-pub use zapper_call::run_zapper_call;
 use zeroize::Zeroizing;
 use zuse_protocol::{
     cloud::CloudRuntimeBootstrap,
@@ -117,7 +117,7 @@ pub fn require(ok: bool, code: &'static str) -> Result<()> {
 enum DecodedCommand {
     Message(Box<MessageSend>),
     Session(Box<CloudSessionCommand>),
-    ZapperCall(Box<zuse_protocol::zapper_relay::Call>),
+    InternCall(Box<zuse_protocol::intern_relay::Call>),
 }
 impl DecodedCommand {
     fn expired(&self) -> bool {
@@ -147,14 +147,14 @@ pub trait Executor: Send + Sync {
     ) -> Result<()>;
     /// Must durably admit to the canonical engine queue, retaining the command ID.
     async fn admit(&self, payload: &MessageSend, fingerprint: &str, created_at: i64) -> Result<()>;
-    /// Run a Zapper call the server relayed (see `zapper_call`) and return
-    /// its reply. A computer without Zappers refuses it before any effect.
-    async fn admit_zapper_call(
+    /// Run an Intern call the server relayed (see `intern_call`) and return
+    /// its reply. A computer without Interns refuses it before any effect.
+    async fn admit_intern_call(
         &self,
-        _call: &zuse_protocol::zapper_relay::Call,
+        _call: &zuse_protocol::intern_relay::Call,
         _fingerprint: &str,
-    ) -> Result<zuse_protocol::zapper_relay::Reply> {
-        Err(reject("zapper-call-unsupported"))
+    ) -> Result<zuse_protocol::intern_relay::Reply> {
+        Err(reject("intern-call-unsupported"))
     }
 }
 pub struct CommandKey(Zeroizing<[u8; 32]>);
@@ -405,13 +405,13 @@ impl Mailbox {
         self.push = push;
         self
     }
-    /// Admit a command. Only a Zapper call has a reply for its acknowledgment.
+    /// Admit a command. Only an Intern call has a reply for its acknowledgment.
     async fn admit(
         &self,
         command: &DecodedCommand,
         fingerprint: &str,
         created_at: i64,
-    ) -> Result<Option<zuse_protocol::zapper_relay::Reply>> {
+    ) -> Result<Option<zuse_protocol::intern_relay::Reply>> {
         match command {
             DecodedCommand::Message(command) => self
                 .executor
@@ -423,9 +423,9 @@ impl Mailbox {
                 .admit_native(command, fingerprint, created_at)
                 .await
                 .map(|()| None),
-            DecodedCommand::ZapperCall(call) => self
+            DecodedCommand::InternCall(call) => self
                 .executor
-                .admit_zapper_call(call, fingerprint)
+                .admit_intern_call(call, fingerprint)
                 .await
                 .map(Some),
         }
@@ -527,7 +527,7 @@ impl Mailbox {
                     Ok(reply) => {
                         ack.state = AcknowledgmentState::Applied;
                         let (iv, ciphertext) = reply
-                            .and_then(|reply| zapper_call::seal(&self.key, &lease.command, &reply))
+                            .and_then(|reply| intern_call::seal(&self.key, &lease.command, &reply))
                             .unwrap_or((iv, ciphertext));
                         ack.result_iv = Some(iv);
                         ack.result_ciphertext = Some(ciphertext);
@@ -613,9 +613,9 @@ impl Mailbox {
             command.source = None;
             return Ok(DecodedCommand::Session(Box::new(command)));
         }
-        if envelope.kind == zuse_protocol::zapper_relay::KIND {
-            return zapper_call::decode(envelope, &bytes)
-                .map(|call| DecodedCommand::ZapperCall(Box::new(call)));
+        if envelope.kind == zuse_protocol::intern_relay::KIND {
+            return intern_call::decode(envelope, &bytes)
+                .map(|call| DecodedCommand::InternCall(Box::new(call)));
         }
         let payload: MessageSend =
             serde_json::from_slice(&bytes).map_err(|_| "command-payload-invalid")?;

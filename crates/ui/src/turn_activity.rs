@@ -73,10 +73,10 @@ impl TurnActivity {
     pub(crate) fn local(state: &AppState, chat: &str, now: DateTime<Utc>) -> Self {
         Local::read(state, chat, now)
             .activity()
-            .zapper_starting(state, chat)
+            .intern_starting(state, chat)
     }
 
-    /// A new Zapper speaks first: its coordinator shows the same thinking
+    /// A new Intern speaks first: its coordinator shows the same thinking
     /// line a running turn does, from the moment it is created until its
     /// first reply has finished (below that reply while it streams), on this
     /// computer or another (a cloud computer still
@@ -84,11 +84,11 @@ impl TurnActivity {
     /// screen: no banner, no "Starting" word, never an empty chat. Only the
     /// line changes: nothing runs yet that the composer could stop. A turn
     /// already running, or one waiting on the user, keeps its own line.
-    fn zapper_starting(mut self, state: &AppState, chat: &str) -> Self {
+    fn intern_starting(mut self, state: &AppState, chat: &str) -> Self {
         let quiet = self.turn == Turn::Idle && self.line == Line::None;
-        let new_zapper = state
+        let new_intern = state
             .coordinator_for_chat(chat)
-            .is_some_and(|zapper| zapper.coordinator_chat_id == chat);
+            .is_some_and(|intern| intern.coordinator_chat_id == chat);
         // A first reply still streaming has not ended the start: the line
         // moves below it and stays while the agent keeps going.
         let replied = state.selected_chat.as_deref() != Some(chat)
@@ -96,7 +96,7 @@ impl TurnActivity {
                 entry.role == zuse_model::MessageRole::Assistant
                     && entry.status != Some(zuse_model::MessageStatus::Streaming)
             });
-        if quiet && new_zapper && !replied {
+        if quiet && new_intern && !replied {
             self.line = Line::Working {
                 since: None,
                 notice: None,
@@ -335,27 +335,27 @@ mod tests {
         assert_eq!(chat.activity(), TurnActivity::default());
     }
 
-    /// A new Zapper (made from its create command, as the app makes it).
-    fn new_zapper() -> zuse_protocol::zappers::Zapper {
-        let launch = serde_json::json!({"zapperId": "gtm", "commandId": "zapper-launch-gtm",
+    /// A new Intern (made from its create command, as the app makes it).
+    fn new_intern() -> zuse_protocol::interns::Intern {
+        let launch = serde_json::json!({"internId": "gtm", "commandId": "intern-launch-gtm",
             "action": {"type": "create", "config": {"name": "gtm engineer", "purpose": "",
                 "homeDeviceId": "cloud-device", "workerDeviceId": "cloud-device",
                 "repositories": [],
                 "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
                 "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
-        zuse_protocol::zappers::launch_placeholder(&launch).unwrap()
+        zuse_protocol::interns::launch_placeholder(&launch).unwrap()
     }
 
-    /// A new Zapper before its first reply shows the thinking line a running
+    /// A new Intern before its first reply shows the thinking line a running
     /// turn shows (no notice: no "Starting" word, no banner) and nothing the
     /// composer could stop; its first reply ends it, and a chat that is not
-    /// a new Zapper's stays quiet.
+    /// a new Intern's stays quiet.
     #[test]
-    fn a_new_zapper_reads_as_thinking_until_its_first_reply() {
-        let zapper = new_zapper();
-        let chat = zapper.coordinator_chat_id.clone();
+    fn a_new_intern_reads_as_thinking_until_its_first_reply() {
+        let intern = new_intern();
+        let chat = intern.coordinator_chat_id.clone();
         let mut state = AppState::new();
-        state.zappers = vec![zapper];
+        state.interns = vec![intern];
         state.selected_chat = Some(chat.clone());
         let thinking = TurnActivity::local(&state, &chat, Utc::now());
         assert_eq!(

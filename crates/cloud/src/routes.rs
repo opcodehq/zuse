@@ -15,6 +15,7 @@ mod drive;
 mod github_organizations;
 mod github_pull_request_links;
 mod handoffs;
+mod interns;
 mod machine_setup;
 mod phones;
 mod previews;
@@ -29,7 +30,6 @@ mod workspace_defaults;
 pub(crate) mod workspace_members;
 pub(crate) mod workspace_model_controls;
 mod workspace_models;
-mod zappers;
 use crate::{
     access::{self, Access, AccessKind},
     archive,
@@ -294,7 +294,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         )
         .merge(automations::routes())
         .merge(drive::routes())
-        .merge(zappers::routes())
+        .merge(interns::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route(
@@ -2095,9 +2095,9 @@ async fn entitlements(
 #[serde(rename_all = "camelCase")]
 struct WorkspaceQuery {
     project_id: Option<String>,
-    /// `chats=true` ([`zuse_protocol::zappers::CHATS_ONLY_QUERY`]): sent by
-    /// every app that tells a Zapper's rows from chats. The list never holds
-    /// a Zapper computer; a Zapper thread computer is listed only to these.
+    /// `chats=true` ([`zuse_protocol::interns::CHATS_ONLY_QUERY`]): sent by
+    /// every app that tells an Intern's rows from chats. The list never holds
+    /// an Intern computer; an Intern thread computer is listed only to these.
     #[serde(default)]
     chats: bool,
 }

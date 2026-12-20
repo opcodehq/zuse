@@ -936,7 +936,7 @@ mod tests {
         assert_eq!(machine.value_with(asleep).failure, None);
     }
 
-    /// REGRESSION GUARD (2026-12-17): deleting a cloud Zapper fenced its
+    /// REGRESSION GUARD (2026-12-17): deleting a cloud Intern fenced its
     /// computer (4101), the controller read the row as gone and the chat
     /// showed "Unarchive this thread before connecting." with Reconnect.
     /// A deleted or archived computer now ends the conversation: one quiet
@@ -1038,7 +1038,7 @@ mod tests {
     }
 
     /// REGRESSION GUARD (2026-12-16): every staging deploy dropped each open
-    /// cloud and Zapper chat's connection and the strip said "Reconnecting
+    /// cloud and Intern chat's connection and the strip said "Reconnecting
     /// to the computer" with a Reconnect button. A restart-length outage
     /// now shows nothing; a long one says calmly that Zuse cloud is out of
     /// reach (not the computer), without a button, and clears on recovery.

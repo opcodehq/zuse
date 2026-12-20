@@ -2,11 +2,11 @@
 //! atomically; execution uses the engine's existing durable command ledger.
 use zuse_automations::schedule;
 mod cloud;
+mod intern;
 mod notifications;
 mod store;
 #[cfg(test)]
 mod tests;
-mod zapper;
 
 use crate::{DocHost, SessionsEngine, WorkspaceHost};
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ struct Inner {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     notification_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Check-ins reading Slack, by run ID.
-    looks: Mutex<HashMap<String, zapper::Look>>,
+    looks: Mutex<HashMap<String, intern::Look>>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -240,8 +240,8 @@ impl Automations {
             }
         }
         zuse_automations::validate_config(config)?;
-        if config.action == AutomationAction::Zapper && config.enabled {
-            self.validate_zapper(config)?;
+        if config.action == AutomationAction::Intern && config.enabled {
+            self.validate_intern(config)?;
         }
         if config.action == AutomationAction::ExistingSession {
             let id = config
@@ -343,10 +343,10 @@ impl Automations {
     pub async fn delete(&self, id: &str) -> Result<()> {
         let _gate = self.inner.gate.lock().await;
         self.inner.store.update(|state| {
-            // A run handed to a Zapper has nothing here left to stop.
+            // A run handed to an Intern has nothing here left to stop.
             if state.runs.iter().any(|r| {
                 r.view.automation_id == id
-                    && r.config.action != AutomationAction::Zapper
+                    && r.config.action != AutomationAction::Intern
                     && matches!(
                         r.view.status,
                         AutomationRunStatus::Running | AutomationRunStatus::Cancelling
@@ -451,7 +451,7 @@ impl Automations {
             return Ok(());
         }
         if let Err(error) = self.drop_orphans() {
-            tracing::warn!(%error, "deleted Zappers' automations stay for now");
+            tracing::warn!(%error, "deleted Interns' automations stay for now");
         }
         let now = crate::now_ms();
         let state = self.inner.store.read();
@@ -528,7 +528,7 @@ impl Automations {
                     }
                     continue;
                 }
-                if r.config.action == AutomationAction::Zapper {
+                if r.config.action == AutomationAction::Intern {
                     self.withdraw(&r);
                 }
                 if let Some(command) = &r.command {
@@ -560,10 +560,10 @@ impl Automations {
                 continue;
             }
             if r.view.status == AutomationRunStatus::Running {
-                if r.config.action == AutomationAction::Zapper {
-                    // One Zapper's trouble must not hold up the others.
-                    if let Err(error) = self.reconcile_zapper(&r) {
-                        tracing::warn!(run = %id, %error, "Zapper automation outcome will retry");
+                if r.config.action == AutomationAction::Intern {
+                    // One Intern's trouble must not hold up the others.
+                    if let Err(error) = self.reconcile_intern(&r) {
+                        tracing::warn!(run = %id, %error, "Intern automation outcome will retry");
                     }
                 } else {
                     self.reconcile(&r)?;
@@ -663,8 +663,8 @@ impl Automations {
         Ok(())
     }
     async fn launch(&self, mut r: StoredRun) -> Result<()> {
-        if r.config.action == AutomationAction::Zapper {
-            return self.send_to_zapper(&r).await;
+        if r.config.action == AutomationAction::Intern {
+            return self.send_to_intern(&r).await;
         }
         if r.config.cloud_machine.is_some() {
             return self.launch_cloud(r).await;
@@ -993,7 +993,7 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
         } else {
             AutomationRunStatus::Queued
         },
-        chat_id: if a.config.action == AutomationAction::Zapper {
+        chat_id: if a.config.action == AutomationAction::Intern {
             // Resolved on handoff, after any Fresh conversation.
             String::new()
         } else if a.config.action == AutomationAction::ExistingSession {

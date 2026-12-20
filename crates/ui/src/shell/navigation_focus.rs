@@ -109,7 +109,7 @@ impl Shell {
             | Route::Plugins
             | Route::Archives
             | Route::Usage
-            | Route::Zapper
+            | Route::Intern
             | Route::Settings(_) => false,
         };
         if matches!(self.route, Route::Settings(_)) {
