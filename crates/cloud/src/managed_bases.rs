@@ -853,6 +853,36 @@ mod tests {
         })).unwrap()
     }
     #[test]
+    fn a_base_that_lists_the_curated_antigravity_catalog_admits_antigravity() {
+        // infra/cloud/managed-base-release.py adds this entry for every base
+        // whose installer pins agy; without it every Antigravity chat was
+        // refused `managed_base_unavailable_for_agent` (staging 2026-12-20).
+        let catalog: Value = serde_json::from_str(include_str!(
+            "../../../infra/cloud/managed-base-antigravity-catalog.json"
+        ))
+        .unwrap();
+        let mut value = json!(release());
+        assert!(!supports_model(
+            &release().manifest,
+            &release().harnesses,
+            "antigravity",
+            catalog["defaultModel"].as_str().unwrap()
+        ));
+        value["harnesses"].as_array_mut().unwrap().push(json!({
+            "agent": "antigravity", "version": "1.6.1", "sha256": "c".repeat(64), "catalog": catalog
+        }));
+        let r: ManagedBaseRelease = serde_json::from_value(value).unwrap();
+        r.validate().unwrap();
+        for model in r.harnesses[1].catalog.models.iter().map(|m| m.id.as_str()) {
+            assert!(supports_model(
+                &r.manifest,
+                &r.harnesses,
+                "antigravity",
+                model
+            ));
+        }
+    }
+    #[test]
     fn slack_capability_survives_managed_base_selection() {
         let mut r = release();
         assert!(r.settings().get("rustSlackVersion").is_none());
