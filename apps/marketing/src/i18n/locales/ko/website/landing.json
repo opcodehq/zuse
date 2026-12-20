@@ -2,8 +2,8 @@
 	"schema_worktrees": "병렬 에이전트 실행을 위한 격리된 Git 작업 트리",
 	"schema_parallel": "하나의 작업 공간에서 여러 코딩 에이전트 실행",
 	"schema_environments": "로컬 및 클라우드 실행 환경",
-	"meta_description": "Zuse는 로컬 및 클라우드 코딩 에이전트를 위한 오픈 소스 워크스페이스입니다. 사용 중인 모델 구독을 그대로 쓰고, 작업을 격리하고, 모든 변경 사항을 검토하세요.",
-	"meta_title": "Zuse: 코딩을 위한 오픈 소스 클라우드 에이전트",
+	"meta_description": "Zuse는 팀에 AI Intern을 제공합니다. Slack, Linear, GitHub에서 티켓을 맡기면 코딩 에이전트가 각자의 클라우드 컴퓨터에서 작업하고 검토할 풀 리퀘스트를 돌려줍니다. 오픈 소스이며, 사용 중인 모델 요금제를 그대로 씁니다.",
+	"meta_title": "Zuse: 엔지니어링 팀을 위한 오픈 소스 AI Intern",
 	"schema_subscriptions": "기존 모델 구독을 그대로 사용",
 	"schema_tools": "내장된 차이점, 터미널, 브라우저 및 풀 요청 검토"
 }
