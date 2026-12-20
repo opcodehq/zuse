@@ -1014,4 +1014,25 @@ fn config_compare_set_rejects_permission_and_owner_changes() {
     );
     assert_eq!(doc.chat("chat-1").unwrap().unwrap().config, Some(desired));
 }
+
+#[test]
+fn session_prompt_suggestion_round_trips_through_registry() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    let mut row = session("chat-1", "dev-a", SessionStatus::Idle);
+    row.last_completed_turn = Some("turn-1".into());
+    row.prompt_suggestion = Some(zuse_protocol::PromptSuggestion {
+        turn_id: "turn-1".into(),
+        text: "Run the test suite".into(),
+    });
+    doc.upsert_session(&row).unwrap();
+    let read = doc.read_sessions().unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].prompt_suggestion, row.prompt_suggestion);
+
+    row.prompt_suggestion = None;
+    doc.upsert_session(&row).unwrap();
+    let cleared = doc.read_sessions().unwrap();
+    assert_eq!(cleared[0].prompt_suggestion, None);
+}
 // ── attention ───────────────────────────────────────────────────────────────
