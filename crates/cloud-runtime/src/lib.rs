@@ -20,6 +20,7 @@ pub fn now_ms() -> i64 {
 pub mod harness_updates;
 #[cfg(unix)]
 pub mod parking;
+pub mod rpc_guard;
 pub mod supervisor;
 #[cfg(unix)]
 pub mod updates;

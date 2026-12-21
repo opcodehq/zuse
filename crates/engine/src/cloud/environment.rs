@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::sync::{Notify, watch};
@@ -90,10 +90,15 @@ pub struct Environment {
     cancel: CancellationToken,
     control: Control,
     task: tokio::task::JoinHandle<()>,
-    /// The computer's runtime answers direct requests over this connection.
-    /// A team computer's runtime never does: it serves its chats through the
-    /// server, and ignores a client's direct-request channel by design.
+    /// The computer's runtime is known to answer direct requests: a personal
+    /// computer's always has. A team computer's runtime answers its members
+    /// only since 2026-12-21; an older one ignores them, so for a team
+    /// computer this is learned per connection (`answered_on`).
     direct_requests: bool,
+    /// One more than the epoch of the connection whose runtime last answered
+    /// the health probe (0: none). On a computer not known to answer, only a
+    /// probe that fails after this connection has answered proves it broken.
+    answered_on: AtomicU64,
 }
 impl Environment {
     fn updates(self: &Arc<Self>) -> futures::stream::BoxStream<'static, Value> {
@@ -136,16 +141,21 @@ impl Environment {
             if failed_epoch.is_some_and(|failed| failed != epoch) {
                 return Retry::AlreadyReplaced;
             }
-            // A team computer never answers the probe, so the probe cannot
-            // tell a broken connection from a healthy one. Replacing it on
-            // every failed probe closed and reopened the shared socket every
-            // ~17 s for as long as a team chat stayed open (prod 2026-12-17:
-            // 131 of 142 gateway closes in an hour). Its socket is kept;
-            // keepalive (`SILENCE_LIMIT`) replaces it if it is really dead.
-            if !self.direct_requests {
+            if self.answers().await {
+                self.answered_on
+                    .store(epoch.wrapping_add(1), Ordering::Release);
                 return Retry::Healthy;
             }
-            if self.answers().await {
+            // A probe proves a connection broken only if its runtime answers
+            // probes. A team computer's runtime before 2026-12-21 never did,
+            // and replacing its socket on every failed probe closed and
+            // reopened it every ~17 s while a team chat stayed open (prod
+            // 2026-12-17: 131 of 142 gateway closes in an hour). Until this
+            // connection has answered, its socket is kept; keepalive
+            // (`SILENCE_LIMIT`) replaces it if it is really dead.
+            if !self.direct_requests
+                && self.answered_on.load(Ordering::Acquire) != epoch.wrapping_add(1)
+            {
                 return Retry::Healthy;
             }
             let status = self.status.borrow();
@@ -307,6 +317,7 @@ impl Manager {
             status_send: status,
             task,
             direct_requests,
+            answered_on: AtomicU64::new(0),
         });
         entries.insert(key, Arc::downgrade(&environment));
         environment
@@ -1125,6 +1136,7 @@ mod tests {
             cancel: CancellationToken::new(),
             task: tokio::spawn(std::future::pending()),
             direct_requests: false,
+            answered_on: AtomicU64::new(0),
         });
         manager.0.lock().unwrap().insert(
             (scope_key("actor", Some("org-a")), "same-computer".into()),
@@ -1363,13 +1375,21 @@ mod tests {
         environment_with(answering, epoch, true)
     }
     fn environment_with(answering: bool, epoch: u64, direct_requests: bool) -> Arc<Environment> {
+        environment_answering(Arc::new(AtomicBool::new(answering)), epoch, direct_requests)
+    }
+    /// Like `environment_with`, with whether the computer answers switchable.
+    fn environment_answering(
+        answering: Arc<AtomicBool>,
+        epoch: u64,
+        direct_requests: bool,
+    ) -> Arc<Environment> {
         let (client, control) = RpcClient::reconnecting();
         let (outgoing, mut requests) = tokio::sync::mpsc::channel::<String>(16);
         let (replies, incoming) = tokio::sync::mpsc::channel::<String>(16);
         tokio::spawn(async move {
             while let Some(request) = requests.recv().await {
                 let frame: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
-                if answering {
+                if answering.load(Ordering::SeqCst) {
                     let reply = zuse_rpc::ServerFrame {
                         id: frame.id,
                         ok: Some(json!({"deviceId":"computer"})),
@@ -1406,6 +1426,7 @@ mod tests {
             control,
             task: tokio::spawn(async {}),
             direct_requests,
+            answered_on: AtomicU64::new(0),
         })
     }
     fn retry_pending(environment: &Environment) -> bool {
@@ -1441,22 +1462,18 @@ mod tests {
         assert_eq!(waiting.retry(false, None).await, Retry::Retrying);
         assert!(retry_pending(&waiting));
     }
-    /// REGRESSION GUARD (prod 2026-12-17): a team computer's runtime never
-    /// answers direct requests, so a chat link's identity check timed out
-    /// (10 s), asked for a retry, the health probe timed out (5 s) and the
-    /// shared socket was replaced: a close every ~16.7 s, forever, on every
-    /// open team chat. A team computer's ready connection is never replaced
-    /// by a retry; its keepalive alone decides it is dead.
+    /// REGRESSION GUARD (prod 2026-12-17): a team computer's runtime before
+    /// 2026-12-21 never answered direct requests, so a chat link's identity
+    /// check timed out (10 s), asked for a retry, the health probe timed out
+    /// (5 s) and the shared socket was replaced: a close every ~16.7 s,
+    /// forever, on every open team chat. A team connection that has never
+    /// answered is never replaced by a retry; its keepalive alone decides
+    /// it is dead.
     #[tokio::test(start_paused = true)]
-    async fn a_retry_never_replaces_a_team_computers_connection() {
+    async fn a_retry_never_replaces_a_team_connection_that_never_answered() {
         let team = environment_with(false, 3, false);
-        let started = tokio::time::Instant::now();
         assert_eq!(team.retry(false, Some(3)).await, Retry::Healthy);
         assert_eq!(team.retry(false, None).await, Retry::Healthy);
-        assert!(
-            started.elapsed() < HEALTH_PROBE_LIMIT,
-            "no probe it can't answer"
-        );
         assert!(!retry_pending(&team), "the shared socket is kept");
         // A failure on an older connection still says nothing about this one.
         assert_eq!(team.retry(false, Some(2)).await, Retry::AlreadyReplaced);
@@ -1465,6 +1482,27 @@ mod tests {
             .send_modify(|status| status.state = "reconnecting");
         assert_eq!(team.retry(false, None).await, Retry::Retrying);
         assert!(retry_pending(&team));
+    }
+    /// A team computer's runtime answers its members since 2026-12-21. Once
+    /// a team connection has answered, it is treated like a personal one: a
+    /// probe it then fails proves it broken, and it is replaced once.
+    #[tokio::test(start_paused = true)]
+    async fn a_team_connection_that_answered_is_replaced_when_it_stops() {
+        let answering = Arc::new(AtomicBool::new(true));
+        let team = environment_answering(answering.clone(), 4, false);
+        assert_eq!(team.retry(false, Some(4)).await, Retry::Healthy);
+        assert!(!retry_pending(&team), "an answering connection is kept");
+        answering.store(false, Ordering::SeqCst);
+        assert_eq!(team.retry(false, Some(4)).await, Retry::Retrying);
+        assert!(
+            retry_pending(&team),
+            "a proven-broken connection is replaced"
+        );
+        // The next connection has not answered yet, so it is kept again
+        // (a runtime rolled back to a version that ignores members).
+        team.status_send.send_modify(|status| status.epoch = 5);
+        assert_eq!(team.retry(false, Some(5)).await, Retry::Healthy);
+        assert!(!retry_pending(&team));
     }
     /// INVARIANT: one retry state machine. On the desktop only this
     /// controller dials a cloud computer's gateway; every chat, tool panel

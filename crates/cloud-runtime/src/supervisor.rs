@@ -4,6 +4,23 @@ use anyhow::{Result, bail};
 use std::{sync::Arc, time::Duration};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
+/// What a gateway client may call on this computer's engine. Several members
+/// share a team computer's engine, so work a member starts there always goes
+/// through server admission, whatever the computer's command delivery mode:
+/// the server records who sent it and checks their access per command. A
+/// member's direct connection reads, watches and answers like the owner's
+/// does on a personal computer; it never runs work around that lane.
+pub(crate) fn gateway_service(
+    service: &Arc<dyn zuse_rpc::RpcService>,
+    owner: &str,
+) -> Arc<dyn zuse_rpc::RpcService> {
+    if owner.starts_with("organization:") {
+        crate::rpc_guard::CanonicalTaskRpc::new(service.clone())
+    } else {
+        service.clone()
+    }
+}
+
 pub async fn serve(
     authority: &Authority,
     identity: &mut Identity,
@@ -95,7 +112,7 @@ pub async fn serve(
         let mut connection_pending = true;
         let mut attached = false;
         let mut socket = AbortOnDropHandle::new(tokio::spawn({
-            let service = service.clone();
+            let service = gateway_service(&service, &bootstrap.zuse_account_id);
             let workspace = bootstrap.workspace_id.clone();
             let owner = bootstrap.zuse_account_id.clone();
             let token = link_cancel.clone();
@@ -260,4 +277,52 @@ async fn wait_ms(cancel: &CancellationToken, ms: u64) {
 }
 pub async fn wait(cancel: &CancellationToken, seconds: u64) {
     tokio::select! {_=cancel.cancelled()=>{},_=tokio::time::sleep(Duration::from_secs(seconds.min(10)))=>{}}
+}
+
+#[cfg(test)]
+mod gateway_service_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zuse_rpc::{RpcError, RpcReply, methods};
+    struct Recorder(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Recorder {
+        async fn handle(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> std::result::Result<RpcReply, RpcError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            RpcReply::value(&serde_json::json!({"ok": true}))
+        }
+    }
+    /// INVARIANT (2026-12-21): a team computer serves its members directly,
+    /// but a member's work never bypasses server admission, which records
+    /// the member and checks their access per command. Without this, a
+    /// team computer in the older delivery mode would run a message sent
+    /// over a member's direct connection with no sender and no access check.
+    #[tokio::test]
+    async fn a_team_computer_serves_members_reads_but_admits_their_work_through_the_server() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn zuse_rpc::RpcService> = Arc::new(Recorder(calls.clone()));
+        let team = gateway_service(&engine, "organization:team");
+        for method in [methods::QUEUE_MESSAGE, methods::QUEUE_COMMAND] {
+            assert!(team.handle(method, serde_json::json!({})).await.is_err());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "work never ran directly");
+        team.handle(methods::ENGINE_INFO, serde_json::json!({}))
+            .await
+            .unwrap();
+        team.handle(methods::WATCH_SESSIONS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "reads are served");
+        // A personal computer keeps the policy its delivery mode sets.
+        let personal = gateway_service(&engine, "user-owner");
+        personal
+            .handle(methods::QUEUE_MESSAGE, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
 }
