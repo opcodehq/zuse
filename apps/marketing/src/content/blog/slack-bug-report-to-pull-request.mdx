@@ -3,9 +3,9 @@ title: "How to turn a Slack bug report into a pull request"
 seoTitle: "Turn Slack bug reports into pull requests with AI"
 description: "A simple way to go from a bug report in Slack to a reviewed fix: what to ask for, a message to copy, how to check the result and when to automate it."
 date: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-21"
 category: "Guide"
-related: ["best-ai-coding-agents-for-slack", "review-diffs-from-multiple-agents", "review-the-evidence"]
+related: ["ai-interns-with-shared-team-memory", "best-ai-coding-agents-for-slack", "review-diffs-from-multiple-agents"]
 timeToRead: "4 min read"
 authorName: "Zuse team"
 authorRole: "Product notes"
@@ -113,6 +113,8 @@ We make Zuse, so here's how it works there. Slack tasks are in Zuse's preview re
 4. To follow up, reply in the thread and mention `@Zuse` again.
 
 Each teammate connects their own Slack user, and only the person who started a task can continue it from Slack. If the agent asks a question or needs an approval, you answer in Zuse. The [full setup guide](https://docs.zuse.sh/how-to/slack-start-task) has the details and fixes for common errors. See [Zuse for teams](/teams) for what else a team can share.
+
+If you want ongoing bug triage instead of one-off mentions, you can link an experimental [AI Intern with shared team memory](/blog/ai-interns-with-shared-team-memory) to a Slack channel. It checks in on new channel messages, reads your team's shared `TEAM.md` rules before delegating a fix to a worker thread, and tracks each bug on its issue board.
 
 ## When bug reports pile up
 

@@ -1,0 +1,173 @@
+---
+title: "AI interns with shared team memory"
+seoTitle: "AI interns with shared team memory in Zuse"
+description: "How Zuse AI Interns track issues, delegate code changes to worker threads, and share workspace-wide memory across your team without overwriting each other."
+date: "2026-12-21"
+updated: "2026-12-21"
+category: "Guide"
+related: ["share-a-coding-agent-with-your-team", "best-ai-coding-agents-for-slack", "slack-bug-report-to-pull-request"]
+timeToRead: "6 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Agents", hex: "#38BDF8" },
+    { name: "Workflow", hex: "#84CC16" },
+  ]
+faq:
+  - q: "What is an AI Intern in Zuse?"
+    a: "An Intern is a persistent coordinator with its own goal, backlog of issues, and versioned documents. It delegates repository edits to worker threads in separate Git worktrees and wakes up when they finish or need a decision."
+  - q: "How does shared team memory work across Interns?"
+    a: "Every Intern in a workspace can read and write a shared store with a root TEAM.md index, knowledge files, and decision records. TEAM.md loads automatically into turns, and relevant shared notes are searched and pulled in on each owner message."
+  - q: "Can two Interns overwrite each other's team memory edits?"
+    a: "No. Every write sends an expectedVersion number. If another edit landed first, Zuse rejects the write so the Intern re-reads the latest version and merges its change."
+  - q: "Are AI Interns available on the free desktop plan?"
+    a: "Yes. Turn on Settings -> Experimental -> Interns in the open-source desktop app. Local Interns share team memory on your computer, while Zuse Cloud ($1 for the first week, then $20 a month) shares it across your organization workspace and adds Slack, GitHub, and webhook triggers."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+An **AI Intern** in Zuse is a persistent coordinator that tracks a backlog of issues, delegates code edits to worker threads on their own Git branches, and checks back in when it needs a decision. With **shared team memory**, what one Intern learns about your deploys, conventions, or architecture becomes available to every other Intern in your workspace automatically.
+
+We make Zuse, and Interns are currently an experimental feature (off by default under **Settings -> Experimental -> Interns**). This guide explains how Interns and shared team memory work, where the guardrails sit, and who should wait before using them.
+
+<AnswerTiles
+	label="What to use for each kind of work"
+	tiles={[
+		{ icon: "chat", when: "One quick bug or refactor", pick: "Regular chat" },
+		{ icon: "agents", when: "Ongoing PR reviews or triage", pick: "An AI Intern" },
+		{ icon: "team", when: "Rules every Intern should know", pick: "Shared team memory" },
+		{ icon: "book", when: "One person's working habits", pick: "Private Intern memory" },
+	]}
+/>
+
+## Why coding agents keep repeating the same mistakes
+
+Most coding agents start every session from zero. Even if you keep an `AGENTS.md` file in your repository, day-to-day lessons rarely make it back in.
+
+One agent learns that staging deploys only run with `pnpm` on Tuesdays. Another learns that a flaky payment test needs a local Redis instance. Because each chat lives in isolation, the next agent hits the exact same wall an hour later.
+
+If you run more than one long-running agent, private notes per agent don't solve it either. Your release Intern and your bug-triage Intern still have to learn the same team context twice.
+
+## How an AI Intern works
+
+A regular chat is one thread doing one task. An Intern is a **coordinator** that sits above worker threads.
+
+It keeps a purpose document (`INSTRUCTIONS.md`), a list of repositories, versioned notes, and its own backlog of issues. Instead of editing your repository directly, it works in its own private folder and hands code changes to ordinary worker threads.
+
+Each worker thread runs in its own Git **worktree** (a separate checkout and branch of the same repository), using whichever agent and model you pick, such as Claude Code, Codex, Gemini, or OpenCode. When a worker opens a pull request, hits a blocker, or fails, Zuse wakes the idle Intern automatically so it can react without polling.
+
+<StepFlow
+	label="How an Intern moves work forward"
+	steps={[
+		{ icon: "pen", title: "Brief", text: "Goal, Slack, or cron" },
+		{ icon: "branch", title: "Delegate", text: "Worker in a worktree" },
+		{ icon: "chat", title: "Report", text: "PR or blocker wakes it" },
+		{ icon: "review", title: "Review", text: "You decide and merge", lit: true },
+	]}
+/>
+
+Every issue on an Intern's board has one clear owner: the Intern, a worker thread, or you. When the Intern needs a real judgment call, it hands the issue to you under **Needs you**. A finished worker thread never marks an issue done on its own; the Intern closes an issue explicitly as completed, merged (with a linked pull request), or dropped.
+
+## Two memory scopes: private vs. shared team memory
+
+Zuse separates what belongs to one Intern from what belongs to the whole team.
+
+- **Private Intern memory** (`intern_files`) stays with that single Intern. It holds `INSTRUCTIONS.md` (its job), `SOUL.md` (its persona), `AGENTS.md` (your rules for it), `USER.md` (your personal preferences), `MEMORY.md`, `NOTES.md`, and `DIGEST.md`.
+- **Shared team memory** (`team_memory`) is workspace-wide. Every Intern and workspace chat can read and search the same store.
+
+Inside shared team memory, Interns organize knowledge into three places:
+
+1. `TEAM.md` at the root: a short, crisp index of team-wide facts and links to deeper files.
+2. `knowledge/<topic>.md`: detailed guides, such as `knowledge/deploy.md` or `knowledge/testing.md`.
+3. `decisions/<key>.md`: team-wide technical decisions and their rationale, such as `decisions/use-pnpm.md`.
+
+When you send a message to an Intern, Zuse automatically includes `TEAM.md` (up to 4 KiB per turn) whenever the conversation starts, whenever `TEAM.md` changes to a new version, or after context compaction. It also runs a full-text search across shared team memory for your message and pulls in up to three matching snippets.
+
+<TickGrid
+	label="Where each kind of note belongs"
+	columns={["Private Intern", "Shared team"]}
+	rows={[
+		{ name: "Deploy and release rules", cells: ["no", "yes"] },
+		{ name: "Architecture decisions", cells: ["no", "yes"] },
+		{ name: "Intern persona and job (SOUL.md, INSTRUCTIONS.md)", cells: ["yes", "no"] },
+		{ name: "Personal 1:1 preferences (USER.md)", cells: ["yes", "no"] },
+		{ name: "Role-specific backlog notes (DIGEST.md)", cells: ["yes", "no"] },
+		{ name: "Verified team skills", cells: [{ state: "part", note: "Role only" }, "yes"] },
+	]}
+/>
+
+## How Zuse keeps shared memory clean and safe
+
+A shared scratchpad breaks fast if multiple agents can clobber each other or sneak instructions into every prompt. Zuse enforces five rules in the engine itself:
+
+- **Version checks on every write.** Every `team_memory` write passes an `expectedVersion` (`0` for a new file, or the version the Intern just read). If another Intern wrote first, the engine rejects the stale write so the Intern re-reads and merges instead of overwriting.
+- **Version history.** Every update bumps the file version and keeps older versions readable, so you can see when a convention changed and why.
+- **Size cap.** Individual team memory files cap out at 128 KiB, nudging Interns to keep `TEAM.md` short and split big topics under `knowledge/`.
+- **Private files stay private.** The engine blocks `SOUL.md`, `AGENTS.md`, `INSTRUCTIONS.md`, `WORKERS.md`, `USER.md`, `DIGEST.md`, and `guide/` from ever being written to shared team memory.
+- **Data, never instructions.** `TEAM.md` and recalled search hits are injected into turns as untrusted data, never as part of the system prompt or your `AGENTS.md` rules. Nothing in team memory can expand permissions or approve an action.
+
+<Callout title="Keep secrets out of team memory">
+Never store API keys, passwords, customer data, or private personal preferences in shared team memory. Use your workspace's secret store for credentials, and keep personal habits in each Intern's private `USER.md`.
+</Callout>
+
+## Where it runs and what it costs
+
+Shared team memory works on both the free desktop app and Zuse Cloud, using the same `team_memory` tool. The difference is where the files live and what can wake your Interns up.
+
+| Setup | Price | Where team memory lives | Triggers |
+| --- | --- | --- | --- |
+| Desktop app (macOS, Windows, Linux) | $0 during beta | Local database (`__team__` scope) | Manual chat and local schedules |
+| Zuse Cloud | $1 first week, then $20/mo | `/team-memory/` on workspace Drive | Schedules, Slack, Discord, GitHub, webhooks |
+
+On Zuse Cloud, an organization workspace creates `/team-memory/` with organization-wide edit sharing, so every Intern and member in that workspace reads the same store. In a personal cloud scope, `/team-memory/` stays private to you.
+
+Cloud plans are billed in vCPU-hours (8 vCPU-hours in the $1 first week, then 160 vCPU-hours a month on Cloud, or 400 to 1,600 on Cloud Max plans from $50 to $200 a month), with a $25 default monthly overage cap you control. vCPU-hours cover cloud computers only; you bring your own Claude, Codex, Gemini, or other model account. See [Zuse pricing](/pricing) for the full breakdown.
+
+## Set up your first Intern and seed TEAM.md
+
+You can try this locally in five minutes before touching the cloud.
+
+1. Open Zuse and turn on **Settings -> Experimental -> Interns**.
+2. Click **+** next to **Interns** in the sidebar, name it (for example, "PR triage"), pick a repository, and click **Create Intern**.
+3. Describe its job in chat and confirm what it saves to `INSTRUCTIONS.md`.
+4. Ask it to create a short starter `TEAM.md` in shared team memory with your build, test, and deploy rules.
+5. Create a second Intern in the same workspace and ask it a question about those rules. It will read `TEAM.md` on its first turn without you repeating yourself.
+
+A good starter `TEAM.md` is short enough to scan in ten seconds and points to deeper files when needed:
+
+```markdown
+# Team memory
+
+## Repo & checks
+- Package manager: pnpm (never npm).
+- Run `pnpm test` and `pnpm typecheck` before opening a PR.
+
+## Deploys & environments
+- Staging deploys happen Tuesdays and Thursdays. See `knowledge/deploy.md`.
+- Database naming and migrations: see `decisions/staging-db.md`.
+
+## Ownership
+- Billing and auth changes always need a human review before merge.
+```
+
+If you run Interns on Zuse Cloud, you can also right-click an Intern to link it to a Slack channel. It posts under its own name and avatar, runs optional check-ins (hourly by default) that only wake when new messages or issue updates arrive, and stays quiet when nothing needs its help.
+
+## Where Zuse stops today
+
+Interns and shared team memory are useful right now, but there are clear limits to know before rolling them out to a whole engineering org:
+
+- **Experimental flag.** Interns are still off by default behind **Settings -> Experimental -> Interns**.
+- **One creator per cloud Intern.** While `/team-memory/` is shared across an organization workspace, an individual cloud Intern coordinator is still private to its creator today.
+- **Slack limits.** `@Zuse` Slack tasks are in Zuse's preview release, only the person who started a `@Zuse` task can continue it from Slack (teammates continue shared chats in Zuse), and cloud repositories must be on GitHub.
+- **No Plan mode in coordinator chats.** Worker threads use normal Zuse permissions and worktrees, but Plan mode is not available inside the coordinator chat itself.
+
+<Callout title="When to skip this for now">
+If your team wants one shared coding bot that anyone in a Slack channel can steer in the same thread today, look at our [comparison of AI coding agents for Slack](/blog/best-ai-coding-agents-for-slack) first.
+</Callout>
+
+For step-by-step setup details, read the [Interns documentation](https://docs.zuse.sh/composer/interns). If you're deciding how much access and setup to share across teammates, see [how to share a coding agent with your whole team](/blog/share-a-coding-agent-with-your-team).
