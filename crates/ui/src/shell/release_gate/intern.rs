@@ -13,6 +13,11 @@ pub(super) fn new_intern_on_cloud(gate: &mut Gate) -> Result<(), String> {
 /// `purpose`: the clicks of flow 1 up to Create finishing. Returns the
 /// Intern's id; a refused Create cleans up and fails.
 pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
+    create_in(gate, purpose, PROJECT)
+}
+
+/// [`create`] on the Cloud project `project` of the workspace in front.
+pub(super) fn create_in(gate: &mut Gate, purpose: &str, project: &str) -> Result<String, String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     shell.update(gate.cx, |shell, cx| shell.open_new_intern(cx));
@@ -37,7 +42,7 @@ pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
                 .cx
                 .update(|_, cx| state.read(cx).cloud_sidebar_projects(cx))
                 .iter()
-                .any(|project| project["projectId"] == PROJECT);
+                .any(|row| row["projectId"] == project);
             if picker.loaded && listed && !picker.models.is_empty() {
                 Ok(())
             } else {
@@ -48,7 +53,7 @@ pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
             }
         },
     )?;
-    let picked = shell.update(gate.cx, |shell, cx| shell.gate_intern_project(PROJECT, cx));
+    let picked = shell.update(gate.cx, |shell, cx| shell.gate_intern_project(project, cx));
     if let Err(seen) = picked {
         return Err(gate.failure("the Cloud project menu lists the staging project", &seen));
     }

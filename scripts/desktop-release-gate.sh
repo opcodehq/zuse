@@ -4,9 +4,10 @@
 # (crates/ui/src/shell/release_gate.rs). release.yml publishes nothing until
 # it passes.
 #
-#   scripts/desktop-release-gate.sh            # the release flows, 1-5
+#   scripts/desktop-release-gate.sh            # the release flows, 1-5 and 11
 #   scripts/desktop-release-gate.sh 2 4        # flows 2 and 4
 #   scripts/desktop-release-gate.sh 6 7 8 9 10 # the everyday flows 1-5 miss
+#   scripts/desktop-release-gate.sh 11         # a cloud Intern in a team workspace
 #
 # To check a branch before merge, scripts/real-usage-check.sh <ref> builds it
 # and runs every flow, with known failures marked.
@@ -32,7 +33,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 flows=("$@")
-[ ${#flows[@]} -gt 0 ] || flows=(1 2 3 4 5)
+[ ${#flows[@]} -gt 0 ] || flows=(1 2 3 4 5 11)
 attempts=${ZUSE_GATE_ATTEMPTS:-2}
 host=${ZUSE_GATE_HOST:-root@5.161.217.85}
 access=/root/e2e/desktop-gate-access.py
@@ -116,13 +117,14 @@ declare -A names=(
   [8]=flow_8_team_chat_stays_connected
   [9]=flow_9_deploy_shows_no_reconnect
   [10]=flow_10_slack_started_chat
+  [11]=flow_11_team_intern
 )
 failed=0
 infra=0
 for flow in "${flows[@]}"; do
   test=${names[$flow]:-}
   if [ -z "$test" ]; then
-    echo "Unknown flow $flow (flows are 1-10)"
+    echo "Unknown flow $flow (flows are 1-11)"
     exit 2
   fi
   result=failed

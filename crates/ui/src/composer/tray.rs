@@ -48,7 +48,7 @@ pub(crate) const ICON_ACTION: f32 = 24.0;
 const TEXT_ACTION_HEIGHT: f32 = 28.0;
 const THUMB_RADIUS: f32 = 7.0;
 
-fn is_configuration_notice(
+pub(super) fn is_configuration_notice(
     message: &str,
     key: Option<&str>,
     notice: Option<&(String, String)>,
@@ -1054,7 +1054,7 @@ fn goal_pill(goal: &zuse_protocol::ThreadGoal) -> Option<TrayPill> {
     )
 }
 
-fn send_failure_detail(mut message: &str) -> &str {
+pub(super) fn send_failure_detail(mut message: &str) -> &str {
     while let Some(detail) = message.strip_prefix("Couldn't send:") {
         message = detail.trim_start();
     }

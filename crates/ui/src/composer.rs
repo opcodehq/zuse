@@ -25,6 +25,8 @@ mod website;
 pub use website::{website_ready, website_target};
 mod intern_prompt;
 mod question_tray;
+#[cfg(all(test, feature = "release-gate"))]
+mod release_gate;
 mod skill_completion;
 pub(crate) use background_tray::InternThreadRow;
 pub(crate) use intern_prompt::InternDecisionAnswer;

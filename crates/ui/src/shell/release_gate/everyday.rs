@@ -221,7 +221,7 @@ pub(super) fn intern_kickoff(gate: &mut Gate) -> Result<(), String> {
     checked.and(deleted)
 }
 
-fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
+pub(super) fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     // At once: the Intern's conversation in front, reading as starting.
     let starting = gate.wait(
         "the new Intern's conversation is in front and reads as starting at once",

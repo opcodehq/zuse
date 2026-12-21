@@ -2449,6 +2449,97 @@ impl Composer {
     }
 }
 
+/// A queued row as the desktop release gate (`crate::shell::release_gate`)
+/// sees it: its id, its text, and the primary action its row shows
+/// ("Send next", "Steer", "Send now"), or "Not sent" for a row that failed.
+#[cfg(all(test, feature = "release-gate"))]
+#[derive(Debug, Clone)]
+pub(crate) struct GateQueueRow {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) action: String,
+}
+
+#[cfg(all(test, feature = "release-gate"))]
+impl Composer {
+    /// The primary action `item`'s row resolves to, as `queue_row` paints it.
+    fn gate_primary_action(
+        &self,
+        item: &QueuedMessage,
+        cx: &gpui::App,
+    ) -> Option<QueuePrimaryAction> {
+        let chat_id = self.state.read(cx).selected_chat.clone()?;
+        let host_supports_actions = self.state.read(cx).chat_host_supports(
+            &chat_id,
+            zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+        );
+        let sending = matches!(
+            self.state
+                .read(cx)
+                .optimistic_queued(&item.id)
+                .map(|row| &row.state),
+            Some(crate::state::OptimisticState::Sending)
+        );
+        available_queue_primary_action(
+            item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
+            !item.attachments.is_empty(),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+        )
+    }
+
+    /// The queue tray's rows and its header's hold message, as shown.
+    pub(crate) fn gate_queue(&self, cx: &gpui::App) -> (Vec<GateQueueRow>, Option<String>) {
+        let state = self.state.read(cx);
+        let rows = state
+            .queue
+            .iter()
+            .map(|item| {
+                let action = match state.optimistic_queued(&item.id).map(|row| &row.state) {
+                    Some(crate::state::OptimisticState::Failed(why)) => format!("Not sent: {why}"),
+                    _ => match self.gate_primary_action(item, cx) {
+                        Some(action) => action.label().to_owned(),
+                        None => "waiting".to_owned(),
+                    },
+                };
+                GateQueueRow {
+                    id: item.id.clone(),
+                    text: item.text.clone(),
+                    action,
+                }
+            })
+            .collect();
+        let held = state
+            .selected_cloud_queue_error()
+            .and_then(zuse_engine::cloud::task_commands::queue_hold_message)
+            .map(|held| held.to_string());
+        (rows, held)
+    }
+
+    /// Click the row's primary action. Says which it was.
+    pub(crate) fn gate_press_queued(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let item = self
+            .state
+            .read(cx)
+            .queue
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| format!("the queue has no row {id}"))?;
+        let action = self
+            .gate_primary_action(&item, cx)
+            .ok_or("the row's primary action is disabled")?;
+        self.activate_queued_primary(item.id, action, true, cx);
+        Ok(action.label().to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use zuse_rpc::methods;
