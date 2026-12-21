@@ -1425,7 +1425,11 @@ impl Composer {
             let pill = match state.computer_refusal() {
                 Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
                     .subtitle(reason.to_owned()),
-                None if state.engine.cloud_target().is_some() => {
+                None if state
+                    .engine()
+                    .and_then(|engine| engine.cloud_target())
+                    .is_some() =>
+                {
                     TrayPill::new("tray-device-offline", "Catching up…")
                         .subtitle(crate::computers::run_on::KEEPS_DRAFT)
                 }
