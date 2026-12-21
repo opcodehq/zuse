@@ -1,0 +1,194 @@
+---
+title: "Nimbalyst alternative: multi-agent workspaces compared"
+seoTitle: "Nimbalyst Alternatives: 5 Agent Workspaces Compared"
+description: "Looking for a Nimbalyst alternative? Compare Zuse, T3 Code, Paradev, Emdash Classic and Claude Squad on cloud computers, agents, boards, platforms and price."
+date: "2026-12-22"
+updated: "2026-12-22"
+category: "Guide"
+related: ["vibe-kanban-alternative", "t3-code-alternative", "paradev-vs-zuse"]
+timeToRead: "10 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "What is Nimbalyst?"
+    a: "Nimbalyst (formerly Crystal) is a free, MIT-licensed desktop workspace for running coding agents like Claude Code and Codex in parallel Git worktrees. It combines a session kanban board, markdown task trackers, visual editors for diagrams and mockups, and an iOS companion app."
+  - q: "Does Nimbalyst run agents in the cloud when my laptop is closed?"
+    a: "No. Nimbalyst is a local-first desktop app that runs agents on your own computer. Its iOS app lets you monitor and steer active sessions from your phone, but your desktop host has to stay awake. If you want hosted machines that keep working with your laptop closed, look at Zuse Cloud or Paradev Team."
+  - q: "What is the best Nimbalyst alternative for running many different agents?"
+    a: "Zuse (12 built-in agents plus its own Zuse agent and any ACP agent), T3 Code (10 named agents plus ACP) and Paradev (22 built-in agents) all support broader stable agent lists than Nimbalyst, where OpenCode and GitHub Copilot are listed as alpha."
+  - q: "Does Zuse have a kanban board or markdown wiki like Nimbalyst?"
+    a: "No. Zuse organizes work as chats in a sidebar and a pull request board across projects, without a session kanban, task tracker or built-in diagram and mockup editors. If those visual planning tools are why you picked Nimbalyst, stay with Nimbalyst."
+  - q: "Is Nimbalyst free?"
+    a: "Yes for individual use. The core desktop app and personal workspace are free and MIT-licensed, and you bring your own agent subscriptions or API keys. Nimbalyst lists a Teams plan at $20 per user per month ($200 per year) for shared collaboration, free during its beta."
+  - q: "Will I lose my branches if I switch away from Nimbalyst?"
+    a: "No. Your commits and branches live in your normal Git repository, and Nimbalyst stores plans and wiki pages as plain markdown files. Commit and push any worktree branches before you try another workspace."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import WorktreeSplit from "@/components/blog/kit/WorktreeSplit.astro";
+
+**Short answer:** pick **Zuse** if you want a native desktop app with 12 built-in agents, mid-chat agent handoff, and optional hosted cloud computers that keep working after you close your laptop. Pick **T3 Code** for a free MIT-licensed control plane with Android support and GitLab or Bitbucket integration, **Paradev** on a Mac for Sentry and Linear triggers, **Emdash Classic** if your board already lives in Linear or Jira, or **Claude Squad** if you prefer a lightweight terminal UI.
+
+If you rely on a session kanban board and built-in visual editors for markdown, mockups and diagrams, **Nimbalyst** itself is still the best fit. We make Zuse, so treat this as a vendor's guide and check every link against primary docs.
+
+<AnswerTiles
+	label="Which tool fits"
+	tiles={[
+		{ brand: "zuse", when: "You want cloud computers or mid-chat handoff", pick: "Zuse" },
+		{ icon: "table", when: "You want a kanban board and diagram editors", pick: "Nimbalyst" },
+		{ icon: "phone", when: "You need MIT, Android or GitLab support", pick: "T3 Code" },
+		{ icon: "terminal", when: "You want a tiny tmux workspace", pick: "Claude Squad" },
+	]}
+/>
+
+## What Nimbalyst does well
+
+A **coding agent** is a program, such as Claude Code or Codex, that reads your repository, edits files and runs shell commands to complete a task you describe.
+
+[Nimbalyst](https://nimbalyst.com) (formerly Crystal) is an [MIT-licensed](https://github.com/nimbalyst/nimbalyst) desktop workspace built with Electron, React, PGLite, Lexical and Monaco. It runs on macOS (Apple silicon and Intel), Windows and Linux, with a native iOS companion app for iPhone and iPad.
+
+Instead of being just a chat window around terminal agents, Nimbalyst combines parallel coding sessions with visual planning tools:
+
+- **Session kanban and task trackers.** Every session appears on a board, and agents can read and update markdown plans, bugs and todos stored inside your repository.
+- **Built-in visual editors.** You and your agents can edit markdown files, mockups, Mermaid and Excalidraw diagrams, spreadsheets, data models and code in the same window.
+- **Nimbalyst Wiki.** Agents can write architectural notes and project docs straight into local markdown files in your repo.
+- **Git worktrees and inline diffs.** Each session can run in its own worktree with red/green diff review before you commit.
+- **Free for solo developers.** The core desktop app costs $0 and runs on your existing Claude Code or Codex subscriptions or API keys.
+
+If that combination is what drew you to Nimbalyst, switching away may cost you the exact planning layer you like.
+
+## Why developers look for a Nimbalyst alternative
+
+Most people shopping for a Nimbalyst alternative run into one of four limits. None of them is a bug; they are trade-offs of how Nimbalyst is built.
+
+1. **No hosted cloud computers.** Nimbalyst is local-first, so agents run on your own machine. Closing your laptop pauses local work unless you keep the computer awake.
+2. **A narrower stable agent list.** Nimbalyst centers on Claude Code and OpenAI Codex, with providers like OpenCode and GitHub Copilot listed as alpha or opt-in in its [docs](https://nimbalyst.com/docs).
+3. **More surface area than code-only teams want.** If you already keep specs in Linear, Notion or GitHub Issues, built-in editors for mockups, spreadsheets and wikis add weight to an Electron app without replacing your team's real tracker.
+4. **No Android app yet.** Nimbalyst has a polished iOS companion app on the App Store, with Android listed as planned.
+
+## Why parallel workspaces all use Git worktrees
+
+Every tool in this guide solves the same basic file problem. One agent editing a folder works fine, while two agents in the same folder overwrite each other's changes.
+
+The standard fix is a **Git worktree**: a second working folder for the same repository, checked out on its own branch. Each task gets its own directory on disk without cloning the repo twice.
+
+<WorktreeSplit />
+
+Because worktrees are standard Git, none of these apps locks your code into a proprietary format. You can test two workspaces on the same repository and keep the branches you like.
+
+## Option 1: Zuse, for broader agents, handoff and optional cloud
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) native desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux (x64 and ARM64), plus a web app at `code.zuse.sh`, a headless `zuse-cli`, and an [iPhone and iPad app](https://apps.apple.com/app/id6810182019). Local use is free during beta, and you bring your own agent subscriptions or API keys.
+
+Instead of bundling visual document editors and a kanban board, Zuse focuses on running multiple agents in parallel, reviewing their code, and keeping work moving when you step away from your desk.
+
+<TickGrid
+	label="Nimbalyst vs Zuse at a glance"
+	columns={["Nimbalyst", "Zuse"]}
+	rows={[
+		{ name: "Desktop app (Mac, Windows, Linux)", cells: ["yes", "yes"] },
+		{ name: "Native desktop app (non-Electron)", cells: ["no", "yes"] },
+		{ name: "Session kanban & diagram editors", cells: ["yes", "no"] },
+		{ name: "12+ built-in agents & ACP registry", cells: [{ state: "part", note: "Claude & Codex primary" }, "yes"] },
+		{ name: "Switch agents inside one chat", cells: ["no", "yes"] },
+		{ name: "Hosted cloud computers", cells: ["no", { state: "yes", note: "Paid plan" }] },
+		{ name: "Permissive MIT licence", cells: ["yes", "no"] },
+	]}
+/>
+
+### Where Zuse goes further than Nimbalyst
+
+- **More agents out of the box.** Zuse ships [12 built-in providers](https://docs.zuse.sh/providers): Claude Code, Codex, Cursor, Devin, Grok, Hermes, Kiro, Muse Code, OpenCode, Pi, Oh My Pi and Antigravity, plus its own Zuse agent (on macOS and Linux, backed by your ChatGPT or SuperGrok plan). It also runs any agent that speaks the **Agent Client Protocol (ACP)**, a shared standard that connects tools like Gemini CLI and GitHub Copilot.
+- **Mid-chat agent handoff.** When Claude Code hits a subscription cap mid-task, Zuse shows a **Usage limit reached** pill. You can switch accounts or pick another agent, such as Codex, in the same chat. Zuse starts a fresh session for the new agent on the same files and branch and passes the earlier transcript, tool calls and errors as context (private reasoning is not passed, and very long chats are shortened). See [how agent handoff works](https://docs.zuse.sh/how-to/resume-with-another-provider).
+- **Hosted cloud computers.** On a paid [Zuse Cloud](https://docs.zuse.sh/how-to/cloud-start-chat) plan, each cloud chat runs on a dedicated Linux computer (Standard with 4 vCPU and 16 GB of RAM, or Large with 8 vCPU and 32 GB). You can close your laptop, check in from your phone or browser, or start a task from Slack. Cloud machines sleep after about 10 quiet minutes and wake when you send a message.
+- **Pull request Auto-fix.** Zuse's **Diff** panel lets you leave line comments that go straight back to the agent. Once you open a GitHub pull request, [Auto-fix](https://docs.zuse.sh/how-to/local-complete-pull-request) can send failing CI checks, review feedback and merge conflicts back to the agent automatically, stopping after five follow-ups and never force-pushing or merging on its own.
+
+<Callout title="A mobile companion app is not a cloud computer">
+
+Nimbalyst's iOS app and Zuse's local pairing both let you answer prompts from your phone, but your desktop computer still has to stay awake to run local agents. Only a hosted environment, like Zuse Cloud or a remote server you manage, keeps agents running after you shut your laptop lid.
+
+</Callout>
+
+### Where Zuse stops
+
+Be clear on Zuse's limits before you switch:
+
+- **No kanban board or visual editors.** Work lives in a sidebar of chats and a pull request board. There are no built-in mockup, Excalidraw or spreadsheet editors.
+- **Cloud limits.** Zuse Cloud only works with GitHub repositories and Codex, Claude or Grok accounts today. You still need to push local commits before a cloud chat can see them.
+- **Platform caveats.** Zuse's [Windows downloads](https://docs.zuse.sh/start/install) are not code-signed yet, so Windows SmartScreen warns on first launch. Linux builds target Ubuntu 24.04 (glibc 2.39) or newer and need WebKitGTK 4.1 and Vulkan. There is no Android app on Google Play yet.
+- **Licence and local beta pricing.** Zuse uses AGPL-3.0 rather than MIT, and its $0 local tier is priced for beta rather than a permanent free commitment.
+
+## Option 2: T3 Code, for MIT, Android and non-GitHub hosts
+
+[T3 Code](https://t3.codes) ([GitHub](https://github.com/pingdotgg/t3code)) is a free, MIT-licensed control plane for coding agents from T3 Tools, Inc. It drives 10 named agents (including Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro and Pi) plus any ACP agent, on macOS, Windows, Linux, web, iOS and Android.
+
+Pick T3 Code over both Nimbalyst and Zuse if you want an MIT-licensed app with native Android support, or if your repositories live on GitLab, Bitbucket, Forgejo, Gitea or Azure DevOps. Like Nimbalyst, T3 Code has no hosted cloud computers: agents run on your desktop or a server you host yourself, linked over LAN, Tailscale, SSH or T3 Connect. See our [T3 Code alternative guide](/blog/t3-code-alternative).
+
+## Option 3: Paradev (formerly Superset), for Mac teams and triggers
+
+[Paradev](https://paradev.com) ([GitHub](https://github.com/ParadevAI/Paradev)) is an MIT-licensed workspace that runs 22 built-in agents plus any CLI agent in separate worktrees. Its strengths are team workflows: stacked pull requests, merge queues, and built-in automations triggered by Sentry, Linear, Notion or Slack.
+
+Platforms are the catch. Paradev targets macOS, its Linux x64 build is experimental, and Windows is not available yet. Solo local use is free; Pro is $20 per user per month (adding mobile apps and automations), and hosted cloud workspaces start on Team at $60 per user per month. See our full [Paradev vs Zuse comparison](/blog/paradev-vs-zuse).
+
+## Option 4: Emdash Classic, if your board is already Linear or Jira
+
+[Emdash Classic](https://github.com/generalaction/emdash) is Apache-2.0 and runs on macOS, Windows and Linux. It supports Claude Code, Codex, Cursor, OpenCode, Amp, Devin, Qwen Code, Droid and GitHub Copilot in isolated worktrees, locally or on your own machines over SSH.
+
+Its standout feature for Nimbalyst users is issue import. Instead of maintaining a separate markdown task tracker inside the workspace, Emdash pulls tickets straight from Linear, Jira, GitHub, GitLab, Asana and Monday.com into an agent session.
+
+## Option 5: Claude Squad, if you live in the terminal
+
+[Claude Squad](https://github.com/smtg-ai/claude-squad) (AGPL-3.0) skips the desktop UI altogether. It manages Claude Code, Codex, Gemini, Aider and other local CLI agents inside separate `tmux` sessions, each in its own Git worktree.
+
+There is no kanban board, no rich diff viewer and no mobile app, which is the point. If Electron apps feel heavy and you already spend your day in a terminal, Claude Squad is the smallest tool on this list. See our [Claude Squad alternative guide](/blog/claude-squad-alternative).
+
+## Side-by-side comparison
+
+Every tool below runs on your own agent subscriptions or API keys. None of them resells model tokens.
+
+| | Nimbalyst | Zuse | T3 Code | Paradev | Emdash Classic | Claude Squad |
+| --- | --- | --- | --- | --- | --- | --- |
+| Licence | MIT (core app) | AGPL-3.0 | MIT | MIT | Apache-2.0 | AGPL-3.0 |
+| Desktop OS | Mac, Win, Linux | Mac, Win, Linux | Mac, Win, Linux | Mac, Linux (exp.) | Mac, Win, Linux | Terminal (`tmux`) |
+| Mobile app | iOS (Android planned) | iOS (Android in testing) | iOS, Android | iOS, Android (Pro) | No | No |
+| Hosted cloud | No | Yes ($20/mo after $1 week) | No (your host) | Yes (Team $60/user/mo) | No (SSH) | No |
+| Task board | Session kanban + trackers | No (PR board) | No | No | Imports Linear/Jira | No |
+| Visual editors | Markdown, diagrams, mockups | No | No | No | No | No |
+| Local price | $0 (Teams $20/user/mo, free in beta) | $0 during beta | $0 | $0 solo | $0 | $0 |
+
+For Zuse Cloud, a **vCPU-hour** is one virtual CPU allocated for one awake hour. The $20 Cloud plan includes 160 vCPU-hours a month (40 hours on Standard 4 vCPU / 16 GB or 20 hours on Large 8 vCPU / 32 GB) with no per-seat fee, and Cloud Max starts at $50 a month for 400 vCPU-hours. Extra time is billed at $0.125 per vCPU-hour with a $25 default monthly cap. See [Zuse's pricing](/pricing) and [Nimbalyst's pricing](https://nimbalyst.com/pricing).
+
+## Who should pick Nimbalyst instead
+
+Stay with Nimbalyst if any of these fit how you work:
+
+1. **You want your board, wiki and diagrams in the same window as your agents.** Neither Zuse nor T3 Code tries to edit mockups, Mermaid diagrams or markdown trackers visually.
+2. **You only use Claude Code and Codex locally.** Nimbalyst's primary integrations cover both well, and you do not need a 12-agent roster if you never switch providers.
+3. **You need an MIT licence and a permanent $0 solo tier.** Zuse is AGPL-3.0 and free locally during beta, which is not a long-term pricing guarantee.
+4. **Your desktop stays awake when you check in from an iPhone or iPad.** If you do not need cloud computers for laptop-closed runs, Nimbalyst's local desktop plus iOS companion already covers remote steering.
+
+## Try an alternative in ten minutes with no lock-in
+
+Because Nimbalyst keeps your code in normal Git worktrees and your notes in plain markdown files, trying another workspace does not require a migration.
+
+<StepFlow
+	label="Testing a new workspace safely"
+	steps={[
+		{ icon: "branch", title: "Push", text: "Save open branches" },
+		{ icon: "plug", title: "Connect", text: "Reuse CLI logins" },
+		{ icon: "agents", title: "Compare", text: "Run one real bug", lit: true },
+		{ icon: "review", title: "Review", text: "Merge the winner" },
+	]}
+/>
+
+1. **Commit and push your open branches.** Run `git worktree list` in your repo so you know which branches have uncommitted edits, then push anything you want to keep.
+2. **Install the alternative** without uninstalling Nimbalyst. For Zuse, follow the [install guide](https://docs.zuse.sh/start/install) and open the same local folder.
+3. **Check your detected agents.** In Zuse, open **Settings → Providers & accounts** to verify your existing Claude Code, Codex or OpenCode logins are ready.
+4. **Run one bug fix in a Worktree chat.** Compare the speed, diff review and pull request flow against your usual Nimbalyst session. If you want to test agent handoff, switch the model picker to a second agent mid-chat and ask it to finish the remaining test.
+
+If you miss Nimbalyst's kanban board and visual markdown tools, close the new app and keep working on the exact same Git repository. If you want lighter native performance, more built-in agents, mid-chat handoff or cloud runs with your laptop closed, you will know after one pull request.
