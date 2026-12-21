@@ -327,3 +327,13 @@ limits `conversations.history` and `conversations.replies` strictly for some
 apps outside its marketplace; a limited read fails that check-in without holding
 back replies. Private channels use `conversations.members`, covered by
 `groups:read`.
+
+An Intern attaches images and documents to a post by passing their absolute
+paths in `files`. The engine checks them (images and common documents, at most
+25 MB each, ten per post), asks the server for Slack upload URLs
+(`prepareFiles`, which calls `files.getUploadURLExternal`) and sends the bytes
+from the computer straight to Slack. The post carries only sealed tickets, and
+the server shares the files with `files.completeUploadExternal` in the same
+channel or thread. File bytes never pass through the API or Postgres. This
+needs the `files:write` scope: an install without it posts the text with a
+note that an admin must reinstall Zuse in Slack (Settings shows Reconnect).
