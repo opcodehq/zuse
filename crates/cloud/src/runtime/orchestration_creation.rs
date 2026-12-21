@@ -216,11 +216,10 @@ impl RuntimeControl {
         if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
             return Err(ApiError::bad_request("cloud_orchestration_create_invalid"));
         }
-        let attributed_prompt = format!(
-            "[Delegated by cloud workspace {} session {}]\n{}",
+        let attributed_prompt = zuse_protocol::presentation::intern_threads::delegated_prompt(
             required(row, "workspace_id")?,
             session,
-            prompt
+            prompt,
         );
         let mut body =
             inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
