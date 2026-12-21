@@ -314,7 +314,11 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
                     .find_map(|line| line.strip_prefix("expected: "))
                     .unwrap_or("see the log")
                     .to_owned();
-                gate.note(format!("STEP FAILED: {name}: {expected}"));
+                let seen = failure
+                    .lines()
+                    .find_map(|line| line.strip_prefix("UI state seen: "))
+                    .unwrap_or("see the log");
+                gate.note(format!("STEP FAILED: {name}: {expected}; seen: {seen}"));
                 results.push(format!("{name}: FAILED ({expected})"));
                 first.get_or_insert(failure);
             }
