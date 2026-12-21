@@ -47,11 +47,12 @@ impl Slack {
     /// `chat:write.customize`: an install from before scopes were recorded
     /// has not.
     async fn files_granted(&self, team: &str) -> Result<bool, ApiError> {
-        let granted: Option<Option<String>> =
-            sqlx::query_scalar("SELECT granted_scopes FROM zuse_rust_slack_installs WHERE team_id=$1")
-                .bind(team)
-                .fetch_optional(&self.pool)
-                .await?;
+        let granted: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT granted_scopes FROM zuse_rust_slack_installs WHERE team_id=$1",
+        )
+        .bind(team)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(!missing_scopes(granted.flatten().as_deref()).contains(&FILES_SCOPE))
     }
 
