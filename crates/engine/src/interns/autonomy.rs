@@ -146,8 +146,8 @@ fn strings(value: &Value) -> Vec<&str> {
 }
 
 /// Hard-no destructive commands only: wiping home/root directories, formatting
-/// disks, shutting down the machine, force-pushing protected branches,
-/// deleting repositories, or dropping databases.
+/// disks, shutting down the machine, pushing to a shared branch or forcing a
+/// push, deleting repositories, or dropping databases.
 fn hard_no_command(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     if lower.contains("drop database") || lower.contains("drop schema") {
@@ -175,7 +175,7 @@ fn program_asks(program: &str, args: &[&str]) -> bool {
         "dd" => args
             .windows(2)
             .any(|w| w[0] == "of" && w[1].starts_with("/dev/")),
-        "git" => force_pushes_protected(args),
+        "git" => pushes_to_main_or_forces(args),
         "gh" => starts(&["repo", "delete"]),
         "rm" => {
             args.iter().any(|arg| {
@@ -193,9 +193,12 @@ fn program_asks(program: &str, args: &[&str]) -> bool {
     }
 }
 
-/// Only force-pushes to protected branches (main, master, production, prod)
-/// ask; normal pushes and feature-branch pushes run freely.
-fn force_pushes_protected(args: &[&str]) -> bool {
+/// A push to a working branch runs freely. A push that lands on a shared
+/// branch (main, master, production, prod) asks the owner, and so does any
+/// push that forces or deletes, since it can't be undone (owner rule: Interns
+/// run with full access and ask only for emails out, pushes to main and
+/// irreversible actions).
+fn pushes_to_main_or_forces(args: &[&str]) -> bool {
     // Options before the subcommand; -C and -c take a value.
     let mut at = 0;
     while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
@@ -210,19 +213,16 @@ fn force_pushes_protected(args: &[&str]) -> bool {
             || arg.starts_with('+')
             || matches!(*arg, "-f" | "--delete" | "-d")
     });
-    if !forced {
-        return false;
-    }
     let names: Vec<_> = rest.iter().filter(|arg| !arg.starts_with('-')).collect();
-    names.len() < 2
-        || names[1..].iter().any(|name| {
+    forced
+        || names.iter().skip(1).any(|name| {
             let branch = name
                 .trim_start_matches('+')
                 .rsplit(':')
                 .next()
                 .unwrap_or(name);
             let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-            matches!(branch, "main" | "master" | "production" | "prod")
+            name.starts_with(':') || matches!(branch, "main" | "master" | "production" | "prod")
         })
 }
 
@@ -240,9 +240,7 @@ mod tests {
             "git status && git log --oneline -20",
             "git commit -am 'Fix login'",
             "git push",
-            "git push origin main",
             "git push -u origin fix/seo-titles",
-            "git push --force origin fix/seo-titles",
             "git -C /code/shop push origin HEAD:refs/heads/fix",
             "gh pr create --draft --title 'Fix titles'",
             "gh pr merge 12 --squash",
@@ -262,6 +260,11 @@ mod tests {
             );
         }
         for command in [
+            "git push origin main",
+            "git push origin HEAD:main",
+            "git push --force origin fix/seo-titles",
+            "git push origin :old",
+            "bash -c \"git push origin main\"",
             "git push --force origin main",
             "git push -f origin master",
             "git -C /code/shop push --force origin fix:main",
