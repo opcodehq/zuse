@@ -609,16 +609,14 @@ impl AccountUsage {
             container = container.child(section);
         }
 
-        Some(
-            container.children(self.error.clone().map(|error| {
-                div()
-                    .px(px(14.0))
-                    .pb(px(10.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(error)
-            })),
-        )
+        Some(container.children(self.error.clone().map(|error| {
+            div()
+                .px(px(14.0))
+                .pb(px(10.0))
+                .text_size(px(12.0))
+                .text_color(theme.danger)
+                .child(error)
+        })))
     }
 
     /// The usage card: the context window, then plan usage, in one glass

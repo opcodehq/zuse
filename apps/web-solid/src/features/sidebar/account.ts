@@ -16,6 +16,8 @@ export interface AgentAccount {
   id: string;
   harness: string;
   active: boolean;
+  email?: string | null;
+  displayName?: string | null;
   planLabel?: string | null;
   usageWindows: UsageWindow[];
   usageError?: string | null;
