@@ -2290,6 +2290,29 @@ impl AcpHarness {
         }
     }
 
+    /// The picker rows a `session/new` response advertises: the one place
+    /// that turns an agent's wire model options into rows. Local discovery
+    /// uses it, and a cloud computer reports exactly its result, so a cloud
+    /// picker lists what the local one lists for the same account.
+    pub fn advertised_models(&self, session_response: &Value) -> Vec<Model> {
+        let mut models = models_from_session(session_response, &self.fallback_models());
+        // Prompt-convention modes (Claude Ultrathink) extend any real
+        // ladder — never an effort-less model's empty one.
+        for model in &mut models {
+            if !model.reasoning_levels.is_empty() {
+                for extra in self.spec.ladder_extras {
+                    if !model.reasoning_levels.contains(extra) {
+                        model.reasoning_levels.push(*extra);
+                    }
+                }
+            }
+        }
+        if self.spec.effort_in_model_id {
+            models = group_effort_variants(models);
+        }
+        models
+    }
+
     /// One short-lived probe for the agent's real model list: initialize →
     /// `session/new`, then read the response's first-class `models`
     /// (SessionModelState) with the `model` config option as fallback. The
@@ -2316,22 +2339,7 @@ impl AcpHarness {
             let session = client
                 .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
                 .await?;
-            let mut models = models_from_session(&session, &self.fallback_models());
-            // Prompt-convention modes (Claude Ultrathink) extend any real
-            // ladder — never an effort-less model's empty one.
-            for model in &mut models {
-                if !model.reasoning_levels.is_empty() {
-                    for extra in self.spec.ladder_extras {
-                        if !model.reasoning_levels.contains(extra) {
-                            model.reasoning_levels.push(*extra);
-                        }
-                    }
-                }
-            }
-            if self.spec.effort_in_model_id {
-                models = group_effort_variants(models);
-            }
-            Ok::<Vec<Model>, HarnessError>(models)
+            Ok::<Vec<Model>, HarnessError>(self.advertised_models(&session))
         };
         let discovery =
             unless_sign_in_prompted(discovery, &sign_in_prompted, self.spec.display_name);
@@ -8198,6 +8206,74 @@ for line in sys.stdin:
         assert_eq!(
             effort_variant_id(&session, "gemini-pro", None),
             "gemini-pro-xhigh"
+        );
+    }
+
+    /// An account advertising Gemini 4 Neon next to the older models lists
+    /// it as one row with its levels, and every level of every row runs the
+    /// variant agy advertised for it (prod 2026-12-21: cloud listed only the
+    /// two curated models).
+    #[test]
+    fn every_advertised_antigravity_row_runs_an_advertised_variant() {
+        let session = json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "options": [
+                    { "value": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "value": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+                    { "value": "gemini-3.7-flash-high", "name": "Gemini 3.7 Flash (High)" },
+                    { "value": "gemini-3.7-flash-medium", "name": "Gemini 3.7 Flash (Medium)" },
+                    { "value": "gemini-3.7-flash-low", "name": "Gemini 3.7 Flash (Low)" },
+                    { "value": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)" },
+                    { "value": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)" }
+                ]
+            }]
+        });
+        let rows = AcpHarness::antigravity().advertised_models(&session);
+        let listed: Vec<_> = rows
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str(), m.reasoning_levels.clone()))
+            .collect();
+        use ReasoningLevel::{High, Low, Medium};
+        assert_eq!(
+            listed,
+            vec![
+                ("gemini-4-neon", "Gemini 4 Neon", vec![Low, High]),
+                (
+                    "gemini-3.7-flash",
+                    "Gemini 3.7 Flash",
+                    vec![Low, Medium, High]
+                ),
+                ("gemini-3.1-pro", "Gemini 3.1 Pro", vec![Low, High]),
+            ]
+        );
+        let advertised: Vec<&str> = session["configOptions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["value"].as_str().unwrap())
+            .collect();
+        for row in &rows {
+            for level in &row.reasoning_levels {
+                let id = effort_variant_id(&session, &row.id, Some(*level));
+                assert!(
+                    advertised.contains(&id.as_str()),
+                    "{} {level:?} -> {id}",
+                    row.id
+                );
+            }
+            let id = effort_variant_id(&session, &row.id, None);
+            assert!(advertised.contains(&id.as_str()), "{} -> {id}", row.id);
+        }
+        assert_eq!(
+            effort_variant_id(&session, "gemini-4-neon", Some(Low)),
+            "gemini-4-neon-low"
+        );
+        assert_eq!(
+            effort_variant_id(&session, "gemini-3.1-pro", Some(High)),
+            "gemini-pro-agent"
         );
     }
 
