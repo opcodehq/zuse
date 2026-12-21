@@ -730,10 +730,10 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
             "never Failed on return"
         );
         assert!(s.send_pending("session", back));
-        assert_ne!(
+        assert!(!matches!(
             TurnActivity::local(s, "session", back).line,
-            Line::NotDelivered
-        );
+            Line::NotDelivered { .. }
+        ));
         s.sync_delivery_clocks(back);
         let within = back + chrono::Duration::milliseconds(crate::state::UNDELIVERED_GRACE_MS);
         assert!(!s.send_undelivered("session", within));
