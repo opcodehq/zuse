@@ -2215,10 +2215,10 @@ impl Shell {
                         );
                     }
                 }
+                // Beside the Intern's chat (`Shell::open_intern_thread`).
                 IssueEvent::OpenThread(id) => {
-                    if !this.open_cloud_intern_chat(id, cx) {
-                        this.open_chat(id.clone(), cx);
-                    }
+                    let computer = this.intern_ui.computer.clone();
+                    this.open_intern_chat_on(&computer, id.clone(), cx);
                 }
                 IssueEvent::OpenDocument(file) => {
                     this.show_intern_page(InternPage::File(file.path.clone()), cx);
@@ -3901,6 +3901,7 @@ impl Shell {
                 == Some(coordinator.as_str());
         if !in_front {
             self.open_intern_chat_on(key, coordinator, cx);
+            self.set_route(Route::Chat, cx);
         }
         // Once the Intern's chat is the one in front.
         let chat = chat.to_owned();

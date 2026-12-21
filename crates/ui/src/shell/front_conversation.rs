@@ -358,6 +358,7 @@ impl ChatSurface {
                     TranscriptEvent::OpenSubagent { .. }
                         | TranscriptEvent::OpenChildChat { .. }
                         | TranscriptEvent::OpenInternAutomation { .. }
+                        | TranscriptEvent::OpenInternThread { .. }
                         | TranscriptEvent::OpenWorkflowAgent { .. }
                         | TranscriptEvent::UiBlockPlugin(_)
                 ) {

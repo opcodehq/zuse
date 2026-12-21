@@ -1316,6 +1316,9 @@ pub enum RowKind {
     /// Public outcome of a coordinator action. No raw command or output.
     InternOutcome {
         label: SharedString,
+        /// The thread it started, when it started exactly one: the row
+        /// opens it beside the chat.
+        thread: Option<SharedString>,
     },
     /// An Intern saved an automation with its `intern_automation` tool: one
     /// muted line with its name and whether it was on, that opens it on the
@@ -3181,9 +3184,10 @@ pub fn tool_group_summary(tools: &[ToolItem], live: bool) -> ToolGroupSummary {
     }
 }
 
-fn intern_outcome(tools: &[ToolItem]) -> Option<String> {
+fn intern_outcome(tools: &[ToolItem]) -> Option<(String, Option<SharedString>)> {
     let mut issues = 0;
     let mut threads = 0;
+    let mut thread = None;
     let mut issue_title = None;
     for tool in tools {
         if !tool.resolved || tool.is_error || !zuse_protocol::view::is_intern_call(&tool.call) {
@@ -3208,7 +3212,13 @@ fn intern_outcome(tools: &[ToolItem]) -> Option<String> {
                 issues += 1;
                 issue_title = action["details"]["title"].as_str().map(single_line);
             }
-            Some("delegate") => threads += 1,
+            Some("delegate") => {
+                threads += 1;
+                thread = action["worker"]["chatId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| SharedString::from(id.to_owned()));
+            }
             _ => {}
         }
     }
@@ -3227,7 +3237,7 @@ fn intern_outcome(tools: &[ToolItem]) -> Option<String> {
             format!("Delegated to {threads} threads")
         });
     }
-    (!labels.is_empty()).then(|| labels.join(" · "))
+    (!labels.is_empty()).then(|| (labels.join(" · "), thread.filter(|_| threads == 1)))
 }
 
 /// The visible row can still be the owner's message while the coordinator
@@ -4715,6 +4725,12 @@ pub enum TranscriptEvent {
     /// A Zuse MCP child-chat spawn chip: open that child chat in the right pane.
     OpenChildChat {
         chat_id: String,
+    },
+    /// A thread's report in an Intern's chat: open that thread beside the
+    /// chat, as a subagent opens.
+    OpenInternThread {
+        thread: String,
+        title: String,
     },
     /// A "Created automation" row: open that automation on the Intern's
     /// page, where it is reviewed and turned on.
@@ -11026,12 +11042,20 @@ impl Transcript {
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
                 if let Some(sender) = sender.as_ref().filter(|s| s.activity) {
-                    zuse_viewport::intern_issues::activity_notice(
-                        sender,
-                        &text,
-                        row.timestamp.unwrap_or_default(),
-                    )
-                    .into_any_element()
+                    // A thread's report shows as one notice line, never as
+                    // the report the Intern's agent reads.
+                    let report = thread_report(self.state.read(cx), sender, &text);
+                    let mut marker = thread_report_marker(&row.id, &report, &theme);
+                    if let Some(thread) = report.thread.clone() {
+                        let title = report.name.clone();
+                        marker = marker.on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TranscriptEvent::OpenInternThread {
+                                thread: thread.clone(),
+                                title: title.clone(),
+                            });
+                        }));
+                    }
+                    marker.into_any_element()
                 } else {
                     let mut column = div().w_full().flex().flex_col();
                     // In an Intern's chat a bubble opens with who is speaking,
@@ -11352,11 +11376,55 @@ impl Transcript {
                     el
                 }
             }
-            RowKind::InternOutcome { label } => div()
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text_muted)
-                .child(label.clone())
-                .into_any_element(),
+            RowKind::InternOutcome { label, thread } => {
+                // A thread its Intern knows opens beside the chat.
+                let state = self.state.read(cx);
+                let open = thread.as_ref().and_then(|thread| {
+                    let intern = state
+                        .interns
+                        .iter()
+                        .find(|z| z.workers.iter().any(|worker| worker.chat_id == &**thread))?;
+                    let title = state
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == &**thread)
+                        .and_then(|chat| chat.title.as_deref());
+                    Some((
+                        thread.to_string(),
+                        zuse_viewport::intern_issues::desktop_thread_label(intern, thread, title),
+                    ))
+                });
+                let line = div()
+                    .id(SharedString::from(format!("{}-outcome", row.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text_muted)
+                    .child(label.clone());
+                match open {
+                    Some((thread, title)) => line
+                        .role(gpui::Role::Link)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme.text))
+                        .tip("Open beside the chat")
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.text_muted.opacity(0.6))
+                                .child("·"),
+                        )
+                        .child(div().flex_none().child("Open"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TranscriptEvent::OpenInternThread {
+                                thread: thread.clone(),
+                                title: title.clone(),
+                            });
+                        }))
+                        .into_any_element(),
+                    None => line.into_any_element(),
+                }
+            }
             RowKind::AutomationSaved { id, name, enabled } => {
                 let automation_id = id.to_string();
                 automation_saved_marker(&row.id, name, *enabled, &theme)
@@ -13645,6 +13713,127 @@ pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
 /// "Created automation · ⏱ Name · Off": one muted line, the name in the
 /// text colour. Off is the state it was saved in; the Intern's page holds
 /// the switch.
+/// A thread's report to its Intern as its chat shows it
+/// ([`thread_report_marker`]).
+#[derive(Debug, Clone, PartialEq)]
+struct ThreadReport {
+    /// The thread's name as the Intern's lists give it, or the Intern's
+    /// own for a batch of updates.
+    name: String,
+    outcome: zuse_protocol::presentation::intern_message::ReportOutcome,
+    updates: usize,
+    /// The thread to open, when the report names one its Intern knows.
+    thread: Option<String>,
+}
+
+/// Read a report the way its notice line shows it: the thread that sent it
+/// (a cloud thread's report names its thread; a local wake for one thread
+/// does too) and what happened. The name is the one the Intern's Threads
+/// list uses, never the first line of the thread's prompt.
+fn thread_report(
+    state: &crate::state::AppState,
+    sender: &zuse_protocol::presentation::intern_message::InternSender,
+    body: &str,
+) -> ThreadReport {
+    let (outcome, updates) = zuse_protocol::presentation::intern_message::report_outcome(body);
+    let owner = (updates == 1)
+        .then(|| {
+            state.interns.iter().find(|z| {
+                z.workers
+                    .iter()
+                    .any(|worker| worker.chat_id == sender.chat_id)
+            })
+        })
+        .flatten();
+    let (name, thread) = match owner {
+        Some(intern) => {
+            let title = state
+                .chats
+                .iter()
+                .find(|chat| chat.id == sender.chat_id)
+                .and_then(|chat| chat.title.as_deref());
+            (
+                zuse_viewport::intern_issues::desktop_thread_label(intern, &sender.chat_id, title),
+                Some(sender.chat_id.clone()),
+            )
+        }
+        None => {
+            let name = sender
+                .name
+                .strip_suffix(" · Activity")
+                .unwrap_or(&sender.name);
+            let name = single_line(
+                zuse_protocol::presentation::intern_threads::without_delegation_header(name),
+            );
+            let name: String = name.chars().take(60).collect();
+            (
+                if name.trim().is_empty() {
+                    "A thread".to_owned()
+                } else {
+                    name
+                },
+                None,
+            )
+        }
+    };
+    ThreadReport {
+        name,
+        outcome,
+        updates,
+        thread,
+    }
+}
+
+/// One quiet line for a thread's report: its name, what happened, and Open
+/// when the thread can be opened beside the chat.
+fn thread_report_marker(
+    row_id: &SharedString,
+    report: &ThreadReport,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let muted = theme.text_muted;
+    let what = if report.updates > 1 {
+        format!("{} updates", report.updates)
+    } else {
+        report.outcome.label().to_owned()
+    };
+    let mut line = div()
+        .id(SharedString::from(format!("{row_id}-thread-report")))
+        .debug_selector(|| "intern-thread-report".into())
+        .aria_label(SharedString::from(format!("{} {what}", report.name)))
+        .max_w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(crate::typography::text_sm())
+        .text_color(muted)
+        .child(
+            crate::icons::icon(crate::icons::AGENT)
+                .size(px(13.0))
+                .flex_none()
+                .text_color(muted),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text)
+                .child(report.name.clone()),
+        )
+        .child(div().flex_none().child(what));
+    if report.thread.is_some() {
+        line = line
+            .role(gpui::Role::Link)
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.text))
+            .tip("Open beside the chat")
+            .child(div().flex_none().text_color(muted.opacity(0.6)).child("·"))
+            .child(div().flex_none().child("Open"));
+    }
+    line
+}
+
 fn automation_saved_marker(
     row_id: &SharedString,
     name: &SharedString,
