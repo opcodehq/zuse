@@ -7717,6 +7717,15 @@ impl Composer {
         });
         let pickers = cx.new(|cx| Pickers::new(state.clone(), cx));
         let account_usage = cx.new(|cx| crate::account_usage::AccountUsage::new(state.clone(), cx));
+        cx.subscribe(
+            &account_usage,
+            |this: &mut Self, _, event: &crate::account_usage::SelectAccount, cx| {
+                this.pickers.update(cx, |pickers, cx| {
+                    pickers.select_account(event.harness, event.account_id.clone(), cx);
+                });
+            },
+        )
+        .detach();
         // The footer toolbar (checkout kind + ref picker) is rendered INLINE
         // by the composer from picker state — a pickers-side notify (refs
         // loaded, popover toggled, pick made) must repaint the composer too.
@@ -15124,6 +15133,9 @@ impl Render for Composer {
         let harness = (!self.side_chat)
             .then(|| self.pickers.read(cx).resolved(cx).harness)
             .flatten();
+        let selected_account_id = (!self.side_chat)
+            .then(|| self.pickers.read(cx).selected_account_id(cx))
+            .flatten();
         let target = {
             let state = self.state.read(cx);
             state
@@ -15134,7 +15146,7 @@ impl Render for Composer {
         let side_chat = self.side_chat;
         self.account_usage.update(cx, |usage, cx| {
             usage.set_visible(!side_chat, cx);
-            usage.track(harness, target, cx);
+            usage.track(harness, selected_account_id, target, cx);
         });
         let (voice_t, voice_frame) = self.update_voice(window, cx);
         let dictating = self.input.read(cx).dictation.phase.active();

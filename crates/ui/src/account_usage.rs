@@ -40,6 +40,38 @@ pub fn used_fraction(account: &AgentAccount) -> Option<f32> {
         .reduce(f32::max)
 }
 
+/// Emitted when the user clicks an account in the usage popover to use it
+/// for the current chat or new-chat draft (for per-chat isolated harnesses).
+pub struct SelectAccount {
+    pub harness: HarnessId,
+    pub account_id: String,
+}
+
+impl gpui::EventEmitter<SelectAccount> for AccountUsage {}
+
+/// The harness's selected account (by per-chat id), falling back to its live
+/// active account, else the first account for that harness. Pure.
+pub fn selected_account<'a>(
+    snapshot: &'a AgentAccountsSnapshot,
+    harness: HarnessId,
+    selected_id: Option<&str>,
+) -> Option<&'a AgentAccount> {
+    if let Some(id) = selected_id
+        && let Some(account) = snapshot
+            .accounts
+            .iter()
+            .find(|account| account.harness == harness && account.id == id)
+    {
+        return Some(account);
+    }
+    active_account(snapshot, harness).or_else(|| {
+        snapshot
+            .accounts
+            .iter()
+            .find(|account| account.harness == harness)
+    })
+}
+
 /// The harness's live account, when it reports usage. Pure.
 pub fn active_account(
     snapshot: &AgentAccountsSnapshot,
@@ -51,6 +83,45 @@ pub fn active_account(
         .find(|account| account.harness == harness && account.active)
 }
 
+fn account_short_label(account: &AgentAccount) -> String {
+    account
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            account
+                .email
+                .as_deref()
+                .and_then(|email| email.split('@').next())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&account.id)
+        .to_owned()
+}
+
+fn account_labels(accounts: &[AgentAccount]) -> Vec<String> {
+    let short: Vec<String> = accounts.iter().map(account_short_label).collect();
+    let unique = short
+        .iter()
+        .enumerate()
+        .all(|(i, tag)| !tag.is_empty() && !short[..i].contains(tag));
+    if unique {
+        return short;
+    }
+    accounts
+        .iter()
+        .map(|account| {
+            account
+                .email
+                .as_deref()
+                .map(zuse_protocol::presentation::masked_email)
+                .or_else(|| account.display_name.clone())
+                .unwrap_or_else(|| account.id.clone())
+        })
+        .collect()
+}
+
 /// Loads (and switches) the accounts of the composer's target device.
 pub struct AccountUsage {
     state: Entity<AppState>,
@@ -58,6 +129,7 @@ pub struct AccountUsage {
     target: Option<String>,
     owner: Option<String>,
     harness: Option<HarnessId>,
+    selected_account_id: Option<String>,
     /// Once any list has been asked for the current target.
     loaded: bool,
     last_forced: Option<Instant>,
@@ -122,6 +194,7 @@ impl AccountUsage {
             target: None,
             owner,
             harness: None,
+            selected_account_id: None,
             loaded: false,
             last_forced: None,
             error: None,
@@ -139,16 +212,18 @@ impl AccountUsage {
         }
     }
 
-    /// Point at the session's harness and device; loads on first sight of a
-    /// device. Cheap enough to call every render.
+    /// Point at the session's harness, selected account, and device; loads on
+    /// first sight of a device. Cheap enough to call every render.
     pub fn track(
         &mut self,
         harness: Option<HarnessId>,
+        selected_account_id: Option<String>,
         target: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let harness = harness.filter(|h| signs_in(*h) && reports_usage(*h));
         self.harness = harness;
+        self.selected_account_id = selected_account_id;
         if self.target != target {
             self.target = target;
             self.loaded = false;
@@ -292,10 +367,14 @@ impl AccountUsage {
         cx.notify();
     }
 
-    /// The ring's reading: the live account's most-used window, when the
-    /// harness has a live account with usage to show.
+    /// The ring's reading: the selected account's most-used window, when the
+    /// harness has an account with usage to show.
     fn fraction(&self, cx: &gpui::App) -> Option<f32> {
-        used_fraction(active_account(self.snapshot(cx)?, self.harness?)?)
+        used_fraction(selected_account(
+            self.snapshot(cx)?,
+            self.harness?,
+            self.selected_account_id.as_deref(),
+        )?)
     }
 
     /// Open the card from a hover: it closes again once the pointer leaves
@@ -403,126 +482,142 @@ impl AccountUsage {
         cx.notify();
     }
 
-    /// The plan-usage section: the live account's rate-limit windows, each
-    /// with a meter and its reset, then the harness's other accounts to
-    /// switch to. `None` when the harness has no accounts to show.
+    /// The plan-usage section: renders every connected account for the harness
+    /// simultaneously with full rate-limit meters. Clicking an account selects
+    /// it for this chat/draft (or activates it for non-isolated harnesses).
     fn plan_section(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let harness = self.harness?;
-        let accounts: Vec<AgentAccount> = accounts::provider_accounts(self.snapshot(cx)?, harness)
+        let snapshot = self.snapshot(cx)?;
+        let mut accounts: Vec<AgentAccount> = accounts::provider_accounts(snapshot, harness)
             .into_iter()
             .cloned()
             .collect();
         if accounts.is_empty() && self.error.is_none() {
             return None;
         }
+        let current_id = selected_account(snapshot, harness, self.selected_account_id.as_deref())
+            .map(|account| account.id.clone());
+        // Put the currently selected account first, then the globally active one.
+        accounts.sort_by_key(|account| {
+            if current_id.as_deref() == Some(account.id.as_str()) {
+                0
+            } else if account.active {
+                1
+            } else {
+                2
+            }
+        });
+        let multi = accounts.len() > 1;
+        let labels = account_labels(&accounts);
         let now = chrono::Utc::now();
-        let active = accounts.iter().find(|account| account.active);
-        let plan = active.and_then(|account| {
-            account.plan_label.clone().or_else(|| {
+        let per_chat_isolated = matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex);
+
+        let mut container = div().flex().flex_col();
+        for (ix, (account, short_label)) in accounts.into_iter().zip(labels).enumerate() {
+            let is_selected = current_id.as_deref() == Some(account.id.as_str());
+            let title = if multi {
+                format!("{} · {short_label}", accounts::provider_name(harness))
+            } else {
+                accounts::provider_name(harness).to_owned()
+            };
+            let right_meta = if multi && is_selected {
                 account
-                    .email
+                    .plan_label
                     .as_deref()
-                    .map(zuse_protocol::presentation::masked_email)
-            })
-        });
-        let windows = active.map_or(&[][..], |account| &account.usage_windows[..]);
-        let mut section =
-            crate::context_usage::section(theme).child(crate::context_usage::title_row(
-                accounts::provider_name(harness),
-                plan.unwrap_or_default(),
-                theme,
-            ));
-        for window in windows {
-            let used = window.used_fraction.clamp(0.0, 1.0);
-            let reset = accounts::format_reset(window.resets_at, now)
-                .map(|reset| reset.trim_start_matches("resets ").to_owned())
-                .unwrap_or_else(|| "Unknown".into());
-            section = section.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(crate::context_usage::value_row(
-                        window.label.clone(),
-                        format!("{:.0}% left", (1.0 - used) * 100.0),
-                        theme.text,
-                    ))
-                    .child(crate::context_usage::dither_meter(
-                        used as f64,
-                        usage_level(used) != UsageLevel::Normal,
-                        theme,
-                    ))
-                    .child(crate::context_usage::value_row(
-                        "Resets",
-                        reset,
-                        theme.text_muted.opacity(0.7),
-                    )),
-            );
-        }
-        if windows.is_empty()
-            && let Some(note) = active.and_then(|account| account.usage_error.clone())
-        {
-            section = section.child(
-                div()
-                    .text_color(theme.text_muted.opacity(0.7))
-                    .child(SharedString::from(note)),
-            );
-        }
-        let switchable: Vec<AgentAccount> = accounts
-            .iter()
-            .filter(|account| !account.active && account.switchable)
-            .cloned()
-            .collect();
-        let switch_rows = (!switchable.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(popover::MENU_GAP))
-                .px(px(popover::CARD_INSET))
-                .pb(px(popover::CARD_INSET))
-                .child(popover::menu_heading(theme, "Switch account"))
-                .children(switchable.into_iter().enumerate().map(|(ix, account)| {
-                    let email: SharedString = account
-                        .email
-                        .as_deref()
-                        .map(zuse_protocol::presentation::masked_email)
-                        .or_else(|| account.display_name.clone())
-                        .unwrap_or_else(|| "Unknown account".into())
-                        .into();
-                    let meter = used_fraction(&account)
-                        .map(|used| format!("{}% used", (used * 100.0).round() as u32));
-                    let switch_to = account.clone();
-                    popover::menu_row(theme, false, format!("account-usage-row-{ix}"))
-                        .id(("account-usage-row", ix))
-                        .when(!account.usage_windows.is_empty(), |row| {
-                            row.tip(accounts::usage_resets(&account.usage_windows, now))
-                        })
-                        .on_click(cx.listener(move |usage, _, _, cx| {
-                            usage.switch(&switch_to, cx);
-                        }))
-                        .child(div().flex_1().min_w_0().truncate().child(email))
-                        .children(meter.map(|meter| {
-                            div()
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(meter))
-                        }))
-                }))
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(section)
-                .children(switch_rows)
-                .children(self.error.clone().map(|error| {
+                    .map(|plan| format!("{plan} · Active"))
+                    .unwrap_or_else(|| "Active".into())
+            } else {
+                account
+                    .plan_label
+                    .clone()
+                    .or_else(|| {
+                        (!multi)
+                            .then(|| {
+                                account
+                                    .email
+                                    .as_deref()
+                                    .map(zuse_protocol::presentation::masked_email)
+                            })
+                            .flatten()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut section = crate::context_usage::section(theme)
+                .id(("account-usage-section", ix))
+                .when(ix > 0, |el| {
+                    el.border_t_1().border_color(theme.border.opacity(0.6))
+                })
+                .child(crate::context_usage::title_row(title, right_meta, theme));
+
+            for window in &account.usage_windows {
+                let used = window.used_fraction.clamp(0.0, 1.0);
+                let reset = accounts::format_reset(window.resets_at, now)
+                    .map(|reset| reset.trim_start_matches("resets ").to_owned())
+                    .unwrap_or_else(|| "Unknown".into());
+                section = section.child(
                     div()
-                        .px(px(14.0))
-                        .pb(px(10.0))
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(error)
-                })),
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(crate::context_usage::value_row(
+                            window.label.clone(),
+                            format!("{:.0}% left", (1.0 - used) * 100.0),
+                            theme.text,
+                        ))
+                        .child(crate::context_usage::dither_meter(
+                            used as f64,
+                            usage_level(used) != UsageLevel::Normal,
+                            theme,
+                        ))
+                        .child(crate::context_usage::value_row(
+                            "Resets",
+                            reset,
+                            theme.text_muted.opacity(0.7),
+                        )),
+                );
+            }
+            if account.usage_windows.is_empty() {
+                let note = account
+                    .usage_error
+                    .clone()
+                    .unwrap_or_else(|| "Usage unavailable".into());
+                section = section.child(
+                    div()
+                        .text_color(theme.text_muted.opacity(0.7))
+                        .child(SharedString::from(note)),
+                );
+            }
+            if multi && !is_selected && account.switchable {
+                let target_account = account.clone();
+                section = section
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.muted_fill().opacity(0.45)))
+                    .tip("Click to use this account")
+                    .on_click(cx.listener(move |usage, _, _, cx| {
+                        if per_chat_isolated {
+                            usage.selected_account_id = Some(target_account.id.clone());
+                            cx.emit(SelectAccount {
+                                harness: target_account.harness,
+                                account_id: target_account.id.clone(),
+                            });
+                            cx.notify();
+                        } else {
+                            usage.switch(&target_account, cx);
+                        }
+                    }));
+            }
+            container = container.child(section);
+        }
+
+        Some(
+            container.children(self.error.clone().map(|error| {
+                div()
+                    .px(px(14.0))
+                    .pb(px(10.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.danger)
+                    .child(error)
+            })),
         )
     }
 
