@@ -200,12 +200,29 @@ kept a computer awake and every update at 0 bytes for 15 hours).
 | Idle sleep (server SQL, runtime activity beat, command heartbeats) | working turns only |
 | Background download and staging | working turns only, at most `BACKGROUND_GATE_MAX` (30 min); staging never interrupts a turn |
 | CLI bundle adoption | a working turn of the *same* agent only; other agents' turns and waiting turns run from their own retained bundle |
-| In-place runtime swap (exec) | every turn in flight, waiting ones included: exec would lose the question |
+| In-place runtime swap (exec) | working turns and live state a restart cannot bring back; a question waiting for its answer is carried, not waited for |
 
 A computer sleeps with a pending question: memory sleep keeps the waiting turn
 (`settle_retained_turns` skips it), and an answer is a waking send that resumes
-the same turn. A staged runtime then swaps at the next moment with no turn in
-flight, or after the next cold start.
+the same turn.
+
+An in-place swap cannot keep the agent that asked (exec ends it), so it
+carries the question instead (2026-12-21, ZUSE-87: waiting for the answer held
+a staged update until the supervisor was restarted by hand).
+`ChatRuntime::try_park_for_update` closes execution and saves each waiting
+question beside the run journal: the message that asked, its run request and
+the open request ids. After the restart, boot recovery settles the reply
+without an "interrupted" note and leaves the question open in the transcript;
+the task-progress publisher keeps the command `waiting-input`. The answer,
+which the mailbox holds while the swap runs, is taken exactly once and resumes
+the agent's conversation (same session id) as the next turn of the same
+message, so the server sees `waiting-input → running → completed`. A swap that
+does not happen forgets the carry and the live turn keeps waiting. Only a
+question is carried: a permission or plan prompt, background work, an
+undelivered steer, a live voice call, or a conversation with no session id
+still holds the swap (`ChatRuntime::update_would_interrupt`). If the new
+runtime is rolled back to one from before carrying, the question is recovered
+the old way ("Run interrupted by computer restart").
 
 This is a refinement of "update on wake": if the swap happens on wake, every
 update costs the user a cold agent. A swap at sleep costs them nothing. The

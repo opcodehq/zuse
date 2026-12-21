@@ -24,7 +24,7 @@ Status counts come from each file's Invariants table:
 | Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 37 | 13 | 21 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
-| Updates that block work or never apply | [updates.md](updates.md) | 18 | 11 | 6 | 1 (UPD-15) |
+| Updates that block work or never apply | [updates.md](updates.md) | 19 | 11 | 7 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
@@ -52,6 +52,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
 | **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
 | **Total (excluding reconnect)** | | **173** | **87** | **49** | **37** |
+| **Total (excluding reconnect)** | | **174** | **87** | **50** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
@@ -82,7 +83,8 @@ of them needs a written reason in its PR.
 4. **Every in-progress state has a deadline, and only working counts as busy.**
    Turns, launches, repairs, downloads and lifecycle operations resolve to a
    visible state on their own. Waiting for a person is not work, so it must not
-   keep a computer awake or hold an update. Failure never leaves a provider
+   keep a computer awake or hold an update; an update restart carries a
+   waiting question instead of waiting for its answer. Failure never leaves a provider
    machine running.
 5. **Updates never sit on the message path.** Downloads happen in the
    background, the swap happens at a safe boundary, and a failed update falls

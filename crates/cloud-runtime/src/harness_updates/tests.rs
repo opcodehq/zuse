@@ -341,7 +341,7 @@ async fn an_agents_update_waits_only_for_its_own_working_turn() {
         fn agent_working(&self, agent: &str) -> bool {
             self.working.lock().unwrap().contains(&agent)
         }
-        fn turn_in_flight(&self) -> bool {
+        fn swap_would_interrupt(&self) -> bool {
             true
         }
         fn mailbox_quiescent(&self) -> bool {

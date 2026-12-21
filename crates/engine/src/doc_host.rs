@@ -1101,6 +1101,29 @@ impl ChatDocHandle {
         Ok(stamped)
     }
 
+    /// Settle this device's streaming replies whose agent ended while a
+    /// question waited for its answer across a runtime update. Unlike
+    /// [`Self::mark_abandoned_streams`] nothing failed: the reply is complete
+    /// up to its question, which stays open until the user answers it.
+    pub fn settle_carried_streams(&self) -> Result<usize, DocError> {
+        let mut settled = 0;
+        for entry in self.doc.read_entries()? {
+            if entry.role == MessageRole::Assistant
+                && entry.device_id == self.device_id
+                && entry.status == Some(MessageStatus::Streaming)
+                && self
+                    .doc
+                    .set_message_status(&entry.id, MessageStatus::Complete)?
+            {
+                settled += 1;
+            }
+        }
+        if settled > 0 {
+            self.publish_messages();
+        }
+        Ok(settled)
+    }
+
     fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -6816,6 +6839,12 @@ impl DocHost {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok(Outcome::Applied);
                 }
+                if let Some(outcome) = self
+                    .answer_carried_question(sessions, handle, request_id, answers)
+                    .await?
+                {
+                    return Ok(outcome);
+                }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
                     return Ok(Outcome::rejected(
                         "This input request is no longer active; send a new task message.",
@@ -6878,6 +6907,61 @@ impl DocHost {
                 Ok(Outcome::AnsweredAsNewTurn)
             }
         }
+    }
+
+    /// The answer to a question carried across a runtime update (see
+    /// [`SessionsEngine::carry_waiting_questions`]): the agent that asked is
+    /// gone, so the answer resumes its conversation as the next turn of the
+    /// same message, which the server still shows as waiting for input.
+    /// `None` when `request_id` is not a carried question still open here.
+    async fn answer_carried_question(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &Arc<ChatDocHandle>,
+        request_id: &str,
+        answers: &[zuse_protocol::UserInputAnswer],
+    ) -> Result<Option<Outcome>, EngineError> {
+        let chat_id = &handle.chat_id;
+        let open = |entries: &[SessionMessageEntry]| {
+            entries.iter().rev().find_map(|e| {
+                e.parts.iter().find_map(|p| match p {
+                    MessagePart::Input {
+                        request_id: rid,
+                        questions,
+                        resolved: false,
+                        ..
+                    } if rid == request_id => Some(questions.clone()),
+                    _ => None,
+                })
+            })
+        };
+        let Some(questions) = handle.doc.read_entries().ok().and_then(|e| open(&e)) else {
+            return Ok(None);
+        };
+        let Some(carried) = sessions.take_carried_question(chat_id, request_id) else {
+            return Ok(None);
+        };
+        let mut request = carried.request;
+        request.prompt = respond_input_prompt(&questions, answers);
+        request.resume = None; // dispatch re-derives the harness session
+        request.attachments = Vec::new();
+        if let Err(err) = handle.doc.resolve_input(
+            request_id,
+            &zuse_protocol::UserInputAnswer::for_transcript(answers),
+        ) {
+            tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
+                "carried input resolve failed");
+        }
+        let harness = self.harness_for_request(chat_id, &request);
+        self.dispatch_with_source_context(
+            sessions,
+            chat_id,
+            harness,
+            request,
+            Some(carried.message_id),
+        )
+        .await?;
+        Ok(Some(Outcome::AnsweredAsNewTurn))
     }
 
     /// Park a prompt for a turn-boundary agent in the visible queue instead
