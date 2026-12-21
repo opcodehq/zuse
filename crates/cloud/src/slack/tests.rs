@@ -1584,6 +1584,52 @@ async fn shared_event_url_preserves_legacy_automation_admission() {
     finish(admin, pool, schema).await;
 }
 
+/// INVARIANT (2026-12-21): automations are a side consumer of the shared
+/// event URL. When their intake fails (here an old installation record that
+/// no longer opens), Slack still gets 200 and the mention still becomes a
+/// job. Before, the failure refused every event and a team's mentions were
+/// dropped silently once Slack stopped retrying.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_failing_automation_intake_never_drops_a_mention() {
+    let (admin, pool, schema, mut slack, _) = fixture().await;
+    sqlx::raw_sql(crate::runtime::automations::MIGRATION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE api_slack_installations(team_id text PRIMARY KEY,owner_id text,generation text,account_id text,sealed text); CREATE TABLE api_slack_members(team_id text,generation text,user_id text,account_id text,sealed text,PRIMARY KEY(team_id,generation,user_id));").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO api_slack_installations VALUES('T_WORKSPACE','U123','generation','user-bob','not-a-sealed-record')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    Arc::get_mut(slack.app.runtime.as_mut().unwrap())
+        .unwrap()
+        .automations = Some(Arc::new(crate::runtime::automations::Settings {
+        public_origin: "https://fixture.test".into(),
+        slack_signing_secret: Some("signing-fixture".to_owned().into()),
+        github_webhook_secret: None,
+        email_api_key: None,
+        email_from: None,
+        slack_connect_url: None,
+        http: reqwest::Client::new(),
+        slack_origin: "http://127.0.0.1:1/".parse().unwrap(),
+        email_url: "http://127.0.0.1:1/".parse().unwrap(),
+    }));
+    link(&slack).await;
+    grant_all_scopes(&slack).await;
+    // `ingress` asserts Slack gets 200.
+    ingress(&slack, MENTION).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_slack_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox() {
