@@ -488,6 +488,50 @@ mod tests {
         );
         task.abort();
     }
+    /// Making a publication public puts a bypass (everyone) on its own Access
+    /// application, so the link opens without the Access sign-in; making it
+    /// private again puts the sign-in policy back on the same application.
+    /// Both keep the hostname routed to the publications Worker.
+    #[tokio::test]
+    async fn a_public_publication_bypasses_access_and_going_private_restores_sign_in() {
+        let app = "11111111-1111-4111-8111-111111111111";
+        let policy = "66666666-6666-4666-8666-666666666666";
+        let id = "7ceea8a7-c674-4b5b-8540-9eb1471d9e1d";
+        let hostname = format!("p-{id}.publish.example");
+        let existing = json!([{"id":app,"aud":"audience","name":format!("publication-{id}"),"domain":hostname,"type":"self_hosted"}]);
+        let public = json!({"name":"Publication access","decision":"bypass","include":[{"everyone":{}}],"exclude":[],"require":[]});
+        let private = json!({"name":"Publication access","decision":"allow","include":[{"login_method":{"id":"22222222-2222-4222-8222-222222222222"}}],"exclude":[],"require":[]});
+        let replies = |saved: &Value| {
+            vec![
+                existing.clone(),
+                json!({"id":app,"aud":"audience"}),
+                json!([{"id":policy,"name":"Publication access"}]),
+                saved.clone(),
+                json!({}),
+            ]
+        };
+        let (provider, log, task) = fixture(replies(&public)).await;
+        let route = provider.publication(id, true).await.unwrap();
+        assert_eq!(route.hostname, hostname);
+        log.lock().await.0.extend(replies(&private));
+        provider.publication(id, false).await.unwrap();
+        let log = log.lock().await;
+        assert!(log.0.is_empty());
+        assert_eq!(log.1.len(), 10);
+        for (step, policy) in [(3, &public), (8, &private)] {
+            assert!(
+                log.1[step]
+                    .0
+                    .ends_with("/policies/66666666-6666-4666-8666-666666666666")
+            );
+            assert_eq!(log.1[step].1["decision"], policy["decision"]);
+            assert_eq!(log.1[step].1["include"], policy["include"]);
+            assert!(log.1[step + 1].0.ends_with("/workers/domains"));
+            assert_eq!(log.1[step + 1].1["hostname"], hostname);
+            assert_eq!(log.1[step + 1].1["service"], "zuse-publications");
+        }
+        task.abort();
+    }
     #[tokio::test]
     async fn unrestricted_policies_and_malformed_audiences_never_create_routing() {
         let mut everyone = owner_policy();
