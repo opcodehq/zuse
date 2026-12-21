@@ -177,6 +177,15 @@ impl ConnectionControl {
         if agent == "claude" {
             return Ok(zuse_providers::claude::catalog::static_models());
         }
+        // Antigravity's list is what agy advertises on the account's own
+        // computer; the server never uses its sign-in (see `advertised`).
+        // Before the first report the curated base list applies.
+        if agent == "antigravity" {
+            self.allowed(owner)?;
+            return super::advertised::read(&self.pool, owner, connection, agent)
+                .await?
+                .ok_or_else(failed);
+        }
         let driver = Arc::new(
             CommandDriver::new(
                 &std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")

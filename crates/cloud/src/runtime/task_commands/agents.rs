@@ -61,7 +61,13 @@ pub(super) fn policy_catalogs(
     if let Some(credits) = sealed_credits(config)? {
         catalogs.insert("zuse".into(), credits);
     }
-    let catalog = match catalogs.get(agent) {
+    let advertised = sealed_advertised(config);
+    for (key, models) in &advertised {
+        if let Some(catalog) = catalogs.get_mut(key) {
+            catalog.merge_discovered(models.clone());
+        }
+    }
+    let mut catalog = match catalogs.get(agent) {
         Some(catalog) => catalog.clone(),
         None => {
             let native = release["harnesses"]
@@ -72,7 +78,33 @@ pub(super) fn policy_catalogs(
                 .map_err(|_| error("cloud_task_model_catalog_missing"))?
         }
     };
+    if let Some(models) = advertised.get(agent) {
+        catalog.merge_discovered(models.clone());
+    }
     Ok((catalog, catalogs))
+}
+
+/// The models an agent advertised on the account's computer when this one
+/// was created (`advertisedAgentModels`, sealed from the connection's last
+/// report), so a chat launched on one of them seals its real name and levels.
+/// An unreadable or invalid entry is ignored: the curated list still applies.
+fn sealed_advertised(config: &Value) -> BTreeMap<String, Vec<zuse_protocol::Model>> {
+    config
+        .get("advertisedAgentModels")
+        .and_then(Value::as_object)
+        .map(|sealed| {
+            sealed
+                .iter()
+                .filter_map(|(agent, models)| {
+                    let report = zuse_protocol::cloud_catalog::AdvertisedModels {
+                        agent: agent.clone(),
+                        models: serde_json::from_value(models.clone()).ok()?,
+                    };
+                    report.valid().then_some((report.agent, report.models))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The credit models the server sealed into this computer at creation
@@ -171,6 +203,39 @@ mod tests {
                 .is_none()
         );
         assert!(policy_connection(&config, "codex", "agentConnectionId").is_err());
+    }
+
+    /// A chat launched on a model the account's agy advertised (and the base
+    /// lacks) seals that model's real name and levels, never a raw id.
+    #[test]
+    fn a_launch_on_an_advertised_model_seals_its_real_row() {
+        let curated: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../infra/cloud/managed-base-antigravity-catalog.json"
+        ))
+        .unwrap();
+        let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},
+            "harnesses":[{"agent":"antigravity","catalog":curated}]});
+        let local = crate::connections::advertised::local_antigravity_list();
+        let config = json!({"agent":"antigravity","advertisedAgentModels":{"antigravity":local}});
+        let (catalog, catalogs) = policy_catalogs(&config, &release, "antigravity").unwrap();
+        let neon = catalog.resolve_model("gemini-4-neon").unwrap();
+        assert_eq!(neon.label, "Gemini 4 Neon");
+        assert_eq!(
+            neon.reasoning_levels,
+            [
+                zuse_protocol::ReasoningLevel::Low,
+                zuse_protocol::ReasoningLevel::High
+            ]
+        );
+        assert!(
+            catalogs["antigravity"]
+                .resolve_model("gemini-4-neon")
+                .is_some()
+        );
+        // An invalid sealed list is ignored: the curated list still applies.
+        let config = json!({"agent":"antigravity","advertisedAgentModels":{"antigravity":[{"id":"--x","label":"x"}]}});
+        let (catalog, _) = policy_catalogs(&config, &release, "antigravity").unwrap();
+        assert_eq!(catalog.models.len(), 2);
     }
 
     #[test]
