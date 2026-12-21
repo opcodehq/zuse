@@ -152,14 +152,20 @@ impl AppState {
         if self.chat_configuration.tasks.contains_key(chat_id) {
             return;
         }
-        let Some(target) = self
+        let current = self
             .chat_configuration
-            .pending
-            .get(chat_id)
-            .map(|pending| pending.target.clone())
-        else {
+            .target
+            .clone()
+            .filter(|target| target.chat_id == chat_id);
+        let Some(pending) = self.chat_configuration.pending.get_mut(chat_id) else {
             return;
         };
+        // Nothing was sent yet: picks made before the chat moved follow it
+        // to its current host.
+        if let Some(current) = current {
+            pending.target = current;
+        }
+        let target = pending.target.clone();
         if self.configuration_ready(&target) {
             self.pump_configuration(chat_id.to_owned(), cx);
         }
