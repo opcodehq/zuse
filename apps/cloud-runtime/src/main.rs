@@ -773,7 +773,14 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
-        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone());
+        let interns = core.interns.clone();
+        // Names the Intern behind a publication's visibility change.
+        let intern_names: zuse_cloud_runtime::publications::InternNames = Arc::new(move |chat: &str| {
+            interns.list().ok()?.into_iter().find(|intern| {
+                intern.coordinator_chat_id == chat || intern.workers.iter().any(|w| w.chat_id == chat)
+            }).map(|intern| intern.config.name)
+        });
+        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone(), intern_names);
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
         // A chat moving in waits for the project's checkout: the

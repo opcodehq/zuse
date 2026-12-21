@@ -336,6 +336,7 @@ export const M = {
   SET_HARNESS_UPDATE_POLICY: "SetHarnessUpdatePolicy",
   SET_INTERN_REACTION: "SetInternReaction",
   SET_MODEL_API_KEY: "SetModelApiKey",
+  SET_OUTPUT_VISIBILITY: "SetOutputVisibility",
   SET_PICKER_LABEL: "SetPickerLabel",
   SET_PROVIDER_MODELS: "SetProviderModels",
   SET_PR_WATCH: "SetPrWatch",

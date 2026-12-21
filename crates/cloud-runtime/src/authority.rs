@@ -466,6 +466,9 @@ impl Authority {
                     180
                 } else if suffix == ["runtime", "previews"] {
                     120
+                } else if matches!(suffix, ["runtime", "publications", _, "visibility"]) {
+                    // Updates the hostname's Access policy before answering.
+                    60
                 } else if suffix == ["runtime", "github", "grant"] {
                     25
                 } else {

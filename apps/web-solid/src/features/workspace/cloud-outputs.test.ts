@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountReply, outputPath, previewSleeping, recipientIds, safeLink } from "./cloud-outputs";
+import { accountReply, outputPath, previewSleeping, recipientIds, safeLink, visibilityChangedBy } from "./cloud-outputs";
+import type { Publication } from "./types";
 
 const alice = { accountId: "alice", organizationId: "team" };
 
@@ -28,4 +29,13 @@ test("sleeping workspace metadata overrides its last running preview snapshot", 
   assert.equal(previewSleeping("paused", "ready"), true);
   assert.equal(previewSleeping("running", "sleeping"), true);
   assert.equal(previewSleeping("running", "ready"), false);
+});
+
+test("a publication says who made it public or private", () => {
+  const row = (visibility: "private" | "public", visibilityChangedBy?: Publication["visibilityChangedBy"]): Publication =>
+    ({ id: "p", name: "Site", url: "https://p.example/", visibility, state: "active", revision: 3, visibilityChangedBy });
+  assert.equal(visibilityChangedBy(row("private")), null);
+  assert.equal(visibilityChangedBy(row("public", { kind: "computer", id: "computer-1", name: "Captain", at: 1 })), "Made public by Captain");
+  assert.equal(visibilityChangedBy(row("private", { kind: "computer", id: "computer-1", at: 1 })), "Made private by the agent on its computer");
+  assert.equal(visibilityChangedBy(row("public", { kind: "person", id: "user-1", at: 1 })), "Made public by an account admin");
 });

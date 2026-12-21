@@ -1684,7 +1684,8 @@ impl Tools {
             | crate::publications::CONFIGURE_PREVIEW
             | crate::publications::PUBLISH
             | crate::publications::LIST
-            | crate::publications::UNPUBLISH => {
+            | crate::publications::UNPUBLISH
+            | crate::publications::SET_VISIBILITY => {
                 if !self.has(name) {
                     return Err("Preview and publishing tools require a cloud chat".into());
                 }
@@ -3559,6 +3560,7 @@ mod tests {
             ("publish_output", methods::PUBLISH_OUTPUT),
             ("list_publications", methods::LIST_PUBLICATIONS),
             ("unpublish_output", methods::UNPUBLISH_OUTPUT),
+            ("set_output_visibility", methods::SET_OUTPUT_VISIBILITY),
         ] {
             assert!(tools.has(name));
             let response = tools
@@ -3573,9 +3575,14 @@ mod tests {
             Origin::default(),
         )))
         .with_cloud_computers(true);
+        // The computer learns which chat (and so which Intern) asked.
+        assert_eq!(capture.0.lock().unwrap()[1].1["chatId"], "chat");
+        assert_eq!(capture.0.lock().unwrap()[4].1["chatId"], "chat");
         assert!(!outside.has("publish_output"));
+        assert!(!outside.has("set_output_visibility"));
         assert!(outside.call("publish_output", json!({})).await.is_err());
-        assert_eq!(capture.0.lock().unwrap().len(), 4);
+        assert!(outside.call("set_output_visibility", json!({})).await.is_err());
+        assert_eq!(capture.0.lock().unwrap().len(), 5);
     }
 
     #[tokio::test]

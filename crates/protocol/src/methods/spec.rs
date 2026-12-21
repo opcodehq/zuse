@@ -364,6 +364,7 @@ pub const METHODS: &[Method] = &[
         .activity(),
     m(LIST_PUBLICATIONS).device().read(),
     m(UNPUBLISH_OUTPUT).device().activity(),
+    m(SET_OUTPUT_VISIBILITY).device().activity(),
     // Harnesses, providers and models.
     m(LIST_HARNESSES).device().read(),
     m(CANCEL_INSTALL).device(),
@@ -1165,7 +1166,13 @@ mod tests {
         assert_eq!(publish.route, Route::Device);
         assert_eq!(publish.admission, Admission::Filesystem);
         assert_eq!(publish.forward_deadline(), Some(Duration::from_secs(900)));
-        for method in [PUBLISH_OUTPUT, CONFIGURE_PREVIEW, UNPUBLISH_OUTPUT] {
+        for method in [
+            PUBLISH_OUTPUT,
+            CONFIGURE_PREVIEW,
+            UNPUBLISH_OUTPUT,
+            SET_OUTPUT_VISIBILITY,
+        ] {
+            assert_eq!(spec(method).route, Route::Device);
             assert!(spec(method).activity);
             assert!(!spec(method).retryable_read());
             assert!(!spec(method).guest_blocked);

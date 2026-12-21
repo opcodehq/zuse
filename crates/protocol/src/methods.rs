@@ -605,6 +605,8 @@ pub const DISCORD_INTERN_CHANGE: &str = "DiscordInternChange";
 pub const PUBLISH_OUTPUT: &str = "PublishOutput";
 pub const LIST_PUBLICATIONS: &str = "ListPublications";
 pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";
+/// Switch a publication this computer created between private and public.
+pub const SET_OUTPUT_VISIBILITY: &str = "SetOutputVisibility";
 
 pub const CONFIGURE_PREVIEW: &str = "ConfigurePreview";
 
