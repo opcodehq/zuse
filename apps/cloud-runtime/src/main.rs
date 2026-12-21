@@ -1295,17 +1295,22 @@ async fn run() -> Result<()> {
                 }))
             })
         } else { None };
-        let prepared = {
-            let gateway = supervisor::serve(&authority, &mut identity, rpc.clone(), cycle.clone(), credentials.clone());
+        // Preparation done parks the gateway socket instead of closing it:
+        // the serving supervisor below carries it on, so a first turn whose
+        // model stream is relayed over it never sees a reconnect (INF-12).
+        let park = CancellationToken::new();
+        let (prepared, carried) = {
+            let gateway = supervisor::serve(&authority, &mut identity, rpc.clone(), cycle.clone(), Some(park.clone()), credentials.clone(), None);
             tokio::pin!(gateway);
             tokio::select! {
                 result = &mut preparation => {
                     match result {
                         Ok(value) => {
                             if track_preparation { zuse_cloud_runtime::workspace_wait::publish(&directory, &bootstrap, if cancel.is_cancelled() { "cancelled" } else { "ready" })?; }
+                            park.cancel();
                             cycle.cancel();
-                            gateway.await?;
-                            value
+                            let carried = gateway.await?;
+                            (value, carried)
                         }
                         Err(error) => {
                             // Failed before the repository step finished: a chat
@@ -1763,6 +1768,7 @@ async fn run() -> Result<()> {
             task_progress.as_ref(),
             runtime_updates.as_ref(),
             previews,
+            carried,
         )
         .await;
         preview_stop.cancel();
