@@ -152,9 +152,51 @@ fn string(p: &Value, key: &str) -> Result<String> {
         .to_owned())
 }
 fn revision(p: &Value) -> Result<i64> {
-    p["revision"].as_i64().filter(|r| *r > 0).ok_or_else(|| {
-        anyhow::anyhow!("The queue changed. Refresh its current revision before changing it.")
-    })
+    p["revision"]
+        .as_i64()
+        .filter(|r| *r > 0)
+        .ok_or_else(|| anyhow::anyhow!("This queued message changed. Refresh the queue."))
+}
+/// Queue verbs that act on a row as it is now, whatever its text: Send next,
+/// Steer, Send now, Move and Remove. The app can hold no revision for a row
+/// (one queued a moment ago, or listed by a read that missed it), or an old
+/// one (the row was edited, or claimed and put back). These read the row's
+/// current revision from the server instead of failing; edits keep their
+/// revision, since a changed row is a real conflict for them.
+fn follows_current_revision(name: &str, p: &Value) -> bool {
+    match name {
+        methods::SEND_QUEUED_MESSAGE_NOW
+        | methods::STEER_QUEUED_MESSAGE_NOW
+        | methods::MOVE_QUEUED_MESSAGE => true,
+        methods::REMOVE_QUEUED_MESSAGE => p["leaseId"].as_str().is_none(),
+        _ => false,
+    }
+}
+/// Row `p["id"]`'s revision in a server queue page, when it still lists it.
+fn current_revision(page: &Value, p: &Value) -> Option<i64> {
+    page["items"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == p["id"])?["revision"]
+        .as_i64()
+        .filter(|r| *r > 0)
+}
+/// The command id of the one retry at a refreshed revision: derived from
+/// the first, so a replay of the same action stays idempotent.
+fn refreshed_command_id(command_id: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{command_id}\0current-revision").as_bytes())
+    )
+}
+/// Whether the server refused a queue verb because its revision was stale.
+fn stale_revision(result: &Result<Value>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<super::CloudHttpFailure>())
+        .and_then(|super::CloudHttpFailure(_, code)| code.as_deref())
+        == Some("cloud_task_queue_changed")
 }
 /// The admission query a `CloudTaskCommand` carries: a caller that shows
 /// server-queued messages asks for a run that has to wait for its computer to
@@ -905,16 +947,27 @@ pub(super) async fn maybe_forward(
             return Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":reply})}).boxed())));
         }
         let mut p=p;
+        let gone=move|name:&str,p:&Value,page:&Value|refused_reply(name,p,"cloud_task_queue_not_found",Some(page)).map(|reply|RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":reply})}).boxed()));
+        // A row the app holds no revision for is acted on at its current one.
+        if follows_current_revision(name,&p) && p["revision"].as_i64().is_none_or(|r|r<=0) {
+            let page=queue(&api,&auth,&account,organization.as_deref(),&workspace,&string(&p,"chatId")?).await?;
+            match current_revision(&page,&p) {
+                Some(revision)=>p["revision"]=json!(revision),
+                None=>if let Some(reply)=gone(name,&p,&page) {return Ok(Some(reply));},
+            }
+        }
         let needs_snapshot=name==methods::BEGIN_QUEUED_MESSAGE_EDIT||name==methods::UPDATE_QUEUED_MESSAGE||(name==methods::FINISH_QUEUED_MESSAGE_EDIT&&p["action"]=="commit");
         let before=if needs_snapshot {Some(queue(&api,&auth,&account,organization.as_deref(),&workspace,&string(&p,"chatId")?).await?)}else{None};
         if needs_snapshot {
+            // Editing starts from the row as it is now: its text comes from this read.
+            if name==methods::BEGIN_QUEUED_MESSAGE_EDIT && let Some(revision)=before.as_ref().and_then(|page|current_revision(page,&p)) {p["revision"]=json!(revision);}
             if let Some(reply)=stale_reply(name,&p,before.as_ref()) {
                 return Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":reply})}).boxed())));
             }
             let row=queue_row(before.as_ref(),&p).ok_or_else(||anyhow::anyhow!("The queue changed. Review its current row before editing."))?;
             if name!=methods::BEGIN_QUEUED_MESSAGE_EDIT {for key in["attachments","fileRefs","skillRefs","annotations","asGoal","runSelection"]{if p.get(key).is_none(){if let Some(value)=row.get(key).or_else(||row["input"].get(key)){p[key]=value.clone();}}}}
         }
-        let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{
+        let mut request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{
             tracing::info!(
                 legacy_path = "task_commands::normalize",
                 workspace = %workspace,
@@ -932,17 +985,38 @@ pub(super) async fn maybe_forward(
         scoped(&auth,&account,organization.as_deref())?;
         let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
         command_id=Some(request.command_id.clone());
-        let attempt_failed=|attempt:&'static str,error:&anyhow::Error|{
-            tracing::warn!(workspace=%workspace,chat=?chat,method=name,command_id=%request.command_id,attempt,reason=%super::failure_log::reason(error),error=%format!("{error:#}"),"cloud task command not admitted");
+        let attempt_failed=|command:&str,attempt:&'static str,error:&anyhow::Error|{
+            tracing::warn!(workspace=%workspace,chat=?chat,method=name,command_id=%command,attempt,reason=%super::failure_log::reason(error),error=%format!("{error:#}"),"cloud task command not admitted");
         };
         let mut result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
-        if let Err(error)=&result {attempt_failed("first",error);}
+        if let Err(error)=&result {attempt_failed(&request.command_id,"first",error);}
         let retry_started = tokio::time::Instant::now();
         while retry_starting_steer(&request.action, result.as_ref().err().and_then(|e| e.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_, code)| code.as_deref()), retry_started.elapsed()) {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             scoped(&auth,&account,organization.as_deref())?;
             result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
-            if let Err(error)=&result {attempt_failed("steer-wait",error);}
+            if let Err(error)=&result {attempt_failed(&request.command_id,"steer-wait",error);}
+        }
+        // The row changed since the app read it (edited, or claimed and put
+        // back): read its current revision and send once more, under an id
+        // derived from the first. The user never sees a stale revision.
+        if name!=methods::CLOUD_TASK_COMMAND && follows_current_revision(name,&p) && stale_revision(&result) {
+            scoped(&auth,&account,organization.as_deref())?;
+            let page=queue(&api,&auth,&account,organization.as_deref(),&workspace,&request.session_id).await?;
+            match current_revision(&page,&p) {
+                None=>if let Some(reply)=gone(name,&p,&page) {return Ok(Some(reply));},
+                Some(revision) if p["revision"].as_i64()!=Some(revision)=>{
+                    tracing::info!(workspace=%workspace,chat=?chat,method=name,command_id=%request.command_id,revision,"queued row changed; sending at its current revision");
+                    p["revision"]=json!(revision);
+                    p["cloudCommandId"]=json!(refreshed_command_id(&request.command_id));
+                    request=normalize(name,&p)?;
+                    command_id=Some(request.command_id.clone());
+                    scoped(&auth,&account,organization.as_deref())?;
+                    result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+                    if let Err(error)=&result {attempt_failed(&request.command_id,"current-revision",error);}
+                }
+                Some(_)=>{}
+            }
         }
         // The exact typed body/ID is retained by this owned operation. A lost HTTP
         // response never becomes a different command or an opaque guest RPC.
@@ -953,7 +1027,7 @@ pub(super) async fn maybe_forward(
         let result=match result {Ok(value)=>value,Err(original) if original.downcast_ref::<super::TaskRejection>().is_some()||original.downcast_ref::<super::unknown_outcome::UnknownOutcome>().is_some()=>return Err(original),Err(original)=>{
             scoped(&auth,&account,organization.as_deref())?;
             match api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await{
-                Ok(value)=>value,Err(retry)=>{attempt_failed("retry",&retry);return Err(original)},
+                Ok(value)=>value,Err(retry)=>{attempt_failed(&request.command_id,"retry",&retry);return Err(original)},
             }
         }};
         scoped(&auth,&account,organization.as_deref())?;
@@ -1063,11 +1137,20 @@ fn action_failure_message(error: &str, reason: &str) -> String {
     }
     if error.contains("cannot save the selected agent") {
         with_reason(error)
+    } else if human_sentence(reason) {
+        // The cause already reads as a sentence: show it as it is, never
+        // wrapped in a second, generic one.
+        reason.to_owned()
     } else {
-        with_reason(
-            "The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.",
-        )
+        with_reason("The cloud didn't take that change. Check the queue, then try again.")
     }
+}
+
+/// Whether a failure's reason is a sentence for people (it ends like one)
+/// rather than a code such as `http 503 workspace_gateway_reconnecting`.
+fn human_sentence(reason: &str) -> bool {
+    let reason = reason.trim();
+    reason.contains(' ') && reason.ends_with(['.', '!', '?'])
 }
 
 /// Read-only projection of a durable initial admission, visibly distinct from

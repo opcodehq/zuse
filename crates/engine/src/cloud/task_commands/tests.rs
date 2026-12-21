@@ -325,7 +325,7 @@ fn an_unknown_failure_keeps_its_original_reason() {
         "Cloud service is unavailable. Try again.",
         "http 503 workspace_gateway_reconnecting",
     );
-    assert!(message.starts_with("The cloud action was not confirmed."));
+    assert!(message.starts_with("The cloud didn't take that change."));
     assert!(
         message.ends_with("(http 503 workspace_gateway_reconnecting)"),
         "{message}"
@@ -414,4 +414,119 @@ async fn a_command_the_server_never_answered_is_reported_as_not_admitted() {
         queue_command_answered_with(409, Some("cloud_task_session_not_registered")).await,
         zuse_rpc::RpcError::Capability(code) if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
     ));
+}
+
+/// ZAP-41. "Send next" on a cloud Intern's queued row reached the server
+/// with no revision (the app held none for a row queued a moment earlier)
+/// and the owner saw "The queue changed. Refresh its current revision"
+/// (2026-12-21). A queue verb that acts on the row as it is now reads the
+/// row's current revision when it has none, and sends once more at the
+/// current revision when the server says its revision is stale.
+#[tokio::test]
+async fn send_next_uses_the_rows_current_revision_and_never_surfaces_a_stale_one() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use futures::StreamExt;
+    async fn send(revision: Option<i64>, listed: bool) -> (Value, Vec<Value>) {
+        let posted = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let capture = posted.clone();
+        let rows = if listed {
+            json!([{"id":"queued-a","messageId":"m","revision":3,"text":"later","attachments":[]}])
+        } else {
+            json!([])
+        };
+        let app = Router::new()
+            .route("/v1/cloud/workspaces/workspace-a", get(|| async {
+                Json(json!({"workspaceId":"workspace-a","state":"ready","commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2}))
+            }))
+            .route("/v1/cloud/workspaces/workspace-a/task-commands/queue", get(move || {
+                let rows = rows.clone();
+                async move { Json(json!({"items":rows})) }
+            }))
+            .route("/v1/cloud/workspaces/workspace-a/task-commands", post(move |Json(body): Json<Value>| {
+                let capture = capture.clone();
+                async move {
+                    capture.lock().unwrap().push(body.clone());
+                    if body["action"]["revision"] != 3 {
+                        return (axum::http::StatusCode::CONFLICT, Json(json!({"error":"cloud_task_queue_changed"})));
+                    }
+                    (axum::http::StatusCode::OK, Json(json!({"commandId":body["commandId"],"durablyAdmitted":true})))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::auth::AuthConfig::new(&origin, root.path());
+        config.workos_client_id = None;
+        let auth = Auth::new(config);
+        let account = auth.user_id().unwrap();
+        let api = Arc::new(CloudApi::new(&origin).unwrap());
+        let mut params = json!({"cloudCommandId":"action-a","chatId":"session-a","id":"queued-a","explicit":true});
+        if let Some(revision) = revision {
+            params["revision"] = json!(revision);
+        }
+        let reply = maybe_forward(
+            api,
+            auth,
+            account,
+            None,
+            "workspace-a".into(),
+            methods::STEER_QUEUED_MESSAGE_NOW,
+            params,
+            17,
+        )
+        .await
+        .expect("a stale or missing revision is never the user's error")
+        .unwrap();
+        let zuse_rpc::RpcReply::Stream(mut stream) = reply else {
+            panic!("forward reply must preserve RPC envelope")
+        };
+        let frame = stream.next().await.unwrap();
+        server.abort();
+        let posted = posted.lock().unwrap().clone();
+        (frame["ok"].clone(), posted)
+    }
+
+    // No revision held: the current one is read first, one admission.
+    let (reply, posted) = send(None, true).await;
+    assert_eq!(reply["sent"], true, "{reply}");
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["action"]["revision"], 3);
+
+    // A stale revision: refused once, then sent at the current revision
+    // under a derived id (a replay of the same click stays idempotent).
+    let (reply, posted) = send(Some(2), true).await;
+    assert_eq!(reply["sent"], true, "{reply}");
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1]["action"]["revision"], 3);
+    assert_ne!(posted[1]["commandId"], posted[0]["commandId"]);
+    assert_eq!(
+        posted[1]["commandId"],
+        json!(refreshed_command_id("action-a"))
+    );
+
+    // The row already left the queue: "not sent", never an error.
+    let (reply, posted) = send(None, false).await;
+    assert_eq!(reply["sent"], false, "{reply}");
+    assert!(posted.is_empty());
+}
+
+/// ZAP-42. A failure whose cause is already a sentence shows that sentence
+/// alone, never wrapped in a generic one with nested parentheses (the owner
+/// saw "Couldn't send … (The cloud action was not confirmed. … (The queue
+/// changed. …))" on 2026-12-21).
+#[test]
+fn a_failure_reads_as_one_short_sentence() {
+    let message = action_failure_message(
+        "This queued message changed. Refresh the queue.",
+        "This queued message changed. Refresh the queue.",
+    );
+    assert_eq!(message, "This queued message changed. Refresh the queue.");
+    let coded = action_failure_message("x", "http 500 boom");
+    assert_eq!(coded.matches('(').count(), 1, "{coded}");
 }
