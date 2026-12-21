@@ -4927,27 +4927,44 @@ impl AppState {
     /// sent until the session takes over, never an empty pane (ZAP-43,
     /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
     pub(crate) fn reply_awaited(&self, chat: &str, now: DateTime<Utc>) -> bool {
-        if self.selected_chat.as_deref() != Some(chat) || reply_drawn(&self.transcript) {
+        if self.selected_chat.as_deref() != Some(chat) {
             return false;
         }
-        let Some(asked) = self
-            .transcript
-            .iter()
-            .rev()
-            .find(|entry| entry.role == zuse_model::MessageRole::User)
-        else {
+        let Some(asked) = self.newest_unanswered_at() else {
             return false;
         };
-        let age = now.timestamp_millis() - asked.created_at;
-        if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked.created_at <= 0 {
+        let age = now.timestamp_millis() - asked;
+        if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked <= 0 {
             return false;
         }
         self.session_for(chat).is_none_or(|session| {
             session.status == zuse_protocol::SessionStatus::Idle
-                && session.updated_at.timestamp_millis() <= asked.created_at
+                && session.updated_at.timestamp_millis() <= asked
                 && session
                     .last_completed_turn_at
-                    .is_none_or(|at| at.timestamp_millis() <= asked.created_at)
+                    .is_none_or(|at| at.timestamp_millis() <= asked)
+        })
+    }
+
+    /// When the chat in front's newest message with no reply drawn was sent:
+    /// a message shown before its host confirmed it (an echo), else the
+    /// transcript's newest user message when nothing answers it yet.
+    fn newest_unanswered_at(&self) -> Option<i64> {
+        let echo = self
+            .pending_echoes()
+            .iter()
+            .filter(|entry| entry.role == zuse_model::MessageRole::User)
+            .map(|entry| entry.created_at)
+            .max();
+        echo.or_else(|| {
+            if reply_drawn(&self.transcript) {
+                return None;
+            }
+            self.transcript
+                .iter()
+                .rev()
+                .find(|entry| entry.role == zuse_model::MessageRole::User)
+                .map(|entry| entry.created_at)
         })
     }
 
@@ -5038,13 +5055,8 @@ impl AppState {
                 .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
         });
         let awaited = self
-            .transcript
-            .iter()
-            .rev()
-            .find(|entry| entry.role == zuse_model::MessageRole::User)
-            .and_then(|entry| {
-                DateTime::<Utc>::from_timestamp_millis(entry.created_at + REPLY_AWAIT_MS)
-            });
+            .newest_unanswered_at()
+            .and_then(|at| DateTime::<Utc>::from_timestamp_millis(at + REPLY_AWAIT_MS));
         stale
             .chain(offline)
             .chain(grace)

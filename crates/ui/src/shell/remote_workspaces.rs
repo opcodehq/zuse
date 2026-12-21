@@ -1829,6 +1829,8 @@ mod tests {
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
+        /// Requests the server admitted (`CloudTaskCommand`).
+        admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
         /// row), and every read asked of it.
@@ -1883,6 +1885,21 @@ mod tests {
                     .ok_or_else(|| zuse_rpc::RpcError::UnknownMethod(method.to_owned()));
             }
             use std::sync::atomic::Ordering::SeqCst;
+            // The server's admission of a message from a cloud computer's
+            // composer (a cloud chat's or a cloud Intern's, one path): a
+            // foreground run asks it to wake a sleeping computer.
+            if method == methods::CLOUD_TASK_COMMAND {
+                let request = params["request"].clone();
+                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+                    self.wakes.fetch_add(1, SeqCst);
+                }
+                self.admitted.lock().unwrap().push(request.clone());
+                return Ok(zuse_rpc::RpcReply::Value(json!({
+                    "accountId": params["expectedAccountId"],
+                    "organizationId": params["expectedOrganizationId"],
+                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
+                })));
+            }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
@@ -2935,8 +2952,19 @@ mod tests {
                     .any(|echo| format!("{:?}", echo.parts).contains("yoo")),
                 "the message is in the chat"
             );
-            assert!(c.send_pending(&coordinator, Utc::now()), "working line");
+            // The working line (and Stop) from the moment it shows.
+            let activity = crate::turn_activity::TurnActivity::local(c, &coordinator, Utc::now());
+            assert!(
+                matches!(activity.line, crate::turn_activity::Line::Working { .. }),
+                "working line: {activity:?}"
+            );
+            assert!(activity.running());
         });
+        // It went the one way every cloud conversation writes: admitted by
+        // the server for its chat, which wakes the sleeping computer. (ZAP-44)
+        let admitted = controller.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1, "admitted once");
+        assert_eq!(admitted[0]["sessionId"], coordinator.as_str());
         assert!(
             controller.wakes.load(std::sync::atomic::Ordering::SeqCst) >= 1,
             "the message woke its computer"
