@@ -656,8 +656,7 @@ impl Pickers {
             .cloud
             .connection_choices
             .borrow()
-            .get(&target_agent)
-            .cloned();
+            .remembered(target_agent);
         self.cloud
             .offers
             .offers
@@ -893,8 +892,8 @@ impl Pickers {
                     .then(|| {
                         self.state
                             .read(cx)
-                            .engine
-                            .cloud_target()
+                            .engine()
+                            .and_then(|engine| engine.cloud_target())
                             .map(|target| target.workspace)
                     })
                     .flatten()
