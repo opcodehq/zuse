@@ -3996,6 +3996,7 @@ impl Shell {
         self.close_stale_snooze_dialog(&local, cx);
         self.sync_workspace_selection(cx);
         self.sync_private_pane_scope(cx);
+        self.recheck_awaited_intern(cx);
         if state.read(cx).workspace_switch_requested && self.runtime_change_task.is_none() {
             state.update(cx, |state, cx| {
                 state.workspace_switch_requested = false;
