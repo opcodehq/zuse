@@ -1,0 +1,155 @@
+---
+title: "Zuse 0.29: AI Interns, shared team memory, and built-in Tailscale"
+seoTitle: "Zuse 0.29: AI Interns, team memory & Tailscale"
+description: "Zuse 0.29 ships AI Interns with shared team memory, starter templates, built-in Tailscale, unlimited open models, a faster harness, and grouped threads."
+date: "2026-12-22"
+category: "News"
+related: ["ai-interns-with-shared-team-memory", "share-a-coding-agent-with-your-team", "how-your-phone-finds-your-computer"]
+timeToRead: "6 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Release", hex: "#38BDF8" },
+    { name: "Agents", hex: "#84CC16" },
+  ]
+faq:
+  - q: "What happened to Zappers in Zuse 0.29?"
+    a: "Zappers are now called Interns. Your existing Interns, chats, Slack channels, and Discord channels carry over automatically, and older Zuse clients keep working."
+  - q: "Do I still need the separate Tailscale app to reach my computer?"
+    a: "No. Zuse 0.29 embeds Tailscale directly. Turn it on in Settings -> Remote access, finish sign-in in your browser, and reach your computers over your tailnet from desktop, web, iOS, or Android."
+  - q: "Where does the Unlimited open models add-on work?"
+    a: "Once you buy the Unlimited open models add-on in Billing on desktop or web, covered open models like DeepSeek, Kimi, Qwen, and GLM run without spending credits in both cloud chats and local chats on your own computers."
+  - q: "Are AI Interns turned on by default in 0.29?"
+    a: "Not yet. Interns are still an experimental feature behind Settings -> Experimental -> Interns, so you can opt in when you are ready."
+  - q: "How do I upgrade to Zuse 0.29?"
+    a: "Restart the desktop app to apply the automatic update, or download the latest 0.29.1 installer for macOS, Windows, or Linux from zuse.sh/download. Update the iOS or Android app to get the new Tailscale settings and model controls."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+**Zuse 0.29** (0.29.0 and 0.29.1) brings AI Interns with shared team memory, built-in Tailscale that works without the separate Tailscale app, an Unlimited open models add-on for local and cloud chats, and a faster built-in Zuse harness. It also adds grouped threads in the Activity sidebar, LaTeX math rendering, instant multi-account switching, and Antigravity (`agy`) pre-installed on cloud computers.
+
+We make Zuse, an open-source desktop and cloud workspace for running coding agents in parallel. Below is what shipped across 0.29.0, 0.29.1, and the follow-up fixes, what is still rough, and how to upgrade.
+
+<AnswerTiles
+	label="What to try first in Zuse 0.29"
+	tiles={[
+		{ icon: "agents", when: "You run recurring reviews or triage", pick: "AI Interns + team memory" },
+		{ icon: "phone", when: "You check agents away from your desk", pick: "Built-in Tailscale" },
+		{ icon: "bolt", when: "You want open models without credits", pick: "Unlimited add-on" },
+		{ icon: "layers", when: "Your sidebar has too many threads", pick: "Grouped Activity" },
+	]}
+/>
+
+## AI Interns get shared team memory, templates, and handoff digests
+
+First, a rename: **Zappers are now Interns**. An Intern is a persistent coordinator with its own goal, backlog of issues, and notes that delegates code changes to worker threads on separate Git worktrees (independent checkouts and branches of your repository). Your existing Interns, chats, and Slack or Discord channels carry over automatically, and older clients keep working.
+
+In 0.29, Interns gain **shared team memory** across your workspace. Instead of each agent starting from scratch or keeping lessons trapped in private notes, Interns can read and write a shared store rooted at `TEAM.md`, with deeper guides in `knowledge/` and architectural notes in `decisions/`.
+
+Every write checks an `expectedVersion` number so two Interns never overwrite each other's edits. Shared memory is always injected as untrusted data rather than system instructions, so nothing written there can expand permissions or approve an action.
+
+Three additions in 0.29.1 make Interns much faster to set up and follow:
+
+- **Seed memory from your repo.** New shared team memory can seed itself from your repository's existing guidance files in priority order (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, and `README.md`), appending cleanly without overwriting edits you already made to `TEAM.md`.
+- **One-click starter templates.** The **New Intern** form now offers four ready-made templates that pre-fill the role, rules, suggested schedule, and mascot while keeping your machine, repository, and model choices intact.
+- **Concise handoff digests.** Interns can generate a short digest summarizing recently shipped issues, linked pull requests, in-review work, recent runs, and shared team memory updates so teammates can catch up in seconds.
+
+| Starter template | What it handles | Suggested cadence |
+| --- | --- | --- |
+| Slack Bug Triager | Repro checks, deduplication, severity | Slack mentions, daily 9am |
+| PR Reviewer | First-pass correctness and test checks | Open PRs, every 2 hours |
+| CI & Release Watcher | Failing jobs, flakes, release blockers | Every 30 min, pre-release |
+| Docs Keeper | README, runbook, and API doc drift | Weekly Fridays, post-merge |
+
+<StepFlow
+	label="How an Intern goes from repo docs to a handoff digest"
+	steps={[
+		{ icon: "book", title: "Seed", text: "Reads AGENTS.md & docs" },
+		{ icon: "agents", title: "Template", text: "Pick a starter role" },
+		{ icon: "branch", title: "Delegate", text: "Workers edit in worktrees" },
+		{ icon: "review", title: "Digest", text: "Shipped PRs & memory", lit: true },
+	]}
+/>
+
+Team workspace cloud Interns also now accept direct connections and member answers reliably, just like personal ones. On desktop and web, Interns now have 26 animated blob mascots (choose flat or 3D in Appearance settings) and start with a calm thinking line instead of a blank pane. For the full deep dive, read our [guide to AI Interns with shared team memory](/blog/ai-interns-with-shared-team-memory).
+
+<Callout title="Interns are still experimental">
+Interns stay off by default behind **Settings -> Experimental -> Interns**. Turn the flag on locally to try them on your own machine before connecting a team workspace or Slack channel.
+</Callout>
+
+## Built-in Tailscale works end to end without the system app
+
+Previously, reaching your desktop Zuse instance over a **tailnet** (your private WireGuard mesh network) meant installing and running the separate Tailscale or Headscale app on that computer.
+
+Zuse 0.29 removes that system dependency and embeds Tailscale directly. Open **Settings -> Remote access**, turn on **Tailscale**, and finish sign-in in your browser. Once connected, your own devices reach that computer at home or away without an extra approval step.
+
+On iPhone and iPad, a new dedicated **Tailscale** screen in Settings shows your live tailnet status alongside your other remote routes.
+
+## Unlimited open models and instant multi-account switching
+
+You can now buy the **Unlimited open models** add-on directly inside **Settings -> Plan & usage -> Billing** on desktop and web. It bills monthly, separately from your Cloud compute plan.
+
+Covered open models, including **DeepSeek**, **Kimi** (with Kimi K3.1 Pro and Inkling 2 Mini added in 0.29), **Qwen**, and **GLM**, display an **Unlimited** badge in the model picker and run without spending credits. With the add-on active, those open models work in both cloud chats and local chats on your own computers, while local chats never spend credit models.
+
+If you connect more than one account for a provider (for example, two ChatGPT or Claude accounts), **multi-account selection** now takes effect immediately when you pick an account in the composer. All connected accounts also appear together in your usage limits view, so you do not have to guess which account has quota left.
+
+<Callout title="Cloud compute vs. model tokens">
+Zuse Cloud plans ($1 for the first week with 8 vCPU-hours, then $20 per month for 160 vCPU-hours, or Cloud Max from $50 to $200 per month) still pay for cloud computers only. Your model usage comes from your own connected subscriptions, API keys, or the optional Unlimited open models add-on. See [Zuse pricing](/pricing) for the full breakdown.
+</Callout>
+
+## Faster Zuse harness with patches, WebSockets, and OS sandboxing
+
+Zuse's built-in **Zuse harness** (the coding agent that talks directly to model providers without a separate CLI) received four under-the-hood upgrades in 0.29:
+
+- **Patch-based edits (`apply_patch`).** Instead of rewriting entire files for small edits, the harness applies structured patches directly, cutting token usage and edit latency.
+- **Persistent Responses WebSockets.** For OpenAI Responses endpoints, the harness reuses open WebSocket sessions and sends incremental `previous_response_id` turns instead of re-sending the whole payload over a fresh connection.
+- **Native OS sandboxing.** Supervised commands run inside native operating-system sandboxes with no external binaries to install: kernel **Landlock** on Linux and **Seatbelt** (`sandbox-exec`) on macOS, supporting read-only or workspace-write policies.
+- **Progress narration.** Long tool runs narrate what the agent is doing as it goes, so you can tell at a glance whether it is on track.
+
+Across desktop, web, iOS, and Android, chats using the Zuse harness now show the model maker's logo instead of the generic Zuse harness logo, making multi-model sidebars easier to scan.
+
+## Grouped Activity sidebar, LaTeX math, and Cloud Antigravity
+
+Three everyday quality-of-life additions round out the release:
+
+- **Grouped Activity sidebar.** You can now create named, color-tinted thread groups that hold related chats together across different projects and computers. A grouped thread stays inside its group in **Active** or **Pinned** even while running, instead of jumping away to the **Working** shelf.
+- **LaTeX math rendering.** Inline and block LaTeX equations now render natively in desktop chats, web chats, and markdown previews, so algorithm notes, benchmarks, and ML discussions stay readable.
+- **Antigravity (`agy`) on Zuse Cloud.** Google's Antigravity ACP server is now baked into Zuse Cloud base images (shipping with Gemini 3.7 Flash and Gemini 3.1 Pro in the base catalog). 0.29 also enables mid-turn steering for Antigravity and fixes question cards to show readable option labels instead of raw constant names.
+
+<TickGrid
+	label="Where Zuse 0.29 features run"
+	columns={["Desktop (Free)", "Zuse Cloud", "iOS / Android"]}
+	rows={[
+		{ name: "AI Interns & shared team memory", cells: [{ state: "part", note: "Experimental" }, { state: "part", note: "Experimental" }, { state: "part", note: "View & reply" }] },
+		{ name: "Built-in Tailscale", cells: ["yes", "no", { state: "yes", note: "iOS settings" }] },
+		{ name: "Unlimited open models add-on", cells: [{ state: "part", note: "With add-on" }, { state: "part", note: "With add-on" }, { state: "part", note: "With add-on" }] },
+		{ name: "Faster Zuse harness & OS sandbox", cells: ["yes", "yes", "no"] },
+		{ name: "Grouped Activity sidebar", cells: ["yes", "yes", "no"] },
+		{ name: "LaTeX math rendering", cells: ["yes", "yes", "no"] },
+		{ name: "Antigravity (agy) built in", cells: [{ state: "part", note: "One-click install" }, "yes", "no"] },
+	]}
+/>
+
+## How to upgrade
+
+1. **Desktop (macOS, Windows, Linux):** Restart Zuse to apply the automatic update, or grab the latest **0.29.1** installer from the [download page](/download).
+2. **Zuse Cloud:** Cloud computers pick up the updated runtime and baked-in Antigravity base automatically on their next start. Existing chats and workspaces carry over.
+3. **iOS and Android:** Update the mobile app to get the dedicated Tailscale settings screen, reasoning slider, and favorite models list.
+4. **Optional opt-ins:** Turn on **Settings -> Experimental -> Interns** to try starter templates and shared team memory, or open **Settings -> Remote access** to enable built-in Tailscale.
+
+## What's still rough
+
+We want the limits to be clear before you move a whole team onto new 0.29 features:
+
+- **Interns are still behind an experimental flag.** Shared team memory works across an organization workspace on Zuse Cloud, but an individual cloud Intern coordinator is still private to its creator today, and Plan mode is not available inside coordinator chats.
+- **OS sandboxing covers Linux and macOS.** The Zuse harness's native Landlock and Seatbelt sandboxes target Linux and macOS; Windows still relies on standard approval controls.
+- **No LaTeX math on mobile yet.** LaTeX rendering shipped for desktop and web markdown first; mobile still shows raw math syntax.
+- **Slack and GitHub limits on Cloud.** Cloud repositories still require GitHub, and in Slack `@Zuse` threads only the person who started the task can continue it from Slack (teammates can continue shared chats in Zuse).
+
+Read the full list of fixes and smaller polish items in the [complete changelog](/changelog), or check the [Interns documentation](https://docs.zuse.sh/composer/interns) to set up your first template.
