@@ -165,6 +165,17 @@ impl RuntimeControl {
         row: &Value,
         agent: &str,
     ) -> Result<Option<ModelBinding>, ApiError> {
+        self.bind_task_agent_with_payer_tx(tx, row, agent, None)
+            .await
+    }
+
+    pub(in crate::runtime) async fn bind_task_agent_with_payer_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        agent: &str,
+        preferred_connection_id: Option<&str>,
+    ) -> Result<Option<ModelBinding>, ApiError> {
         let config = &row["request_config"];
         let initial_id = config["agentConnectionId"].as_str();
         if initial_id.is_none()
@@ -275,15 +286,24 @@ impl RuntimeControl {
         };
         // The chat starter's own row in this workspace, else a shared one.
         // A member's own API key counts as a personal key for the policy.
-        let candidates: Vec<(String,String,Option<String>)> = sqlx::query_as("SELECT owner_id,connection_id,member_id FROM cloud_agent_connections WHERE owner_id=$1 AND (member_id=$2 OR member_id IS NULL) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (member_id IS NOT NULL OR method='api-key') AND (NOT $4 OR (member_id IS NULL AND method='api-key')) AND NOT ($5 AND member_id IS NOT NULL AND method='api-key') ORDER BY CASE WHEN member_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
-            .bind(account).bind(actor).bind(agent).bind(shared).bind(personal_keys_off).fetch_all(&mut **tx).await?;
+        let candidates: Vec<(String,String,Option<String>)> = sqlx::query_as("SELECT owner_id,connection_id,member_id FROM cloud_agent_connections WHERE owner_id=$1 AND (member_id=$2 OR member_id IS NULL) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (member_id IS NOT NULL OR method='api-key') AND (NOT $4 OR (member_id IS NULL AND method='api-key')) AND NOT ($5 AND member_id IS NOT NULL AND method='api-key') ORDER BY CASE WHEN $6::text IS NOT NULL AND connection_id=$6 THEN 0 WHEN member_id=$2 THEN 1 ELSE 2 END,connection_id LIMIT 2")
+            .bind(account).bind(actor).bind(agent).bind(shared).bind(personal_keys_off).bind(preferred_connection_id).fetch_all(&mut **tx).await?;
         let missing = if shared {
             "workspace_model_connection_required_for_shared_edit"
         } else {
             "agent_connection_required"
         };
-        let (owner, id) = unbound_connection(candidates, agent, account, actor)
-            .ok_or_else(|| ApiError::conflict(missing))?;
+        let (owner, id) = if let Some(preferred) = preferred_connection_id {
+            candidates
+                .iter()
+                .find(|(_, cid, _)| cid == preferred)
+                .map(|(o, c, _)| (o.clone(), c.clone()))
+                .or_else(|| unbound_connection(candidates, agent, account, actor))
+                .ok_or_else(|| ApiError::conflict(missing))?
+        } else {
+            unbound_connection(candidates, agent, account, actor)
+                .ok_or_else(|| ApiError::conflict(missing))?
+        };
         let connection = ModelBinding::new(&owner, &id);
         self.require_shared_model_tx(tx, row, &connection).await?;
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{agentConnectionBindings}',COALESCE(request_config->'agentConnectionBindings','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)) WHERE workspace_id=$1")

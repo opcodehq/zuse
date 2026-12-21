@@ -194,12 +194,15 @@ async fn read_plan(handle: &EngineHandle, owner: &Owner) -> Option<bool> {
     if !bound(&value, owner) {
         return None;
     }
-    value["data"]["subscribed"].as_bool().or_else(|| {
-        zuse_model::cloud_billing::cloud_subscribed(
-            &value["data"],
-            chrono::Utc::now().timestamp_millis(),
-        )
-    })
+    value["data"]["canRunCloud"]
+        .as_bool()
+        .or_else(|| value["data"]["subscribed"].as_bool())
+        .or_else(|| {
+            zuse_model::cloud_billing::cloud_subscribed(
+                &value["data"],
+                chrono::Utc::now().timestamp_millis(),
+            )
+        })
 }
 
 /// Follow the signed-in account and keep its subscription answer current.
