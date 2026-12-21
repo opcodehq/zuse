@@ -4001,6 +4001,10 @@ impl Shell {
                 state.workspace_switch_requested = false;
                 cx.notify();
             });
+            tracing::info!(
+                host = state.read(cx).has_workspace_runtime_host(),
+                "workspace switch: replacing the foreground runtime"
+            );
             if state.read(cx).has_workspace_runtime_host() {
                 self.space_boot_applied = self.workspace_switch_landing;
                 // The device host retains the original execution graph. Only
