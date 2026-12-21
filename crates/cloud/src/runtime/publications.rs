@@ -547,7 +547,13 @@ impl RuntimeControl {
         let row = lock(&mut tx, id).await?;
         row.runtime_owner(&source)?;
         let result = self
-            .apply_change(&mut tx, &row, computer(workspace, None), &r, Change::Unpublish)
+            .apply_change(
+                &mut tx,
+                &row,
+                computer(workspace, None),
+                &r,
+                Change::Unpublish,
+            )
             .await?;
         tx.commit().await?;
         Ok(result)

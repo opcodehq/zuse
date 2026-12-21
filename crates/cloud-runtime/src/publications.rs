@@ -43,7 +43,9 @@ impl PublicationRpc {
         })
     }
     async fn call(&self, method: &str, mut params: Value) -> Result<Value> {
-        let actor = params["chatId"].as_str().and_then(|chat| (self.interns)(chat));
+        let actor = params["chatId"]
+            .as_str()
+            .and_then(|chat| (self.interns)(chat));
         if let Some(object) = params.as_object_mut() {
             object.remove("targetDeviceId");
             object.remove("chatId");
@@ -747,9 +749,7 @@ mod tests {
         const FOREIGN: &str = "0b7a3f8e-34c1-4bd0-9a39-5b0f3b7d2a11";
         const REQUEST: &str = "a0d3a5c2-8f1e-4a7e-9a55-0f3c1d2e4b6a";
         type Calls = Arc<Mutex<Vec<(String, Value)>>>;
-        let publication = |visibility: &str, revision: i64| {
-            json!({"id":ID,"name":"Site","url":"https://p.example/","visibility":visibility,"state":"active","revision":revision,"versionId":"version","sourceWorkspaceId":"workspace"})
-        };
+        let publication = |visibility: &str, revision: i64| json!({"id":ID,"name":"Site","url":"https://p.example/","visibility":visibility,"state":"active","revision":revision,"versionId":"version","sourceWorkspaceId":"workspace"});
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("index.html"), b"snapshot").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -759,7 +759,9 @@ mod tests {
             let (origin, first) = (origin.clone(), publication("private", 1));
             move |State(calls): State<Calls>, Json(body): Json<Value>| async move {
                 calls.lock().unwrap().push(("begin".into(), body));
-                Json(json!({"publication":first,"versionId":"version","uploads":[{"path":"index.html","url":format!("{origin}/object"),"headers":{"content-length":"8","if-none-match":"*"}}]}))
+                Json(
+                    json!({"publication":first,"versionId":"version","uploads":[{"path":"index.html","url":format!("{origin}/object"),"headers":{"content-length":"8","if-none-match":"*"}}]}),
+                )
             }
         };
         let committed = publication("private", 2);
@@ -770,7 +772,10 @@ mod tests {
         let visibility = move |State(calls): State<Calls>,
                                UrlPath(id): UrlPath<String>,
                                Json(body): Json<Value>| async move {
-            calls.lock().unwrap().push((format!("visibility {id}"), body.clone()));
+            calls
+                .lock()
+                .unwrap()
+                .push((format!("visibility {id}"), body.clone()));
             if id == FOREIGN {
                 return (
                     StatusCode::FORBIDDEN,
@@ -840,7 +845,10 @@ mod tests {
         assert_eq!(private["visibility"], "private");
         let last = calls.lock().unwrap().last().unwrap().1.clone();
         assert_eq!(last["visibility"], "private");
-        assert!(last.get("actorName").is_none(), "a plain chat names no Intern");
+        assert!(
+            last.get("actorName").is_none(),
+            "a plain chat names no Intern"
+        );
         assert!(last.get("chatId").is_none());
         let foreign = rpc.handle(methods::SET_OUTPUT_VISIBILITY, json!({"publicationId":FOREIGN,"requestId":REQUEST,"expectedRevision":1,"visibility":"public"})).await;
         let Err(RpcError::Failed(message)) = foreign else {

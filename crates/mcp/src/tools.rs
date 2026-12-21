@@ -3581,7 +3581,12 @@ mod tests {
         assert!(!outside.has("publish_output"));
         assert!(!outside.has("set_output_visibility"));
         assert!(outside.call("publish_output", json!({})).await.is_err());
-        assert!(outside.call("set_output_visibility", json!({})).await.is_err());
+        assert!(
+            outside
+                .call("set_output_visibility", json!({}))
+                .await
+                .is_err()
+        );
         assert_eq!(capture.0.lock().unwrap().len(), 5);
     }
 
