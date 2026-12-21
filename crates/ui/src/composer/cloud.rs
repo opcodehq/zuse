@@ -281,6 +281,68 @@ impl Composer {
         self.reconcile_pre_uploads(cx);
         cx.notify();
     }
+    /// A composer on a computer in Cloud that is opened like another
+    /// computer (a cloud Intern's, its threads') is bound to its chat in
+    /// front exactly as a cloud chat's composer is ([`Self::set_cloud_task`]):
+    /// send, queue, Send next, Steer, edits, answers, Stop and model changes
+    /// go to the server through this computer's controller. The computer's
+    /// own engine is only read (transcript, sessions), so a direct
+    /// connection that is down, or that a team computer never answers,
+    /// breaks no write. One write path for cloud chats and cloud Interns
+    /// (ZAP-44, 2026-12-21).
+    pub(crate) fn follow_cloud_computer(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some((target, row)) = state.cloud_writes.as_ref() else {
+            return;
+        };
+        let Some(chat) = state.selected_chat.clone() else {
+            return;
+        };
+        if self.cloud.native.as_ref().is_some_and(|task| {
+            task.target.workspace == target.workspace && task.target.initial_session == chat
+        }) {
+            return;
+        }
+        let mut config = row.clone();
+        if !config.is_object() {
+            config = json!({});
+        }
+        // Before its computer lists the chat (asleep, starting, or never
+        // connected here), an Intern's coordinator runs its Intern's model,
+        // with full access (Interns run full access).
+        if let Some(model) = state
+            .coordinator_for_chat(&chat)
+            .map(|intern| intern.config.coordinator_model.clone())
+        {
+            config["agent"] = json!(model.harness);
+            config["model"] = json!(model.model);
+            if let Some(options) = model.model_options {
+                config["modelOptions"] = Value::Object(options);
+            }
+            config["runtimeMode"] = json!("full-access");
+        }
+        if let Some(chat_config) = state
+            .selected_chat_row()
+            .and_then(|row| row.config.as_ref())
+        {
+            config["agent"] = serde_json::to_value(chat_config.harness).unwrap_or(Value::Null);
+            config["model"] = json!(chat_config.model);
+            config["reasoning"] =
+                serde_json::to_value(chat_config.reasoning).unwrap_or(Value::Null);
+            config["modelOptions"] = Value::Object(chat_config.model_options.clone());
+            config["sandbox"] = serde_json::to_value(chat_config.sandbox).unwrap_or(Value::Null);
+        }
+        let mut target = target.clone();
+        target.initial_session = chat;
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        let asleep = state.computer_asleep();
+        self.set_cloud_task(target, config, cx);
+        // A message to a sleeping computer asks the server to wake it.
+        self.set_cloud_task_sleeping(asleep);
+    }
+
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
         self.cloud.task = None;
         self.cloud.unknown = Default::default();
@@ -964,7 +1026,7 @@ impl Composer {
     }
     /// Where a cloud conversation's commands go: `None` for a chat on a
     /// computer this app reaches directly.
-    pub(super) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
+    pub(crate) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| task.target.clone())
     }
 
@@ -1099,7 +1161,7 @@ impl Composer {
                             // Saved: the row stays until the server's queue lists it.
                             let session=target.initial_session.clone();let revision=value["data"]["revision"].as_i64().unwrap_or(1);
                             this.state.update(cx,|state,cx|{
-                                state.cloud_queue_revisions.insert((session.clone(),id.to_owned()),revision);
+                                state.remember_queued_revision(&session,id,revision);
                                 state.set_optimistic_queued(&session,id,crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()));
                                 cx.notify();
                             });

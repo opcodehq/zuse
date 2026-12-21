@@ -432,9 +432,11 @@ pub(crate) fn open_cloud_window_with_draft(
     use sha2::{Digest, Sha256};
     let key = Sha256::digest(format!("{}\0{}", target.subject, target.workspace).as_bytes());
     boot.data_dir = boot.data_dir.join("cloud-ui").join(format!("{key:x}"));
-    boot.target = Some(state::RemoteTarget::Cloud(target));
+    boot.target = Some(state::RemoteTarget::Cloud(target.clone()));
     let state = cx.new(|cx| {
         let mut state = state::AppState::new();
+        // Its composer writes through the server, as every cloud chat's.
+        state.cloud_writes = Some((target, serde_json::json!({})));
         state.pending_cloud_resume = draft;
         state.watch_clock_transitions(cx);
         state

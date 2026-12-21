@@ -4033,8 +4033,15 @@ impl Shell {
             .collect();
         self.computers
             .retain_cloud(|known| known == key || live.contains(known));
+        let row = self
+            .state
+            .read(cx)
+            .cloud_sidebar_workspace(&target.workspace, cx)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
         if let Some(client) = self.computers.client_of(&key) {
             client.update(cx, |state, cx| {
+                state.cloud_writes = Some((target.clone(), row));
                 if !state.interns.iter().any(|z| z.id == intern.id) {
                     state.interns.push(intern);
                     cx.notify();
@@ -4048,11 +4055,12 @@ impl Shell {
         use sha2::{Digest, Sha256};
         let scope = Sha256::digest(format!("{}\0{}", target.subject, target.workspace).as_bytes());
         boot.data_dir = boot.data_dir.join("cloud-ui").join(format!("{scope:x}"));
-        boot.target = Some(crate::state::RemoteTarget::Cloud(target));
+        boot.target = Some(crate::state::RemoteTarget::Cloud(target.clone()));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
             state.sidebar_only = true;
             state.hosted_on_cloud_computer = true;
+            state.cloud_writes = Some((target, row));
             state.computer_label = Some(label.clone());
             state.interns = vec![intern];
             state.watch_clock_transitions(cx);

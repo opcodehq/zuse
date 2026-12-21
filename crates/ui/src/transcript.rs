@@ -5393,9 +5393,16 @@ impl Transcript {
     pub fn set_bottom_clearance(&mut self, height: f32, cx: &mut Context<Self>) {
         if (self.bottom_clearance - height).abs() > 0.5 {
             self.bottom_clearance = height;
+            // The last row carries the clearance as its bottom pad: measure it
+            // again whenever the stack under the transcript changes (a question
+            // card opening, a banner), or its content stays behind the card
+            // (2026-12-21, a team Intern's newest message drawn under its
+            // question card). A transcript at the bottom stays there.
+            self.remeasure_last_row();
             if self.own_turn.is_some() {
-                self.remeasure_last_row();
                 self.own_turn_kick = true;
+            } else if self.pinned {
+                self.list.scroll_to_end();
             }
             cx.notify();
         }

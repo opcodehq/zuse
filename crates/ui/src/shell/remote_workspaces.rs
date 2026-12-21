@@ -1829,6 +1829,8 @@ mod tests {
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
+        /// Requests the server admitted (`CloudTaskCommand`).
+        admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
         /// row), and every read asked of it.
@@ -1883,6 +1885,21 @@ mod tests {
                     .ok_or_else(|| zuse_rpc::RpcError::UnknownMethod(method.to_owned()));
             }
             use std::sync::atomic::Ordering::SeqCst;
+            // The server's admission of a message from a cloud computer's
+            // composer (a cloud chat's or a cloud Intern's, one path): a
+            // foreground run asks it to wake a sleeping computer.
+            if method == methods::CLOUD_TASK_COMMAND {
+                let request = params["request"].clone();
+                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+                    self.wakes.fetch_add(1, SeqCst);
+                }
+                self.admitted.lock().unwrap().push(request.clone());
+                return Ok(zuse_rpc::RpcReply::Value(json!({
+                    "accountId": params["expectedAccountId"],
+                    "organizationId": params["expectedOrganizationId"],
+                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
+                })));
+            }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
@@ -2306,6 +2323,66 @@ mod tests {
             "{working:?}"
         );
         assert_eq!(line(&local, cx), working);
+
+        // The turn completes before its reply's transcript frame lands (the
+        // computer is read through a relay): the line stays, never a blank
+        // gap, until the reply is drawn. (ZAP-43, 2026-12-21)
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                let mut session = state.session_for(&coordinator).unwrap().clone();
+                session.status = zuse_protocol::SessionStatus::Idle;
+                session.started_at = None;
+                session.last_completed_turn = Some("turn-1".into());
+                session.last_completed_turn_at = Some(Utc::now());
+                session.updated_at = Utc::now();
+                state.apply_sessions(vec![session]);
+            });
+        }
+        let landing = Line::Working {
+            since: None,
+            notice: None,
+        };
+        assert_eq!(line(&client, cx), landing, "the reply is still on its way");
+        assert_eq!(line(&local, cx), line(&client, cx));
+        let mut answer = reply("answer");
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "answer-text".into(),
+            text: "Done: keyword list is in the notes.".into(),
+        }];
+        answer.status = Some(zuse_model::MessageStatus::Complete);
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![hello.clone(), hey.clone(), answer.clone()])
+            });
+        }
+        assert_eq!(line(&client, cx), Line::None, "drawn: the line goes");
+        assert_eq!(line(&local, cx), line(&client, cx));
+
+        // The owner sends again: from the moment the message shows until
+        // the computer says anything, the line and Stop show (the session
+        // still reads the last turn), the same on both. (ZAP-43)
+        let mut again = hey.clone();
+        again.id = "again".into();
+        again.created_at = Utc::now().timestamp_millis() + 1_000;
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![
+                    hello.clone(),
+                    hey.clone(),
+                    answer.clone(),
+                    again.clone(),
+                ])
+            });
+        }
+        let activity = |state: &Entity<AppState>, cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                TurnActivity::local(state, &coordinator, Utc::now())
+            })
+        };
+        let sent = activity(&client, cx);
+        assert_eq!(sent.line, landing, "never an empty pane after a send");
+        assert!(sent.running(), "Stop shows at once");
+        assert_eq!(activity(&local, cx), sent);
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| {
             shell.open_cloud_intern_chat(&coordinator, cx)
@@ -2862,8 +2939,19 @@ mod tests {
                     .any(|echo| format!("{:?}", echo.parts).contains("yoo")),
                 "the message is in the chat"
             );
-            assert!(c.send_pending(&coordinator, Utc::now()), "working line");
+            // The working line (and Stop) from the moment it shows.
+            let activity = crate::turn_activity::TurnActivity::local(c, &coordinator, Utc::now());
+            assert!(
+                matches!(activity.line, crate::turn_activity::Line::Working { .. }),
+                "working line: {activity:?}"
+            );
+            assert!(activity.running());
         });
+        // It went the one way every cloud conversation writes: admitted by
+        // the server for its chat, which wakes the sleeping computer. (ZAP-44)
+        let admitted = controller.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1, "admitted once");
+        assert_eq!(admitted[0]["sessionId"], coordinator.as_str());
         assert!(
             controller.wakes.load(std::sync::atomic::Ordering::SeqCst) >= 1,
             "the message woke its computer"
