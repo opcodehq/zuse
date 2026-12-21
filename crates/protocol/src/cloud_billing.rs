@@ -594,6 +594,53 @@ pub mod plans {
         pub trial_price_micros: i64,
         pub trial_machine_minutes: i64,
         pub enterprise_contact_url: String,
+        /// The unlimited open models add-on. Absent from servers that don't
+        /// sell it, and to an app that can't read a newer server's add-on:
+        /// apps then show no add-on card.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::skew::known_or_none"
+        )]
+        pub unlimited: Option<AddonOffer>,
+    }
+    /// A monthly add-on sold next to the cloud plans.
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AddonOffer {
+        pub offer_id: String,
+        pub price_micros: i64,
+        /// Checkout can sell this add-on right now.
+        pub available: bool,
+        /// The account's add-on subscription, while it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub subscription: Option<AddonSubscription>,
+    }
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AddonSubscription {
+        pub status: AddonStatus,
+        /// When it renews (active), ends (canceling) or was paid through
+        /// (suspended), in ms.
+        pub until: i64,
+    }
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum AddonStatus {
+        Active,
+        /// Cancelled; it keeps working until `until`.
+        Canceling,
+        /// A payment failed or is pending; covered models run on credits.
+        Suspended,
+    }
+    /// The add-on offer before the account's subscription is known.
+    pub fn unlimited_offer(available: bool) -> AddonOffer {
+        AddonOffer {
+            offer_id: BOUNDLESS_MAX_OFFER.into(),
+            price_micros: BOUNDLESS_MAX_PRICE_MICROS,
+            available,
+            subscription: None,
+        }
     }
     pub const TRIAL_DAYS: u32 = 7;
     /// Used when no enterprise contact is configured. Placeholder until the
@@ -620,6 +667,7 @@ pub mod plans {
             trial_price_micros: PlanId::CloudTrial.plan().price_micros,
             trial_machine_minutes: PlanId::CloudTrial.plan().included_machine_minutes(),
             enterprise_contact_url: contact.into(),
+            unlimited: None,
         }
     }
     /// User-visible text never names the infrastructure behind cloud computers.

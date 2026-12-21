@@ -44,6 +44,8 @@ pub struct Subscription {
     pub trialing: bool,
     /// Fingerprint of the card paying the subscription, when known.
     pub card_fingerprint: Option<String>,
+    /// Cancelled at the end of the paid period; it keeps working until then.
+    pub canceling: bool,
 }
 pub(super) struct EventConfig {
     secret: Zeroizing<String>,
@@ -313,6 +315,7 @@ impl EventConfig {
                 .as_str()
                 .filter(|f| !f.is_empty() && f.len() <= 256)
                 .map(str::to_owned),
+            canceling: v["cancel_at_period_end"] == true || v["cancel_at"].is_i64(),
         };
         sub.validate()?;
         Ok(sub)
@@ -351,12 +354,29 @@ impl EventConfig {
             customer: None,
             trialing: v["status"] == "trialing",
             card_fingerprint: None,
+            canceling: v["cancel_at_period_end"] == true,
         };
         sub.validate()?;
         Ok(sub)
     }
 }
 impl Subscription {
+    /// When the entitlement ends: now for a subscription that has ended, the
+    /// end of the paid period for an add-on cancelled at period end (Billing
+    /// shows it as canceling until then), else none. Cloud plans keep their
+    /// cancellation in the billing portal only.
+    pub(crate) fn ended_at(&self, kind: &str, now: i64) -> Option<i64> {
+        if self.status == "ended" && self.paid_through <= now {
+            Some(now)
+        } else if kind == plans::BOUNDLESS_ADDON_KIND
+            && self.paid_through > now
+            && (self.canceling || self.status == "ended")
+        {
+            Some(self.paid_through)
+        } else {
+            None
+        }
+    }
     fn validate(&self) -> Result<(), ApiError> {
         if self.owner.trim().is_empty()
             || self.owner.len() > 1024
@@ -508,16 +528,12 @@ impl BillingControl {
                     &format!("{:x}", Sha256::digest(format!("{id}:{}", sub.id)))[..24]
                 )
             });
-        let ended = if sub.status == "ended" && sub.paid_through <= now {
-            Some(now)
-        } else {
-            None
-        };
         let kind = if plans::BOUNDLESS_OFFERS.contains(&sub.offer.as_str()) {
             plans::BOUNDLESS_ADDON_KIND
         } else {
             "cloud-workspace"
         };
+        let ended = sub.ended_at(kind, now);
         let written:Option<String>=sqlx::query_scalar("INSERT INTO api_entitlements(entitlement_id,account_id,kind,offer_id,provider,provider_subscription_id,status,period_start,paid_through,ended_at,credit_balance,created_at,updated_at) VALUES($1,$2,$11,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$10) ON CONFLICT(entitlement_id) DO UPDATE SET kind=EXCLUDED.kind,offer_id=EXCLUDED.offer_id,status=EXCLUDED.status,period_start=EXCLUDED.period_start,paid_through=EXCLUDED.paid_through,ended_at=EXCLUDED.ended_at,updated_at=EXCLUDED.updated_at WHERE api_entitlements.account_id=EXCLUDED.account_id AND api_entitlements.provider=EXCLUDED.provider AND api_entitlements.provider_subscription_id=EXCLUDED.provider_subscription_id RETURNING entitlement_id").bind(&entitlement).bind(&sub.owner).bind(&sub.offer).bind(id).bind(&sub.id).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(ended).bind(now).bind(kind).fetch_optional(&mut **tx).await?;
         if written.is_none() {
             return Err(ApiError::conflict("billing_subscription_owner_conflict"));

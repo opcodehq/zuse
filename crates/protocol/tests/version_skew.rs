@@ -99,6 +99,23 @@ fn an_app_reads_a_newer_servers_billing() {
         "a plan this app can't sell is left out"
     );
     assert_eq!(catalog.plans[0].offer_id, "cloud-starter-v1");
+    assert!(
+        catalog.unlimited.is_none(),
+        "a server without the add-on sends none"
+    );
+    let mut addon = fixture("plan-catalog.json");
+    addon["unlimited"] = json!({"offerId": "boundless-max-v1", "priceMicros": 209000000, "available": true, "futureAddonField": 1,
+        "subscription": {"status": "active", "until": 1, "futureField": true}});
+    let read: PlanCatalog = decode(addon.clone());
+    assert_eq!(read.unlimited.unwrap().subscription.unwrap().until, 1);
+    addon["unlimited"]["subscription"]["status"] = json!("paused-for-lunch");
+    let read: PlanCatalog = decode(addon);
+    assert_eq!(
+        read.plans.len(),
+        1,
+        "an unknown add-on state hides only the add-on"
+    );
+    assert!(read.unlimited.is_none());
 }
 
 /// The picker's catalog: an agent or level a newer server added is left out.
