@@ -898,7 +898,7 @@ mod tests {
             model: Some("claude-haiku-4-5".into()),
             reasoning: None,
             model_options: Default::default(),
-            sandbox: SandboxLevel::ReadOnly,
+            sandbox: SandboxLevel::WorkspaceWrite,
         };
         let computer = Arc::new(Computer {
             config: Mutex::new(saved.clone()),
