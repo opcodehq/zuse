@@ -2668,3 +2668,114 @@ async fn a_intern_without_the_customize_scope_shows_the_apps_status() {
     drop(slack);
     finish(admin, pool, schema).await;
 }
+
+/// 2026-12-21, Legion's #crypto: a mention woke the team computer, which
+/// renewed its credential and reconnected; the just-started turn ended
+/// `cancelled / turn-interrupted` and the thread got "The task could not
+/// finish" with a warning. A turn the computer interrupted is sent again
+/// once, under a new stable command id; only a second interruption fails,
+/// and every failure reads by its cause (SLACK-18), never as a code.
+#[test]
+fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
+    use crate::intern_chat::{
+        ACCESS_CHANGED, AGENT_SIGN_IN, INTERRUPTED, STOPPED, STOPPED_EARLY, TRY_AGAIN, TaskEnd,
+        task_end,
+    };
+    let status = |execution: Option<&str>, delivery: &str, code: Option<&str>| json!({"executionState":execution,"deliveryState":delivery,"errorCode":code,"createdAt":1});
+    let interrupted = status(Some("cancelled"), "applied", Some("turn-interrupted"));
+    assert_eq!(task_end(&interrupted, false, false), TaskEnd::Requeue);
+    assert_eq!(
+        task_end(&interrupted, false, true),
+        TaskEnd::Failed(INTERRUPTED)
+    );
+    // A person pressed Stop: theirs, never sent again.
+    assert_eq!(
+        task_end(&interrupted, true, false),
+        TaskEnd::Failed(STOPPED)
+    );
+    for lost in [
+        "runtime-process-lost",
+        "runtime-execution-replaced",
+        "runtime_lost",
+    ] {
+        for execution in ["failed", "outcome-unknown"] {
+            let lost = status(Some(execution), "applied", Some(lost));
+            assert_eq!(task_end(&lost, false, false), TaskEnd::Requeue, "{lost}");
+            assert_eq!(task_end(&lost, false, true), TaskEnd::Failed(INTERRUPTED));
+        }
+    }
+    let revoked = json!({"executionState":null,"deliveryState":"rejected","deliveryCategory":"organization-access-revoked"});
+    assert_eq!(
+        task_end(&revoked, false, false),
+        TaskEnd::Failed(ACCESS_CHANGED)
+    );
+    assert_eq!(
+        task_end(
+            &status(Some("failed"), "applied", Some("auth_failed")),
+            false,
+            false
+        ),
+        TaskEnd::Failed(AGENT_SIGN_IN)
+    );
+    assert_eq!(
+        task_end(&status(None, "expired", None), false, false),
+        TaskEnd::Failed(TRY_AGAIN)
+    );
+    for code in ["harness_crash", "network", "unknown", "something-new"] {
+        assert_eq!(
+            task_end(&status(Some("failed"), "applied", Some(code)), false, false),
+            TaskEnd::Failed(STOPPED_EARLY)
+        );
+    }
+    for running in [
+        status(Some("running"), "leased", None),
+        status(Some("completed"), "applied", None),
+    ] {
+        assert_eq!(task_end(&running, false, false), TaskEnd::Going);
+    }
+    for text in [INTERRUPTED, STOPPED, STOPPED_EARLY, AGENT_SIGN_IN] {
+        assert!(
+            !text.contains('_') && !text.contains("could not finish"),
+            "{text}"
+        );
+    }
+
+    // The retry has its own stable command id, so a pass that runs twice
+    // admits it once; questions from either send belong to the request.
+    let mut e: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
+    let first = super::worker::request_command(&e);
+    e.attempt = 1;
+    let retry = super::worker::request_command(&e);
+    assert_eq!(retry, format!("{first}-retry1"));
+    assert_eq!(super::worker::request_command(&e), retry);
+    assert!(super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{first}-message")
+    ));
+    assert!(super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{retry}-message")
+    ));
+    assert!(!super::worker::request_turn(
+        "T1",
+        "Ev2",
+        &format!("{retry}-message")
+    ));
+    assert!(!super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{first}-retry-message")
+    ));
+    // Older servers read a queued job without the new fields.
+    let saved = serde_json::to_value(&e).unwrap();
+    assert_eq!(saved["attempt"], 1);
+    let fresh: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
+    assert!(
+        serde_json::to_value(&fresh)
+            .unwrap()
+            .get("attempt")
+            .is_none()
+    );
+}

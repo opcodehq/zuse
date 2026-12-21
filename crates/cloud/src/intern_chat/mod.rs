@@ -276,6 +276,92 @@ pub(crate) fn task_failed(status: &Value) -> bool {
     )
 }
 
+/// How a request's task command stands, for a chat that posts its result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TaskEnd {
+    /// Still on its way, or finished with a result to read.
+    Going,
+    /// The computer ended the turn under it (a restart, a wake that renewed
+    /// its credential, an update), not a person and not the agent. Send the
+    /// same request again, once.
+    Requeue,
+    /// It will not produce the result; tell the member this, in plain words.
+    Failed(&'static str),
+}
+
+/// Told when the computer interrupted a request and its one retry too.
+pub(crate) const INTERRUPTED: &str = "Your cloud computer restarted while working on this, and again on the retry. Send the request again to start over.";
+/// Told when someone stopped the request in Zuse.
+pub(crate) const STOPPED: &str = "This request was stopped in Zuse.";
+/// Told when the agent's own sign-in was refused.
+pub(crate) const AGENT_SIGN_IN: &str =
+    "The agent's sign-in was refused or has expired. Reconnect it in Zuse, then send this again.";
+/// Told for any other end without a result.
+pub(crate) const STOPPED_EARLY: &str = "The agent stopped before finishing this request. Open the chat in Zuse to see what happened, then send it again.";
+
+/// The computer, not a person or the agent, ended this turn: an interrupted
+/// turn nobody stopped (`turn-interrupted`, which a restart or a wake under
+/// a running turn reports), or one the server or the runtime's restart
+/// recovery marked lost (`RuntimeLost`).
+pub(crate) fn interrupted_by_computer(status: &Value, stopped_by_person: bool) -> bool {
+    use zuse_protocol::failure_class::FailureClass;
+    let code = status["errorCode"].as_str();
+    match status["executionState"].as_str() {
+        Some("cancelled") => code == Some("turn-interrupted") && !stopped_by_person,
+        Some("failed" | "outcome-unknown") => {
+            FailureClass::from_error_code(code) == Some(FailureClass::RuntimeLost)
+        }
+        _ => false,
+    }
+}
+
+/// Where a request's task command stands, by its status, whether a person
+/// sent a stop for its chat since it was admitted, and whether it is already
+/// the one retry. Plain words by cause (SLACK-18): interrupted by the
+/// computer, access, anything else.
+pub(crate) fn task_end(status: &Value, stopped_by_person: bool, retried: bool) -> TaskEnd {
+    use zuse_protocol::failure_class::FailureClass;
+    if !task_failed(status) {
+        return TaskEnd::Going;
+    }
+    if interrupted_by_computer(status, stopped_by_person) {
+        return if retried {
+            TaskEnd::Failed(INTERRUPTED)
+        } else {
+            TaskEnd::Requeue
+        };
+    }
+    let code = status["errorCode"].as_str();
+    if status["deliveryCategory"].as_str() == Some(crate::runtime::mailbox::SENDER_REVOKED) {
+        return TaskEnd::Failed(ACCESS_CHANGED);
+    }
+    TaskEnd::Failed(match (status["executionState"].as_str(), code) {
+        (Some("cancelled"), _) => STOPPED,
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::AuthFailed) => AGENT_SIGN_IN,
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::ModelCapacity) => {
+            "The model's provider was busy, so this request didn't finish. Send it again in a minute."
+        }
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::CliModelUnsupported) => {
+            "The agent on this computer can't run the chosen model. Pick another model in Zuse, then send this again."
+        }
+        // Never ran: refused or expired before the computer took it.
+        (None | Some("queued"), _) => TRY_AGAIN,
+        _ => STOPPED_EARLY,
+    })
+}
+
+/// Whether a person sent a stop to chat `session` on `workspace` at or after
+/// `since` (ms): such an interrupted turn is theirs, never retried.
+pub(crate) async fn stopped_by_person(
+    pool: &sqlx::PgPool,
+    workspace: &str,
+    session: &str,
+    since: i64,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND envelope->>'sessionId'=$2 AND envelope->>'kind'='zuse.session.interrupt' AND accepted_at>=$3)")
+        .bind(workspace).bind(session).bind(since).fetch_one(pool).await?)
+}
+
 /// What a chat member reads when a request is refused: what's wrong and what
 /// to do, never an internal code.
 pub(crate) fn refusal_text(code: &str) -> String {
