@@ -141,6 +141,9 @@ pub(crate) struct Local {
     pub subagents: u32,
     /// A transient status the agent reported (a model reconnect).
     pub notice: Option<String>,
+    /// The turn completed but its reply isn't drawn here yet
+    /// ([`AppState::reply_landing`]).
+    pub reply_landing: bool,
 }
 
 impl Default for Local {
@@ -153,6 +156,7 @@ impl Default for Local {
             degraded: false,
             subagents: 0,
             notice: None,
+            reply_landing: false,
         }
     }
 }
@@ -169,6 +173,7 @@ impl Local {
             degraded: send_started.is_some() && state.chat_delivery_degraded(chat),
             subagents: crate::state::running_subagents(session, now),
             notice: session.and_then(|session| session.notice.clone()),
+            reply_landing: state.reply_landing(chat, now),
         }
     }
 
@@ -185,6 +190,13 @@ impl Local {
                 Line::Subagents {
                     count: self.subagents,
                     since: self.turn_started,
+                }
+            } else if self.reply_landing && self.indicator == Indicator::None {
+                // The turn completed; its reply is still on its way here.
+                // The line stays until it is drawn, never a blank gap.
+                Line::Working {
+                    since: None,
+                    notice: None,
                 }
             } else {
                 Line::None
@@ -293,6 +305,37 @@ mod tests {
                 turn: Turn::Idle,
             }
         );
+    }
+
+    /// ZAP-43. A turn that completed while its reply is still on its way
+    /// keeps the working line (a relayed computer settles its session before
+    /// the transcript frame lands); the composer is free at once, and
+    /// subagents still running keep their own line.
+    #[test]
+    fn a_completed_turn_keeps_its_line_until_the_reply_is_drawn() {
+        let mut chat = Local {
+            indicator: Indicator::None,
+            reply_landing: true,
+            ..Local::default()
+        };
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::Working {
+                    since: None,
+                    notice: None,
+                },
+                turn: Turn::Idle,
+            }
+        );
+        chat.subagents = 1;
+        assert!(matches!(chat.activity().line, Line::Subagents { .. }));
+        chat.subagents = 0;
+        chat.indicator = Indicator::Errored;
+        assert_eq!(chat.activity().line, Line::None, "a failure never spins");
+        chat.indicator = Indicator::None;
+        chat.reply_landing = false;
+        assert_eq!(chat.activity().line, Line::None);
     }
 
     /// A settled turn whose subagents still run waits for them instead of

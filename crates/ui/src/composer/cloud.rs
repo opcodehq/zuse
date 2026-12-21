@@ -1099,7 +1099,7 @@ impl Composer {
                             // Saved: the row stays until the server's queue lists it.
                             let session=target.initial_session.clone();let revision=value["data"]["revision"].as_i64().unwrap_or(1);
                             this.state.update(cx,|state,cx|{
-                                state.cloud_queue_revisions.insert((session.clone(),id.to_owned()),revision);
+                                state.remember_queued_revision(&session,id,revision);
                                 state.set_optimistic_queued(&session,id,crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()));
                                 cx.notify();
                             });

@@ -2306,6 +2306,40 @@ mod tests {
             "{working:?}"
         );
         assert_eq!(line(&local, cx), working);
+
+        // The turn completes before its reply's transcript frame lands (the
+        // computer is read through a relay): the line stays, never a blank
+        // gap, until the reply is drawn. (ZAP-43, 2026-12-21)
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                let mut session = state.session_for(&coordinator).unwrap().clone();
+                session.status = zuse_protocol::SessionStatus::Idle;
+                session.started_at = None;
+                session.last_completed_turn = Some("turn-1".into());
+                session.last_completed_turn_at = Some(Utc::now());
+                session.updated_at = Utc::now();
+                state.apply_sessions(vec![session]);
+            });
+        }
+        let landing = Line::Working {
+            since: None,
+            notice: None,
+        };
+        assert_eq!(line(&client, cx), landing, "the reply is still on its way");
+        assert_eq!(line(&local, cx), line(&client, cx));
+        let mut answer = reply("answer");
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "answer-text".into(),
+            text: "Done: keyword list is in the notes.".into(),
+        }];
+        answer.status = Some(zuse_model::MessageStatus::Complete);
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![hello.clone(), hey.clone(), answer.clone()])
+            });
+        }
+        assert_eq!(line(&client, cx), Line::None, "drawn: the line goes");
+        assert_eq!(line(&local, cx), line(&client, cx));
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| {
             shell.open_cloud_intern_chat(&coordinator, cx)

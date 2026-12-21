@@ -114,6 +114,10 @@ fn queue_action_failure_message(error: &str, fallback: &str) -> String {
         error.into()
     } else if error.trim().is_empty() {
         fallback.into()
+    } else if error.trim().ends_with(['.', '!', '?', ')']) {
+        // The engine's sentence (with its reason) follows ours; never one
+        // wrapped inside the other's parentheses. The copy button copies both.
+        format!("{fallback}. {}", error.trim())
     } else {
         // Never only the generic sentence: the real reason goes with it, and
         // the copy button copies both.
@@ -2453,7 +2457,26 @@ impl Composer {
 mod tests {
     use zuse_rpc::methods;
 
-    use super::{queue_action_needs_host, queue_mutation_acknowledged};
+    use super::{queue_action_failure_message, queue_action_needs_host, queue_mutation_acknowledged};
+
+    /// ZAP-42. A queue failure reads as our sentence then the engine's,
+    /// never one nested in the other's parentheses (2026-12-21).
+    #[test]
+    fn a_queue_failure_never_nests_parentheses() {
+        let shown = queue_action_failure_message(
+            "The cloud didn't take that change. Check the queue, then try again. (http 500 boom)",
+            "Couldn't send that message",
+        );
+        assert_eq!(
+            shown,
+            "Couldn't send that message. The cloud didn't take that change. Check the queue, then try again. (http 500 boom)"
+        );
+        assert_eq!(shown.matches('(').count(), 1);
+        assert_eq!(
+            queue_action_failure_message("cloud_task_unreachable", "Couldn't send that message"),
+            "Couldn't send that message (cloud_task_unreachable)"
+        );
+    }
 
     #[test]
     fn host_authoritative_queue_actions_route_to_the_host() {
