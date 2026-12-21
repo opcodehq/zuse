@@ -459,6 +459,8 @@ impl Slack {
                 channel,
                 text,
                 thread,
+                uploads,
+                ..
             } => {
                 let place = Self::find_linked(&places, channel.as_deref())?;
                 let install = self.install(&place.team).await?;
@@ -468,9 +470,23 @@ impl Slack {
                     text,
                     thread,
                     unprompted: q.unprompted,
+                    uploads,
                 };
                 self.channel_post(access, place, &install.token, message)
                     .await
+            }
+            InternSlackAction::PrepareFiles { channel, files } => {
+                let place = Self::find_linked(&places, channel.as_deref())?;
+                let install = self.install(&place.team).await?;
+                self.may_read(access, place, &install.token).await?;
+                self.prepare_files(
+                    &place.owner_key,
+                    &place.team,
+                    &place.channel,
+                    &install.token,
+                    files,
+                )
+                .await
             }
         }
     }
@@ -633,6 +649,7 @@ impl Slack {
         if message.thread.as_deref().is_some_and(|ts| !ts_ok(ts)) {
             return Err(invalid());
         }
+        let uploads = self.open_uploads(&place.owner_key, &place.channel, &message.uploads)?;
         let refused = |reason: &str| Ok(json!({"linked":true,"posted":false,"reason":reason}));
         sqlx::query("DELETE FROM zuse_rust_slack_zapper_posts WHERE owner_key=$1 AND (created_at<$2 OR (message_id=$3 AND ts IS NULL AND created_at<$4))")
             .bind(&place.owner_key).bind(now() - UNANSWERED_MS).bind(&message.id).bind(now() - CLAIM_MS)
@@ -725,7 +742,26 @@ impl Slack {
                 .bind(&access.actor.account_id).bind(workspace).bind(&intern.coordinator_chat_id)
                 .bind(&intern.id).execute(&self.pool).await?;
         }
-        Ok(json!({"linked":true,"posted":true,"channel":place.channel_name,"ts":ts}))
+        let mut reply = json!({"linked":true,"posted":true,"channel":place.channel_name,"ts":ts});
+        if !uploads.is_empty() {
+            // The files go where the text went; the text is already out.
+            let attached = self
+                .complete_files(token, &place.channel, thread.as_deref(), &uploads)
+                .await;
+            if attached == super::files::Attached::NeedsReinstall {
+                let mut note = json!({
+                    "channel": place.channel,
+                    "thread_ts": thread.as_deref().unwrap_or(&ts),
+                    "text": zuse_protocol::slack::SLACK_FILES_NEED_REINSTALL,
+                });
+                self.persona_fields(place.persona.as_ref(), &mut note);
+                if let Err(error) = self.post_message(token, note, true).await {
+                    tracing::warn!(code = error.code, "Slack files note not posted");
+                }
+            }
+            reply["files"] = json!(attached.label());
+        }
+        Ok(reply)
     }
 
     /// A top-level mention answers only the selected cloud Intern, not every
@@ -766,6 +802,8 @@ struct PostMessage {
     text: String,
     thread: Option<String>,
     unprompted: bool,
+    /// Sealed tickets for files already uploaded to Slack.
+    uploads: Vec<String>,
 }
 
 #[test]
