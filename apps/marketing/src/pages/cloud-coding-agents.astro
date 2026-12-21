@@ -18,10 +18,11 @@ import { createAgentsStructuredData } from "@/lib/structured-data/agents-structu
 
 const PATH = "/cloud-coding-agents";
 const TITLE = "Cloud coding agents, compared";
-const DESCRIPTION = `${AGENT_ROWS.length} cloud coding agents, agent workspaces and coding CLIs compared on hosted cloud, remote and self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license, price and reputation. Updated ${CHECKED_ON_LABEL}.`;
+const SEO_TITLE = "Cloud Coding Agents Compared: Pricing & PR Support";
+const DESCRIPTION = `Compare ${AGENT_ROWS.length} hosted cloud coding agents, agent workspaces and coding CLIs side by side on pricing, GitHub and pull request support, self-hosted runs, parallel agents, bring-your-own plans, MCP, plugins, platforms, license and reputation. Updated ${CHECKED_ON_LABEL}.`;
 
 const seo = getSEO({
-	absoluteTitle: `${TITLE} (${AGENT_ROWS.length} tools) | Zuse`,
+	title: SEO_TITLE,
 	description: directoryMetaDescription(AGENT_ROWS.length),
 	path: PATH,
 	keywords: [
