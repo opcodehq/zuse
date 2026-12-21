@@ -2,6 +2,7 @@
 //! This module owns bot credentials; public settings contain identifiers only.
 mod channel;
 mod context;
+mod files;
 mod formatting;
 mod http;
 mod interns;
@@ -48,6 +49,7 @@ pub(super) const BOT_SCOPES: &[&str] = &[
     "chat:write.public",
     "chat:write.customize",
     "reactions:write",
+    "files:write",
 ];
 /// The [`BOT_SCOPES`] an install lacks. `None` is an install from before
 /// scopes were recorded: nothing is known to be granted.
@@ -381,7 +383,10 @@ impl Slack {
         body: Value,
     ) -> Result<Result<Value, String>, ApiError> {
         let url = format!("{}/{method}", self.api_origin);
-        let request = if (method.starts_with("chat.") && method != "chat.getPermalink")
+        // Slack's file upload methods take form fields, not JSON.
+        let request = if method.starts_with("files.") {
+            self.http.post(url).form(&body)
+        } else if (method.starts_with("chat.") && method != "chat.getPermalink")
             || method.starts_with("reactions.")
             || method.starts_with("assistant.")
             || method == "conversations.join"
