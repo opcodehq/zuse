@@ -545,3 +545,61 @@ async fn access_mode_rejection_stops_before_sending_the_prompt() {
         "{events:?}"
     );
 }
+
+fn antigravity_harness() -> AcpHarness {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("fake-antigravity-acp.sh");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
+    AcpHarness::antigravity().with_executable(path)
+}
+
+/// What a signed-in agy advertises is what the picker lists (a cloud
+/// computer reports this same list), and a picked row and level run the
+/// variant agy advertised for it.
+#[tokio::test]
+async fn antigravity_lists_what_agy_advertises_and_runs_the_picked_variant() {
+    use zuse_protocol::ReasoningLevel::{High, Low, Medium};
+    let harness = antigravity_harness();
+    let models = harness
+        .model_catalog(true)
+        .await
+        .expect("discovered")
+        .models;
+    let listed: Vec<_> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.label.as_str(), m.reasoning_levels.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("gemini-4-neon", "Gemini 4 Neon", vec![Low, High]),
+            (
+                "gemini-3.7-flash",
+                "Gemini 3.7 Flash",
+                vec![Low, Medium, High]
+            ),
+            ("gemini-3.1-pro", "Gemini 3.1 Pro", vec![Low, High]),
+        ]
+    );
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut req = request("hi");
+    req.model = Some("gemini-4-neon".into());
+    req.reasoning = Some(Low);
+    req.cwd = workspace.path().display().to_string();
+    let (controls, _steer, _token) = controls();
+    let events = run_to_end(&harness, req, controls).await;
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("model=gemini-4-neon-low;"), "{events:?}");
+}
