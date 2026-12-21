@@ -2,22 +2,43 @@
 
 ## Unreleased
 
+## 0.29.0 - 2026-12-21
+
 ### Added
 
+- Zappers are now Interns. Your existing Interns, chats and Slack and Discord channels carry over, and older apps keep working.
+- Interns share a team memory, so what one learns about your workspace the others know too.
+- Group related threads together in the Activity sidebar, across projects and computers.
+- Math in LaTeX renders in chats on desktop and the web.
 - On iPhone and iPad, change reasoning with a slider next to the model, in new and open chats.
 - On iPhone and iPad, swipe a model to favorite it; favorites from every agent are listed first.
+- On iPhone and iPad, a Tailscale screen in Settings shows your tailnet status.
+- Buy the Unlimited add-on in Billing on desktop and the web: open models like DeepSeek, Kimi, Qwen and GLM run without using credits.
+- With Unlimited, those open models also work in chats on your own computers. Local chats never use credit models.
+- Kimi K3.1 Pro and Inkling 2 Mini are available to Unlimited subscribers.
+- Antigravity is installed on cloud computers.
 
 ### Changed
 
+- Answering a question is one smooth move: the options you did not pick fold away and the card becomes your answer, without a border, rounded like the chat bubbles.
+- A new Intern starts calmly with a thinking line instead of a starting banner, and its first reply eases in.
+- Interns have new blob mascots: 26 characters and a new orange, the same in every app, Slack and Discord. Existing Interns keep their colour and get a matching new face.
+- On desktop and the web, mascots change shape and expression with what the Intern is doing; choose flat or 3D characters in Appearance settings, separately on each device.
+- Chats show the logo of the model's maker instead of the Zuse harness logo, on desktop, the web, iPhone and Android.
+- The Zuse harness is faster: it edits with patches, streams over WebSockets, runs commands in an OS sandbox and narrates its progress.
+- GitHub status refreshes with fewer requests, and you can sign in to the GitHub App locally.
+- Remote desktops on cloud computers respond faster.
 - On iPhone and iPad, new chats start with full access unless you pick another level, and Local or New worktree and permissions are buttons above the message box.
-- Zappers have new blob mascots: 26 characters and a new orange, the same in every app, Slack and Discord. Existing Zappers keep their colour and get a matching new face.
-- On desktop and the web, mascots change shape and expression with what the Zapper is doing: they gather into dots to think, become a play button to run a command, and turn into an exclamation mark when one needs you.
-- Choose flat or 3D Zapper characters in Appearance settings, separately on each device.
 
 ### Fixed
 
-- On iPhone and iPad, models on your own computers offer their reasoning levels, and a level picked in an open chat is used by the next message.
-- On iPhone and iPad, computers show their own names instead of "Computer".
+- An Intern starts the worker thread you ask for and never reports a thread that did not run.
+- A cloud computer that is starting is never shown as refused, and messages sent to it are not held.
+- Antigravity question options show their labels, and you can steer Antigravity mid-turn.
+- Typing ? in an empty message box no longer opens keyboard shortcuts.
+- Unlimited turns no longer fail when the model's streamed text and final text differ slightly.
+- Prompt suggestions survive syncing a chat to another device.
+- On iPhone and iPad, models on your own computers offer their reasoning levels, a level picked in an open chat is used by the next message, and computers show their own names instead of "Computer".
 
 ## 0.28.6 - 2026-12-19
 
