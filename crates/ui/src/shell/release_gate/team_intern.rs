@@ -22,7 +22,7 @@ pub(super) const TEAM_ORG: &str = "org_01MABWNGXADT1Z4CR1A5HKSG5H";
 pub(super) const TEAM_PROJECT: &str = "project_e47d6706262b4959befe6dd4940c284e";
 
 /// What the window never shows while a team Intern works.
-const FORBIDDEN: [&str; 4] = [
+pub(super) const FORBIDDEN: [&str; 4] = [
     "Cloud access ended",
     "Chat choices unavailable",
     "Couldn't send",
@@ -35,16 +35,16 @@ exactly what each message asks, in as few words as possible, and never ask anoth
 
 /// A message the user sent, as the conversation shows it.
 #[derive(Debug)]
-struct Sent {
-    text: String,
-    image: bool,
+pub(super) struct Sent {
+    pub(super) text: String,
+    pub(super) image: bool,
 }
 
 impl Gate<'_> {
     /// Every notice the conversation in front shows: the composer tray's
     /// send notice, the queue's header and not-sent rows, the connection,
     /// the cloud strip and error, and each toast shown so far.
-    fn notices(&mut self) -> Vec<String> {
+    pub(super) fn notices(&mut self) -> Vec<String> {
         let shell = self.shell.clone();
         let mut notices = self.cx.update(|_, cx| {
             let shell = shell.read(cx);
@@ -81,14 +81,14 @@ impl Gate<'_> {
     }
 
     /// The first forbidden notice on screen, if any.
-    fn forbidden(&mut self) -> Option<String> {
+    pub(super) fn forbidden(&mut self) -> Option<String> {
         self.notices()
             .into_iter()
             .find(|notice| FORBIDDEN.iter().any(|text| notice.contains(text)))
     }
 
     /// Fail when the window shows a forbidden notice after `step`.
-    fn clean(&mut self, step: &str) -> Result<(), String> {
+    pub(super) fn clean(&mut self, step: &str) -> Result<(), String> {
         match self.forbidden() {
             None => {
                 self.note(format!("ok: no error notice after {step}"));
@@ -101,7 +101,7 @@ impl Gate<'_> {
     }
 
     /// [`Gate::wait`], failing at once when a forbidden notice shows.
-    fn wait_clean<T>(
+    pub(super) fn wait_clean<T>(
         &mut self,
         expected: &str,
         limit: Duration,
@@ -125,7 +125,7 @@ impl Gate<'_> {
     }
 
     /// The queue rows in front and the queue header's hold message.
-    fn queue(&mut self) -> (Vec<crate::queue::GateQueueRow>, Option<String>) {
+    pub(super) fn queue(&mut self) -> (Vec<crate::queue::GateQueueRow>, Option<String>) {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             shell
@@ -137,7 +137,7 @@ impl Gate<'_> {
     }
 
     /// The user's messages in the conversation in front, oldest first.
-    fn sent(&mut self) -> Vec<Sent> {
+    pub(super) fn sent(&mut self) -> Vec<Sent> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let state = shell.read(cx).conversation_state(cx);
@@ -167,7 +167,7 @@ impl Gate<'_> {
 
     /// Wait for the agent to finish answering what was sent after its
     /// messages read `before`.
-    fn replied(&mut self, expected: &str, before: &str) -> Result<String, String> {
+    pub(super) fn replied(&mut self, expected: &str, before: &str) -> Result<String, String> {
         let mut last_note = Instant::now();
         self.wait_clean(expected, Duration::from_secs(420), |gate| {
             let screen = gate.screen();
@@ -298,9 +298,9 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
             everyday::kickoff(gate, id)?;
             gate.clean("the kickoff and the answered question")
         }),
-        ("queue and Send next", |gate, _| queue_and_send_next(gate)),
+        ("queue and Send next", |gate, _| queue_and_send_next(gate).map(drop)),
         ("image message", |gate, _| image_message(gate)),
-        ("model change", |gate, _| change_model(gate)),
+        ("model change", |gate, _| change_model(gate).map(drop)),
         ("Interns icon", interns_icon),
     ];
     let mut first = None;
@@ -331,13 +331,13 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
     }
 }
 
-fn nonce() -> String {
+pub(super) fn nonce() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
 }
 
 /// A message sent while the Intern works waits in the queue; its row's
 /// primary action (Send next) delivers it and the Intern answers.
-fn queue_and_send_next(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
     let how = gate.send(
         "Run the shell command `sleep 90` and then reply with the single word: slept. Do nothing else.",
     )?;
@@ -419,7 +419,7 @@ fn queue_and_send_next(gate: &mut Gate) -> Result<(), String> {
         "reply after the queued message: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
-    Ok(())
+    Ok(nonce)
 }
 
 /// A message with an image attached (the paperclip) is sent, shows with its
@@ -487,7 +487,7 @@ fn image_message(gate: &mut Gate) -> Result<(), String> {
 }
 
 /// The model picker changes the Intern's model, and the next message runs.
-fn change_model(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
     let shell = gate.shell.clone();
     let pickers = gate.cx.update(|_, cx| {
         shell
@@ -558,7 +558,8 @@ fn change_model(gate: &mut Gate) -> Result<(), String> {
         "the new model is still picked after the message",
         rows.iter().any(|(id, selected)| *selected && *id == next),
         format!("model rows {rows:?}"),
-    )
+    )?;
+    Ok(next)
 }
 
 /// Away from the Intern, the rail's Interns icon opens it again: its

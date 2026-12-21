@@ -40,4 +40,11 @@ impl Composer {
         self.input
             .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
     }
+
+    /// Type `text` and press the force-submit chord (Cmd/Ctrl+Enter), which
+    /// steers it into a running turn instead of queueing it behind.
+    pub(crate) fn gate_steer(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.gate_type(text, cx);
+        self.submit_with(SubmitIntent::Steer, cx);
+    }
 }
