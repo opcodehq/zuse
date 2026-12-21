@@ -27,9 +27,12 @@ pub async fn run(
     progress: Option<&Arc<zuse_cloud_runtime::task_progress::Publisher>>,
     runtime_updates: Option<&RuntimeUpdates>,
     preview_startup: bool,
+    carried: Option<supervisor::Link>,
 ) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     let _ = preview_startup;
+    // The socket startup served preparation on: the first cycle carries it on.
+    let mut carried = carried;
     loop {
         let boot = identity
             .bootstrap()
@@ -65,7 +68,9 @@ pub async fn run(
                 identity,
                 rpc.clone(),
                 cycle.clone(),
+                None,
                 credentials.clone(),
+                carried.take(),
             );
             tokio::pin!(supervisor);
             let reporter = async {
@@ -83,9 +88,9 @@ pub async fn run(
             let swap = RuntimeUpdates::now_ready(runtime_updates);
             tokio::pin!(swap);
             if let Some(mailbox) = mailbox {
-                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),result=mailbox.run(authority.clone(),updates.clone(),cycle.clone())=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
+                tokio::select! {result=&mut supervisor=>Cycle::Ended(result.map(drop)),result=&mut reporter=>Cycle::Ended(result),result=mailbox.run(authority.clone(),updates.clone(),cycle.clone())=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
             } else {
-                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
+                tokio::select! {result=&mut supervisor=>Cycle::Ended(result.map(drop)),result=&mut reporter=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
             }
         };
         cycle.cancel();
