@@ -3,7 +3,7 @@
 # release gate and run the gate's flows against staging. The gate drives the
 # real desktop Shell, its UI state and the embedded engine, signed in to the
 # staging owner, and asserts on what the window shows
-# (crates/ui/src/shell/release_gate.rs, flows 1-11).
+# (crates/ui/src/shell/release_gate.rs, flows 1-17).
 #
 #   scripts/real-usage-check.sh <ref>                    # every flow
 #   scripts/real-usage-check.sh --flows "2 6" <ref>      # some flows
@@ -11,8 +11,8 @@
 #
 # The ref's own desktop and gate are what run: nothing is merged in. A ref
 # cut before flows 6-10 landed runs its flows 1-5, one cut before flow 11
-# runs its 1-10, and the flows it lacks are reported NOT RUN (rebase the ref
-# onto main to get them).
+# runs its 1-10, one cut before flows 12-17 runs its 1-11, and the flows it
+# lacks are reported NOT RUN (rebase the ref onto main to get them).
 #
 # Staging access, as for scripts/desktop-release-gate.sh (never printed):
 # ZUSE_GATE_SSH_KEY_FILE (locally .context/deploy-access/desktop-gate_ed25519)
@@ -43,7 +43,7 @@ declare -A expected=(
   [11]="a team cloud Intern's queue Send next, image send and model change are refused; #1195 (drop this once flow 11 passes on main)"
 )
 
-flows="1 2 3 4 5 6 7 8 9 10 11"
+flows="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17"
 strict=0
 ref=
 while [ $# -gt 0 ]; do
@@ -123,6 +123,9 @@ if [ ! -f crates/ui/src/shell/release_gate/everyday.rs ]; then
 elif [ ! -f crates/ui/src/shell/release_gate/team_intern.rs ]; then
   runnable=$(for f in $flows; do [ "$f" -le 10 ] && printf '%s ' "$f"; done)
   echo "warning: $ref predates flow 11; running only its own flows 1-10 (rebase it onto main for the rest)" >&2
+elif [ ! -f crates/ui/src/shell/release_gate/owner_scenarios.rs ]; then
+  runnable=$(for f in $flows; do [ "$f" -le 11 ] && printf '%s ' "$f"; done)
+  echo "warning: $ref predates flows 12-17; running only its own flows 1-11 (rebase it onto main for the rest)" >&2
 fi
 if [ -z "${runnable// /}" ]; then
   echo "None of the flows asked for ($flows) exist on $ref; nothing was checked. Rebase it onto main." >&2
