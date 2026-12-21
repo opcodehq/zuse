@@ -6,52 +6,7 @@
 //! the server checks access on every request anyway.
 use serde_json::Value;
 
-/// What one account status value means for a chat owned by `subject`
-/// (within `organization`).
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Check {
-    /// The chat's owner is signed in, in the chat's scope. `label` names
-    /// the account (its email or name) for messages if the owner leaves.
-    Owner {
-        label: Option<String>,
-    },
-    /// The owner is signed in under another organization scope. Not a loss
-    /// of access by itself: requests in this chat's scope are refused by the
-    /// engine and server until the scope returns.
-    OtherScope,
-    SignedOut,
-    /// Another account is signed in.
-    OtherAccount,
-    /// The value names no account state (malformed or partial).
-    Unknown,
-}
-
-pub(super) fn check(status: &Value, subject: &str, organization: Option<&str>) -> Check {
-    let user = &status["user"];
-    if user.is_null() {
-        // An absent `user` key is not a sign-out; an explicit null is (the
-        // engine reports null only once no session is saved).
-        return if status.get("user").is_some() {
-            Check::SignedOut
-        } else {
-            Check::Unknown
-        };
-    }
-    let Some(id) = user["id"].as_str() else {
-        return Check::Unknown;
-    };
-    if id != subject {
-        return Check::OtherAccount;
-    }
-    if status["orgId"].as_str() != organization {
-        return Check::OtherScope;
-    }
-    let label = ["email", "name"]
-        .iter()
-        .find_map(|key| user[key].as_str().map(str::trim).filter(|s| !s.is_empty()))
-        .map(str::to_owned);
-    Check::Owner { label }
-}
+pub(super) use crate::state::cloud_account::{Check, check};
 
 /// Why a chat was taken away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +121,7 @@ mod tests {
                 "owner",
                 None
             ),
-            Check::OtherScope
+            Check::OtherScope { named: true }
         );
         assert_eq!(
             check(
@@ -174,7 +129,7 @@ mod tests {
                 "owner",
                 Some("team")
             ),
-            Check::OtherScope
+            Check::OtherScope { named: false }
         );
     }
 

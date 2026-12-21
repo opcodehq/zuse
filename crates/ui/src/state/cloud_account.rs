@@ -182,6 +182,76 @@ impl AppState {
     }
 }
 
+/// What one account status value means for cloud work owned by `subject`
+/// (within `organization`): a cloud chat's access and a cloud computer's
+/// connection both read it here, so they agree on what a change is.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// The owner is signed in, in the owner's scope. `label` names the
+    /// account (its email or name) for messages if the owner leaves.
+    Owner {
+        label: Option<String>,
+    },
+    /// The owner is signed in under another organization scope. `named`:
+    /// the status names that other organization. A status with no
+    /// organization while one is expected may be a passing state (the
+    /// engine had no workspace auth yet, a selection being prepared); it
+    /// is not a switch by itself.
+    OtherScope {
+        named: bool,
+    },
+    SignedOut,
+    /// Another account is signed in.
+    OtherAccount,
+    /// The value names no account state (malformed, partial, or a status
+    /// published while signing in or refreshing).
+    Unknown,
+}
+
+impl Check {
+    /// Whether this status ends a cloud computer's connection for good:
+    /// only a real, well-formed account change, meaning another user, or
+    /// the same user in another named organization. A sign-out, a partial
+    /// or refreshing status and a missing organization keep it: the
+    /// controller refuses the computer's requests while they must be
+    /// refused (with its own typed stop), and the connection resumes when
+    /// the owner's status returns (2026-12-21, a team Intern showed "Cloud
+    /// access ended" mid-session).
+    pub(crate) fn ends_connection(&self) -> bool {
+        matches!(self, Self::OtherAccount | Self::OtherScope { named: true })
+    }
+}
+
+pub(crate) fn check(status: &Value, subject: &str, organization: Option<&str>) -> Check {
+    let user = &status["user"];
+    if user.is_null() {
+        // An absent `user` key is not a sign-out; an explicit null is (the
+        // engine reports null only once no session is saved).
+        return if status.get("user").is_some() {
+            Check::SignedOut
+        } else {
+            Check::Unknown
+        };
+    }
+    let Some(id) = user["id"].as_str().filter(|id| !id.is_empty()) else {
+        return Check::Unknown;
+    };
+    if id != subject {
+        return Check::OtherAccount;
+    }
+    let scope = status["orgId"].as_str().filter(|org| !org.is_empty());
+    if scope != organization {
+        return Check::OtherScope {
+            named: scope.is_some(),
+        };
+    }
+    let label = ["email", "name"]
+        .iter()
+        .find_map(|key| user[key].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_owned);
+    Check::Owner { label }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::watch_retry_tests::{ScriptedRpc, pump, runtime};

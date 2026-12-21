@@ -206,6 +206,7 @@ pub(super) struct CloudConversation {
     /// The state's wake requests (see `AppState::request_cloud_wake`) this
     /// view has answered.
     answered_wake_requests: u64,
+    answered_retry_requests: u64,
     /// The owner's email (or name) as the account status last named it, for
     /// the message shown if another account signs in.
     owner_label: Option<String>,
@@ -444,6 +445,14 @@ impl CloudConversation {
                 this.observe_live_connection(cx);
                 // A file tab that cannot read its file yet asks for the
                 // computer.
+                // Retry or Refresh access on this chat's composer: open the
+                // computer's connection again, now, past any backoff.
+                let retries = state.read(cx).cloud_retry_requests;
+                if retries != this.answered_retry_requests {
+                    this.answered_retry_requests = retries;
+                    this.apply(availability::Event::Reconnect, cx);
+                    this.apply(availability::Event::OpenTools, cx);
+                }
                 let requests = state.read(cx).cloud_wake_requests;
                 if requests != this.answered_wake_requests {
                     this.answered_wake_requests = requests;
@@ -524,6 +533,7 @@ impl CloudConversation {
             operation: None,
             sleep_command: None,
             answered_wake_requests: 0,
+            answered_retry_requests: 0,
             owner_label: None,
             revoked_title: None,
             computer: computer::State::default(),
@@ -1290,7 +1300,7 @@ impl CloudConversation {
             }
             // The owner under another scope, or a value naming nothing: the
             // engine and server refuse this chat's requests if they must.
-            other @ (access::Check::OtherScope | access::Check::Unknown) => {
+            other @ (access::Check::OtherScope { .. } | access::Check::Unknown) => {
                 tracing::info!(workspace = %self.target.workspace, check = ?other, "Cloud chat: account status kept access");
             }
         }

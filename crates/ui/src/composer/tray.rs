@@ -2538,8 +2538,7 @@ impl Composer {
                 vec![
                     tray_text_action("refresh-chat-choices", "Refresh access", None, theme)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .update(cx, |state, cx| state.refresh_selected_configuration(cx));
+                            crate::state::AppState::refresh_access(this.state.clone(), cx);
                             this.permission_open = false;
                             cx.notify();
                         }))

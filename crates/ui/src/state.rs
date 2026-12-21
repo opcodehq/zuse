@@ -1398,6 +1398,10 @@ pub struct AppState {
     /// (a file tab opened while it sleeps). The conversation that owns the
     /// computer answers each new request once.
     pub(crate) cloud_wake_requests: u64,
+    /// Retry requests for this cloud conversation's computer (the
+    /// composer's Retry or Refresh access). Its connection belongs to the
+    /// conversation, which opens it again on each new request.
+    pub(crate) cloud_retry_requests: u64,
     /// The computer's availability, as the conversation that owns it
     /// publishes it. Online with its tools unconnected (the connection is
     /// opening, or closed meanwhile), a file waiting on it is loading, never
@@ -1681,6 +1685,7 @@ impl AppState {
             hosted_on_cloud_computer: false,
             hosted_on_remote_computer: false,
             cloud_wake_requests: 0,
+            cloud_retry_requests: 0,
             cloud_computer: CloudAvailability::default(),
             initial_cloud_chat: None,
             selected_chat: None,
@@ -5853,12 +5858,24 @@ impl AppState {
 
     /// Try an offline computer again: nudge a live connection's reconnect,
     /// or open it afresh.
+    ///
+    /// A connection that ended for good is never a dead end: a cloud
+    /// conversation's computer is opened again by its conversation, and
+    /// any other computer is bootstrapped afresh through the current
+    /// controller.
     pub(crate) fn retry_computer(state: Entity<Self>, cx: &mut App) {
         let s = state.read(cx);
         if s.engine
             .as_ref()
             .is_some_and(|engine| engine.retry_connection())
         {
+            return;
+        }
+        if s.single_chat_only {
+            state.update(cx, |s, cx| {
+                s.cloud_retry_requests = s.cloud_retry_requests.wrapping_add(1);
+                cx.notify();
+            });
             return;
         }
         let Some(mut config) = s.boot_attempt.remote.clone() else {
@@ -5872,6 +5889,20 @@ impl AppState {
             target.controller = controller;
         }
         Self::bootstrap(state, config, cx);
+    }
+
+    /// Refresh access to a chat's saved choices: read them again, and when
+    /// the computer's connection ended for good, open it again first (the
+    /// same as Retry). Reading again on a stopped connection fails forever.
+    pub(crate) fn refresh_access(state: Entity<Self>, cx: &mut App) {
+        state.update(cx, |s, cx| s.refresh_selected_configuration(cx));
+        if state
+            .read(cx)
+            .engine()
+            .is_some_and(|engine| engine.connection_stopped())
+        {
+            Self::retry_computer(state, cx);
+        }
     }
 
     fn apply_remote_status(
