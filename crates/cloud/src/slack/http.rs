@@ -72,7 +72,9 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
     let unsupported_files = ev["files"]
         .as_array()
         .is_some_and(|files| !files.is_empty());
-    let too_large = text.len() > 40_000;
+    // Slack's own limit is in characters; a long message in a script that
+    // takes several bytes per character still reaches the agent whole.
+    let too_large = text.chars().count() > super::context::MESSAGE_CHARS;
     Some(Event {
         result_message: None,
         result_command: None,
@@ -103,6 +105,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         submitted_at: None,
         context: vec![],
         context_cursor: None,
+        context_omitted: 0,
         acknowledged: false,
         status_at: None,
         succeeded: false,

@@ -17,7 +17,6 @@ use zuse_protocol::slack::{
 
 /// Slack itself returns fewer to apps it rate-limits more strictly.
 const PAGE: u32 = 50;
-const TEXT_LIMIT: usize = 4_000;
 const NAMES: usize = 25;
 /// Unanswered posts stop counting after this long.
 const UNANSWERED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -55,10 +54,21 @@ fn mentioned(text: &str) -> impl Iterator<Item = &str> {
         (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(id)
     })
 }
-fn clip(text: &str) -> String {
-    match text.char_indices().nth(TEXT_LIMIT) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
+/// Bound the whole read, not each message: every message up to Slack's own
+/// limit stays whole, the newest are kept within the read's budget, and an
+/// older message that doesn't fit keeps its id with a note that its text was
+/// left out (the Intern can open its thread).
+fn within_read(messages: &mut [InternSlackMessage]) {
+    for message in messages.iter_mut() {
+        message.text =
+            super::context::whole_or_marked(&message.text, super::context::MESSAGE_CHARS);
+    }
+    let texts: Vec<String> = messages.iter().map(|m| m.text.clone()).collect();
+    let kept = super::context::newest_within(&texts, super::context::READ_BYTES);
+    for (message, kept) in messages.iter_mut().zip(kept) {
+        if kept.is_none() {
+            message.text = super::context::left_out(message.text.chars().count());
+        }
     }
 }
 fn not_linked() -> Json<Value> {
@@ -401,6 +411,7 @@ impl Slack {
                     return Err(last_error.unwrap_or_else(unavailable));
                 }
                 all_messages.sort_by(|a, b| a.ts.cmp(&b.ts));
+                within_read(&mut all_messages);
                 let primary = listed.first().map(|c| c.name.clone()).unwrap_or_default();
                 Ok(json!(InternSlackMessages {
                     linked: true,
@@ -575,7 +586,7 @@ impl Slack {
             }
             names.insert(user.to_owned(), name);
         }
-        let messages = rows
+        let mut messages: Vec<InternSlackMessage> = rows
             .iter()
             .map(|m| {
                 let user = m["user"].as_str();
@@ -590,7 +601,7 @@ impl Slack {
                         .map(str::to_owned)
                         .or_else(|| user.map(|id| names.get(id).cloned().unwrap_or(id.into())))
                         .unwrap_or_else(|| "App".into()),
-                    text: clip(&body),
+                    text: body,
                     channel_id: Some(place.channel.clone()),
                     channel: Some(place.channel_name.clone()),
                     from_app: m["bot_id"].as_str().is_some_and(|id| !id.is_empty()),
@@ -599,6 +610,7 @@ impl Slack {
                 }
             })
             .collect();
+        within_read(&mut messages);
         Ok(json!(InternSlackMessages {
             linked: true,
             channel: place.channel_name.clone(),
