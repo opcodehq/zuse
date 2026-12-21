@@ -613,6 +613,7 @@ impl Pickers {
                             reasoning: choice.reasoning,
                             model_options: choice.model_options.clone(),
                             sandbox: choice.sandbox,
+                            payer: None,
                         };
                     let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {
                         catalog
@@ -844,7 +845,18 @@ impl Pickers {
             .cloud
             .task_binding
             .as_ref()
-            .map(|b| b.target.workspace.clone());
+            .map(|b| b.target.workspace.clone())
+            .or_else(|| {
+                on_cloud_computer
+                    .then(|| {
+                        self.state
+                            .read(cx)
+                            .engine
+                            .cloud_target()
+                            .map(|target| target.workspace)
+                    })
+                    .flatten()
+            });
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             engine
                 .client()

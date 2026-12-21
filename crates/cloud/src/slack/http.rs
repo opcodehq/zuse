@@ -295,35 +295,33 @@ pub(super) async fn connections(
     let pending_rows:Vec<(String,String,String,String,Option<String>)>=sqlx::query_as("SELECT p.pending_id,p.team_id,i.team_name,p.user_id,p.user_name FROM zuse_rust_slack_pending p JOIN zuse_rust_slack_installs i USING(team_id) WHERE p.account_id=$1 AND p.actor_id=$2 AND p.expires_at>$3 ORDER BY p.expires_at DESC").bind(&access.owner_id).bind(&access.actor.account_id).bind(now()).fetch_all(&s.pool).await?;
     let pending=pending_rows.into_iter().map(|(id,team,name,user,user_name)|json!({"pendingId":id,"teamId":team,"teamName":name,"slackUserId":user,"slackUserName":user_name})).collect::<Vec<_>>();
     let mut workspaces = vec![json!({"id":"personal","name":"Personal"})];
-    if s.app.organizations_enabled {
-        for id in s.app.organization_ids.iter() {
-            match s
-                .app
-                .identity
-                .membership(&access.actor.account_id, id)
-                .await
+    for id in s.app.enabled_organization_ids().await? {
+        match s
+            .app
+            .identity
+            .membership(&access.actor.account_id, &id)
+            .await
+        {
+            Ok(m)
+                if m.status == "active"
+                    && m.user_id == access.actor.account_id
+                    && m.organization_id == id
+                    && zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
+                        .is_some_and(|role| role.can_run()) =>
             {
-                Ok(m)
-                    if m.status == "active"
-                        && m.user_id == access.actor.account_id
-                        && m.organization_id == *id
-                        && zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
-                            .is_some_and(|role| role.can_run()) =>
-                {
-                    // A display-name lookup failure must not hide every other
-                    // workspace and connection; show the organization ID instead.
-                    let name = s
-                        .app
-                        .identity
-                        .organization_name(id)
-                        .await
-                        .unwrap_or_else(|_| id.clone());
-                    workspaces.push(json!({"id":format!("organization:{id}"),"name":name}))
-                }
-                Ok(_) => {}
-                Err(e) if e.status == axum::http::StatusCode::FORBIDDEN => {}
-                Err(e) => return Err(e),
+                // A display-name lookup failure must not hide every other
+                // workspace and connection; show the organization ID instead.
+                let name = s
+                    .app
+                    .identity
+                    .organization_name(&id)
+                    .await
+                    .unwrap_or_else(|_| id.clone());
+                workspaces.push(json!({"id":format!("organization:{id}"),"name":name}))
             }
+            Ok(_) => {}
+            Err(e) if e.status == axum::http::StatusCode::FORBIDDEN => {}
+            Err(e) => return Err(e),
         }
     }
     let workspace_id = match &access.scope {

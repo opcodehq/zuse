@@ -61,6 +61,7 @@ pub(super) async fn exercise(
             reasoning: Some(zuse_protocol::ReasoningLevel::High),
             model_options: Default::default(),
             sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+            payer: None,
         };
         edit(&mut selection);
         selection

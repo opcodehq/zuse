@@ -133,6 +133,22 @@ impl AppState {
         .await?;
         Ok(access)
     }
+
+    /// All organizations enabled on this deployment: the union of statically
+    /// configured `ZUSE_CLOUD_ORGANIZATION_IDS` and self-serve workspaces
+    /// provisioned in `zuse_workspace_provisioning`.
+    pub(crate) async fn enabled_organization_ids(&self) -> Result<Vec<String>, ApiError> {
+        if !self.organizations_enabled {
+            return Ok(Vec::new());
+        }
+        let mut ids = self.organization_ids.as_ref().clone();
+        for org in self.store.registered_workspace_organizations().await? {
+            if !ids.iter().any(|existing| existing == &org) {
+                ids.push(org);
+            }
+        }
+        Ok(ids)
+    }
 }
 
 /// Dedicated relay listener: no account, billing, credential or lifecycle HTTP API.
@@ -2100,11 +2116,15 @@ async fn entitlements(
     if query.subscription_status_only {
         let access = state.access(&headers, AccessKind::Membership).await?;
         let now = chrono::Utc::now().timestamp_millis();
-        let subscribed = state
-            .store
-            .has_cloud_subscription(&access.owner_id, now)
+        let mut conn = state.store.pool.acquire().await?;
+        let ent = crate::billing::workspace_plan::entitlement(&mut conn, &access.owner_id, now)
             .await?;
-        return Ok(Json(json!({"subscribed": subscribed})));
+        return Ok(Json(json!({
+            "subscribed": ent.subscription_visible,
+            "canRunCloud": ent.can_run_cloud,
+            "canUseCredits": ent.can_use_credits,
+            "executionBlock": ent.execution_block,
+        })));
     }
     let access = state.access(&headers, AccessKind::Billing).await?;
     Ok(Json(

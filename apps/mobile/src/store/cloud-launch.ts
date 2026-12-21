@@ -46,7 +46,7 @@ export const launchMobileCloudChat = async (input: {
 		model: input.model,
 		runtimeMode: input.runtimeMode,
 		firstMessage: input.text,
-		initialMessageDelivery: "mailbox-v1" as const,
+		initialMessageDelivery: "server-admitted-v2" as const,
 	};
 	const encoded = JSON.stringify(request);
 	const draft = composerDraft(input.draftKey);
