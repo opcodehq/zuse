@@ -95,8 +95,15 @@ impl Composer {
         });
     }
 
-    /// The computer is up: send the first waiting message, under its id, as
-    /// if Send were pressed with its text. The user's draft meanwhile stays.
+    /// The computer is up: send the first waiting message, under its id,
+    /// exactly once, as Send would have sent it then. The user's draft
+    /// meanwhile stays.
+    ///
+    /// The message's own overlay (its working line) is handed to that send
+    /// first: left in place, the chat read busy on the message's own
+    /// account, so it went to the queue, held for a turn that never came,
+    /// and its shown copy read "Not delivered" (prod 2026-12-21). Only a
+    /// turn really running queues it, and its queue row then shows it.
     pub(super) fn release_waiting_send(&mut self, cx: &mut Context<Self>) {
         let Some(waiting) = self.waiting_sends.front().cloned() else {
             return;
@@ -112,18 +119,31 @@ impl Composer {
         }
         // Its chat's configuration is read again after a reconnect: wait
         // until the message can go as written.
-        if self.send_block(cx) == Some(None) {
-            return;
+        match self.send_block(cx) {
+            Some(None) => return,
+            Some(Some(_)) => {
+                self.report_send_block(cx);
+                return;
+            }
+            None => {}
         }
-        let draft = self.input.read(cx).text().to_owned();
-        self.input
-            .update(cx, |input, cx| input.set_text(waiting.text.clone(), cx));
+        let own = self.state.update(cx, |s, _| {
+            s.take_pending_send(&waiting.chat, &waiting.message_id)
+        });
+        let busy = self.run_live(cx);
+        let steer = busy && self.enter_steers(cx);
         self.next_message_id = Some(waiting.message_id.clone());
-        self.submit_with(SubmitIntent::Enter, cx);
-        let sent = self.next_message_id.take().is_none();
-        self.input.update(cx, |input, cx| input.set_text(draft, cx));
+        let sent = self.send(waiting.text.clone(), busy, steer, true, cx);
+        self.next_message_id = None;
         if sent {
             self.waiting_sends.pop_front();
+            if busy {
+                self.state
+                    .update(cx, |s, _| s.remove_echo(&waiting.chat, &waiting.message_id));
+            }
+        } else if let Some(own) = own {
+            self.state
+                .update(cx, |s, _| s.restore_pending_send(&waiting.chat, own));
         }
         cx.notify();
     }

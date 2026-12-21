@@ -67,6 +67,12 @@ struct BootAttempt {
     /// A sleeping cloud computer is being woken.
     waking: Option<uuid::Uuid>,
     wake_error: Option<String>,
+    /// The woken computer's status watch, held until the attach that
+    /// follows the wake ends. The controller keeps a computer's connection
+    /// only while someone watches it: dropped at "ready", it closed the
+    /// connection the wake had just opened, and the attach opened another
+    /// (prod 2026-12-21, gateway `peer_closed` 2 s after the resume).
+    wake_hold: Option<zuse_rpc::RpcSubscription>,
     /// The attempt in flight opens a computer that woke on its own
     /// ([`AppState::cloud_computer_changed`]): nobody asked, so a failure
     /// leaves it shown as it was, with no wake error.
@@ -1107,6 +1113,13 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 /// into the transcript (same client-minted id as the [`AppState::echoes`]
 /// dedup); past [`UNDELIVERED_GRACE_MS`] it surfaces as the explicit
 /// failed/retry state instead.
+///
+/// Its delivery clock runs only while its computer can take it: a cloud
+/// computer asleep, waking, starting or reconnecting stops the clock, and
+/// its return starts the grace again from that moment
+/// ([`AppState::sync_delivery_clocks`]). A wake is never "Not delivered"
+/// (prod 2026-12-21: a ~2 minute wake used up the grace that started at
+/// Send, so the message read "Not delivered" as the computer came back).
 #[derive(Debug, Clone)]
 struct RejectedPendingSend {
     command_id: String,
@@ -1114,11 +1127,17 @@ struct RejectedPendingSend {
 }
 
 #[derive(Debug, Clone)]
-struct PendingSend {
+pub(crate) struct PendingSend {
     message_id: String,
+    /// When Send was pressed: the working line's timer base.
     started: DateTime<Utc>,
     rejected: Option<RejectedPendingSend>,
     retried_command_id: Option<String>,
+    /// Where the delivery clock starts: Send, or the moment its computer
+    /// last came back up.
+    clock_from: DateTime<Utc>,
+    /// Its computer has been coming up since then: the clock is stopped.
+    away_since: Option<DateTime<Utc>>,
 }
 
 /// How long an unadopted send reads as Working/Sending (or Queued when the
@@ -1127,11 +1146,11 @@ struct PendingSend {
 /// no visible trace of the send at all — the exact hole the 2026-08-19
 /// incident fell into.
 pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
-/// How long a message to a cloud computer coming up (asleep, waking,
-/// starting) reads as on its way: the wake's own limit (150 s, see
-/// `wake_cloud_computer`) plus the grace every send gets once its computer
-/// can take it ([`UNDELIVERED_GRACE_MS`]). A wake that hangs past it reads
-/// as "Not delivered" with Retry, never "Sending" forever.
+/// How long a cloud computer may stay coming up (asleep, waking, starting,
+/// reconnecting) while a message waits for it: the wake's own limit (150 s,
+/// see `wake_cloud_computer`) plus [`UNDELIVERED_GRACE_MS`]. Only a computer
+/// that never comes back reads as "Not delivered" with Retry, never
+/// "Sending" forever; once it is back, the message gets its full grace.
 pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
@@ -3876,6 +3895,7 @@ impl AppState {
     /// phantom Working→Idle edge in it rang the done-chime on send (user
     /// report 2026-08-05).
     pub fn begin_pending_send(&mut self, chat_id: &str, message_id: &str, now: DateTime<Utc>) {
+        let away_since = self.cloud_computer_coming_up().then_some(now);
         self.pending_sends.insert(
             chat_id.to_string(),
             PendingSend {
@@ -3883,8 +3903,55 @@ impl AppState {
                 started: now,
                 rejected: None,
                 retried_command_id: None,
+                clock_from: now,
+                away_since,
             },
         );
+    }
+
+    /// Hand a waiting message's overlay to its real send. The overlay is
+    /// the message's own, not a turn running: left in place it made the
+    /// chat read busy, so the message went to the queue, held for a turn
+    /// that never came (prod 2026-12-21). `None` when another send owns it.
+    pub(crate) fn take_pending_send(
+        &mut self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Option<PendingSend> {
+        if self
+            .pending_sends
+            .get(chat_id)
+            .is_none_or(|p| p.message_id != message_id)
+        {
+            return None;
+        }
+        self.pending_sends.remove(chat_id)
+    }
+
+    /// Put back an overlay [`Self::take_pending_send`] took, when its send
+    /// did not go after all. Never over a newer send's.
+    pub(crate) fn restore_pending_send(&mut self, chat_id: &str, pending: PendingSend) {
+        self.pending_sends
+            .entry(chat_id.to_owned())
+            .or_insert(pending);
+    }
+
+    /// Stop every waiting send's delivery clock while its computer is coming
+    /// up, and start its grace again from the moment the computer is back.
+    /// Runs after every change ([`Self::watch_clock_transitions`]); the reads
+    /// ([`Self::delivery_overdue`]) are already right before it runs.
+    pub(crate) fn sync_delivery_clocks(&mut self, now: DateTime<Utc>) {
+        let away = self.cloud_computer_coming_up();
+        for pending in self.pending_sends.values_mut() {
+            match (away, pending.away_since) {
+                (true, None) => pending.away_since = Some(now),
+                (false, Some(_)) => {
+                    pending.away_since = None;
+                    pending.clock_from = pending.clock_from.max(now);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Delivery receipts outlive navigation, but may only watch a saved chat.
@@ -4079,9 +4146,7 @@ impl AppState {
     pub fn send_pending(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             p.rejected.is_none()
-                && (now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                    || self.chat_delivery_degraded(chat_id)
-                    || self.waits_for_cloud_computer(p, now))
+                && (!self.delivery_overdue(p, now) || self.chat_delivery_degraded(chat_id))
         }) && !self.cloud_wake_failed()
     }
 
@@ -4090,12 +4155,9 @@ impl AppState {
     /// delivered — retry") instead of either faking progress or silently
     /// forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
-        self.pending_sends.get(chat_id).is_some_and(|p| {
-            p.rejected.is_some()
-                || self.cloud_wake_failed()
-                || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
-                    && !self.waits_for_cloud_computer(p, now))
-        })
+        self.pending_sends
+            .get(chat_id)
+            .is_some_and(|p| p.rejected.is_some() || self.delivery_overdue(p, now))
     }
 
     /// Host-provided reason when the pending send's queued command was
@@ -4109,24 +4171,38 @@ impl AppState {
             .as_deref()
     }
 
-    /// A send still on its way to a cloud computer coming up, within
-    /// [`COMING_UP_GRACE_MS`].
-    fn waits_for_cloud_computer(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
-        self.cloud_computer_coming_up()
-            && now
-                .signed_duration_since(pending.started)
-                .num_milliseconds()
-                <= COMING_UP_GRACE_MS
+    /// The one delivery clock. A send is overdue when its computer's wake
+    /// failed, when its computer stayed coming up past
+    /// [`COMING_UP_GRACE_MS`], or when its computer could take it for longer
+    /// than [`UNDELIVERED_GRACE_MS`]. Time spent coming up never counts
+    /// toward the grace: a computer back after a long wake gives the message
+    /// its full grace from then.
+    fn delivery_overdue(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
+        let since = |at: DateTime<Utc>| now.signed_duration_since(at).num_milliseconds();
+        if self.cloud_wake_failed() {
+            return true;
+        }
+        if self.cloud_computer_coming_up() {
+            return since(pending.away_since.unwrap_or(pending.clock_from)) > COMING_UP_GRACE_MS;
+        }
+        // Just back, and its clock not restarted yet: the grace starts now.
+        if pending.away_since.is_some() {
+            return false;
+        }
+        since(pending.clock_from) > UNDELIVERED_GRACE_MS
     }
 
     /// Retry pressed: restart the grace clock so the overlay returns to its
     /// Sending/Queued phase while the re-kicked delivery runs.
     pub fn retry_pending_send(&mut self, chat_id: &str, now: DateTime<Utc>) {
+        let away_since = self.cloud_computer_coming_up().then_some(now);
         if let Some(p) = self.pending_sends.get_mut(chat_id) {
             if let Some(rejected) = p.rejected.take() {
                 p.retried_command_id = Some(rejected.command_id);
             }
             p.started = now;
+            p.clock_from = now;
+            p.away_since = away_since;
         }
     }
 
@@ -4140,10 +4216,7 @@ impl AppState {
             .get(chat_id)
             .filter(|p| {
                 p.rejected.is_none()
-                    && (now.signed_duration_since(p.started).num_milliseconds()
-                        <= UNDELIVERED_GRACE_MS
-                        || self.chat_delivery_degraded(chat_id)
-                        || self.waits_for_cloud_computer(p, now))
+                    && (!self.delivery_overdue(p, now) || self.chat_delivery_degraded(chat_id))
             })
             .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
@@ -4860,8 +4933,14 @@ impl AppState {
             .values()
             .filter(|pending| pending.rejected.is_none())
             .flat_map(|pending| {
-                [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
-                    .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
+                [
+                    (pending.clock_from, UNDELIVERED_GRACE_MS),
+                    (
+                        pending.away_since.unwrap_or(pending.clock_from),
+                        COMING_UP_GRACE_MS,
+                    ),
+                ]
+                .map(|(from, grace)| from + chrono::TimeDelta::milliseconds(grace + 1))
             });
         stale.chain(offline).chain(grace)
     }
@@ -4889,6 +4968,7 @@ impl AppState {
 
     fn arm_clock_transition(&mut self, cx: &mut Context<Self>) {
         let now = clock_now();
+        self.sync_delivery_clocks(now);
         self.clock.checked_at = Some(now);
         let wake = self.next_clock_transition(now);
         if wake == self.clock.wake_at && self.clock.task.is_some() {
@@ -5671,6 +5751,9 @@ impl AppState {
                     return;
                 }
                 s.boot_attempt.in_flight = None;
+                // The attach holds the computer's connection now (or failed):
+                // the wake's watch has done its part.
+                s.hold_wake(None, cx);
                 let quiet = std::mem::take(&mut s.boot_attempt.quiet);
                 match outcome {
                     Ok(handle) => {
@@ -5825,10 +5908,10 @@ impl AppState {
         let state = state.downgrade();
         let wake = Tokio::spawn(cx, wake_cloud_computer(target));
         cx.spawn(async move |cx| {
-            let failure = match wake.await {
-                Ok(Ok(())) => None,
-                Ok(Err(message)) => Some(message),
-                Err(error) => Some(error.to_string()),
+            let (hold, failure) = match wake.await {
+                Ok(Ok(hold)) => (Some(hold), None),
+                Ok(Err(message)) => (None, Some(message)),
+                Err(error) => (None, Some(error.to_string())),
             };
             let Some(state) = state.upgrade() else {
                 return;
@@ -5844,6 +5927,7 @@ impl AppState {
                     cx.notify();
                     return false;
                 }
+                s.hold_wake(hold, cx);
                 s.computer_asleep()
             });
             if attach {
@@ -5858,6 +5942,15 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// Keep (or, with `None`, let go of) a woken computer's status watch.
+    /// The previous one is dropped on the Tokio runtime, where its cancel
+    /// frame is always delivered.
+    fn hold_wake(&mut self, hold: Option<zuse_rpc::RpcSubscription>, cx: &mut Context<Self>) {
+        if let Some(previous) = std::mem::replace(&mut self.boot_attempt.wake_hold, hold) {
+            Tokio::spawn(cx, async move { drop(previous) }).detach();
+        }
     }
 
     pub(crate) fn computer_wake_error(&self) -> Option<&str> {
@@ -7392,8 +7485,10 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
 }
 
 /// Ask a sleeping cloud computer to resume and wait until it is ready.
-/// The error says why it did not come up.
-async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
+/// Returns the status watch, which keeps the woken computer's connection
+/// open until the caller lets go of it. The error says why it did not come
+/// up.
+async fn wake_cloud_computer(target: CloudTarget) -> Result<zuse_rpc::RpcSubscription, String> {
     let ready = async {
         let mut stream = target
             .controller
@@ -7411,7 +7506,7 @@ async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         while let Some(status) = stream.recv().await {
             match status["state"].as_str() {
-                Some("ready") => return Ok(()),
+                Some("ready") => return Ok(stream),
                 Some("failed" | "blocked" | "error") => {
                     return Err(status["message"]
                         .as_str()
