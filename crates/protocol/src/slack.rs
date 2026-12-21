@@ -186,8 +186,8 @@ pub const SLACK_FILE_BYTES: u64 = 25 * 1024 * 1024;
 pub const SLACK_FILES_PER_POST: usize = 10;
 /// The file types an Intern may attach: images and common documents.
 pub const SLACK_FILE_TYPES: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "log", "docx",
-    "xlsx", "pptx",
+    "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "log", "docx", "xlsx",
+    "pptx",
 ];
 /// Why a file can't be attached to a Slack post, in words for the agent;
 /// `None` when it can. Both the engine and the cloud service check it.

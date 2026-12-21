@@ -330,7 +330,10 @@ async fn upload_to_slack(client: &reqwest::Client, url: &str, path: &str) -> Res
         "not a Slack upload URL"
     );
     let bytes = tokio::fs::read(path).await?;
-    ensure!(bytes.len() as u64 <= SLACK_FILE_BYTES, "file grew too large");
+    ensure!(
+        bytes.len() as u64 <= SLACK_FILE_BYTES,
+        "file grew too large"
+    );
     client
         .post(url)
         .header("content-type", "application/octet-stream")
@@ -419,7 +422,10 @@ mod tests {
             assert!(slack_files(&refused).await.is_err(), "{refused:?}");
         }
         let client = reqwest::Client::new();
-        for url in ["http://files.slack.com/upload", "https://example.com/upload"] {
+        for url in [
+            "http://files.slack.com/upload",
+            "https://example.com/upload",
+        ] {
             assert!(upload_to_slack(&client, url, &path(&card)).await.is_err());
         }
     }
