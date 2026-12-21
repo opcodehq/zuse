@@ -638,9 +638,13 @@ pub(super) async fn post(
     }
     let result = async {
         let install = s.install(&row.team_id).await?;
-        let mut body = super::formatting::reply(
+        let resolved = s
+            .resolve_mentions(&install.token, &row.team_id, &text)
+            .await;
+        let mut body = super::formatting::reply_with_mentions(
             json!({"channel":row.channel_id,"thread_ts":row.thread_ts}),
             &text,
+            &resolved,
         );
         s.persona_fields(q.persona.as_ref(), &mut body);
         let posted = s.post_message(&install.token, body, false).await?;

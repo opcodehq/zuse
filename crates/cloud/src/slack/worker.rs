@@ -114,9 +114,11 @@ impl Slack {
         result.map(|_| true)
     }
     async fn post_reply(&self, e: &Event, token: &str, text: &str) -> Result<Value, ApiError> {
-        let mut body = super::formatting::reply(
+        let resolved = self.resolve_mentions(token, &e.team, text).await;
+        let mut body = super::formatting::reply_with_mentions(
             json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:{}",e.id,e.replacement_for.as_deref().unwrap_or("")))}),
             text,
+            &resolved,
         );
         self.persona_fields(e.persona.as_ref(), &mut body);
         self.api(token, "chat.postMessage", body).await
@@ -128,7 +130,12 @@ impl Slack {
         text: &str,
     ) -> Result<(), ApiError> {
         let reply = if let Some(ts) = e.progress_ts.clone() {
-            let body = super::formatting::reply(json!({"channel":e.channel,"ts":ts}), text);
+            let resolved = self.resolve_mentions(token, &e.team, text).await;
+            let body = super::formatting::reply_with_mentions(
+                json!({"channel":e.channel,"ts":ts}),
+                text,
+                &resolved,
+            );
             match self.api(token, "chat.update", body).await {
                 Ok(reply) => reply,
                 Err(error) if error.code == "slack_progress_reply_unavailable" => {
@@ -867,9 +874,11 @@ impl Slack {
             return Ok(());
         }
         let text = crate::intern_chat::questions::prompt(&pending.questions);
-        let mut body = super::formatting::reply(
+        let resolved = self.resolve_mentions(token, &e.team, &text).await;
+        let mut body = super::formatting::reply_with_mentions(
             json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))}),
             &text,
+            &resolved,
         );
         self.persona_fields(e.persona.as_ref(), &mut body);
         self.api(token, "chat.postMessage", body).await?;
