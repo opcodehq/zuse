@@ -46,6 +46,19 @@ pub(super) fn input(input: &wire::Input) -> Result<(), ApiError> {
     }) {
         return Err(ApiError::bad_request("cloud_task_queue_selection_invalid"));
     }
+    if let Some(selection) = input.run_selection.as_ref()
+        && let Some(payer) = selection.payer.as_ref()
+    {
+        use zuse_protocol::cloud_launch::{Billing, Payer};
+        let valid_payer = match (Billing::of(selection.harness, &selection.model), payer) {
+            (Some(Billing::Credits), Payer::Credits) => true,
+            (Some(Billing::Agent { .. }), Payer::Connection { connection_id }) => id(connection_id),
+            _ => false,
+        };
+        if !valid_payer {
+            return Err(ApiError::bad_request("cloud_task_payer_mismatch"));
+        }
+    }
     if input.attachments.iter().any(|a| {
         !id(&a.asset_id)
             || a.size_bytes > zuse_protocol::cloud_assets::MAX_BYTES
