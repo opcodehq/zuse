@@ -96,12 +96,16 @@ export const createHomepageStructuredData = (
 				license: `${GITHUB_URL}/blob/main/LICENSE`,
 				offers: PRICING_PLANS.map((plan) => offerFromPlan(plan, pricingUrl)),
 				featureList: [
-					"landing:schema_parallel",
-					"landing:schema_worktrees",
-					"landing:schema_environments",
-					"landing:schema_tools",
-					"landing:schema_subscriptions",
-				].map((key) => english[key as keyof WebsiteCatalog]),
+					"AI Interns that coordinate issues, threads, and pull requests from Slack, Linear, or GitHub",
+					"Shared team memory across Interns with versioned TEAM.md, knowledge, and decisions",
+					...[
+						"landing:schema_parallel",
+						"landing:schema_worktrees",
+						"landing:schema_environments",
+						"landing:schema_tools",
+						"landing:schema_subscriptions",
+					].map((key) => english[key as keyof WebsiteCatalog]),
+				],
 				publisher: { "@id": `${siteConfig.url}/#organization` },
 			},
 			{

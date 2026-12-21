@@ -43,7 +43,7 @@ export interface LandingCopy {
 }
 
 export const LANDING_EN: LandingCopy = {
-	badge: "Zappers are now Interns",
+	badge: "New: AI Interns with shared team memory",
 	title: "AI interns for your engineering team.",
 	subtitle:
 		"Hand them tickets in Slack, Linear or GitHub. They work on {agents} on their own cloud computers and come back with pull requests for you to review.",

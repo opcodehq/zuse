@@ -26,7 +26,7 @@ export function resolveSiteUrl(raw: string = import.meta.env.NEXT_PUBLIC_SITE_UR
 export const siteConfig = {
 	name: "Zuse",
 	description:
-		"Run open source cloud agents with Zuse. Work locally or in isolated cloud workspaces, use your existing model subscriptions, and review every change.",
+		"Open source AI interns for your engineering team. Assign tickets in Slack, Linear or GitHub, share team memory across Interns, and review every pull request.",
 	url: resolveSiteUrl(),
 	ogImage: "/og.png",
 	icon: "/app-icon.png",
