@@ -2894,37 +2894,20 @@ for line in sys.stdin:
             !seen.exists(),
             "A late grant must not start the stopped turn"
         );
-        // This connection was opened while the grant was blocked, so it belongs
-        // to preparation. Wait for its actual shutdown before dialing the serving
-        // gateway; a pause alone can leave the run racing that handoff.
+        // This connection was opened while the grant was blocked, during
+        // preparation. Finishing preparation carries the gateway socket on
+        // (INF-12), so the same connection stays open and admits the run once
+        // preparation is ready. Only an explicit preparation rejection proves
+        // the command was not admitted. Never retry a run after
+        // Closed/Transport (uncertain success).
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        tokio::time::timeout_at(deadline, client.closed.cancelled())
-            .await
-            .expect("diagnostic gateway did not hand off after the grant");
-        drop(client);
-        // Only an explicit preparation rejection proves the command was not
-        // admitted. Never retry a run after Closed/Transport (uncertain success).
         let command = json!({"chatId":"session-bob","entry":{"id":"explicit-run-after-grant","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"explicit-provider-message","request":{"prompt":"Run with the account credential","harness":"claude-code","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}});
         tokio::time::timeout_at(deadline, async {
             loop {
-                let client = match api.try_client().await {
-                    Ok(client) => client,
-                    // The diagnostic lease can disappear before serving attaches.
-                    // Scope this exact handshake error to this known transition.
-                    Err(zuse_rpc::RpcError::Transport(message))
-                        if message == "Cloud gateway is temporarily unavailable" =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    Err(error) => panic!("connect after grant: {error:?}"),
-                };
                 let sent = client
                     .client
                     .call(zuse_rpc::methods::RELAY_COMMAND, command.clone())
                     .await;
-                client.closed.cancel();
-                drop(client);
                 match sent {
                     Ok(_) => break,
                     Err(zuse_rpc::RpcError::Failed(message))
@@ -2938,6 +2921,12 @@ for line in sys.stdin:
         })
         .await
         .expect("serving gateway did not become ready after the grant");
+        assert!(
+            !client.closed.is_cancelled(),
+            "finishing preparation closed the gateway socket"
+        );
+        client.closed.cancel();
+        drop(client);
         let ran = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if seen.exists() {
