@@ -126,11 +126,12 @@ fn coordinator_rows(rows: &mut Vec<Row>) {
     rows.retain_mut(|row| match &mut row.kind {
         RowKind::ToolGroup { tools, .. } if is_folded_progress(tools) => true,
         RowKind::ToolGroup { tools, .. } => {
-            let Some(label) = intern_outcome(tools) else {
+            let Some((label, thread)) = intern_outcome(tools) else {
                 return false;
             };
             row.kind = RowKind::InternOutcome {
                 label: label.into(),
+                thread,
             };
             true
         }
@@ -1428,7 +1429,7 @@ mod tests {
         let labels = rows
             .iter()
             .map(|row| match &row.kind {
-                RowKind::InternOutcome { label } => label.to_string(),
+                RowKind::InternOutcome { label, .. } => label.to_string(),
                 _ => panic!("unexpected row"),
             })
             .collect::<Vec<_>>();

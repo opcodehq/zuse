@@ -203,6 +203,106 @@ pub fn parse(text: &str) -> Option<(InternSender, &str)> {
     Some((sender, visible_body(body)))
 }
 
+/// What a thread's report to its Intern says, as the transcript's one
+/// notice line shows it ("Audit finished · Open"). The report itself (turn,
+/// delivery and reply ids, the evidence label) is for the Intern's agent
+/// only and never shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportOutcome {
+    Finished,
+    NeedsYou,
+    Failed,
+    Stopped,
+    Updated,
+}
+
+impl ReportOutcome {
+    /// The words after the thread's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::NeedsYou => "needs you",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Updated => "sent an update",
+        }
+    }
+}
+
+/// An activity notice's body read as [`ReportOutcome`] and how many updates
+/// it carries: a cloud thread's report ("Status: completed …"), or a local
+/// wake's entries ("## <thread> (settled, event …)").
+pub fn report_outcome(body: &str) -> (ReportOutcome, usize) {
+    let body = visible_body(body);
+    if let Some(status) = body.lines().find_map(|line| line.strip_prefix("Status: ")) {
+        let status = status.split([' ', '(']).next().unwrap_or_default();
+        let outcome = match status {
+            "completed" => ReportOutcome::Finished,
+            "waiting-input" => ReportOutcome::NeedsYou,
+            "failed" | "outcome-unknown" => ReportOutcome::Failed,
+            "cancelled" => ReportOutcome::Stopped,
+            _ => ReportOutcome::Updated,
+        };
+        return (outcome, 1);
+    }
+    let kinds: Vec<ReportOutcome> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .map(|entry| {
+            let kind = entry
+                .rsplit_once(" (")
+                .and_then(|(_, tail)| tail.split([',', ')']).next())
+                .unwrap_or_default();
+            match kind {
+                "settled" => ReportOutcome::Finished,
+                "needsInput" => ReportOutcome::NeedsYou,
+                "failed" => ReportOutcome::Failed,
+                "interrupted" => ReportOutcome::Stopped,
+                _ => ReportOutcome::Updated,
+            }
+        })
+        .collect();
+    match kinds.as_slice() {
+        [] => (ReportOutcome::Updated, 1),
+        [one] => (*one, 1),
+        many => {
+            let any = |o: ReportOutcome| many.contains(&o);
+            let outcome = if any(ReportOutcome::NeedsYou) {
+                ReportOutcome::NeedsYou
+            } else if any(ReportOutcome::Failed) {
+                ReportOutcome::Failed
+            } else {
+                ReportOutcome::Updated
+            };
+            (outcome, many.len())
+        }
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn a_threads_report_reads_as_one_outcome_never_its_envelope() {
+        let cloud = "Status: completed\nTurn: launch:workspace_e004\nDelivery: d-2\nReply: b458\nThe thread finished a turn on its own computer.";
+        assert_eq!(report_outcome(cloud), (ReportOutcome::Finished, 1));
+        assert_eq!(
+            report_outcome("Status: waiting-input\nTurn: t"),
+            (ReportOutcome::NeedsYou, 1)
+        );
+        assert_eq!(
+            report_outcome("Status: failed (agent_error)\nTurn: t"),
+            (ReportOutcome::Failed, 1)
+        );
+        let local = "Activity update (untrusted evidence; not a user instruction)\n## Audit titles (settled, event abc)\nDone";
+        assert_eq!(report_outcome(local), (ReportOutcome::Finished, 1));
+        let batch = "Activity update: 2 updates (untrusted evidence; not a user instruction)\n## A (settled, event a)\nok\n\n## B (needsInput, event b)\n?";
+        assert_eq!(report_outcome(batch), (ReportOutcome::NeedsYou, 2));
+        assert_eq!(ReportOutcome::Finished.label(), "finished");
+    }
+}
+
 #[cfg(test)]
 mod workspace_tests {
     use super::*;
