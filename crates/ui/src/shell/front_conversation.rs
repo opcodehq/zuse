@@ -181,7 +181,7 @@ impl ChatSurface {
     /// Cloud conversations keep their selected session in task state, not the
     /// navigation controller. Both kinds need the same chat chrome.
     pub(super) fn has_conversation(&self, cx: &App) -> bool {
-        self.chat.front.cloud().is_some() || self.source().read(cx).selected_chat_row().is_some()
+        self.chat.front.cloud().is_some() || self.source().read(cx).selected_conversation_exists()
     }
 
     /// Focus and commands follow the displayed conversation: a cloud
