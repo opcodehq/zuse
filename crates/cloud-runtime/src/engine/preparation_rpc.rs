@@ -34,7 +34,7 @@ impl RpcService for PreparationRpc {
             // prepared; the engine itself gates every start, dispatch and steer.
             let interrupt = method == methods::RELAY_COMMAND
                 && params["entry"]["payload"]["kind"] == "interrupt";
-            if !interrupt && super::rpc_guard::blocked(method, &params) {
+            if !interrupt && crate::rpc_guard::blocked(method, &params) {
                 return Err(RpcError::Failed("runtime_preparation_pending".into()));
             }
             if method == methods::OPEN_TERMINAL {

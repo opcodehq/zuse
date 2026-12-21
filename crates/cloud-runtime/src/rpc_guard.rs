@@ -23,7 +23,7 @@ const RETIRED: &[&str] = &[
     "StartRun",
     "Prompt",
 ];
-pub(super) fn blocked(method: &str, params: &Value) -> bool {
+pub(crate) fn blocked(method: &str, params: &Value) -> bool {
     methods::request(method, params).guest_blocked || RETIRED.contains(&method)
 }
 #[async_trait::async_trait]
