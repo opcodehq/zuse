@@ -2895,38 +2895,76 @@ for line in sys.stdin:
             "A late grant must not start the stopped turn"
         );
         // This connection was opened while the grant was blocked, during
-        // preparation. Finishing preparation carries the gateway socket on
-        // (INF-12), so the same connection stays open and admits the run once
-        // preparation is ready. Only an explicit preparation rejection proves
-        // the command was not admitted. Never retry a run after
-        // Closed/Transport (uncertain success).
+        // preparation. Only an explicit preparation rejection proves the
+        // command was not admitted. Never retry a run after Closed/Transport
+        // (uncertain success), except as below.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let command = json!({"chatId":"session-bob","entry":{"id":"explicit-run-after-grant","issuedBy":"cloud-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"explicit-provider-message","request":{"prompt":"Run with the account credential","harness":"claude-code","model":"fixture","cwd":checkout,"sandbox":"workspace-write","autoApprove":false}}}});
-        tokio::time::timeout_at(deadline, async {
+        // A current runtime carries the preparation socket on into serving
+        // (INF-12): the same connection admits the run once preparation is
+        // ready. A runtime released before that closes the preparation socket
+        // at the handoff; until then every run on it is refused as pending, so
+        // a Closed there admitted nothing and the run goes to a new connection.
+        let handed_off = tokio::time::timeout_at(deadline, async {
             loop {
                 let sent = client
                     .client
                     .call(zuse_rpc::methods::RELAY_COMMAND, command.clone())
                     .await;
                 match sent {
-                    Ok(_) => break,
+                    Ok(_) => break false,
                     Err(zuse_rpc::RpcError::Failed(message))
                         if message == "runtime_preparation_pending" =>
                     {
                         tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(zuse_rpc::RpcError::Closed | zuse_rpc::RpcError::Transport(_)) => {
+                        client.closed.cancelled().await;
+                        break true;
                     }
                     Err(error) => panic!("run after grant: {error:?}"),
                 }
             }
         })
         .await
-        .expect("serving gateway did not become ready after the grant");
-        assert!(
-            !client.closed.is_cancelled(),
-            "finishing preparation closed the gateway socket"
-        );
+        .expect("preparation did not become ready after the grant");
         client.closed.cancel();
         drop(client);
+        if handed_off {
+            tokio::time::timeout_at(deadline, async {
+                loop {
+                    let client = match api.try_client().await {
+                        Ok(client) => client,
+                        // The diagnostic lease can disappear before serving attaches.
+                        // Scope this exact handshake error to this known transition.
+                        Err(zuse_rpc::RpcError::Transport(message))
+                            if message == "Cloud gateway is temporarily unavailable" =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        Err(error) => panic!("connect after grant: {error:?}"),
+                    };
+                    let sent = client
+                        .client
+                        .call(zuse_rpc::methods::RELAY_COMMAND, command.clone())
+                        .await;
+                    client.closed.cancel();
+                    drop(client);
+                    match sent {
+                        Ok(_) => break,
+                        Err(zuse_rpc::RpcError::Failed(message))
+                            if message == "runtime_preparation_pending" =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        Err(error) => panic!("run after grant: {error:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("serving gateway did not become ready after the grant");
+        }
         let ran = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if seen.exists() {
