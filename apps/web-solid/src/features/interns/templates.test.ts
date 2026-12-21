@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
 import type { InternConfig } from "@/core/intern-types";
 import { colors, mascots } from "./mascots";
 import {
@@ -8,35 +9,35 @@ import {
 } from "./templates";
 
 describe("Intern starter templates", () => {
-  it("defines 4 unique templates with valid mascots, colors, and structured instructions", () => {
-    expect(STARTER_TEMPLATES).toHaveLength(4);
+  test("defines 4 unique templates with valid mascots, colors, and structured instructions", () => {
+    assert.equal(STARTER_TEMPLATES.length, 4);
     const ids = new Set<string>();
     const names = new Set<string>();
     const mascotIds = new Set(mascots.map((m) => m.id));
     const colorIds = new Set(colors.map((c) => c.id));
 
     for (const template of STARTER_TEMPLATES) {
-      expect(ids.has(template.id)).toBe(false);
+      assert.equal(ids.has(template.id), false);
       ids.add(template.id);
-      expect(names.has(template.name)).toBe(false);
+      assert.equal(names.has(template.name), false);
       names.add(template.name);
 
-      expect(template.label.trim().length).toBeGreaterThan(0);
-      expect(template.tagline.trim().length).toBeGreaterThan(0);
-      expect(template.suggestedSchedule.trim().length).toBeGreaterThan(0);
-      expect(template.purpose).toContain("Role:");
-      expect(template.purpose).toContain("Rules:");
-      expect(template.purpose).toContain("Suggested trigger & schedule:");
+      assert.ok(template.label.trim().length > 0);
+      assert.ok(template.tagline.trim().length > 0);
+      assert.ok(template.suggestedSchedule.trim().length > 0);
+      assert.ok(template.purpose.includes("Role:"));
+      assert.ok(template.purpose.includes("Rules:"));
+      assert.ok(template.purpose.includes("Suggested trigger & schedule:"));
 
-      expect(mascotIds.has(template.avatar.mascot)).toBe(true);
-      expect(colorIds.has(template.avatar.color)).toBe(true);
-      expect(findInternTemplate(template.id)).toBe(template);
+      assert.equal(mascotIds.has(template.avatar.mascot), true);
+      assert.equal(colorIds.has(template.avatar.color), true);
+      assert.equal(findInternTemplate(template.id), template);
     }
 
-    expect(findInternTemplate("does-not-exist")).toBeUndefined();
+    assert.equal(findInternTemplate("does-not-exist"), undefined);
   });
 
-  it("pre-fills name, purpose, and avatar while preserving existing workspace config", () => {
+  test("pre-fills name, purpose, and avatar while preserving existing workspace config", () => {
     const base: InternConfig = {
       name: "",
       purpose: "",
@@ -52,20 +53,21 @@ describe("Intern starter templates", () => {
       avatarImage: "data:image/png;base64,AAAA",
     };
 
-    const template = findInternTemplate("slack-bug-triager")!;
+    const template = findInternTemplate("slack-bug-triager");
+    assert.ok(template);
     const filled = applyInternTemplate(base, template);
 
-    expect(filled.name).toBe(template.name);
-    expect(filled.purpose).toBe(template.purpose);
-    expect(filled.avatar).toEqual(template.avatar);
-    expect(filled.avatarImage).toBeUndefined();
-    expect(filled.homeDeviceId).toBe("dev-1");
-    expect(filled.workerDeviceId).toBe("dev-2");
-    expect(filled.repositories).toEqual(base.repositories);
-    expect(filled.coordinatorModel).toEqual(base.coordinatorModel);
-    expect(filled.maxConcurrentWorkers).toBe(8);
-    expect(filled.maxFollowups).toBe(2);
-    expect(filled.weeklyReview).toBe(true);
-    expect(filled.autoMemory).toBe(false);
+    assert.equal(filled.name, template.name);
+    assert.equal(filled.purpose, template.purpose);
+    assert.deepEqual(filled.avatar, template.avatar);
+    assert.equal(filled.avatarImage, undefined);
+    assert.equal(filled.homeDeviceId, "dev-1");
+    assert.equal(filled.workerDeviceId, "dev-2");
+    assert.deepEqual(filled.repositories, base.repositories);
+    assert.deepEqual(filled.coordinatorModel, base.coordinatorModel);
+    assert.equal(filled.maxConcurrentWorkers, 8);
+    assert.equal(filled.maxFollowups, 2);
+    assert.equal(filled.weeklyReview, true);
+    assert.equal(filled.autoMemory, false);
   });
 });
