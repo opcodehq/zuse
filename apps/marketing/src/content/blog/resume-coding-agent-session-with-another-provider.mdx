@@ -1,7 +1,9 @@
 ---
 title: "Resume a coding agent session with a different provider after a usage limit"
-description: "When Claude Code, Codex, or another agent hits its usage limit mid-task, switch the conversation to a different provider in Zuse and keep going on the same checkout with the earlier transcript as context."
+seoTitle: "Resume Coding Agent Session With Another Provider"
+description: "When Claude Code, Codex, Gemini CLI or another agent hits its rate or usage limit mid-task, switch providers in Zuse and keep shared context on the same Git worktree."
 date: "2026-12-04"
+updated: "2026-12-21"
 category: "Guide"
 canonicalUrl: "https://docs.zuse.sh/how-to/resume-with-another-provider"
 related: ["switch-coding-agents-mid-task", "run-six-agents-side-by-side", "run-cloud-coding-agents-on-your-claude-chatgpt-plan"]
@@ -16,14 +18,14 @@ faq:
   - q: "Are there coding agent workspaces that carry context between providers?"
     a: "Zuse does. A thread keeps one checkout and each conversation keeps a saved transcript, and you can switch a conversation to any built-in agent from any other. The new agent gets that transcript as context within a size limit. Community tools that convert sessions between agent CLIs also exist; our guide on switching agents mid-task lists them."
   - q: "Which agents can I switch between in Zuse after a usage limit?"
-    a: "Any built-in agent to any other built-in agent, for example Claude Code to Codex. Each agent still needs to be installed and signed in. It works in local worktree threads and in cloud threads."
+    a: "Any built-in agent to any other built-in agent, for example Claude Code to Codex, Cursor, OpenCode, or ACP agents such as Gemini CLI. Each agent still needs to be installed and signed in. It works in local worktree threads (which clean up when you archive the merged chat) and in cloud threads."
   - q: "What carries over when I switch provider in Zuse?"
     a: "The earlier conversation, given to the new agent as context. On very long chats it gets the most important parts. If the agent has access to conversation-history tools, you can ask it to read the rest; otherwise, restate the key points. The thread's checkout stays the same, so the files, branch and uncommitted changes are unchanged."
   - q: "What stays provider-specific when I switch?"
     a: "The provider session itself, the previous agent's reasoning and internal state, and each provider's sign-in, account, models, slash commands and usage limits. Switching back to an earlier provider starts a new session for it rather than resuming the old one."
 ---
 
-**Short version:** the usage limit belongs to the provider account, not to your task. In Zuse the thread, its checkout and its transcript stay put, so you can pick another agent in the model picker and carry on. This post mirrors the guide in the Zuse docs, which is the canonical version: [Resume a coding agent session with a different provider after a usage limit](https://docs.zuse.sh/how-to/resume-with-another-provider). For the broader picture, including plain-Git handoffs and community session converters, read [switch from Claude Code to Codex mid-task](/blog/switch-coding-agents-mid-task).
+**Short version:** a rate or usage limit belongs to the provider account, not to your task. In Zuse the thread, its isolated Git worktree, its centralized diff, and its shared transcript stay put, so you can switch from Claude Code to Codex, Gemini CLI (via ACP), or another agent in the model picker and carry on. When you merge and archive the chat, Zuse removes the worktree it created so leftover checkouts do not eat your disk. This post mirrors the guide in the Zuse docs, which is the canonical version: [Resume a coding agent session with a different provider after a usage limit](https://docs.zuse.sh/how-to/resume-with-another-provider). For the broader picture, including plain-Git handoffs and community session converters, read [switch from Claude Code to Codex mid-task](/blog/switch-coding-agents-mid-task).
 
 ## Short answer
 
