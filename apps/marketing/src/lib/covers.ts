@@ -8,7 +8,7 @@ import { DESKTOP_ICONS, type DesktopIconName } from "@/components/app-demo/deskt
 
 export type CoverInput = {
 	id: string;
-	category: "Guide" | "Note" | "News";
+	category: "Guide" | "Note" | "News" | "Feature" | "Release";
 	labels?: readonly { name: string }[];
 };
 
@@ -42,7 +42,13 @@ const LABEL_ICONS: Record<string, DesktopIconName> = {
 	Alpha: "flag",
 };
 
-const CATEGORY_ICONS: Record<CoverInput["category"], DesktopIconName> = { Guide: "bookmark", Note: "pen", News: "flag" };
+const CATEGORY_ICONS: Record<CoverInput["category"], DesktopIconName> = {
+	Guide: "bookmark",
+	Note: "pen",
+	News: "flag",
+	Feature: "bolt",
+	Release: "flag",
+};
 
 /** Flat grounds with the ink that reads on each. */
 const SWATCHES = [

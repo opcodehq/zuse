@@ -23,9 +23,18 @@ const postSchema = z.object({
 		.optional(),
 });
 
+const featureSchema = postSchema.extend({
+	category: z.enum(["Feature", "Release"]).default("Feature"),
+});
+
 const blog = defineCollection({
 	loader: glob({ pattern: "*.mdx", base: "./src/content/blog" }),
 	schema: postSchema,
+});
+
+const features = defineCollection({
+	loader: glob({ pattern: "*.mdx", base: "./src/content/features" }),
+	schema: featureSchema,
 });
 
 /** Translations of English posts; same schema, same slugs (see CHINESE_BLOG_SLUGS). */
@@ -39,4 +48,4 @@ const blogZhHant = defineCollection({
 	schema: postSchema,
 });
 
-export const collections = { blog, blogZhHans, blogZhHant };
+export const collections = { blog, blogZhHans, blogZhHant, features };

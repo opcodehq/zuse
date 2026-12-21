@@ -1,0 +1,165 @@
+---
+title: "Unlimited open models and instant multi-account failover in Zuse"
+seoTitle: "Unlimited open models and instant account failover"
+description: "Keep coding when a subscription hits its rate limit. Switch between connected accounts right from the composer, or add Unlimited open models like DeepSeek, Kimi, Qwen, and GLM across local and cloud chats."
+date: "2026-12-22"
+updated: "2026-12-22"
+category: "Feature"
+related: ["token-maxing-your-subscriptions", "your-subscription-vs-api-prices", "switch-coding-agents-mid-task"]
+timeToRead: "6 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Models", hex: "#84CC16" },
+    { name: "Accounts", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "How much does the Unlimited open models add-on cost?"
+    a: "It costs $209 per month, billed monthly and separately from your Cloud plan. You need an active Cloud plan to subscribe to the add-on in Settings -> Plan & usage -> Billing."
+  - q: "Which models are covered by the Unlimited add-on?"
+    a: "The add-on covers open models such as DeepSeek, Kimi, Qwen, and GLM. Covered models show an Unlimited label in the model picker and do not use your credits. Closed models like Claude, GPT, Gemini, and Grok are never covered by the add-on."
+  - q: "Can I use Unlimited open models in local chats on my own computer?"
+    a: "Yes. With an active Unlimited add-on, covered open models appear in your local model picker with an Unlimited badge. Local chats never show credit-billed models and never fall back to credits."
+  - q: "Which agents support per-chat multi-account switching?"
+    a: "Claude Code and Codex support per-chat account selection with isolated local homes, so you can run different accounts in separate chats at the same time without changing your global login."
+  - q: "Where can I see usage limits for all my connected accounts?"
+    a: "Open the usage menu in the sidebar footer on desktop or web, or open the Usage dashboard. Every connected account for an active provider appears on its own row with its remaining percentage and reset time."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+
+Hitting a **rate limit**, the temporary cap your coding subscription puts on how much you can send in a rolling window, usually stops a task cold. Zuse now gives you two ways to keep moving without breaking your flow: instant multi-account failover for your connected subscriptions, and a flat-rate Unlimited open models add-on that works in both local and cloud chats.
+
+We make Zuse, an open-source desktop app and cloud workspace for running coding agents side by side. Both updates are live in the app today, so you can pick the path that matches how you already work.
+
+<AnswerTiles
+	label="Two ways to avoid rate-limit stalls"
+	tiles={[
+		{ icon: "agents", when: "You already have work and personal plans", pick: "Multi-account failover", note: "Switch per chat in one click" },
+		{ icon: "spark", when: "You want flat-rate open models all day", pick: "Unlimited add-on", note: "$209/mo on local and cloud" },
+	]}
+/>
+
+## Why subscription limits stall parallel coding
+
+When you run three or four agents in parallel, you burn through a single plan's rolling window much faster than you would in one terminal. A limit that used to show up at 4 PM now shows up before lunch.
+
+Most developers handle that in one of two ways. Either they keep a second subscription (like a personal plan next to a work plan) and juggle logins, or they fall back to pay-as-you-go API credits and watch the meter climb.
+
+Both workarounds have friction. Logging out of a CLI globally disrupts other running chats, and watching token meters makes you hesitate before letting an agent explore a big refactor.
+
+## 1. Instant multi-account switching and full usage visibility
+
+If you connect more than one account for a provider, Zuse now shows every connected account in your usage limits and lets you switch immediately from the composer.
+
+Before this update, the usage menu only showed whichever account happened to be globally active, and switching accounts felt indirect. Now every saved account for an active provider gets its own row with its remaining percentage and reset time.
+
+<StepFlow
+	label="How instant multi-account failover works"
+	steps={[
+		{ icon: "clock", title: "Check limits", text: "See % left per account" },
+		{ icon: "cursor", title: "Pick an account", text: "From usage or model menu" },
+		{ icon: "layers", title: "Isolated home", text: "Tokens stay separate" },
+		{ icon: "bolt", title: "Keep coding", text: "Next turn uses it", lit: true },
+	]}
+/>
+
+### Every connected account in one view
+
+Open the usage menu in the sidebar footer (on desktop or web) or open the Usage dashboard. For any provider with an active connection, Zuse lists every saved account instead of hiding the secondary ones.
+
+When you have two accounts on the same provider, Zuse labels each row with the provider name and the account's display name or email prefix, such as `Claude · personal` and `Claude · work`. If two accounts share the same prefix, Zuse falls back to the masked email address so you can tell them apart.
+
+Each row shows how much of the primary window is left and when it resets. The sidebar menu covers connected accounts across Claude, Codex, Grok, Antigravity, Gemini, and Kiro.
+
+### Switch immediately without touching your global login
+
+For **Claude Code** and **Codex**, account selection works per chat and takes effect on the spot. Click an account in the composer's usage popover or pick it from the model picker, and Zuse pins that account to the current chat or new-chat draft right away.
+
+The model chip updates to `<account> · <model>` so you always know which subscription a chat is spending. Zuse also remembers your last chosen account per agent for new chats.
+
+Under the hood, each saved account runs in its own isolated **CLI home** (`CLAUDE_CONFIG_DIR` for Claude Code and `CODEX_HOME` for Codex), a private directory that keeps that account's auth tokens separate from your device's default login. Your shared settings, skills, commands, plugins, and session directories stay linked, so you do not have to set up your environment twice.
+
+<Callout title="Your other chats and global login stay untouched">
+Picking a second Claude Code or Codex account for one chat does not log out your terminal or interrupt other chats running on your first account. For Claude Code, shared MCP and plugin OAuth keys from your live store carry over while each account's own OAuth tokens stay isolated.
+</Callout>
+
+## 2. The Unlimited open models add-on
+
+If you want a flat monthly ceiling instead of juggling multiple subscriptions or watching API token spend, Zuse now offers the **Unlimited open models** add-on for **$209 per month**.
+
+The add-on covers open models such as **DeepSeek, Kimi, Qwen, and GLM**. Covered models appear in the model picker with an **Unlimited** label and never draw down your credits.
+
+It is billed monthly and separately from your Cloud plan. To subscribe, you need an active Zuse Cloud plan (Cloud starts at $20 per month after a $1 first week, with Cloud Max tiers at $50, $100, and $200 per month on our [pricing page](/pricing)).
+
+### Works in both local and cloud chats
+
+You do not have to move your repository to the cloud just to use your Unlimited add-on. Covered open models are available in both places, with strict guardrails so you never get a surprise credit charge.
+
+<TickGrid
+	label="Where models run with the Unlimited add-on"
+	columns={["Local chat", "Cloud chat"]}
+	rows={[
+		{ name: "Your own subscriptions and keys", cells: ["yes", "yes"] },
+		{ name: "Unlimited open models (with add-on)", cells: ["yes", "yes"] },
+		{ name: "Credit-billed managed models", cells: ["no", "yes"] },
+		{ name: "Closed models on Unlimited add-on", cells: ["no", "no"] },
+		{ name: "Falls back to credits if plan is down", cells: ["no", { state: "part", note: "Except plan-only" }] },
+	]}
+/>
+
+Here is how the two environments behave:
+
+- **Local chats on your own computer.** Local chats never list **credit models**, which are Zuse-hosted models billed against prepaid credits. Once your Unlimited add-on is active, covered open models show up in your local model picker marked **Unlimited**. Requests authenticate with your Zuse session and run strictly on the add-on, with no separate API keys to paste into your machine.
+- **Cloud chats on Zuse cloud computers.** Cloud chats keep the full managed catalog, marking covered models **Unlimited** and other hosted models **Credits**. Plan-only models (open models available exclusively through the add-on) only appear when your add-on covers them and are never billed to credits.
+
+Closed model families (Claude, GPT, Gemini, Grok, and Cohere) are never eligible for the Unlimited add-on. They keep running through your own connected subscriptions, API keys, or cloud credits.
+
+<Callout title="Local chats never charge credits">
+Even if the Unlimited upstream is temporarily unavailable, a local chat refuses the turn instead of falling back to credits. You will never accidentally burn prepaid credits from a chat running on your own laptop.
+</Callout>
+
+## Which option should you use?
+
+You do not have to choose only one. Many developers keep two subscriptions connected for their primary frontier models and add Unlimited open models for high-volume background work, long refactors, or extra parallel branches.
+
+| | Multi-account failover | Unlimited open models add-on |
+| --- | --- | --- |
+| Best for | Teams or solo devs with 2+ plans | High-volume parallel runs at a flat fee |
+| Models covered | Whatever your connected plans include | Covered open models (DeepSeek, Kimi, Qwen, GLM) |
+| Where it works | Local chats (Claude Code, Codex) and cloud connections | Both local chats and cloud chats |
+| Extra cost in Zuse | $0 (uses your existing subscriptions) | $209/mo add-on (requires an active Cloud plan) |
+| Billing model | Your provider's plan limits | Flat monthly add-on, zero credits used |
+
+## How to turn them on
+
+Both features live inside Zuse's existing settings and composer controls, with no config files to edit by hand.
+
+### Set up multi-account failover
+
+1. Open **Settings -> Accounts** and connect a second Claude Code or Codex account.
+2. Give each account a clear label (like `Personal` or `Work`) so it is easy to scan in menus.
+3. Click the usage ring in the composer or the usage menu in the sidebar footer to compare `% left` and reset times across every connected account.
+4. Pick the account with headroom from the usage popover or the model picker. Your next turn runs on it immediately.
+
+### Subscribe to Unlimited open models
+
+1. Make sure you have an active Cloud plan in **Settings -> Plan & usage -> Billing** (see [Cloud plans and billing](https://docs.zuse.sh/how-to/cloud-plans-billing) for plan details).
+2. Find the **Unlimited open models** card below the Cloud plans on desktop or web, and click **Add unlimited**.
+3. Finish checkout in your browser. Once active, the card shows **Active** with your renewal date and a **Manage** button for the billing portal.
+4. Open the model picker in any local or cloud chat and look for rows tagged **Unlimited**.
+
+## Where this stops
+
+Neither feature is a magic wand for every setup, so it helps to be clear about the boundaries:
+
+- **Per-chat isolated switching is for Claude Code and Codex.** Other providers still appear in the usage limits menu, but per-chat isolated CLI homes are built for Claude Code and Codex today.
+- **Unlimited is for open models only.** If your workflow relies exclusively on closed models, multi-account failover with your existing subscriptions is the better fit.
+- **The Unlimited add-on requires a Cloud plan.** Even if you plan to use Unlimited open models mostly in local chats, the add-on is only sold to accounts with an active Cloud subscription.
+
+If you already run multiple coding subscriptions, add your second account in Settings and try switching mid-session the next time a window runs low. If you want predictable flat-rate capacity for open models across your laptop and cloud computers, check the **Unlimited open models** card in Billing.

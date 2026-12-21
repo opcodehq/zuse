@@ -60,6 +60,7 @@ function localized(
 export function sitemapEntries(
 	posts: readonly SitemapPost[],
 	releases: readonly SitemapRelease[],
+	features: readonly SitemapPost[] = [],
 ): SitemapEntry[] {
 	return [
 		...localized("/"),
@@ -71,7 +72,14 @@ export function sitemapEntries(
 		...localized("/pricing"),
 		...ALL_PAGE_PATHS.flatMap((path) => localized(path)),
 		{ url: url("/blog") },
+		...(features.length ? [{ url: url("/features") }] : []),
 		...localized("/cloud-coding-agents", CHECKED_ON),
+		...features
+			.filter((post) => !post.data.canonicalUrl)
+			.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+			.flatMap((post) =>
+				localized(`/features/${post.id}`, post.data.updated ?? post.data.date),
+			),
 		...posts
 			// A post whose canonical lives elsewhere is not a canonical URL.
 			.filter((post) => !post.data.canonicalUrl)
