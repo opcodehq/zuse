@@ -24,14 +24,29 @@ impl EngineRpc {
             .with_account(self.account.clone());
         let account = auth.user_id();
         let organization = auth.state().org_id().map(str::to_owned);
-        if expected_account != account
-            || expected_organization != organization
-            || params.get("_internActor").is_some()
-            || params.get("_internWorkerChatId").is_some()
-        {
-            return Err(RpcError::Failed(
-                "Your account changed. Choose where this Intern runs again.".into(),
-            ));
+        if params.get("_internActor").is_some() || params.get("_internWorkerChatId").is_some() {
+            return Err(RpcError::Failed("This Intern request is invalid.".into()));
+        }
+        match account_scope(
+            &expected_account,
+            expected_organization.as_deref(),
+            account.as_deref(),
+            organization.as_deref(),
+        ) {
+            AccountScope::Same => {}
+            // Signing in, a token refresh, or workspace auth not loaded yet:
+            // nothing changed, the next read works (2026-12-21, a team
+            // Intern's Automations said "Your account changed").
+            AccountScope::NotReady => {
+                return Err(RpcError::Failed(
+                    "Connecting to your Cloud account. This refreshes on its own.".into(),
+                ));
+            }
+            AccountScope::Changed => {
+                return Err(RpcError::Failed(
+                    "Your account changed. Choose where this Intern runs again.".into(),
+                ));
+            }
         }
         let object = params
             .as_object_mut()
@@ -1793,5 +1808,57 @@ mod tests {
             RpcReply::Value(v) => v,
             _ => panic!("expected a unary reply"),
         }
+    }
+}
+
+/// What the engine's current account means for an Intern request made for
+/// `expected` (in `expected_org`), by the rule a cloud computer's connection
+/// uses (`state::cloud_account::Check::ends_connection` in the app): only
+/// another user, or the same user in another named organization, is a
+/// change. No account or no organization yet is a passing state.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AccountScope {
+    Same,
+    NotReady,
+    Changed,
+}
+
+pub(crate) fn account_scope(
+    expected: &Option<String>,
+    expected_org: Option<&str>,
+    account: Option<&str>,
+    organization: Option<&str>,
+) -> AccountScope {
+    let Some(account) = account.filter(|id| !id.is_empty()) else {
+        return AccountScope::NotReady;
+    };
+    if expected.as_deref() != Some(account) {
+        return AccountScope::Changed;
+    }
+    match (expected_org, organization) {
+        (a, b) if a == b => AccountScope::Same,
+        (Some(_), None) => AccountScope::NotReady,
+        _ => AccountScope::Changed,
+    }
+}
+
+#[cfg(test)]
+mod account_scope_tests {
+    use super::*;
+
+    /// ZAP-45. A team Intern's Automations said "Your account changed.
+    /// Choose where this Intern runs again." while nothing changed: the
+    /// engine's organization was not loaded yet (2026-12-21). Only another
+    /// user or another named organization is a change.
+    #[test]
+    fn only_another_user_or_named_organization_is_an_account_change() {
+        let owner = Some("owner".to_owned());
+        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), Some("team")), AccountScope::Same);
+        assert_eq!(account_scope(&owner, None, Some("owner"), None), AccountScope::Same);
+        assert_eq!(account_scope(&owner, Some("team"), None, None), AccountScope::NotReady);
+        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), None), AccountScope::NotReady);
+        assert_eq!(account_scope(&owner, Some("team"), Some("other"), Some("team")), AccountScope::Changed);
+        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), Some("elsewhere")), AccountScope::Changed);
+        assert_eq!(account_scope(&owner, None, Some("owner"), Some("team")), AccountScope::Changed);
     }
 }
