@@ -967,10 +967,17 @@ mod tests {
             runtime.block_on(tokio::task::yield_now());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(*computer.config.lock().unwrap(), picked, "the pick was saved");
+        assert_eq!(
+            *computer.config.lock().unwrap(),
+            picked,
+            "the pick was saved"
+        );
         let run = serde_json::to_string(&computer.commands.lock().unwrap()[0]).unwrap();
         assert!(run.contains("ship it"));
-        assert!(run.contains("\"claude-sonnet-5\""), "it runs on the picked model: {run}");
+        assert!(
+            run.contains("\"claude-sonnet-5\""),
+            "it runs on the picked model: {run}"
+        );
         assert!(!run.contains("claude-haiku-4-5"));
     }
 

@@ -299,10 +299,7 @@ impl AppState {
                                     }
                                     // A pick made while the host was asleep,
                                     // waking or unconfirmed goes now.
-                                    if !state
-                                        .chat_configuration
-                                        .tasks
-                                        .contains_key(&target.chat_id)
+                                    if !state.chat_configuration.tasks.contains_key(&target.chat_id)
                                         && state
                                             .chat_configuration
                                             .pending
@@ -539,11 +536,16 @@ impl AppState {
                 if state.chat_configuration.tasks.contains_key(&chat_id) {
                     return;
                 }
-                if state.chat_configuration.target.as_ref().is_some_and(|target| {
-                    target.chat_id == chat_id
-                        && state.chat_configuration.watch.is_some()
-                        && state.chat_configuration.confirmed.is_none()
-                }) {
+                if state
+                    .chat_configuration
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| {
+                        target.chat_id == chat_id
+                            && state.chat_configuration.watch.is_some()
+                            && state.chat_configuration.confirmed.is_none()
+                    })
+                {
                     // Reopen the read: its first snapshot writes the picks.
                     state.chat_configuration.watch = None;
                     state.reconcile_configuration_watch(cx);
