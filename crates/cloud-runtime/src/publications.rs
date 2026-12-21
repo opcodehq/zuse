@@ -18,10 +18,14 @@ use zuse_rpc::{RpcError, RpcReply, RpcService, methods};
 
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 
+/// The name of the Intern a chat belongs to, if any, for "Made public by".
+pub type InternNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub struct PublicationRpc {
     inner: Arc<dyn RpcService>,
     api: Pinned,
     checkout: PathBuf,
+    interns: InternNames,
 }
 impl PublicationRpc {
     pub fn new(
@@ -29,14 +33,17 @@ impl PublicationRpc {
         authority: Authority,
         credentials: watch::Receiver<CloudRuntimeBootstrap>,
         checkout: PathBuf,
+        interns: InternNames,
     ) -> Arc<dyn RpcService> {
         Arc::new(Self {
             inner,
             api: Pinned::new(authority, credentials),
             checkout,
+            interns,
         })
     }
     async fn call(&self, method: &str, mut params: Value) -> Result<Value> {
+        let actor = params["chatId"].as_str().and_then(|chat| (self.interns)(chat));
         if let Some(object) = params.as_object_mut() {
             object.remove("targetDeviceId");
             object.remove("chatId");
@@ -70,11 +77,46 @@ impl PublicationRpc {
                     )
                     .await
             }
-            _ => self.publish(serde_json::from_value(params)?).await,
+            methods::SET_OUTPUT_VISIBILITY => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Request {
+                    publication_id: uuid::Uuid,
+                    request_id: String,
+                    expected_revision: i64,
+                    visibility: wire::Visibility,
+                }
+                let request: Request = serde_json::from_value(params)?;
+                self.set_visibility(
+                    &request.publication_id.to_string(),
+                    wire::RuntimeVisibilityRequest {
+                        request_id: request.request_id,
+                        expected_revision: request.expected_revision,
+                        visibility: request.visibility,
+                        actor_name: actor,
+                    },
+                )
+                .await
+            }
+            _ => self.publish(serde_json::from_value(params)?, actor).await,
         }
         .map_err(explain)
     }
-    async fn publish(&self, request: PublishRequest) -> Result<Value> {
+    /// Switches one of this computer's publications through the server's
+    /// shared visibility change, which also updates its Access policy.
+    async fn set_visibility(
+        &self,
+        id: &str,
+        request: wire::RuntimeVisibilityRequest,
+    ) -> Result<Value> {
+        self.api
+            .call(
+                &["runtime", "publications", id, "visibility"],
+                Some(&serde_json::to_value(request)?),
+            )
+            .await
+    }
+    async fn publish(&self, request: PublishRequest, actor: Option<String>) -> Result<Value> {
         ensure!(
             !request.request_id.is_empty()
                 && !request.publication_id.is_empty()
@@ -109,7 +151,7 @@ impl PublicationRpc {
         );
         ensure!(
             response.publication.visibility == wire::Visibility::Private,
-            "Make this publication private in account sharing controls before publishing replacement output"
+            "This publication is public; make it private with set_output_visibility before publishing replacement output"
         );
         let mut uploaded = BTreeSet::new();
         for upload in response.uploads {
@@ -181,12 +223,37 @@ impl PublicationRpc {
             .call(
                 &["runtime", "publications", "commit"],
                 Some(&serde_json::to_value(wire::CommitRequest {
-                    publication_id: request.publication_id,
+                    publication_id: request.publication_id.clone(),
                     version_id: response.version_id,
-                    request_id: request.request_id,
+                    request_id: request.request_id.clone(),
                 })?),
             )
             .await?;
+        // Every version is committed private; going public is a second,
+        // separately receipted change. Its request ID follows from the
+        // publish request's, so retrying the publish replays it.
+        if request.visibility == Some(wire::Visibility::Public) {
+            let committed: wire::Publication = serde_json::from_value(result.clone())?;
+            if committed.visibility != wire::Visibility::Public {
+                let request_id = uuid::Uuid::new_v5(
+                    &uuid::Uuid::NAMESPACE_OID,
+                    format!("zuse-publication-public:{}", request.request_id).as_bytes(),
+                )
+                .to_string();
+                result = self
+                    .set_visibility(
+                        &request.publication_id,
+                        wire::RuntimeVisibilityRequest {
+                            request_id,
+                            expected_revision: committed.revision,
+                            visibility: wire::Visibility::Public,
+                            actor_name: actor,
+                        },
+                    )
+                    .await
+                    .context("Published privately, but making it public failed; call set_output_visibility to retry")?;
+            }
+        }
         if let Some(object) = result.as_object_mut() {
             object.insert(
                 "progress".into(),
@@ -206,6 +273,7 @@ impl RpcService for PublicationRpc {
                 | methods::PUBLISH_OUTPUT
                 | methods::LIST_PUBLICATIONS
                 | methods::UNPUBLISH_OUTPUT
+                | methods::SET_OUTPUT_VISIBILITY
         ) {
             return self.inner.handle(method, params).await;
         }
@@ -223,6 +291,9 @@ struct PublishRequest {
     publication_id: String,
     request_id: String,
     name: String,
+    /// Private unless the agent asks for public.
+    #[serde(default)]
+    visibility: Option<wire::Visibility>,
 }
 fn explain(error: anyhow::Error) -> anyhow::Error {
     let code = error.to_string();
@@ -247,7 +318,7 @@ fn explain(error: anyhow::Error) -> anyhow::Error {
             "publicationId and requestId must be lowercase UUIDs; generate unique UUIDs and retry"
         }
         "publication_private_required" | "publication_public_update_requires_private" => {
-            "Use account sharing controls to make this publication private before publishing a replacement"
+            "This publication is public; call set_output_visibility with visibility private, publish the replacement, then make it public again if it should be"
         }
         "publication_idempotency_conflict" => {
             "This requestId already belongs to different output; use a new UUID requestId for a new snapshot"
@@ -273,7 +344,9 @@ fn explain(error: anyhow::Error) -> anyhow::Error {
         "publication_manifest_invalid" | "invalid_publication_manifest" => {
             "Publication manifest was rejected; use UUID publicationId/requestId and a regular output file or directory"
         }
-        "publication_workspace_mismatch" => "This publication belongs to another cloud computer",
+        "publication_workspace_mismatch" => {
+            "This publication belongs to another cloud computer; only the computer that published it can change it"
+        }
         "publication_edit_required" => "Publication access requires edit permission",
         _ => return error,
     };
@@ -637,6 +710,7 @@ mod tests {
                 Authority::new(&origin).unwrap(),
                 updates,
                 root.path().to_path_buf(),
+                Arc::new(|_: &str| None),
             );
             bootstrap.runtime_credential = "renewed".into();
             credentials.send_replace(bootstrap);
@@ -653,5 +727,126 @@ mod tests {
             );
             server.abort();
         }
+    }
+    /// An Intern publishes straight to public: the version is committed
+    /// private, then made public through the computer's own visibility route
+    /// with a request ID derived from the publish request (so a retry
+    /// replays it) and the Intern's name. It can switch it back, and the
+    /// server's refusal for another computer's publication reads as such.
+    #[tokio::test]
+    async fn an_intern_makes_its_own_publication_public_and_private() {
+        use axum::{
+            Json, Router,
+            extract::{Path as UrlPath, State},
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{post, put},
+        };
+        use std::sync::Mutex;
+        const ID: &str = "7ceea8a7-c674-4b5b-8540-9eb1471d9e1d";
+        const FOREIGN: &str = "0b7a3f8e-34c1-4bd0-9a39-5b0f3b7d2a11";
+        const REQUEST: &str = "a0d3a5c2-8f1e-4a7e-9a55-0f3c1d2e4b6a";
+        type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+        let publication = |visibility: &str, revision: i64| {
+            json!({"id":ID,"name":"Site","url":"https://p.example/","visibility":visibility,"state":"active","revision":revision,"versionId":"version","sourceWorkspaceId":"workspace"})
+        };
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("index.html"), b"snapshot").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let calls: Calls = Arc::default();
+        let begin = {
+            let (origin, first) = (origin.clone(), publication("private", 1));
+            move |State(calls): State<Calls>, Json(body): Json<Value>| async move {
+                calls.lock().unwrap().push(("begin".into(), body));
+                Json(json!({"publication":first,"versionId":"version","uploads":[{"path":"index.html","url":format!("{origin}/object"),"headers":{"content-length":"8","if-none-match":"*"}}]}))
+            }
+        };
+        let committed = publication("private", 2);
+        let commit = move |State(calls): State<Calls>, Json(body): Json<Value>| async move {
+            calls.lock().unwrap().push(("commit".into(), body));
+            Json(committed)
+        };
+        let visibility = move |State(calls): State<Calls>,
+                               UrlPath(id): UrlPath<String>,
+                               Json(body): Json<Value>| async move {
+            calls.lock().unwrap().push((format!("visibility {id}"), body.clone()));
+            if id == FOREIGN {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error":"publication_workspace_mismatch"})),
+                )
+                    .into_response();
+            }
+            let mut row = publication(body["visibility"].as_str().unwrap(), 3);
+            row["visibilityChangedBy"] =
+                json!({"kind":"computer","id":"workspace","name":body["actorName"],"at":1});
+            Json(row).into_response()
+        };
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces/workspace/runtime/publications/begin",
+                post(begin),
+            )
+            .route(
+                "/v1/cloud/workspaces/workspace/runtime/publications/commit",
+                post(commit),
+            )
+            .route(
+                "/v1/cloud/workspaces/workspace/runtime/publications/{id}/visibility",
+                post(visibility),
+            )
+            .route("/object", put(|| async { StatusCode::OK }))
+            .with_state(calls.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bootstrap: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"owner","chatId":"chat","initialSessionId":"session","runtimeCredential":"credential","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+60_000,"gatewayUrl":"wss://api.test.example","gatewayProtocol":"fixture","rpcProtocol":"zuse-rpc-v1","sealedTranscriptKey":"fixture"})).unwrap();
+        let (_credentials, updates) = watch::channel(bootstrap);
+        struct Inner;
+        #[async_trait::async_trait]
+        impl RpcService for Inner {
+            async fn handle(&self, _: &str, _: Value) -> std::result::Result<RpcReply, RpcError> {
+                unreachable!("publication methods never reach the engine")
+            }
+        }
+        let rpc = PublicationRpc::new(
+            Arc::new(Inner),
+            Authority::new(&origin).unwrap(),
+            updates,
+            root.path().to_path_buf(),
+            Arc::new(|chat: &str| (chat == "intern-chat").then(|| "Captain".to_owned())),
+        );
+        let published = rpc.handle(methods::PUBLISH_OUTPUT, json!({"publicationId":ID,"requestId":REQUEST,"name":"Site","selectedPath":"index.html","visibility":"public","chatId":"intern-chat","targetDeviceId":"runtime"})).await.unwrap();
+        let RpcReply::Value(published) = published else {
+            panic!("a value reply")
+        };
+        assert_eq!(published["visibility"], "public");
+        assert_eq!(published["visibilityChangedBy"]["name"], "Captain");
+        {
+            let calls = calls.lock().unwrap();
+            let steps: Vec<_> = calls.iter().map(|(step, _)| step.as_str()).collect();
+            assert_eq!(steps, ["begin", "commit", &format!("visibility {ID}")]);
+            let public = &calls[2].1;
+            assert_eq!(public["visibility"], "public");
+            assert_eq!(public["expectedRevision"], 2);
+            assert_eq!(public["actorName"], "Captain");
+            let derived = public["requestId"].as_str().unwrap();
+            assert_ne!(derived, REQUEST);
+            assert!(uuid::Uuid::parse_str(derived).is_ok());
+        }
+        let private = rpc.handle(methods::SET_OUTPUT_VISIBILITY, json!({"publicationId":ID,"requestId":REQUEST,"expectedRevision":3,"visibility":"private","chatId":"plain-chat","targetDeviceId":"runtime"})).await.unwrap();
+        let RpcReply::Value(private) = private else {
+            panic!("a value reply")
+        };
+        assert_eq!(private["visibility"], "private");
+        let last = calls.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(last["visibility"], "private");
+        assert!(last.get("actorName").is_none(), "a plain chat names no Intern");
+        assert!(last.get("chatId").is_none());
+        let foreign = rpc.handle(methods::SET_OUTPUT_VISIBILITY, json!({"publicationId":FOREIGN,"requestId":REQUEST,"expectedRevision":1,"visibility":"public"})).await;
+        let Err(RpcError::Failed(message)) = foreign else {
+            panic!("another computer's publication is refused")
+        };
+        assert!(message.contains("another cloud computer"), "{message}");
+        server.abort();
     }
 }

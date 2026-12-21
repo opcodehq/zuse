@@ -128,6 +128,7 @@ mod tests {
             "RunProjectAction",
             "PublishOutput",
             "UnpublishOutput",
+            "SetOutputVisibility",
             "FocusChat",
         ] {
             let wire =

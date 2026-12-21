@@ -45,6 +45,10 @@ pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
             "/v1/cloud/workspaces/{workspace}/runtime/publications/{id}/unpublish",
             post(runtime_unpublish),
         )
+        .route(
+            "/v1/cloud/workspaces/{workspace}/runtime/publications/{id}/visibility",
+            post(runtime_visibility),
+        )
 }
 async fn list(
     State(state): State<AppState>,
@@ -190,6 +194,18 @@ async fn runtime_unpublish(
     Ok(Json(
         runtime(&state)?
             .publication_runtime_unpublish(&workspace, runtime_bearer(&headers)?, &id, r)
+            .await?,
+    ))
+}
+async fn runtime_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((workspace, id)): Path<(String, String)>,
+    Json(r): Json<RuntimeVisibilityRequest>,
+) -> Result<Json<Publication>, ApiError> {
+    Ok(Json(
+        runtime(&state)?
+            .publication_runtime_visibility(&workspace, runtime_bearer(&headers)?, &id, r)
             .await?,
     ))
 }
