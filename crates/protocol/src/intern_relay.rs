@@ -25,6 +25,7 @@ pub const METHODS: &[&str] = &[
     control::INTERN_FILES,
     control::INTERN_EVENTS,
     control::INTERN_ISSUE,
+    control::INTERN_DIGEST,
     control::INTERN_AUTOMATIONS,
     PAGE_METHOD,
     // Names from before Zappers were renamed Interns: clients send these
@@ -156,9 +157,11 @@ pub fn manages(method: &str, params: &Value) -> bool {
             .map_or(true, |action| {
                 !matches!(action, Automation::List | Automation::Runs { .. })
             }),
-        control::INTERN_FILES | control::INTERN_EVENTS | control::INTERN_ISSUE | PAGE_METHOD => {
-            false
-        }
+        control::INTERN_FILES
+        | control::INTERN_EVENTS
+        | control::INTERN_ISSUE
+        | control::INTERN_DIGEST
+        | PAGE_METHOD => false,
         _ => true,
     }
 }

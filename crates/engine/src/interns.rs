@@ -10,6 +10,7 @@ use zuse_protocol::interns::*;
 pub(crate) mod autonomy;
 mod capture;
 mod collaboration;
+mod digest;
 mod files;
 mod guide;
 mod introduction;

@@ -1102,6 +1102,7 @@ pub const METHODS: &[Method] = &[
     m(control::INTERN_FILES).device().legacy("ZapperFiles"),
     m(control::INTERN_EVENTS).device().legacy("ZapperEvents"),
     m(control::INTERN_ISSUE).device().legacy("ZapperIssue"),
+    m(control::INTERN_DIGEST).device(),
     m(control::INTERN_THREAD).device().legacy("ZapperThread"),
     m(control::ACK_INTERN_EVENTS)
         .device()
