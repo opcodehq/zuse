@@ -741,8 +741,9 @@ pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
 /// Unlimited ones the account's add-on covers. The one rule both pickers
 /// apply ([`zuse_protocol::model_offer::offered`]); the server enforces it.
 pub(crate) fn offered_rows(placement: Placement, models: &mut Vec<Model>) {
-    models
-        .retain(|model| zuse_protocol::model_offer::offered(placement, &model.id, model.unlimited));
+    models.retain(|model| {
+        zuse_protocol::model_offer::offered(placement, &model.id, model.unlimited, false)
+    });
 }
 
 /// The badge and tooltip a model row wears for how it is paid: "Unlimited"

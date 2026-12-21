@@ -279,6 +279,15 @@ request(owner, model) ── Inference::route ──┬─ covered model AND liv
   (`zuse_protocol::Model`, omitted when false). The desktop shows "Unlimited"
   on those rows and "Credits" on the other credit models. Older desktops
   ignore the field and keep showing Credits.
+- Plan-only models: a covered model the credits upstream cannot serve (not
+  listed there, no tool support, or no price) is a catalog entry with
+  `"planOnly": true`, one more input to `model_offer::offered`. It is
+  listed (cloud picker, local list, runtime model list) only for an account
+  whose plan covers it, always as Unlimited. A request for it that would run on credits (no add-on, or the
+  plan is down) is refused before admission (`inference_model_unavailable`,
+  or `managed_inference_plan_unavailable` while the plan is down), so it is never sent to credits and never charged. Its prices are
+  informational (the plan's list price). Older servers reject `planOnly`
+  (`deny_unknown_fields`), so deploy the server before adding such an entry.
 
 ### Unlimited models on the user's own computer
 
@@ -325,7 +334,10 @@ Configuration (all optional; with no Boundless key set, nothing changes):
 - `BOUNDLESS_INFERENCE_URL`: responses endpoint (staging
   `https://api.staging.inference.boundless.network/v1/responses`, prod
   `https://api.inference.boundless.network/v1/responses`).
-- `BOUNDLESS_UNLIMITED_MODELS`: comma-separated covered model ids. Each must
-  also be in `ZUSE_INFERENCE_MODELS` to be offered at all.
+- `BOUNDLESS_UNLIMITED_MODELS`: comma-separated covered model ids, with the
+  maker (`moonshotai/kimi-k3.1-pro`). A catalog entry matches by the name
+  after the maker (`kimi-k3.1-pro`), so an entry under another name (`ergo-1.0`
+  for `amazon/ergo`) is not covered. Each must also be in
+  `ZUSE_INFERENCE_MODELS` to be offered at all.
 - `STRIPE_PRICE_BOUNDLESS_MAX_V1`: the add-on's Stripe price. The add-on is
   sold only while one of the Boundless keys is set.

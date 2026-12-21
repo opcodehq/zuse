@@ -6,7 +6,7 @@
 //! Whether a chat may run the model at all follows
 //! [`zuse_protocol::model_offer::offered`]: a cloud computer may run every
 //! credit model; the user's own computer only what the plan covers, and never
-//! on credits.
+//! on credits. A plan-only model runs only on the plan, wherever it is asked.
 use super::*;
 use std::collections::BTreeSet;
 use zuse_protocol::model_offer::{self, Placement};
@@ -17,6 +17,9 @@ pub const CLOUD_ONLY: &str = "managed_inference_cloud_only";
 /// The plan covers the model but cannot serve it right now. A local request
 /// never falls back to credits, so it fails instead.
 pub const PLAN_UNAVAILABLE: &str = "managed_inference_plan_unavailable";
+/// A cloud chat asked for a plan-only model its account's plan does not
+/// cover: it is not offered there, as for a model the catalog does not list.
+pub const PLAN_ONLY: &str = "inference_model_unavailable";
 
 /// An upstream that serves some models under a flat plan an account bought
 /// (the Boundless add-on). Every model it does not cover runs on credits.
@@ -62,6 +65,7 @@ impl Inference {
         placement: Placement,
     ) -> Result<Route, ApiError> {
         let id = format!("managed/{}", model.id);
+        let plan_only = model.plan_only;
         let credential = match &self.plan {
             // Closed models stop here: they never reach the plan upstream.
             Some(plan) if model_offer::plan_eligible(&model.id) => {
@@ -70,14 +74,15 @@ impl Inference {
             _ => Ok(None),
         };
         match credential {
-            Ok(Some(credential)) if model_offer::offered(placement, &id, true) => {
+            Ok(Some(credential)) if model_offer::offered(placement, &id, true, plan_only) => {
                 Ok(Route::Plan(credential))
             }
-            Ok(_) if model_offer::offered(placement, &id, false) => Ok(Route::Credits),
+            Ok(_) if model_offer::offered(placement, &id, false, plan_only) => Ok(Route::Credits),
+            Ok(_) if placement == Placement::Cloud => Err(ApiError::bad_request(PLAN_ONLY)),
             Ok(_) => Err(ApiError::forbidden(CLOUD_ONLY)),
             // A plan that cannot serve this request right now (provisioning
             // or its API down) never strands a cloud turn: it runs on credits.
-            Err(error) if model_offer::offered(placement, &id, false) => {
+            Err(error) if model_offer::offered(placement, &id, false, plan_only) => {
                 tracing::warn!(
                     code = error.code,
                     model = %model.id,
@@ -89,15 +94,49 @@ impl Inference {
                 tracing::warn!(
                     code = error.code,
                     model = %model.id,
-                    "Plan unavailable for a request from the user's own computer"
+                    "Plan unavailable, and this request never runs on credits"
                 );
                 Err(ApiError::unavailable(PLAN_UNAVAILABLE))
             }
         }
     }
 
+    /// The models a chat at `placement` for `owner` may see and run, each with
+    /// whether its plan covers it: the catalog narrowed by `allowed` (the
+    /// workspace model policy, empty for every model), then by
+    /// [`model_offer::offered`]. The cloud picker, the local list and the
+    /// runtime's model list all read this.
+    pub(super) async fn offered(
+        &self,
+        owner: &str,
+        allowed: &[String],
+        placement: Placement,
+    ) -> Vec<(&Model, bool)> {
+        let candidates: Vec<&Model> = self
+            .models
+            .iter()
+            .filter(|model| managed_model_allowed(allowed, &model.id))
+            .collect();
+        let ids: Vec<&str> = candidates.iter().map(|model| model.id.as_str()).collect();
+        let unlimited = self.unlimited(owner, &ids).await;
+        candidates
+            .into_iter()
+            .filter_map(|model| {
+                let covered = unlimited.contains(&model.id);
+                model_offer::offered(
+                    placement,
+                    &format!("managed/{}", model.id),
+                    covered,
+                    model.plan_only,
+                )
+                .then_some((model, covered))
+            })
+            .collect()
+    }
+
     /// The credit models `owner`'s plan covers, for the picker's marks. An
-    /// error only loses the marks: the models still show as Credits.
+    /// error only loses the marks: the models still show as Credits, and
+    /// plan-only models are hidden.
     pub(super) async fn unlimited(&self, owner: &str, models: &[&str]) -> BTreeSet<String> {
         let Some(plan) = &self.plan else {
             return BTreeSet::new();

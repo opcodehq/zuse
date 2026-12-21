@@ -213,7 +213,12 @@ impl ManagedModels {
             Placement::Local => models
                 .into_iter()
                 .filter(|m| {
-                    model_offer::offered(Placement::Local, &format!("managed/{}", m.id), true)
+                    model_offer::offered(
+                        Placement::Local,
+                        &format!("managed/{}", m.id),
+                        true,
+                        false,
+                    )
                 })
                 .collect(),
         };

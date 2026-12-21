@@ -170,7 +170,7 @@ impl<'a> Catalog<'a> {
         let unlimited = harness
             .and_then(|harness| self.models_of(harness))
             .is_some_and(|models| models.iter().any(|m| m.id == model && m.unlimited));
-        model_offer::offered(self.placement(), model, unlimited)
+        model_offer::offered(self.placement(), model, unlimited, false)
     }
 
     /// The harness list is loading, or still the previous device's.

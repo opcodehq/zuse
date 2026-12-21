@@ -9,6 +9,8 @@
 //!   server serves it on the add-on, never on credits.
 //! - A closed model (Claude, GPT, Gemini, Grok, ...) is never Unlimited,
 //!   whatever a catalogue says.
+//! - A plan-only model (one the credits upstream cannot serve) is offered
+//!   only where the add-on covers it, in either placement.
 //!
 //! Models that are not credit models (agent subscriptions, API keys, local
 //! models) are outside this rule: they are always offered.
@@ -24,13 +26,15 @@ pub enum Placement {
 }
 
 /// Whether a chat at `placement` may offer and run `model`. `unlimited`: the
-/// server says the account's add-on covers it.
-pub fn offered(placement: Placement, model: &str, unlimited: bool) -> bool {
+/// server says the account's add-on covers it. `plan_only`: the model runs
+/// only on the add-on, never on credits. Clients pass `false`: the server
+/// never lists a plan-only model to an account its add-on does not cover.
+pub fn offered(placement: Placement, model: &str, unlimited: bool, plan_only: bool) -> bool {
     if !is_credit_model(model) {
         return true;
     }
     match placement {
-        Placement::Cloud => true,
+        Placement::Cloud => unlimited || !plan_only,
         Placement::Local => unlimited && plan_eligible(model),
     }
 }
@@ -61,36 +65,70 @@ mod tests {
 
     #[test]
     fn local_chats_never_offer_credit_models() {
-        assert!(!offered(Placement::Local, "managed/kimi-k3", false));
+        assert!(!offered(Placement::Local, "managed/kimi-k3", false, false));
         assert!(!offered(
             Placement::Local,
             "managed/deepseek-v4.1-flash",
+            false,
             false
         ));
     }
 
     #[test]
     fn local_chats_offer_unlimited_open_models_only() {
-        assert!(offered(Placement::Local, "managed/kimi-k3.1-pro", true));
-        assert!(offered(Placement::Local, "managed/qwen4-35b-a3b", true));
+        assert!(offered(
+            Placement::Local,
+            "managed/kimi-k3.1-pro",
+            true,
+            false
+        ));
+        assert!(offered(
+            Placement::Local,
+            "managed/qwen4-35b-a3b",
+            true,
+            false
+        ));
         // A closed model marked Unlimited by mistake is still never offered.
-        assert!(!offered(Placement::Local, "managed/claude-sonnet-5", true));
-        assert!(!offered(Placement::Local, "managed/openai/gpt-6.1", true));
+        assert!(!offered(
+            Placement::Local,
+            "managed/claude-sonnet-5",
+            true,
+            false
+        ));
+        assert!(!offered(
+            Placement::Local,
+            "managed/openai/gpt-6.1",
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn plan_only_models_are_offered_only_where_the_add_on_covers_them() {
+        for placement in [Placement::Local, Placement::Cloud] {
+            assert!(offered(placement, "managed/kimi-k3.1-pro", true, true));
+            assert!(!offered(placement, "managed/kimi-k3.1-pro", false, true));
+        }
     }
 
     #[test]
     fn cloud_chats_offer_every_credit_model() {
-        assert!(offered(Placement::Cloud, "managed/kimi-k3", false));
-        assert!(offered(Placement::Cloud, "managed/kimi-k3", true));
-        assert!(offered(Placement::Cloud, "managed/claude-sonnet-5", false));
+        assert!(offered(Placement::Cloud, "managed/kimi-k3", false, false));
+        assert!(offered(Placement::Cloud, "managed/kimi-k3", true, false));
+        assert!(offered(
+            Placement::Cloud,
+            "managed/claude-sonnet-5",
+            false,
+            false
+        ));
     }
 
     #[test]
     fn models_outside_credits_are_always_offered() {
         for placement in [Placement::Local, Placement::Cloud] {
-            assert!(offered(placement, "claude-sonnet-5", false));
-            assert!(offered(placement, "chatgpt/gpt-6.1", false));
-            assert!(offered(placement, "local/ollama/qwen", false));
+            assert!(offered(placement, "claude-sonnet-5", false, false));
+            assert!(offered(placement, "chatgpt/gpt-6.1", false, false));
+            assert!(offered(placement, "local/ollama/qwen", false, false));
         }
     }
 

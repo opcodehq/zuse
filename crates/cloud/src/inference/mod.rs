@@ -21,7 +21,7 @@ use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
 use route::Route;
-pub use route::{CLOUD_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
+pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -166,16 +166,11 @@ impl Inference {
         } else {
             vec![]
         };
-        let offered: Vec<&Model> = self
-            .models
-            .iter()
-            .filter(|model| managed_model_allowed(&allowed, &model.id))
-            .collect();
-        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
-        let unlimited = self.unlimited(owner, &ids).await;
-        let models: Vec<_> = offered
+        let models: Vec<_> = self
+            .offered(owner, &allowed, Placement::Cloud)
+            .await
             .into_iter()
-            .map(|model| model.launch_model(unlimited.contains(&model.id)))
+            .map(|(model, unlimited)| model.launch_model(unlimited))
             .collect();
         Ok(
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
@@ -202,23 +197,10 @@ impl Inference {
         Ok(self.local_offer(owner, &allowed).await)
     }
     async fn local_offer(&self, owner: &str, allowed: &[String]) -> Vec<Model> {
-        let offered: Vec<&Model> = self
-            .models
-            .iter()
-            .filter(|model| managed_model_allowed(allowed, &model.id))
-            .collect();
-        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
-        let unlimited = self.unlimited(owner, &ids).await;
-        offered
+        self.offered(owner, allowed, Placement::Local)
+            .await
             .into_iter()
-            .filter(|model| {
-                zuse_protocol::model_offer::offered(
-                    Placement::Local,
-                    &format!("managed/{}", model.id),
-                    unlimited.contains(&model.id),
-                )
-            })
-            .cloned()
+            .map(|(model, _)| model.clone())
             .collect()
     }
     /// A request from a cloud computer: any credit model, on the plan when
@@ -560,10 +542,12 @@ pub(crate) async fn models_relay(
     };
     inference.authorize(&owner)?;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
+    // The runtime of a cloud computer lists these.
     let models: Vec<_> = inference
-        .models
-        .iter()
-        .filter(|model| managed_model_allowed(&allowed, &model.id))
+        .offered(&owner, &allowed, Placement::Cloud)
+        .await
+        .into_iter()
+        .map(|(model, _)| model)
         .collect();
     Ok(Json(json!({"data": models, "object":"list"})))
 }
