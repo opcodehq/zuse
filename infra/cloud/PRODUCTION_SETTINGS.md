@@ -34,8 +34,10 @@ account explicitly marked `legacy` keeps its fence.
 These stay unchanged under `entitled`:
 
 - **Organizations.** Organization workspaces still need
-  `ORGANIZATION_WORKSPACES_ENABLED=true` and the organization ID in
-  `ZUSE_CLOUD_ORGANIZATION_IDS`. WorkOS membership and role checks always apply.
+  `ORGANIZATION_WORKSPACES_ENABLED=true`. Then every team a person actively
+  belongs to in WorkOS gets one; there is no organization allow-list
+  (`ZUSE_CLOUD_ORGANIZATION_IDS` is no longer read). WorkOS membership, role,
+  workspace plan and seat checks always apply.
 - **Embedded billing.** It stays limited to the accounts in
   `ZUSE_BROKEBOY_ACCOUNTS`. Its subscriptions use the same machine-minute
   periods as every other account, without metered pay as you go.

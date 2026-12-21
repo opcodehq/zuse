@@ -654,7 +654,6 @@ mod tests {
             store: crate::store::Store::from_pool(pool.clone()),
             identity: std::sync::Arc::new(Identity),
             organizations_enabled: true,
-            organization_ids: std::sync::Arc::new(vec![]),
             runtime: None,
             gateway: std::sync::Arc::new(crate::gateway::Hub::default()),
         };

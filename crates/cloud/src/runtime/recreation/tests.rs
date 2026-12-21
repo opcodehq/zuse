@@ -494,7 +494,7 @@ async fn computer_recreation_admission_and_verification_fault_matrix() {
     sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:recreate-team',request_config=request_config||$1 WHERE workspace_id='ws-alice'").bind(json!({"rustActorId":"original-author","rustOrganizationExecutionVersion":1})).execute(&pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_computer_recreations SET owner_id='organization:recreate-team' WHERE operation_id=$1").bind(asleep["operationId"].as_str()).execute(&pool).await.unwrap();
     let departed = Arc::new(DepartedRecreator(std::sync::atomic::AtomicUsize::new(0)));
-    c.configure_scope_authority(departed.clone(), None, vec!["recreate-team".into()])
+    c.configure_scope_authority(departed.clone(), None, true)
         .unwrap();
     c.recreation_once(now + 18000).await.unwrap();
     assert_eq!(departed.0.load(std::sync::atomic::Ordering::SeqCst), 1);

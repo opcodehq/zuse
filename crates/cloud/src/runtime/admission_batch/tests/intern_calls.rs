@@ -159,7 +159,7 @@ async fn the_owner_changes_a_team_intern_through_the_relay_and_a_teammate_is_ref
     let fixture = fixture_as(&[], &alice, intern_computer, &paid).await;
     let (control, pool, now) = (fixture.control.clone(), fixture.pool.clone(), fixture.now);
     control
-        .configure_scope_authority(std::sync::Arc::new(Team), None, vec!["team".into()])
+        .configure_scope_authority(std::sync::Arc::new(Team), None, true)
         .unwrap();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let master = crate::crypto::MasterKey::parse(&b64.encode([48u8; 32])).unwrap();

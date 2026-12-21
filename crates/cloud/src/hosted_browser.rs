@@ -46,7 +46,6 @@ pub fn from_env(config: &Config) -> Result<Option<Extension>> {
                 &api_origin,
                 assets.map(PathBuf::from),
                 &config.workos_client_id,
-                config.organization_ids.clone(),
                 crate::slack::Config::from_env()?
                     .as_ref()
                     .map(crate::slack::Config::public_base),
@@ -74,14 +73,12 @@ fn configured(
     public_api: &str,
     assets: Option<PathBuf>,
     public_client: &str,
-    organizations: Vec<String>,
     slack: Option<&str>,
 ) -> Result<Extension> {
     let browser_origin = validate_https_origin(origin, "hosted browser origin")?;
     let api_origin = validate_https_origin(public_api, "hosted public API origin")?;
-    let mut factory =
-        zuse_engine::hosted_cloud::Factory::new(&api_origin, public_client, organizations)?
-            .with_browser_origin(&browser_origin)?;
+    let mut factory = zuse_engine::hosted_cloud::Factory::new(&api_origin, public_client)?
+        .with_browser_origin(&browser_origin)?;
     if let Some(slack) = slack {
         factory = factory.with_slack_origin(slack)?;
     }
@@ -125,7 +122,6 @@ mod tests {
             "https://api-rust.zuse.sh",
             None,
             "client_test",
-            vec![],
             None,
         )
         .unwrap();
@@ -166,7 +162,6 @@ mod tests {
                 "https://api-rust.zuse.sh",
                 None,
                 "client_test",
-                vec![],
                 None
             )
             .is_err()
@@ -177,7 +172,6 @@ mod tests {
                 "https://api-rust.zuse.sh",
                 None,
                 "client_test",
-                vec![],
                 None
             )
             .is_err()

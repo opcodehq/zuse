@@ -26,7 +26,6 @@ pub struct Factory {
     api_origin: String,
     http: reqwest::Client,
     public_client_id: String,
-    organizations: Arc<Vec<String>>,
     slack_origin: Option<url::Origin>,
     login_slots: Arc<Semaphore>,
     shared_requests: Arc<Semaphore>,
@@ -35,11 +34,7 @@ pub struct Factory {
     identity_override: Option<String>,
 }
 impl Factory {
-    pub fn new(
-        api_origin: &str,
-        public_client_id: &str,
-        organizations: Vec<String>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(api_origin: &str, public_client_id: &str) -> anyhow::Result<Self> {
         // Both constructors enforce the same credential destination constraints
         // used by the native account and cloud contracts.
         let _ = Account::ephemeral(api_origin, public_client_id)?;
@@ -48,19 +43,11 @@ impl Factory {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(20))
             .build()?;
-        anyhow::ensure!(
-            organizations.len() <= 32
-                && organizations.iter().all(|id| !id.is_empty()
-                    && id.len() <= 128
-                    && !id.chars().any(char::is_control)),
-            "invalid hosted organization bounds"
-        );
         Ok(Self {
             browser_origin: api_origin.into(),
             api_origin: api_origin.into(),
             http,
             public_client_id: public_client_id.into(),
-            organizations: Arc::new(organizations),
             slack_origin: None,
             login_slots: Arc::new(Semaphore::new(16)),
             shared_requests: Arc::new(Semaphore::new(512)),
@@ -90,12 +77,11 @@ impl Factory {
         api_origin: &str,
         identity_origin: &str,
         public_client_id: &str,
-        organizations: Vec<String>,
     ) -> anyhow::Result<Self> {
         let _ = Account::ephemeral_fixture(api_origin, identity_origin, public_client_id)?;
         // Only this cfg-gated fixture may use loopback HTTP. The production
         // constructor still requires HTTPS and never accepts an identity override.
-        let mut factory = Self::new("https://fixture.invalid", public_client_id, organizations)?;
+        let mut factory = Self::new("https://fixture.invalid", public_client_id)?;
         factory.browser_origin = api_origin.into();
         factory.api_origin = api_origin.into();
         factory.identity_override = Some(identity_origin.into());
@@ -128,7 +114,6 @@ impl zuse_serve::hosted::Factory for Factory {
             auth,
             scope,
             controller_id: public_controller_id.into(),
-            organizations: self.organizations.clone(),
             requests: Arc::new(Semaphore::new(64)),
             login_slots: self.login_slots.clone(),
             shared_requests: self.shared_requests.clone(),
@@ -171,7 +156,6 @@ struct Controller {
     auth: CloudIdentity,
     scope: watch::Sender<Scope>,
     controller_id: String,
-    organizations: Arc<Vec<String>>,
     requests: Arc<Semaphore>,
     login_slots: Arc<Semaphore>,
     shared_requests: Arc<Semaphore>,
@@ -255,19 +239,15 @@ impl Controller {
             .credential()
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        // The existing API's membership and scope-admission gates remain the
-        // authority. Run the workspace list and team/context checks in parallel
-        // so selecting a workspace takes one round-trip instead of two.
-        let check_list = organization
-            .as_ref()
-            .is_some_and(|org| !self.organizations.contains(org));
+        // The API's membership and scope-admission gates remain the authority.
+        // An organization must also be in the account's workspace list; both
+        // checks run in parallel so selecting one takes a single round-trip.
         let target_path: &[&str] = if organization.is_some() {
             &["v1", "workspace", "team"]
         } else {
             &["v1", "cloud", "context"]
         };
-        if check_list {
-            let org = organization.as_deref().unwrap();
+        if let Some(org) = organization.as_deref() {
             let (list, _) = tokio::try_join!(
                 self.api.request_scoped(
                     &credential.access_token,

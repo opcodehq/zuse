@@ -407,7 +407,6 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         store: store.clone(),
         identity: Arc::new(Accounts),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };

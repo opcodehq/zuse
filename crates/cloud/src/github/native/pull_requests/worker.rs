@@ -6,8 +6,6 @@
 //! due later. GitHub is only asked about a pull request after a push that can
 //! change whether it merges cleanly, never on a schedule of its own.
 use super::*;
-use crate::access::Scope;
-use crate::auth::Principal;
 use std::collections::{BTreeMap, HashMap};
 use zuse_protocol::cloud_task_commands as wire;
 use zuse_protocol::pull_request_links::{WAKE_INSTRUCTION, activity_text};
@@ -38,7 +36,6 @@ pub struct PullRequestWorker {
     runtime: Option<Arc<crate::runtime::RuntimeControl>>,
     identity: Arc<dyn crate::auth::Identity>,
     organizations_enabled: bool,
-    organization_ids: Arc<Vec<String>>,
 }
 
 impl PullRequestWorker {
@@ -49,7 +46,6 @@ impl PullRequestWorker {
             runtime: app.runtime.clone(),
             identity: app.identity.clone(),
             organizations_enabled: app.organizations_enabled,
-            organization_ids: app.organization_ids.clone(),
         })
     }
 
@@ -65,7 +61,6 @@ impl PullRequestWorker {
             runtime: Some(runtime),
             identity,
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
         }
     }
 
@@ -375,51 +370,15 @@ impl PullRequestWorker {
 
     /// Act as the member who owns the chat, checked freshly.
     async fn access(&self, account: &str, actor: &str) -> Result<Access, ApiError> {
-        if account == actor {
-            return Ok(Access {
-                actor: Principal {
-                    account_id: actor.to_owned(),
-                },
-                scope: Scope::Personal,
-                owner_id: account.to_owned(),
-                membership: None,
-            });
-        }
-        let organization = account
-            .strip_prefix("organization:")
-            .filter(|_| self.organizations_enabled)
-            .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
-        let allowed = self.organization_ids.iter().any(|o| o == organization)
-            || match &self.store {
-                Some(store) => {
-                    store
-                        .registered_workspace_organization(organization)
-                        .await?
-                }
-                None => false,
-            };
-        if !allowed {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
-        let membership = self.identity.membership(actor, organization).await?;
-        if membership.status != "active"
-            || membership.user_id != actor
-            || membership.organization_id != organization
-            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
-                .is_some_and(|role| role.can_run())
-        {
-            return Err(ApiError::forbidden("workspace_access_denied"));
-        }
-        Ok(Access {
-            actor: Principal {
-                account_id: actor.to_owned(),
-            },
-            scope: Scope::Organization {
-                organization_id: organization.to_owned(),
-            },
-            owner_id: account.to_owned(),
-            membership: Some(membership),
-        })
+        crate::access::member_access(
+            self.identity.as_ref(),
+            self.organizations_enabled,
+            account,
+            actor,
+            account.strip_prefix("organization:"),
+            "workspace_access_denied",
+        )
+        .await
     }
 }
 

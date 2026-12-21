@@ -456,7 +456,7 @@ async fn preview_settings_stop_and_startup_are_durable_without_passive_activity(
         Err("workspace_scope_authority_required")
     );
     control
-        .configure_scope_authority(identity.clone(), None, vec!["org-test".into()])
+        .configure_scope_authority(identity.clone(), None, true)
         .unwrap();
     assert_eq!(
         subjects(team.clone()).await.unwrap(),

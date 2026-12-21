@@ -327,7 +327,6 @@ pub(crate) async fn fixture(prefix: &str, migrations: &[String]) -> Fixture {
         store,
         identity: Arc::new(FixtureIdentity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec![]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };

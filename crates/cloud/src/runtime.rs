@@ -2143,6 +2143,9 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 #[cfg(test)]
 #[path = "runtime/recreation_bootstrap_tests.rs"]
 mod recreation_bootstrap_tests;
+#[cfg(test)]
+#[path = "runtime/team_access_tests.rs"]
+mod team_access_tests;
 
 impl RuntimeControl {
     /// The account a cloud computer's phones bill to, after verifying its runtime

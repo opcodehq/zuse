@@ -56,6 +56,12 @@ impl crate::auth::Identity for Identity {
     ) -> Result<crate::auth::Membership, ApiError> {
         Err(ApiError::forbidden("membership_revoked"))
     }
+    async fn account_memberships(
+        &self,
+        _account: &str,
+    ) -> Result<Vec<crate::auth::Membership>, ApiError> {
+        Ok(vec![])
+    }
 }
 async fn request(app: &Router, path: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut request = Request::builder()
@@ -150,7 +156,6 @@ async fn fixture() -> (
         store: crate::store::Store::from_pool(pool.clone()),
         identity: Arc::new(Identity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: Some(Arc::new(runtime)),
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
@@ -2327,7 +2332,7 @@ async fn team_authority(slack: &Slack, pool: &PgPool, paid: bool) {
         .runtime
         .as_ref()
         .unwrap()
-        .configure_scope_authority(Arc::new(TeamIdentity), None, vec!["org-team".into()])
+        .configure_scope_authority(Arc::new(TeamIdentity), None, true)
         .unwrap();
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE IF NOT EXISTS api_github_join_policies(organization_id text,installation_id bigint,data jsonb); ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS period_start bigint; ALTER TABLE api_cloud_billing_periods ADD COLUMN IF NOT EXISTS plan_id text")
         .execute(pool)

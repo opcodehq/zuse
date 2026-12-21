@@ -279,7 +279,7 @@ async fn admission_case_with(
             .await;
     let identity = Arc::new(crate::github::native::admission_fixture::PersonalIdentity);
     control
-        .configure_scope_authority(identity.clone(), Some(github.github.clone()), vec![])
+        .configure_scope_authority(identity.clone(), Some(github.github.clone()), false)
         .unwrap();
     assert!(control.admission_batch_available().await.unwrap());
     let mut store = crate::store::Store::from_pool(application.clone());
@@ -852,7 +852,7 @@ async fn admission_case_with(
     .with_credential_authority(control.credential_authority().unwrap())
     .with_staging_base_pin(Some(pin.clone()));
     candidate_control
-        .configure_scope_authority(identity.clone(), Some(github.github.clone()), vec![])
+        .configure_scope_authority(identity.clone(), Some(github.github.clone()), false)
         .unwrap();
     // No live entitlement or billing capacity: the exact bounded candidate pin
     // must authorize both admission AND every worker pre-effect checkpoint.
@@ -914,7 +914,7 @@ async fn admission_case_with(
         .with_credential_authority(control.credential_authority().unwrap())
         .with_staging_base_pin(Some(Arc::new(expanded_pin.clone())));
         expanded_control
-            .configure_scope_authority(identity, Some(github.github.clone()), vec![])
+            .configure_scope_authority(identity, Some(github.github.clone()), false)
             .unwrap();
         let (third_created, third_new) = expanded_control
             .create_workspace(&access, copy(&third), now)
@@ -970,7 +970,7 @@ async fn admission_case_with(
             .configure_scope_authority(
                 Arc::new(crate::github::native::admission_fixture::PersonalIdentity),
                 Some(github.github.clone()),
-                vec![],
+                false,
             )
             .unwrap();
         for index in 0..12 {

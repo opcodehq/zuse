@@ -72,7 +72,7 @@ impl Joining {
         for value in policies {
             let observed: Policy = serde_json::from_value(value)
                 .map_err(|_| ApiError::unavailable("github_policy_invalid"))?;
-            if !self.organizations.contains(&observed.organization_id) {
+            if !self.rolled_out(&observed.organization_id) {
                 continue;
             }
             let roster = self.roster.members(&observed).await?;
@@ -122,7 +122,9 @@ impl Joining {
                         Err(e)
                             if matches!(
                                 e.code,
-                                "organization_access_denied" | "organization_workspaces_disabled"
+                                "organization_access_denied"
+                                    | "organization_workspaces_disabled"
+                                    | "github_native_disabled"
                             ) => {}
                         Err(e) => return Err(e),
                     }

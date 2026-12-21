@@ -284,6 +284,10 @@ impl NativeGithub {
         self.membership_epoch
             .load(std::sync::atomic::Ordering::Acquire)
     }
+    /// Owners the GitHub App feature is rolled out to.
+    pub(crate) fn accounts(&self) -> &crate::access_policy::Accounts {
+        &self.accounts
+    }
     pub fn enabled(&self, owner: &str) -> bool {
         self.accounts.contains(owner)
     }

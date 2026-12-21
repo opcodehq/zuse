@@ -313,7 +313,6 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
             store,
             identity: Arc::new(AccountIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: None,
             gateway: Arc::new(crate::gateway::Hub::default()),
         },

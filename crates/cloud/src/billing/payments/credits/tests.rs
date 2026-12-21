@@ -330,7 +330,6 @@ async fn prepaid_credit_funding_refunds_disputes_and_legacy_receipts() {
             ),
             identity: Arc::new(Accounts),
             organizations_enabled: true,
-            organization_ids: Arc::new(vec!["org-team".into()]),
             runtime: None,
             gateway: Arc::new(crate::gateway::Hub::default()),
         },

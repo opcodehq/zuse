@@ -1602,7 +1602,7 @@ async fn intern_drive_containers_are_member_private_and_removed_members_lose_run
     sqlx::raw_sql("CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&f.control.pool).await.unwrap();
     let members = Arc::new(Members(AtomicBool::new(false)));
     f.control
-        .configure_scope_authority(members.clone(), None, vec!["team".into()])
+        .configure_scope_authority(members.clone(), None, true)
         .unwrap();
     let t = now();
     for actor in ["alice", "bob"] {

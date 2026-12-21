@@ -2173,11 +2173,7 @@ async fn main() -> Result<()> {
                     .configure_scope_authority(
                         identity.clone(),
                         store.native_github(),
-                        if config.organizations_enabled {
-                            config.organization_ids.clone()
-                        } else {
-                            vec![]
-                        },
+                        config.organizations_enabled,
                     )
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?;
             }
@@ -2239,7 +2235,6 @@ async fn main() -> Result<()> {
                 store,
                 identity,
                 organizations_enabled: config.organizations_enabled,
-                organization_ids: Arc::new(config.organization_ids),
                 runtime,
                 gateway: Arc::new(
                     zuse_cloud::gateway::Hub::with_capacity(
@@ -2384,7 +2379,6 @@ async fn serve_gateway() -> Result<()> {
         store: Store::from_pool(db.read_only_pool()),
         identity: WorkosIdentity::new(&config)?,
         organizations_enabled: config.organizations_enabled,
-        organization_ids: Arc::new(config.organization_ids),
         runtime: Some(runtime),
         gateway: Arc::new(
             zuse_cloud::gateway::Hub::with_capacity(
@@ -2485,7 +2479,7 @@ fn configure_worker_scope(runtime: &RuntimeControl, db: &ProcessDb) -> Result<()
         .configure_scope_authority(
             WorkosIdentity::new(&config)?,
             zuse_cloud::github::native::NativeGithub::from_env(db.pool.clone())?,
-            config.organization_ids,
+            true,
         )
         .map_err(|error| anyhow::anyhow!("{}", error.code))
 }
