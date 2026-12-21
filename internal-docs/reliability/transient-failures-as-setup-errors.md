@@ -10,6 +10,12 @@ fully set-up person was sent to redo setup or reconnect a healthy connection.
   for this account yet. Open Cloud setup, or ask your administrator to finish
   the managed environment." The account was set up; the cloud context read had
   failed (server briefly unavailable, request timed out). (2026-12-19.)
+- Model and access picker: picking a model or effort (for example Sonnet 5
+  High) for an existing chat did nothing, and the composer showed "Chat
+  choices unavailable · Connect to the execution host and refresh saved chat
+  choices before changing them." with Refresh access. The chat's computer was
+  asleep, waking or reconnecting, or its saved choices had not been read yet
+  after switching chats. (2026-12-21, reported repeatedly by the owner.)
 - Agent plugin calls: "Plugin request failed (plugin_app_evaluation_failed).
   Check Plugins in the workspace this chat belongs to." The provider was
   reachable; our server stalled. The executor logged
@@ -20,6 +26,7 @@ fully set-up person was sent to redo setup or reconnect a healthy connection.
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
 | 2026-12-19 | `swarajbachu/honest-cloud-load-errors` | A failed cloud context read left the context empty, and readiness derived from the empty JSON said "not ready". | The context load state is explicit (Loading, Loaded, Failed with backoff). Failed shows "Unreachable · Retry" and retries; only a loaded context can say not ready. |
+| 2026-12-21 | `swarajbachu/model-pick-never-refused` | `stage_chat_configuration` refused every model, effort, access or plan pick while the chat's saved choices were unconfirmed (no engine, computer asleep, waking or reconnecting, watch read failed, chat just switched), and showed a notice telling the user to connect and refresh. | A pick is never refused for that: it becomes the chat's desired configuration at once (picker shows it, the next send carries it), waits in the existing `Pending` entry with no write in flight, survives a connection change, and is written by the existing read-then-compare-set save as soon as the watch confirms the host. The user's pick lands field by field on top of what another device saved. A write whose first read fails waits again instead of turning uncertain. Only a write already sent with an unknown outcome keeps the never-replay rule. The refusal and its notice, and the access menu's Refresh row, are deleted. |
 | 2026-12-19 | `swarajbachu/honest-cloud-load-errors` | Egress proxy refusals and timeouts inside the executor surfaced as `plugin_app_evaluation_failed` (400), whose help text says to check Plugins. | The executor reports `busy` when a request failed on our side; the API returns `plugins_busy` (503); desktop and runtime say "Plugins are busy right now; try again in a moment." |
 
 ## Root causes
@@ -29,6 +36,11 @@ fully set-up person was sent to redo setup or reconnect a healthy connection.
 2. **Our failures were attributed to the provider.** The executor's network
    errors don't say who failed, and the generic code's help text points at
    the connection.
+3. **A state that settles by itself was made the user's job.** The chat
+   configuration owner required a confirmed read before accepting a pick, so
+   every sleep, wake, reconnect or chat switch turned into a refusal with
+   "connect and refresh", although the save already reads the host's current
+   choices before writing and the send already carries the picker's choice.
 
 ## Invariants
 
@@ -37,6 +49,7 @@ fully set-up person was sent to redo setup or reconnect a healthy connection.
 | TRANS-1 | Only a loaded cloud context can make the Run on picker say Cloud isn't ready; a failed or pending read shows Unreachable or Connecting and never offers Cloud setup. | `crates/ui/src/pickers/cloud/reach.rs` tests; `crates/ui/src/cloud_destination.rs` `failed_or_pending_reads_never_read_as_not_set_up` | ADDED |
 | TRANS-2 | A failed context read retries by itself with backoff, and on picker open or Retry. | `reach.rs` `retries_back_off_then_wait_for_the_user` (backoff only; the timer wiring is not unit-tested) | ADDED |
 | TRANS-3 | Plugin failures on Zuse's side (busy, timeout, executor or database down) surface as a retryable code whose message never says to reconnect; provider auth failures still do. | `crates/protocol/src/plugins.rs` `only_our_side_plugin_failures_are_transient`; `crates/plugins/src/tests.rs` `database_rejections_explain_server_faults`; `crates/cloud/src/plugins/executor.rs` `our_side_failures_are_busy_not_app_evaluation`; `packages/executor-v2/src/errors.test.ts` | ADDED |
+| TRANS-4 | A model, effort, access or plan pick for an existing chat is never refused because its computer is away or its saved choices are unconfirmed. The pick is shown at once, no notice appears, it survives a connection change, it is saved once the host is confirmed (on top of other devices' fields), and a message held meanwhile runs on the picked model. | `crates/ui/src/chat_configuration.rs` `native_config_pick_while_unconfirmed_is_kept_shown_and_saved_once_confirmed`; `crates/ui/src/composer/send_plan.rs` `a_model_picked_while_the_computer_is_away_runs_the_next_message`; `crates/ui/src/composer/permissions.rs` `permission_choice_persists_globally_and_applies_to_an_offline_chat` | ADDED |
 
 ## Before you touch error text or load states, read this
 
@@ -44,3 +57,7 @@ fully set-up person was sent to redo setup or reconnect a healthy connection.
   that downstream code reads as an answer.
 - Help text that sends people to setup or to reconnect is only for errors a
   server or provider actually reported about setup or credentials.
+- A user's choice made while something is loading, asleep or reconnecting is
+  kept as the desired state and applied when the data arrives. Never refuse
+  it with "connect and refresh"; reuse the owner's pending queue instead of a
+  second mechanism.
