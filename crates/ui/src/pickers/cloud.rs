@@ -272,6 +272,42 @@ impl Pickers {
         }
     }
 
+    /// The model picker's rows as it lists them: `(model id, selected)`.
+    pub(crate) fn gate_model_rows(&self, cx: &App) -> Vec<(String, bool)> {
+        let selected = self.selection(cx).model_id.map(str::to_owned);
+        self.model_rows(cx)
+            .iter()
+            .filter(|row| !row.selected_only)
+            .map(|row| {
+                (
+                    row.model.id.clone(),
+                    selected.as_deref() == Some(row.model.id.as_str()),
+                )
+            })
+            .collect()
+    }
+
+    /// Click the model row `model_id`, as a person does in the picker.
+    pub(crate) fn gate_pick_model(
+        &mut self,
+        model_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let row = self
+            .model_rows(cx)
+            .iter()
+            .find(|row| row.model.id == model_id && !row.selected_only)
+            .cloned()
+            .ok_or_else(|| format!("the model picker does not list {model_id}"))?;
+        if self.pick_model_row(&row, cx) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the model picker refused {model_id} (agent locked)"
+            ))
+        }
+    }
+
     /// Load the Cloud destinations, as opening the Run on picker does.
     pub(crate) fn gate_load_cloud(&mut self, cx: &mut Context<Self>) {
         self.ensure_cloud(cx);
