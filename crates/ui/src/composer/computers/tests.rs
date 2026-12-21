@@ -626,7 +626,6 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
     !matches!(
         line,
-        crate::turn_activity::Line::Queued { .. }
-            | crate::turn_activity::Line::NotDelivered { .. }
+        crate::turn_activity::Line::Queued { .. } | crate::turn_activity::Line::NotDelivered { .. }
     )
 }

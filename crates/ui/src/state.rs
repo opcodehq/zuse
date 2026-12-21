@@ -3872,7 +3872,8 @@ impl AppState {
                     .await;
                 if let Ok(mut stream) = stream {
                     while let Some(value) = stream.recv().await {
-                        let Ok(update) = serde_json::from_value::<zuse_doc::TranscriptUpdate>(value)
+                        let Ok(update) =
+                            serde_json::from_value::<zuse_doc::TranscriptUpdate>(value)
                         else {
                             break;
                         };
@@ -3924,9 +3925,10 @@ impl AppState {
             command_id: rejected.command_id.clone(),
             reason: rejected.reason.clone(),
         };
-        let changed = pending.rejected.as_ref().is_none_or(|prev| {
-            prev.command_id != next.command_id || prev.reason != next.reason
-        });
+        let changed = pending
+            .rejected
+            .as_ref()
+            .is_none_or(|prev| prev.command_id != next.command_id || prev.reason != next.reason);
         pending.rejected = Some(next);
         self.pending_send_tasks.remove(chat);
         changed
