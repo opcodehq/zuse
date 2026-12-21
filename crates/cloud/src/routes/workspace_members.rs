@@ -393,23 +393,19 @@ async fn list_workspaces(
     }
     if state.organizations_enabled {
         for mut workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
-            let id = workspace["id"].as_str().unwrap_or("");
-            if super::workspace_administration::is_closing(&state.store.pool, id).await? {
+            let id = workspace["id"].as_str().unwrap_or("").to_owned();
+            if super::workspace_administration::is_closing(&state.store.pool, &id).await? {
                 continue;
             }
-            if state.organization_ids.iter().any(|p| p == id)
-                || state.store.registered_workspace_organization(id).await?
-            {
-                workspace["billingRequired"] = json!(
-                    crate::billing::workspace_plan::billing_required(
-                        &mut *state.store.pool.acquire().await?,
-                        &format!("organization:{id}"),
-                        chrono::Utc::now().timestamp_millis()
-                    )
-                    .await?
-                );
-                workspaces.push(workspace);
-            }
+            workspace["billingRequired"] = json!(
+                crate::billing::workspace_plan::billing_required(
+                    &mut *state.store.pool.acquire().await?,
+                    &format!("organization:{id}"),
+                    chrono::Utc::now().timestamp_millis()
+                )
+                .await?
+            );
+            workspaces.push(workspace);
         }
     }
     Ok(Json(
@@ -681,7 +677,10 @@ async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
     ))
 }
 
+#[cfg(test)]
 impl crate::store::Store {
+    /// Whether team setup recorded this organization (tests only: access never
+    /// depends on it; WorkOS membership is the gate).
     pub async fn registered_workspace_organization(&self, org: &str) -> Result<bool, ApiError> {
         let installed: bool =
             sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
@@ -695,22 +694,6 @@ impl crate::store::Store {
         )
         .bind(org)
         .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
-
-    pub async fn registered_workspace_organizations(&self) -> Result<Vec<String>, ApiError> {
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?;
-        if !installed {
-            return Ok(Vec::new());
-        }
-        sqlx::query_scalar(
-            "SELECT organization_id FROM zuse_workspace_provisioning ORDER BY organization_id",
-        )
-        .fetch_all(&self.pool)
         .await
         .map_err(Into::into)
     }

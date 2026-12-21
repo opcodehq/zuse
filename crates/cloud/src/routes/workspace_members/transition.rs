@@ -715,11 +715,6 @@ impl AppState {
         memberships.sort_by(|a, b| a.organization_id.cmp(&b.organization_id));
         for member in memberships {
             let org = &member.organization_id;
-            if !self.organization_ids.contains(org)
-                && !self.store.registered_workspace_organization(org).await?
-            {
-                continue;
-            }
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("organization:{org}"))
                 .execute(&mut **tx)

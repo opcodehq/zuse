@@ -105,7 +105,6 @@ async fn create_recovers_registration_after_lost_local_commit() {
         store,
         identity: Arc::new(FixtureIdentity(roster)),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec![]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
@@ -225,7 +224,6 @@ async fn owner_changes_are_serialized_and_cross_workspace_targets_are_rejected()
         store,
         identity: Arc::new(FixtureIdentity(roster.clone())),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["team".into()]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
@@ -548,7 +546,6 @@ async fn invitation_inbox_and_acceptance_follow_verified_recipient_and_seat_auth
         store,
         identity: Arc::new(FixtureIdentity(roster.clone())),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec![]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };

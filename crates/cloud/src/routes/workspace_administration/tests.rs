@@ -67,7 +67,6 @@ async fn workspace_admin_isolation_deletion_fence_and_content_free_audit() {
         store: Store::from_pool(pool.clone()),
         identity: Arc::new(Identity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["team".into(), "other".into()]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };

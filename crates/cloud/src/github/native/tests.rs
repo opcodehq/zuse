@@ -793,7 +793,6 @@ mod database {
                 store,
                 identity: Arc::new(BrowserIdentity),
                 organizations_enabled: true,
-                organization_ids: Arc::new(vec!["team".into()]),
                 runtime: None,
                 gateway: Arc::new(crate::gateway::Hub::default()),
             },
@@ -1451,11 +1450,7 @@ mod database {
                 .unwrap(),
         );
         runtime
-            .configure_scope_authority(
-                Arc::new(BrowserIdentity),
-                Some(authority.clone()),
-                vec!["team".into()],
-            )
+            .configure_scope_authority(Arc::new(BrowserIdentity), Some(authority.clone()), true)
             .unwrap();
         let runtime_hash = Sha256::digest(b"runtime-fixture")
             .iter()

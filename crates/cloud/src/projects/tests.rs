@@ -49,7 +49,6 @@ fn app(store: Store) -> Router {
             store,
             identity: Arc::new(TestIdentity),
             organizations_enabled: true,
-            organization_ids: Arc::new(vec!["org-team".into()]),
             runtime: None,
             gateway: Arc::new(Hub::default()),
         },

@@ -87,7 +87,8 @@ pub struct Joining {
     pool: PgPool,
     directory: Arc<dyn Directory>,
     roster: Arc<dyn Roster>,
-    organizations: BTreeSet<String>,
+    /// GitHub App rollout (owner ids). Which teams exist is WorkOS's answer.
+    github_accounts: crate::access_policy::Accounts,
     dispatch: tokio::sync::Notify,
 }
 impl Joining {
@@ -95,13 +96,13 @@ impl Joining {
         pool: PgPool,
         directory: Arc<dyn Directory>,
         roster: Arc<dyn Roster>,
-        organizations: Vec<String>,
+        github_accounts: crate::access_policy::Accounts,
     ) -> Self {
         Self {
             pool,
             directory,
             roster,
-            organizations: organizations.into_iter().collect(),
+            github_accounts,
             dispatch: tokio::sync::Notify::new(),
         }
     }
@@ -129,9 +130,13 @@ impl Joining {
         let wait = dispatch_wait(now, due);
         tokio::select! {_ = self.dispatch.notified()=>{},_ = tokio::time::sleep(wait)=>{}}
     }
+    fn rolled_out(&self, org: &str) -> bool {
+        self.github_accounts
+            .contains(&format!("organization:{org}"))
+    }
     fn rollout(&self, org: &str) -> Result<(), ApiError> {
-        if !self.organizations.contains(org) {
-            return Err(ApiError::forbidden("organization_workspaces_disabled"));
+        if !self.rolled_out(org) {
+            return Err(ApiError::forbidden("github_native_disabled"));
         }
         Ok(())
     }
@@ -413,7 +418,7 @@ impl Joining {
             let p: Policy = serde_json::from_value(value)
                 .map_err(|_| ApiError::unavailable("github_policy_invalid"))?;
             if p.enabled
-                && self.organizations.contains(&p.organization_id)
+                && self.rolled_out(&p.organization_id)
                 && !joined.contains(&p.organization_id)
                 && self
                     .join(actor, id, &p.organization_id, p.installation_id, now)

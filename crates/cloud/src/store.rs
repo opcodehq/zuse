@@ -1107,15 +1107,8 @@ impl Store {
                     .map_err(|e| anyhow::anyhow!("{}", e.code))?,
             ));
         }
-        if config.organizations_enabled && !config.organization_ids.is_empty() {
+        if config.organizations_enabled {
             if let Some(native) = &self.github_native {
-                if !config
-                    .organization_ids
-                    .iter()
-                    .any(|org| native.enabled(&format!("organization:{org}")))
-                {
-                    return Ok(self);
-                }
                 let directory =
                     crate::github::native::organizations::WorkosDirectory::from_config(config)
                         .map_err(|e| anyhow::anyhow!("{}", e.code))?;
@@ -1126,12 +1119,7 @@ impl Store {
                         std::sync::Arc::new(crate::github::native::organizations::GithubRoster(
                             native.clone(),
                         )),
-                        config
-                            .organization_ids
-                            .iter()
-                            .filter(|org| native.enabled(&format!("organization:{org}")))
-                            .cloned()
-                            .collect(),
+                        native.accounts().clone(),
                     ),
                 ));
             }

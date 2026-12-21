@@ -122,7 +122,7 @@ def local_environment(closure_workspaces=()):
         "ZUSE_CLOUD_RELEASE_DATABASE_URL": DB,
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
-        "ORGANIZATION_WORKSPACES_ENABLED": "true", "ZUSE_CLOUD_ORGANIZATION_IDS": f"{WORKSPACE},{SOLO_WORKSPACE}",
+        "ORGANIZATION_WORKSPACES_ENABLED": "true",
         "ZUSE_BROKEBOY_ACCOUNTS": ",".join(embedded_accounts), "BROKEBOY_ENVIRONMENT": "test",
         "ZUSE_CLOUD_BILLING_WRITE_ACCOUNTS": ",".join(billing_writers),
         "ZUSE_CLOUD_GITHUB_WRITE_ACCOUNTS": f"organization:{WORKSPACE},user_alice,user_bruno",

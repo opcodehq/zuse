@@ -3,8 +3,18 @@
 use super::*;
 impl Joining {
     pub async fn seed(&self, now: i64) -> Result<(), ApiError> {
-        let organizations: Vec<_> = self.organizations.iter().cloned().collect();
-        let ids:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT installation_id FROM api_github_join_policies WHERE organization_id=ANY($1)").bind(organizations).fetch_all(&self.pool).await?;
+        let policies: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT installation_id,organization_id FROM api_github_join_policies",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids: Vec<i64> = policies
+            .into_iter()
+            .filter(|(_, org)| self.rolled_out(org))
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
         for id in ids {
             self.schedule(id, now).await?;
         }

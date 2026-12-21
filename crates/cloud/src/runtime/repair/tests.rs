@@ -844,7 +844,7 @@ async fn run_repair_fixture(real: bool, stage: &str) {
         .unwrap();
     let authority = std::sync::Arc::new(RepairScopeIdentity(AtomicBool::new(false)));
     control
-        .configure_scope_authority(authority.clone(), None, vec!["repair-team".into()])
+        .configure_scope_authority(authority.clone(), None, true)
         .unwrap();
     let proof = control
         .signer

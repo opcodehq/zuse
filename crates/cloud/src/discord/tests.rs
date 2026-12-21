@@ -147,7 +147,6 @@ impl Fixture {
                 ),
                 identity: Arc::new(Identity),
                 organizations_enabled: true,
-                organization_ids: Arc::new(vec![]),
                 runtime: Some(Arc::new(runtime)),
                 gateway: Arc::new(crate::gateway::Hub::default()),
             },
