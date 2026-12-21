@@ -7504,7 +7504,10 @@ async fn wake_cloud_computer(target: CloudTarget) -> Result<zuse_rpc::RpcSubscri
             )
             .await
             .map_err(|error| error.to_string())?;
-        while let Some(status) = stream.recv().await {
+        loop {
+            let Some(status) = stream.recv().await else {
+                break;
+            };
             match status["state"].as_str() {
                 Some("ready") => return Ok(stream),
                 Some("failed" | "blocked" | "error") => {
