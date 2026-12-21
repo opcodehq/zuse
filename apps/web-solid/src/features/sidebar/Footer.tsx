@@ -7,7 +7,7 @@ import { WorkspaceSwitcher } from "@/features/switcher/WorkspaceSwitcher";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { For, Match, Show, Switch } from "solid-js";
-import { account, accountAction, accountDisabled, type AgentAccount, available, loadUsage, percentLeft, planLabel, providerAccount, PROVIDERS, resetLabel, signedIn } from "./account";
+import { account, accountAction, accountDisabled, type AgentAccount, available, loadUsage, percentLeft, planLabel, providerAccounts, PROVIDERS, resetLabel, signedIn } from "./account";
 import { toggleRightPanel, toggleSettings } from "./actions";
 import { EntriesMenu, type Entry } from "./menus";
 import { workingThreads } from "./model";
@@ -83,20 +83,37 @@ function ProviderDetail(props: { name: string; icon: string; account: AgentAccou
   );
 }
 
+function accountShortLabel(acct: AgentAccount): string {
+  const name = acct.displayName?.trim();
+  if (name) return name;
+  const prefix = acct.email?.split("@")[0]?.trim();
+  if (prefix) return prefix;
+  return acct.email || acct.id;
+}
+
 function usageEntries(): Entry[] {
   const entries: Entry[] = [{ kind: "heading", label: "Usage limits" }];
   for (const provider of PROVIDERS) {
-    entries.push({
-      kind: "custom",
-      label: provider.name,
-      icon: provider.icon,
-      get visible() { return !!providerAccount(provider.harness); },
-      get meta() {
-        const first = providerAccount(provider.harness)?.usageWindows[0];
-        return first ? `${percentLeft(first)}% left` : undefined;
-      },
-      content: () => <ProviderDetail name={provider.name} icon={provider.icon} account={providerAccount(provider.harness)} />,
-    });
+    const accounts = providerAccounts(provider.harness);
+    const multi = accounts.length > 1;
+    const shortLabels = accounts.map(accountShortLabel);
+    const uniqueShort = shortLabels.every((tag, idx) => !!tag && shortLabels.indexOf(tag) === idx);
+    for (let i = 0; i < accounts.length; i++) {
+      const acct = accounts[i]!;
+      const label = multi
+        ? `${provider.name} · ${uniqueShort ? shortLabels[i] : (acct.email || shortLabels[i])}`
+        : provider.name;
+      entries.push({
+        kind: "custom",
+        label,
+        icon: provider.icon,
+        get meta() {
+          const first = acct.usageWindows[0];
+          return first ? `${percentLeft(first)}% left` : undefined;
+        },
+        content: () => <ProviderDetail name={label} icon={provider.icon} account={acct} />,
+      });
+    }
   }
   entries.push(
     { kind: "separator" },

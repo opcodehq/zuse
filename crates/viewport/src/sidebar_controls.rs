@@ -469,7 +469,7 @@ impl SidebarControls {
     }
     fn provider_detail(
         &self,
-        name: &'static str,
+        name: &str,
         glyph: &'static str,
         account: &AgentAccount,
     ) -> AnyElement {
@@ -491,7 +491,7 @@ impl SidebarControls {
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(name),
+                                .child(name.to_owned()),
                         )
                         .child(
                             usage_meta(
@@ -658,7 +658,7 @@ impl SidebarControls {
                 .cursor_pointer()
                 .hover(|v| v.bg(usage_hover()))
                 .child(icon(glyph).size(px(14.)).mx(px(-2.)))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .when(self.active == i, |v| v.bg(usage_active()))
                 .when_some(summary, |v, label| {
                     v.child(usage_meta(label).text_size(px(11.)))
@@ -687,7 +687,7 @@ impl SidebarControls {
                         anchored()
                             .anchor(Anchor::TopLeft)
                             .snap_to_window_with_margin(px(8.))
-                            .child(self.provider_detail(name, glyph, account)),
+                            .child(self.provider_detail(&name, glyph, account)),
                     )),
                 );
             }
@@ -717,25 +717,71 @@ impl SidebarControls {
 }
 mod render;
 
+fn account_short_label(account: &AgentAccount) -> String {
+    account
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            account
+                .email
+                .as_deref()
+                .and_then(|email| email.split('@').next())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&account.id)
+        .to_owned()
+}
+
 fn usage_providers(
     accounts: &AgentAccountsSnapshot,
-) -> impl Iterator<Item = (&'static str, &'static str, &AgentAccount)> {
-    [
+) -> impl Iterator<Item = (String, &'static str, &AgentAccount)> {
+    let mut rows = Vec::new();
+    for (harness, name, glyph) in [
         (HarnessId::ClaudeCode, "Claude", "claude-mark"),
         (HarnessId::Codex, "Codex", "openai-mark"),
         (HarnessId::Grok, "Grok", "grok-mark"),
         (HarnessId::Antigravity, "Antigravity", "antigravity-mark"),
         (HarnessId::Gemini, "Gemini", "gemini-mark"),
         (HarnessId::Kiro, "Kiro", "kiro-mark"),
-    ]
-    .into_iter()
-    .filter_map(|(harness, name, glyph)| {
-        let account = accounts
+    ] {
+        let mut matched: Vec<&AgentAccount> = accounts
             .accounts
             .iter()
-            .find(|account| account.harness == harness && account.active)?;
-        Some((name, glyph, account))
-    })
+            .filter(|account| account.harness == harness)
+            .collect();
+        // A provider with no active login is disconnected; only show saved
+        // accounts for providers that have an active connection.
+        if !matched.iter().any(|account| account.active) {
+            continue;
+        }
+        matched.sort_by_key(|account| !account.active);
+        let multi = matched.len() > 1;
+        let short: Vec<String> = matched.iter().map(|a| account_short_label(a)).collect();
+        let unique_short = short
+            .iter()
+            .enumerate()
+            .all(|(i, tag)| !tag.is_empty() && !short[..i].contains(tag));
+        for (account, tag) in matched.into_iter().zip(short) {
+            let label = if multi {
+                let suffix = if unique_short {
+                    tag
+                } else {
+                    account
+                        .email
+                        .as_deref()
+                        .map(zuse_protocol::presentation::masked_email)
+                        .unwrap_or(tag)
+                };
+                format!("{name} · {suffix}")
+            } else {
+                name.to_owned()
+            };
+            rows.push((label, glyph, account));
+        }
+    }
+    rows.into_iter()
 }
 pub fn footer_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -876,5 +922,21 @@ mod usage_provider_tests {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, ["Claude"]);
+    }
+
+    #[test]
+    fn usage_menu_lists_all_accounts_for_multi_account_provider() {
+        let accounts: AgentAccountsSnapshot = serde_json::from_value(json!({
+            "accounts": [
+                {"id": "a1", "harness": HarnessId::ClaudeCode, "displayName": "personal", "active": true},
+                {"id": "a2", "harness": HarnessId::ClaudeCode, "displayName": "legion", "active": false}
+            ],
+            "warnings": []
+        }))
+        .unwrap();
+        let names: Vec<_> = usage_providers(&accounts)
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(names, ["Claude · personal", "Claude · legion"]);
     }
 }

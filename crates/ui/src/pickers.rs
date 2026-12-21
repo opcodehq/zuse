@@ -1453,7 +1453,7 @@ impl Pickers {
     }
 
     /// Persist the sticky defaults (best-effort; picks are rare and tiny).
-    fn save_defaults(&self) {
+    pub(super) fn save_defaults(&self) {
         // The title picker never writes run picks into the composer's memory.
         if self.is_settings_model() || self.is_automation() {
             return;
@@ -2833,11 +2833,9 @@ impl Pickers {
             config.sandbox = existing.sandbox;
             config.plan = existing.plan;
         }
-        let (agent, connection) = (
-            config.harness,
-            zuse_providers::claude::connection_options(&config.model_options),
-        );
+        let agent = config.harness;
         change(&mut config);
+        let connection = zuse_providers::claude::connection_options(&config.model_options);
         self.clamp_to_catalog(&mut config, cx);
         config
             .model_options
@@ -7405,6 +7403,14 @@ impl Render for Pickers {
                 model_menu::display_label(model).0.to_owned().into()
             }
             _ => model_label,
+        };
+        let model_label = if !self.is_settings_model()
+            && !model_label.is_empty()
+            && let Some(account) = self.selected_account_label(cx)
+        {
+            format!("{account} · {model_label}").into()
+        } else {
+            model_label
         };
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.

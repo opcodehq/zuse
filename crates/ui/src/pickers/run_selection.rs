@@ -764,6 +764,11 @@ impl<'a> Selection<'a> {
             && Some(*harness) == self.harness
         {
             options.insert(accounts::OPTION.into(), id.clone().into());
+        } else if matches!(s.chat(), Chat::New)
+            && let Some(harness) = self.harness
+            && let Some(id) = s.sticky.account_for(harness)
+        {
+            options.insert(accounts::OPTION.into(), id.to_owned().into());
         }
         options
     }

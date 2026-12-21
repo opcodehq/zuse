@@ -16,6 +16,8 @@ export interface AgentAccount {
   id: string;
   harness: string;
   active: boolean;
+  email?: string | null;
+  displayName?: string | null;
   planLabel?: string | null;
   usageWindows: UsageWindow[];
   usageError?: string | null;
@@ -210,6 +212,12 @@ export function accountAction() {
 
 export const providerAccount = (harness: string) => account.accounts.find((a) => a.harness === harness && a.active);
 
+export const providerAccounts = (harness: string) => {
+  const matched = account.accounts.filter((a) => a.harness === harness);
+  if (!matched.some((a) => a.active)) return [];
+  return matched.slice().sort((a, b) => Number(b.active) - Number(a.active));
+};
+
 /**
  * Refresh quickly while something is missing, otherwise at most once a minute. `force` skips that wait.
  * The engine probes the providers only for a forced list, so every call that passes the wait is forced;
@@ -219,10 +227,9 @@ export function loadUsage(force = false) {
   if (!available() || account.pending.usage) return;
   const missing =
     !!account.usageError ||
-    PROVIDERS.some((p) => {
-      const a = providerAccount(p.harness);
-      return !!a && (!!a.usageError || !a.usageWindows.length);
-    });
+    PROVIDERS.some((p) =>
+      providerAccounts(p.harness).some((a) => !!a.usageError || !a.usageWindows.length),
+    );
   if (!usageStale(Date.now() - account.usageLoadedAt, missing) && !force) return;
   const key = ownerKey();
   setAccount(draft => { draft["pending"]!["usage"] = true; });

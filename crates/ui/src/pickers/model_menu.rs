@@ -1174,10 +1174,17 @@ impl Pickers {
         } else {
             // Apply the route and scope together: rebuilding the full list
             // between them would immediately discard that snapshot.
-            self.ways_view.insert(family, way);
+            self.ways_view.insert(family, way.clone());
             self.catalog_rev += 1;
             self.config_row = None;
             self.scope_model_menu(Some(family), cx);
+            // When already on this provider, clicking another account tab
+            // immediately selects that account for the chat/draft.
+            if let accounts::Way::Account(id) = way
+                && self.selection(cx).harness == Some(family)
+            {
+                self.select_account(family, id, cx);
+            }
         }
     }
 
