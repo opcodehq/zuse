@@ -849,10 +849,10 @@ mod tests {
             })
         });
         assert_eq!(host.writes.load(Ordering::SeqCst), 0);
-        // Another device narrowed access meanwhile.
+        // Another device changed access meanwhile.
         {
             let mut saved = host.config.lock().unwrap();
-            saved.sandbox = SandboxLevel::ReadOnly;
+            saved.sandbox = SandboxLevel::Auto;
             host.snapshots.send_replace(snapshot(&saved));
         }
         // The computer is back: its confirmed choices take the waiting pick.
@@ -868,7 +868,7 @@ mod tests {
             cx.read(|cx| !state.read(cx).configuration_blocked())
         });
         let mut expected = picked.clone();
-        expected.sandbox = SandboxLevel::ReadOnly;
+        expected.sandbox = SandboxLevel::Auto;
         assert_eq!(host.writes.load(Ordering::SeqCst), 1);
         assert_eq!(*host.config.lock().unwrap(), expected);
         cx.read(|cx| {
