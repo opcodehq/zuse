@@ -1230,6 +1230,15 @@ impl Pickers {
                     None | Some(Loadable::Loading | Loadable::Idle)
                 )
         });
+        // Nothing is on its way while the computer is not connected: say so,
+        // with Retry, never "Checking available agents…" forever.
+        let unreachable = if loading {
+            self.catalog_unreachable(cx)
+        } else {
+            None
+        };
+        let loading = loading && unreachable.is_none();
+        let error = error.or(unreachable);
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
         // A narrowed list always keeps its way back to every model, and a
         // provider with several accounts needs the rail to switch between them.

@@ -1705,6 +1705,28 @@ impl Pickers {
         run_selection::select(self.sources(cx), self.catalog(cx))
     }
 
+    /// Why the model lists cannot load right now, when nothing is on its way:
+    /// the computer that lists them is not connected (and not merely asleep,
+    /// which shows "Waking the computer…" while a wake runs). The loads skip
+    /// an offline computer, so without this the picker read "Checking
+    /// available agents…" for as long as it stayed offline. Retry reconnects.
+    pub(super) fn catalog_unreachable(&self, cx: &App) -> Option<String> {
+        if self.cloud_models_active(cx) || self.is_settings_model() {
+            return None;
+        }
+        let state = self.state.read(cx);
+        if state.computer_asleep() {
+            return None;
+        }
+        let name = state
+            .computer_label
+            .clone()
+            .unwrap_or_else(|| "This computer".to_owned());
+        state
+            .computer_offline()
+            .then(|| format!("{name} isn't connected, so its models can't be listed. Retry."))
+    }
+
     pub(crate) fn local_agent_unverified(&self, cx: &App) -> bool {
         self.selection(cx).local_agent_unverified()
     }
@@ -4926,6 +4948,12 @@ impl Pickers {
             PickerKind::HarnessModel => {
                 if self.cloud_models_active(cx) {
                     self.refresh_cloud_models(cx);
+                    return;
+                }
+                if self.catalog_unreachable(cx).is_some() {
+                    // The lists load once the computer is back.
+                    AppState::retry_computer(self.state.clone(), cx);
+                    cx.notify();
                     return;
                 }
                 self.harnesses = Loadable::Idle;
