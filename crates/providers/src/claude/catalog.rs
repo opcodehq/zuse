@@ -410,3 +410,25 @@ pub fn static_models() -> Vec<Model> {
         ),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opus 5.6 leads the Opus rows (the bare `opus` alias resolves to the
+    /// first one) and carries the same ladder and options as Opus 5.5.
+    #[test]
+    fn opus_5_6_is_the_first_opus_row_and_mirrors_opus_5_5() {
+        let models = static_models();
+        let opus: Vec<_> = models
+            .iter()
+            .filter(|m| m.id.starts_with("claude-opus-"))
+            .collect();
+        assert_eq!(opus[0].id, "claude-opus-5-6");
+        assert_eq!(opus[0].label, "Opus 5.6");
+        assert_eq!(opus[1].id, "claude-opus-5-5");
+        assert_eq!(opus[0].reasoning_levels, opus[1].reasoning_levels);
+        assert_eq!(opus[0].options, opus[1].options);
+        assert!(supports_xhigh("claude-opus-5-6"));
+    }
+}
