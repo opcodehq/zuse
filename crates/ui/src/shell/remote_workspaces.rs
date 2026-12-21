@@ -1929,6 +1929,7 @@ mod tests {
                         context_usage: None,
                         thread_goal: None,
                         replay_baseline: None,
+                        rejected_sends: Vec::new(),
                     });
                     Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                         futures::stream::once(async move { frame })
@@ -2038,6 +2039,7 @@ mod tests {
             context_usage: None,
             thread_goal: None,
             replay_baseline: None,
+            rejected_sends: Vec::new(),
         });
         zuse_rpc::RpcReply::Stream(Box::pin(
             futures::stream::once(async move { frame }).chain(futures::stream::pending()),
@@ -3335,6 +3337,7 @@ mod tests {
                     context_usage: None,
                     thread_goal: None,
                     replay_baseline: None,
+                    rejected_sends: Vec::new(),
                 });
                 Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                     futures::stream::once(async move { frame }).chain(futures::stream::pending()),

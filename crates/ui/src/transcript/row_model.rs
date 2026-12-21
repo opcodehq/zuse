@@ -1233,6 +1233,7 @@ mod tests {
                 context_usage: None,
                 thread_goal: None,
                 replay_baseline: baseline,
+                rejected_sends: Vec::new(),
             })
             .unwrap()
     }

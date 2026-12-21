@@ -2031,6 +2031,57 @@ fn chat_config_stream(
 /// The transcript watch as delta frames (`zuse_doc::transcript_delta`): a
 /// full `reset` first, then only changed entries per commit — the whole-Vec
 /// serialization here was the per-tick cost that scaled with transcript size.
+fn rejected_sends_for_doc(doc: &zuse_doc::SessionDoc) -> Vec<zuse_doc::RejectedSend> {
+    let Ok(commands) = doc.read_commands() else {
+        return Vec::new();
+    };
+    let mut latest: std::collections::HashMap<String, (usize, &zuse_doc::SessionCommandEntry)> =
+        std::collections::HashMap::new();
+    for (idx, cmd) in commands.iter().enumerate() {
+        let Some(message_id) = (match &cmd.payload {
+            zuse_doc::SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
+            zuse_doc::SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+            _ => None,
+        }) else {
+            continue;
+        };
+        match latest.entry(message_id.to_string()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((idx, cmd));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let (prev_idx, prev) = *slot.get();
+                if cmd.issued_at > prev.issued_at
+                    || (cmd.issued_at == prev.issued_at && idx > prev_idx)
+                {
+                    slot.insert((idx, cmd));
+                }
+            }
+        }
+    }
+    let mut rejected: Vec<(usize, zuse_doc::RejectedSend)> = latest
+        .into_iter()
+        .filter_map(|(message_id, (idx, cmd))| {
+            matches!(
+                cmd.status,
+                zuse_doc::SessionCommandStatus::Rejected | zuse_doc::SessionCommandStatus::Expired
+            )
+            .then(|| {
+                (
+                    idx,
+                    zuse_doc::RejectedSend {
+                        message_id,
+                        command_id: cmd.id.clone(),
+                        reason: cmd.resolution.clone().filter(|r| !r.trim().is_empty()),
+                    },
+                )
+            })
+        })
+        .collect();
+    rejected.sort_by_key(|(idx, _)| *idx);
+    rejected.into_iter().map(|(_, item)| item).collect()
+}
+
 fn doc_message_envelopes(
     rx: watch::Receiver<crate::doc_host::TranscriptSnapshot>,
     doc: std::sync::Arc<zuse_doc::SessionDoc>,
@@ -2042,7 +2093,7 @@ fn doc_message_envelopes(
             rx,
             None::<crate::doc_host::TranscriptSnapshot>,
             doc,
-            (None, None),
+            (None, None, Vec::<zuse_doc::RejectedSend>::new()),
             zuse_doc::TranscriptBaseline::default(),
             window,
             None,
@@ -2051,7 +2102,7 @@ fn doc_message_envelopes(
             mut rx,
             mut prev,
             doc,
-            (mut previous_usage, mut previous_goal),
+            (mut previous_usage, mut previous_goal, mut previous_rejected),
             mut opening_baseline,
             mut window,
             mut previous_history,
@@ -2144,12 +2195,15 @@ fn doc_message_envelopes(
                 };
                 prev = Some(current);
                 // No-op commits (a second watcher attaching, command-only
-                // changes) produce empty deltas — skip the frame entirely.
+                // changes that do not change rejected sends) produce empty
+                // deltas — skip the frame entirely.
                 let usage = doc.context_usage();
                 let thread_goal = doc.thread_goal();
+                let rejected_sends = rejected_sends_for_doc(&doc);
                 if frame.is_empty_delta()
                     && usage == previous_usage
                     && thread_goal == previous_goal
+                    && rejected_sends == previous_rejected
                     && replay_baseline.is_none()
                     && history == previous_history
                 {
@@ -2157,6 +2211,7 @@ fn doc_message_envelopes(
                 }
                 previous_usage = usage;
                 previous_goal = thread_goal.clone();
+                previous_rejected = rejected_sends.clone();
                 let outgoing_history = if history == previous_history {
                     None
                 } else {
@@ -2168,6 +2223,7 @@ fn doc_message_envelopes(
                     context_usage: usage,
                     thread_goal,
                     replay_baseline,
+                    rejected_sends,
                 };
                 return Some((
                     transcript_window::Envelope {
@@ -2180,7 +2236,7 @@ fn doc_message_envelopes(
                         rx,
                         prev,
                         doc,
-                        (previous_usage, previous_goal),
+                        (previous_usage, previous_goal, previous_rejected),
                         opening_baseline,
                         window,
                         previous_history,
@@ -2245,6 +2301,7 @@ async fn opening_doc_messages_typed_stream(
                 context_usage: handle.doc().context_usage(),
                 thread_goal: handle.doc().thread_goal(),
                 replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
+                rejected_sends: rejected_sends_for_doc(handle.doc()),
             },
             history_pending: true,
         })
@@ -7610,6 +7667,77 @@ mod tests {
             assert!(update.frame.is_empty_delta());
             assert_eq!(update.thread_goal, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_command_reaches_watchers_without_new_messages_and_clears_on_retry() {
+        let doc = std::sync::Arc::new(zuse_doc::SessionDoc::init("rejected-test").unwrap());
+        let (tx, rx) = watch::channel(crate::doc_host::TranscriptSnapshot::default());
+        let mut updates = doc_message_updates(rx, doc.clone());
+        assert!(updates.next().await.unwrap().rejected_sends.is_empty());
+
+        let run_entry = |id: &str, issued_at: i64| zuse_doc::SessionCommandEntry {
+            id: id.into(),
+            payload: zuse_doc::SessionCommandPayload::Run {
+                request: zuse_protocol::RunRequest {
+                    plan: false,
+                    mcp: None,
+                    prompt: "yo".into(),
+                    harness: None,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: "/tmp".into(),
+                    sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    resume: None,
+                    attachments: Vec::new(),
+                    worktree: None,
+                },
+                message_id: "m1".into(),
+            },
+            issued_by: "dev-1".into(),
+            issued_at,
+            based_on: None,
+            expires_at: None,
+            status: zuse_doc::SessionCommandStatus::Pending,
+            resolution: None,
+        };
+
+        doc.queue_command(&run_entry("cmd-1", 100)).unwrap();
+        doc.set_command_status(
+            "cmd-1",
+            zuse_doc::SessionCommandStatus::Rejected,
+            Some("Could not refresh origin/main: fetch timed out after 15 seconds."),
+        )
+        .unwrap();
+        tx.send_modify(|_| {});
+        let update = tokio::time::timeout(std::time::Duration::from_secs(1), updates.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(update.frame.is_empty_delta());
+        assert_eq!(
+            update.rejected_sends,
+            vec![zuse_doc::RejectedSend {
+                message_id: "m1".into(),
+                command_id: "cmd-1".into(),
+                reason: Some(
+                    "Could not refresh origin/main: fetch timed out after 15 seconds.".into()
+                ),
+            }]
+        );
+
+        // Retry mints a newer pending command for the same message id, clearing
+        // the rejection until that attempt settles.
+        doc.queue_command(&run_entry("cmd-2", 200)).unwrap();
+        tx.send_modify(|_| {});
+        let update = tokio::time::timeout(std::time::Duration::from_secs(1), updates.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(update.frame.is_empty_delta());
+        assert!(update.rejected_sends.is_empty());
     }
 
     // Each subprocess has private HOME/PATH/overrides, avoiding process-global test races.

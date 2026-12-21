@@ -1108,9 +1108,17 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 /// dedup); past [`UNDELIVERED_GRACE_MS`] it surfaces as the explicit
 /// failed/retry state instead.
 #[derive(Debug, Clone)]
+struct RejectedPendingSend {
+    command_id: String,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 struct PendingSend {
     message_id: String,
     started: DateTime<Utc>,
+    rejected: Option<RejectedPendingSend>,
+    retried_command_id: Option<String>,
 }
 
 /// How long an unadopted send reads as Working/Sending (or Queued when the
@@ -3599,6 +3607,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptDesync> {
         self.receive_transcript_frame(update.frame, cx)?;
+        if let Some(doc_id) = self.selected_chat.clone()
+            && self.apply_rejected_sends(&doc_id, &update.rejected_sends)
+        {
+            cx.notify();
+        }
         if let (Some(doc_id), Some(baseline)) = (&self.selected_chat, update.replay_baseline) {
             self.transcript_baselines
                 .insert(doc_id.clone(), Arc::new(baseline));
@@ -3823,6 +3836,8 @@ impl AppState {
             PendingSend {
                 message_id: message_id.to_string(),
                 started: now,
+                rejected: None,
+                retried_command_id: None,
             },
         );
     }
@@ -3847,7 +3862,7 @@ impl AppState {
                     state
                         .pending_sends
                         .get(&chat)
-                        .is_some_and(|p| p.message_id == message)
+                        .is_some_and(|p| p.message_id == message && p.rejected.is_none())
                 })
                 .unwrap_or(false)
             {
@@ -3857,24 +3872,27 @@ impl AppState {
                     .await;
                 if let Ok(mut stream) = stream {
                     while let Some(value) = stream.recv().await {
-                        let Ok(frame) = serde_json::from_value::<TranscriptFrame>(value) else {
+                        let Ok(update) = serde_json::from_value::<zuse_doc::TranscriptUpdate>(value)
+                        else {
                             break;
                         };
-                        let delivered = this.update(cx, |state, cx| {
+                        let settled = this.update(cx, |state, cx| {
                             let waiting = state
                                 .pending_sends
                                 .get(&chat)
-                                .is_some_and(|p| p.message_id == message);
+                                .is_some_and(|p| p.message_id == message && p.rejected.is_none());
                             if !waiting {
                                 return true;
                             }
-                            if state.ack_pending_send_frame(&chat, &frame) {
+                            if state.ack_pending_send_frame(&chat, &update.frame)
+                                || state.apply_rejected_sends(&chat, &update.rejected_sends)
+                            {
                                 cx.notify();
                                 return true;
                             }
                             false
                         });
-                        if delivered.ok() != Some(false) {
+                        if settled.ok() != Some(false) {
                             return;
                         }
                     }
@@ -3883,6 +3901,35 @@ impl AppState {
             }
         });
         self.pending_send_tasks.insert(chat_id.to_owned(), task);
+    }
+
+    /// Host explicitly rejected or expired the queued command for this pending
+    /// send before writing a user entry: stop showing "Sending…" immediately
+    /// instead of waiting out the full undelivered grace window.
+    fn apply_rejected_sends(
+        &mut self,
+        chat: &str,
+        rejected_sends: &[zuse_doc::RejectedSend],
+    ) -> bool {
+        let Some(pending) = self.pending_sends.get_mut(chat) else {
+            return false;
+        };
+        let Some(rejected) = rejected_sends.iter().find(|r| {
+            r.message_id == pending.message_id
+                && pending.retried_command_id.as_deref() != Some(r.command_id.as_str())
+        }) else {
+            return false;
+        };
+        let next = RejectedPendingSend {
+            command_id: rejected.command_id.clone(),
+            reason: rejected.reason.clone(),
+        };
+        let changed = pending.rejected.as_ref().is_none_or(|prev| {
+            prev.command_id != next.command_id || prev.reason != next.reason
+        });
+        pending.rejected = Some(next);
+        self.pending_send_tasks.remove(chat);
+        changed
     }
 
     /// Only a persisted user entry with the exact id proves adoption. A
@@ -3984,21 +4031,35 @@ impl AppState {
     /// all (the 30s→silence hole, 2026-08-19).
     pub fn send_pending(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                || self.chat_delivery_degraded(chat_id)
-                || self.waits_for_cloud_computer(p, now)
+            p.rejected.is_none()
+                && (now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
+                    || self.chat_delivery_degraded(chat_id)
+                    || self.waits_for_cloud_computer(p, now))
         }) && !self.cloud_wake_failed()
     }
 
-    /// The send has sat unadopted past the grace window: surface the
-    /// EXPLICIT failed state ("Not delivered — retry") instead of either
-    /// faking progress or silently forgetting the send ever happened.
+    /// The send has sat unadopted past the grace window (or was explicitly
+    /// rejected by the host): surface the EXPLICIT failed state ("Not
+    /// delivered — retry") instead of either faking progress or silently
+    /// forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            self.cloud_wake_failed()
+            p.rejected.is_some()
+                || self.cloud_wake_failed()
                 || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
                     && !self.waits_for_cloud_computer(p, now))
         })
+    }
+
+    /// Host-provided reason when the pending send's queued command was
+    /// rejected before writing a user message.
+    pub fn send_rejection_reason(&self, chat_id: &str) -> Option<&str> {
+        self.pending_sends
+            .get(chat_id)?
+            .rejected
+            .as_ref()?
+            .reason
+            .as_deref()
     }
 
     /// A send still on its way to a cloud computer coming up, within
@@ -4015,6 +4076,9 @@ impl AppState {
     /// Sending/Queued phase while the re-kicked delivery runs.
     pub fn retry_pending_send(&mut self, chat_id: &str, now: DateTime<Utc>) {
         if let Some(p) = self.pending_sends.get_mut(chat_id) {
+            if let Some(rejected) = p.rejected.take() {
+                p.retried_command_id = Some(rejected.command_id);
+            }
             p.started = now;
         }
     }
@@ -4028,9 +4092,11 @@ impl AppState {
         self.pending_sends
             .get(chat_id)
             .filter(|p| {
-                now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                    || self.chat_delivery_degraded(chat_id)
-                    || self.waits_for_cloud_computer(p, now)
+                p.rejected.is_none()
+                    && (now.signed_duration_since(p.started).num_milliseconds()
+                        <= UNDELIVERED_GRACE_MS
+                        || self.chat_delivery_degraded(chat_id)
+                        || self.waits_for_cloud_computer(p, now))
             })
             .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
@@ -4742,10 +4808,14 @@ impl AppState {
                     crate::settings::devices::DEVICE_ONLINE_WINDOW_SECS + 1,
                 )
             });
-        let grace = self.pending_sends.values().flat_map(|pending| {
-            [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
-                .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
-        });
+        let grace = self
+            .pending_sends
+            .values()
+            .filter(|pending| pending.rejected.is_none())
+            .flat_map(|pending| {
+                [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
+                    .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
+            });
         stale.chain(offline).chain(grace)
     }
 
@@ -8809,6 +8879,105 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pending_send_watch_surfaces_host_rejection_immediately_and_ignores_stale_rejection_on_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(16);
+        let state = cx.new(|_| AppState::new());
+        let started = Utc::now();
+        state.update(cx, |state, cx| {
+            state.engine = Some(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
+            state.selected_chat = Some("sent-chat".into());
+            state.begin_pending_send("sent-chat", "sent-message", started);
+            state.watch_pending_send("sent-chat", cx);
+        });
+        cx.run_until_parked();
+        let mut receipt = None;
+        while let Ok(request) = requests.try_recv() {
+            let request: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
+            if request.method.as_deref() == Some(methods::WATCH_DOC_MESSAGES) {
+                receipt = Some(request.id);
+            }
+        }
+        let id = receipt.expect("pending send watch subscribed");
+        let rejected = zuse_doc::TranscriptUpdate {
+            frame: TranscriptFrame::reset(&[]),
+            context_usage: None,
+            thread_goal: None,
+            replay_baseline: None,
+            rejected_sends: vec![zuse_doc::RejectedSend {
+                message_id: "sent-message".into(),
+                command_id: "cmd-1".into(),
+                reason: Some("Could not refresh origin/main: fetch timed out.".into()),
+            }],
+        };
+        replies
+            .try_send(serde_json::json!({"id": id, "item": rejected}).to_string())
+            .unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+
+        // Rejection clears Sending… immediately (within the grace window).
+        state.read_with(cx, |state, _| {
+            assert!(!state.send_pending("sent-chat", started));
+            assert!(state.send_undelivered("sent-chat", started));
+            assert_eq!(
+                state.send_rejection_reason("sent-chat"),
+                Some("Could not refresh origin/main: fetch timed out.")
+            );
+            assert_eq!(state.indicator_for("sent-chat", started), Indicator::None);
+            assert_eq!(
+                crate::turn_activity::TurnActivity::local(state, "sent-chat", started),
+                crate::turn_activity::TurnActivity {
+                    line: crate::turn_activity::Line::NotDelivered {
+                        reason: Some("Could not refresh origin/main: fetch timed out.".into()),
+                    },
+                    turn: crate::turn_activity::Turn::Idle,
+                }
+            );
+        });
+
+        // Retrying clears the rejection and ignores stale frames for cmd-1,
+        // while a new rejection (cmd-2) still surfaces immediately.
+        let retry_at = started + TimeDelta::seconds(5);
+        state.update(cx, |state, _| {
+            state.retry_pending_send("sent-chat", retry_at);
+            assert!(state.send_pending("sent-chat", retry_at));
+            assert!(!state.send_undelivered("sent-chat", retry_at));
+            assert!(!state.apply_rejected_sends(
+                "sent-chat",
+                &[zuse_doc::RejectedSend {
+                    message_id: "sent-message".into(),
+                    command_id: "cmd-1".into(),
+                    reason: Some("stale".into()),
+                }]
+            ));
+            assert!(state.send_pending("sent-chat", retry_at));
+            assert!(state.apply_rejected_sends(
+                "sent-chat",
+                &[zuse_doc::RejectedSend {
+                    message_id: "sent-message".into(),
+                    command_id: "cmd-2".into(),
+                    reason: Some("still timed out".into()),
+                }]
+            ));
+            assert!(!state.send_pending("sent-chat", retry_at));
+            assert_eq!(
+                state.send_rejection_reason("sent-chat"),
+                Some("still timed out")
+            );
+        });
+    }
+
+    #[gpui::test]
     fn opening_tail_is_visible_but_never_replaces_or_caches_complete_history(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8819,6 +8988,7 @@ mod tests {
                 context_usage: None,
                 thread_goal: None,
                 replay_baseline: None,
+                rejected_sends: Vec::new(),
             };
             state.select_chat(Some("whale".into()), cx);
             state
@@ -9484,6 +9654,7 @@ mod tests {
                         window: Some(100_000),
                     }),
                     replay_baseline: None,
+                    rejected_sends: Vec::new(),
                 },
                 cx,
             )

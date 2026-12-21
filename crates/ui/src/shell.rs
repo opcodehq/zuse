@@ -6420,6 +6420,7 @@ impl ChatSurface {
                         },
                         context_usage: None,
                         thread_goal: None,
+                        rejected_sends: Vec::new(),
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()
                         .prepare(&update)

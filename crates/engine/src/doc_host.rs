@@ -6576,12 +6576,18 @@ impl DocHost {
                                         && let Some((project_actions, _)) =
                                             self.inner.project_action_runtime.get()
                                     {
+                                        // Unblock the setup-handoff poller so
+                                        // worktree progress clears immediately.
+                                        // The rejection reason travels via
+                                        // Outcome::rejected → rejected_sends
+                                        // instead of a "Setup action failed"
+                                        // toast (no setup action ran).
                                         project_actions.complete_setup_handoff(
                                             &entry.id,
                                             chat_id,
                                             ProjectActionSetupHandoff {
                                                 setup_action: None,
-                                                setup_error: Some(error.to_string()),
+                                                setup_error: None,
                                             },
                                         );
                                     }

@@ -175,6 +175,7 @@ impl Publisher {
                     context_usage: doc.context_usage(),
                     thread_goal: doc.thread_goal(),
                     replay_baseline: None,
+                    rejected_sends: Vec::new(),
                 },
                 queue: serde_json::to_value(doc.read_queue()?)?,
                 queue_paused: doc.queue_paused().unwrap_or(false),
