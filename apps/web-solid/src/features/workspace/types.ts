@@ -359,6 +359,8 @@ export interface Publication {
   versionId?: string | null;
   recipients?: string[];
   versions?: { id: string }[];
+  /** The reader is the owner or a team admin, who alone may switch it between private and public. */
+  canChangeVisibility?: boolean;
 }
 
 export interface PublicationVersion {

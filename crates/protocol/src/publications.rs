@@ -43,6 +43,11 @@ pub struct Publication {
     pub source_workspace_id: String,
     #[serde(default)]
     pub recipients: Vec<String>,
+    /// The reader may switch it between private and public: the owner of a
+    /// personal publication, or an admin of the team that owns it. Set only
+    /// on reads made for a person; agents never get a way to switch it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_change_visibility: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
