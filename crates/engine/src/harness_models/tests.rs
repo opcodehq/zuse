@@ -290,7 +290,7 @@ async fn unqualified_and_unentitled_models_never_reach_the_sdk() {
     assert!(lock(&fixture.wire.calls).is_empty());
 }
 #[tokio::test]
-async fn managed_wire_forwards_tools_and_never_automatically_retries() {
+async fn managed_wire_forwards_tools_and_retries_only_transport_failures() {
     use axum::routing::post;
     use zuse_harness::{ToolCategory, ToolDefinition};
     let calls = Arc::new(AtomicUsize::new(0));
@@ -353,11 +353,185 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
     let output = models.request(request.clone()).await.unwrap();
     assert_eq!(output.calls.len(), 1);
     assert_eq!(output.calls[0].name, "read_file");
-    assert!(models.request(request.clone()).await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // A 503 before any output is retried; the 401 that answers the retry is
+    // a refusal and is not.
     assert!(models.request(request.clone()).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(models.request(request).await.is_ok());
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    models.shutdown().await;
+    server.abort();
+}
+/// Credit models served by `responses`, the fixture of the server's
+/// `/v1/inference/responses` route.
+async fn managed_models(
+    responses: axum::routing::MethodRouter,
+) -> (HarnessModels, tokio::task::JoinHandle<()>) {
+    let router = Router::new()
+        .route("/v1/inference/models",get(|| async {Json(json!({"data":[{"id":"fixture/model","label":"Fixture","contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))}))
+        .route("/v1/inference/responses", responses);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = Arc::new(Source {
+        rows: Mutex::new(vec![]),
+        mismatch: AtomicBool::new(false),
+        lifetime: CancellationToken::new(),
+    });
+    let models = HarnessModels::configured(
+        source,
+        Arc::new(NativeTransport::new().unwrap()),
+        [String::new(), String::new()],
+    )
+    .unwrap();
+    models
+        .set_hosted_managed_inference(
+            "computer".into(),
+            origin,
+            Arc::new(crate::harness_managed::FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
+    (models, server)
+}
+/// An SSE reply carrying `events`, then cut like a dropped gateway socket
+/// (the computer's relay ends the body with an error).
+fn cut_stream(events: Vec<Value>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use futures::StreamExt;
+    let events = futures::stream::iter(
+        events
+            .into_iter()
+            .map(|event| Ok::<_, std::io::Error>(format!("data: {event}\n\n"))),
+    );
+    // The cut comes after what was sent has reached the computer.
+    let cut = futures::stream::once(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Err(std::io::Error::other("inference_relay_disconnected"))
+    });
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "text/event-stream")],
+        axum::body::Body::from_stream(events.chain(cut)),
+    )
+        .into_response()
+}
+fn completed_stream(text: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let delta = json!({"type":"response.output_text.delta","delta":text});
+    let done = json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":10,"output_tokens":5}}});
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "text/event-stream")],
+        format!("data: {delta}\n\ndata: {done}\n\n"),
+    )
+        .into_response()
+}
+// INF-13: the 2026-12-21 first turn on a new computer lost its stream when
+// the gateway socket dropped before the model said anything.
+#[tokio::test]
+async fn a_managed_stream_cut_before_any_output_is_retried_and_succeeds() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models(post(move || {
+        let attempt = count.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if attempt == 0 {
+                cut_stream(vec![
+                    json!({"type":"response.created","response":{"id":"resp_1"}}),
+                ])
+            } else {
+                completed_stream("hello")
+            }
+        }
+    }))
+    .await;
+    let shown = Arc::new(Mutex::new(String::new()));
+    let mut request = input(
+        "managed-root",
+        "managed-root",
+        "managed/fixture/model",
+        Arc::new(Budget::default()),
+    );
+    let sink = shown.clone();
+    request.text = Arc::new(move |delta| lock(&sink).push_str(&delta));
+    models.request(request).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*lock(&shown), "hello");
+    models.shutdown().await;
+    server.abort();
+}
+// INF-14: a retry after visible output would append a second answer.
+#[tokio::test]
+async fn a_managed_stream_cut_after_output_is_not_retried() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models(post(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async move {
+            cut_stream(vec![
+                json!({"type":"response.output_text.delta","delta":"partial"}),
+            ])
+        }
+    }))
+    .await;
+    let result = models
+        .request(input(
+            "managed-root",
+            "managed-root",
+            "managed/fixture/model",
+            Arc::new(Budget::default()),
+        ))
+        .await;
+    assert!(
+        matches!(&result, Err(Error::Model { code, .. }) if code == "managed_inference_stream_interrupted"),
+        "{:?}",
+        result.err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    models.shutdown().await;
+    server.abort();
+}
+// INF-14: refusals are never retried, and a transport failure is retried at
+// most twice.
+#[tokio::test]
+async fn managed_refusals_are_not_retried_and_transport_retries_are_bounded() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models(post(move || {
+        let attempt = count.fetch_add(1, Ordering::SeqCst);
+        async move {
+            use axum::response::IntoResponse;
+            if attempt == 0 {
+                // Even behind a gateway status, a refusal is final.
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":{"code":"cloud_usage_cap_reached"}})),
+                )
+                    .into_response()
+            } else {
+                cut_stream(vec![])
+            }
+        }
+    }))
+    .await;
+    let request = input(
+        "managed-root",
+        "managed-root",
+        "managed/fixture/model",
+        Arc::new(Budget::default()),
+    );
+    assert!(matches!(
+        models.request(request.clone()).await,
+        Err(Error::Paused(_))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(models.request(request).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     models.shutdown().await;
     server.abort();

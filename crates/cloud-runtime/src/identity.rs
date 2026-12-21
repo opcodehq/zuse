@@ -223,6 +223,11 @@ impl Identity {
     pub fn bootstrap(&self) -> Option<&CloudRuntimeBootstrap> {
         self.stored.bootstrap.as_ref()
     }
+    /// A test fixture's bootstrap, without the sealed key a real one carries.
+    #[cfg(test)]
+    pub(crate) fn set_bootstrap_for_test(&mut self, bootstrap: CloudRuntimeBootstrap) {
+        self.stored.bootstrap = Some(bootstrap);
+    }
     pub fn has_pending_renewal(&self) -> bool {
         self.stored.pending_renewal_id.is_some()
     }

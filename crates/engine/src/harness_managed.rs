@@ -300,6 +300,13 @@ impl ManagedModels {
             },
         ))
     }
+    /// Runs one managed request. A transport failure before anything was
+    /// shown is retried (at most [`TRANSPORT_RETRIES`] times, the broker's
+    /// backoff): a computer's gateway socket can drop mid-request, and a
+    /// first turn must not fail for it (INF-13). Each retry is a new request;
+    /// the server reconciles and releases the one whose consumer went away
+    /// (INF-2), and plan requests are never charged. Refusals are never
+    /// retried, and nothing is replayed after text or thinking was shown.
     pub(super) async fn request(
         &self,
         connection_id: &str,
@@ -307,45 +314,86 @@ impl ManagedModels {
         wire: &dyn crate::harness_models::Wire,
     ) -> Result<zuse_harness::ModelOutput, Error> {
         use crate::harness_models::AccountCredential;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use zuse_harness::broker::{
+            TRANSPORT_RETRIES, observe_emission, retry_backoff, transport_failure,
+        };
         let (model, credential) = self.credential(&input.model).await?;
         if credential.connection_id != connection_id {
             return Err(Error::AccountsUnavailable);
         }
         input.model = model;
-        let request = wire.request(
-            input,
-            AccountCredential {
-                connection_id: credential.connection_id,
-                provider: "managed".into(),
-                access_token: credential.access_token,
-                authorization_generation: credential.authorization_generation,
-                route: Some(credential.route),
-            },
-        );
-        let result = tokio::select! { biased; _=self.cancel.cancelled()=>Err(Error::Interrupted), result=request=>result };
-        // Do not persist broker health for managed credentials.
-        // A gateway failure can follow an admitted billable request. Surface it
-        // without the subscription broker's automatic generation retry.
+        let emitted = Arc::new(AtomicBool::new(false));
+        observe_emission(&mut input, &emitted);
+        let first_index = input.retry_index;
+        let mut retry = 0;
+        let result = loop {
+            let mut attempt = input.clone();
+            attempt.retry_index = first_index + retry;
+            let request = wire.request(
+                attempt,
+                AccountCredential {
+                    connection_id: credential.connection_id.clone(),
+                    provider: "managed".into(),
+                    access_token: credential.access_token.clone(),
+                    authorization_generation: credential.authorization_generation,
+                    route: Some(credential.route.clone()),
+                },
+            );
+            let result = tokio::select! { biased; _=self.cancel.cancelled()=>Err(Error::Interrupted), result=request=>result };
+            match result {
+                Err(Error::Model { ref code, status })
+                    if retry < TRANSPORT_RETRIES
+                        && !emitted.load(Ordering::Acquire)
+                        && refusal(code).is_none()
+                        && transport_failure(code, status) =>
+                {
+                    tracing::info!(
+                        computer = %self.computer,
+                        code = %code,
+                        status = ?status,
+                        retry = retry + 1,
+                        "Managed inference request failed before any output; retrying"
+                    );
+                    tokio::select! {biased;
+                        _=self.cancel.cancelled()=>break Err(Error::Interrupted),
+                        _=input.cancel.cancelled()=>break Err(Error::Interrupted),
+                        _=tokio::time::sleep(retry_backoff(retry))=>{}
+                    }
+                    input.budget.reserve().await?;
+                    retry += 1;
+                }
+                result => break result,
+            }
+        };
+        // Do not persist broker health for managed credentials, and keep the
+        // `managed_inference_` code so the subscription broker never retries
+        // on top of the retries above.
         result.map_err(|error| match error {
-            // The credits provider refused the request before generating
-            // anything; the chat says so without the provider's details.
-            Error::Model { code, .. }
-                if code == zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED =>
-            {
-                Error::Tool(zuse_protocol::cloud_catalog::CREDITS_UNAVAILABLE_MESSAGE.into())
-            }
-            Error::Model { code, .. } if code == "cloud_usage_cap_reached" => {
-                Error::paused(USAGE_CAP_REACHED)
-            }
-            Error::Model { code, .. } if code == "cloud_member_limit_reached" => {
-                Error::paused(MEMBER_LIMIT_REACHED)
-            }
-            Error::Model { code, .. } => Error::Model {
-                code: format!("managed_inference_{code}"),
-                status: None,
+            Error::Model { code, .. } => match refusal(&code) {
+                Some(refused) => refused,
+                None => Error::Model {
+                    code: format!("managed_inference_{code}"),
+                    status: None,
+                },
             },
             error => error,
         })
+    }
+}
+
+/// A refusal of a managed request: the server said no before generating
+/// anything, so it is shown as is and never retried.
+fn refusal(code: &str) -> Option<Error> {
+    match code {
+        // The credits provider refused the request; the chat says so
+        // without the provider's details.
+        zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED => Some(Error::Tool(
+            zuse_protocol::cloud_catalog::CREDITS_UNAVAILABLE_MESSAGE.into(),
+        )),
+        "cloud_usage_cap_reached" => Some(Error::paused(USAGE_CAP_REACHED)),
+        "cloud_member_limit_reached" => Some(Error::paused(MEMBER_LIMIT_REACHED)),
+        _ => None,
     }
 }
 
