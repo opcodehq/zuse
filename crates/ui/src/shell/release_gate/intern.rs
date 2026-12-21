@@ -63,10 +63,26 @@ pub(super) fn create_in(gate: &mut Gate, purpose: &str, project: &str) -> Result
 
     // Today's bug: the form asked to "Connect Claude" while Claude was
     // connected. What Create would launch on must be a connected agent.
-    let launch = gate
+    let mut launch = gate
         .cx
         .update(|_, cx| shell.read(cx).gate_intern_launch(cx));
     let picker = gate.cloud_picker();
+    // A workspace that pays only with credits asks for a credit model, and
+    // the form has no model picker: a person chooses one in Settings →
+    // Default model, then comes back to Create.
+    if let Err(refusal) = &launch
+        && refusal.contains("Choose a credit model")
+    {
+        let refusal = refusal.clone();
+        let credit = choose_credit_default(gate, &picker.models)?;
+        gate.note(format!(
+            "New Intern refused ({refusal:?}) with no model picker on the form; \
+             chose {credit} in Settings → Default model"
+        ));
+        launch = gate
+            .cx
+            .update(|_, cx| shell.read(cx).gate_intern_launch(cx));
+    }
     gate.expect(
         "the coordinator launches on a connected agent (no \"Connect …\" refusal)",
         launch.is_ok(),
@@ -224,4 +240,46 @@ pub(super) fn delete(gate: &mut Gate, id: &str) -> Result<(), String> {
             })
         },
     )
+}
+
+/// Settings → Default model → a credit model the Cloud picker lists, as a
+/// person in a credits-only workspace does before creating a cloud Intern.
+fn choose_credit_default(gate: &mut Gate, models: &[String]) -> Result<String, String> {
+    const PREFERRED: [&str; 3] = [
+        "managed/kimi-k2.6",
+        "managed/aion-3.0-mini",
+        "managed/aion-2.0",
+    ];
+    let credits: Vec<(&str, &str)> = models
+        .iter()
+        .filter_map(|id| id.split_once('/'))
+        .filter(|(_, model)| zuse_protocol::cloud_launch::is_credit_model(model))
+        .collect();
+    let (harness, model) = PREFERRED
+        .iter()
+        .find_map(|preferred| credits.iter().find(|(_, model)| model == preferred))
+        .or_else(|| credits.first())
+        .copied()
+        .ok_or_else(|| {
+            gate.failure(
+                "the Cloud picker lists a credit model to choose",
+                &format!("models {models:?}"),
+            )
+        })?;
+    let provider = zuse_protocol::HarnessId::try_from(harness.to_owned())
+        .map_err(|_| gate.failure("a credit model's agent is known", harness))?;
+    let selection = zuse_protocol::presentation::DefaultModelSelection {
+        provider,
+        model: model.to_owned(),
+        label: model.to_owned(),
+        model_options: Default::default(),
+    };
+    gate.cx.update(|_, cx| {
+        settings::update(settings::SavePolicy::Immediate, cx, |settings| {
+            settings.default_model = Some(selection);
+        });
+        cx.refresh_windows();
+    });
+    gate.tick();
+    Ok(format!("{harness}/{model}"))
 }
