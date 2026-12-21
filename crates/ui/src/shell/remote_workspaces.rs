@@ -2455,6 +2455,7 @@ mod tests {
         let controller = std::sync::Arc::new(CloudController::default());
         let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
         let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
         state.update(cx, |state, _| {
             state.set_test_engine(
                 crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(controller))
