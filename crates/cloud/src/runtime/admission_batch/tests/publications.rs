@@ -232,15 +232,27 @@ async fn publication_uploads_verify_bytes_before_activation_and_outlive_computer
         .unwrap();
     assert_eq!(made_public.visibility, Visibility::Public);
     assert_eq!(made_public.revision, 7);
-    assert_eq!(made_public.recipients, ["user-recipient"], "recipients kept");
+    assert_eq!(
+        made_public.recipients,
+        ["user-recipient"],
+        "recipients kept"
+    );
     let actor = made_public.visibility_changed_by.clone().unwrap();
     assert_eq!(actor.kind, ActorKind::Computer);
     assert_eq!(actor.id, WS);
-    assert_eq!(actor.name.as_deref(), Some("Captain"), "control characters dropped");
+    assert_eq!(
+        actor.name.as_deref(),
+        Some("Captain"),
+        "control characters dropped"
+    );
     assert_eq!(*decisions.lock().unwrap(), ["bypass"]);
     let replay = by_computer(public_request, 6, Visibility::Public).await;
     assert_eq!(replay.unwrap().revision, 7, "a retry replays its receipt");
-    assert_eq!(decisions.lock().unwrap().len(), 1, "and leaves Access alone");
+    assert_eq!(
+        decisions.lock().unwrap().len(),
+        1,
+        "and leaves Access alone"
+    );
     let read = control.publication_get(&owner, id).await.unwrap();
     assert_eq!(read.visibility_changed_by, Some(actor.clone()));
     let runtime_read = control.publication_runtime_list(WS, "runtime-fixture");
@@ -284,7 +296,10 @@ async fn publication_uploads_verify_bytes_before_activation_and_outlive_computer
     };
     let by_admin = change(request(8), by_admin).await.unwrap();
     let admin = by_admin.visibility_changed_by.unwrap();
-    assert_eq!((admin.kind, admin.id.as_str()), (ActorKind::Person, "user-test"));
+    assert_eq!(
+        (admin.kind, admin.id.as_str()),
+        (ActorKind::Person, "user-test")
+    );
     sqlx::query(
         "UPDATE api_cloud_workspaces SET runtime_credential_hash='replaced' WHERE workspace_id=$1",
     )
