@@ -173,6 +173,37 @@ impl Gate<'_> {
         })
     }
 
+    /// The thread opened last in the side panel beside the chat, as
+    /// subagents open there: what it shows and whether it runs.
+    fn side_thread(&mut self) -> Option<SideThread> {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            let surface = shell.read(cx).chat(cx);
+            let (_, tab) = surface
+                .chat
+                .subagent_tabs
+                .iter()
+                .max_by_key(|(id, _)| **id)?;
+            let state = tab.state.read(cx);
+            let transcript = state.sub_transcript(&tab.doc_id);
+            let streaming = transcript.iter().any(|entry| {
+                entry.role == zuse_model::MessageRole::Assistant
+                    && entry.status == Some(zuse_model::MessageStatus::Streaming)
+            });
+            let working = state
+                .session_for(&tab.doc_id)
+                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Working);
+            Some(SideThread {
+                title: tab.title.to_string(),
+                entries: transcript.len(),
+                running: streaming || working,
+                answered: transcript
+                    .iter()
+                    .any(|entry| entry.role == zuse_model::MessageRole::Assistant),
+            })
+        })
+    }
+
     /// The question card in front and its page, while unanswered.
     fn question_page(&mut self) -> Option<(String, usize)> {
         let shell = self.shell.clone();
@@ -206,6 +237,25 @@ impl Gate<'_> {
         });
         self.tick();
         how
+    }
+}
+
+/// A thread open beside the chat, as [`Gate::side_thread`] reads it.
+struct SideThread {
+    title: String,
+    entries: usize,
+    running: bool,
+    answered: bool,
+}
+
+impl SideThread {
+    fn brief(&self) -> String {
+        format!(
+            "thread {:?} beside the chat: {} entries, {}",
+            self.title,
+            self.entries,
+            if self.running { "running" } else { "idle" }
+        )
     }
 }
 
@@ -443,27 +493,36 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                     shell.open_intern_chat_on(&key, worker, cx)
                 });
             }
+            // It opens beside the Intern's chat, which stays in front.
             let screen = gate.screen();
-            let on_thread = !screen.intern && screen.entries > 0;
-            let running = screen.working() || screen.line.starts_with("stage");
-            if on_thread && running {
-                seen_running = true;
-                return Ok(screen);
-            }
-            if on_thread && !running && !screen.assistant.is_empty() {
+            let Some(side) = gate.side_thread() else {
+                return Err(format!("no thread beside the chat; {}", screen.brief()));
+            };
+            if !screen.intern {
                 return Err(format!(
-                    "the thread's transcript only showed once it had finished: {}",
+                    "the thread replaced the Intern's chat: {}",
                     screen.brief()
                 ));
             }
-            Err(screen.brief())
+            let on_thread = side.entries > 0;
+            if on_thread && side.running {
+                seen_running = true;
+                return Ok(side.brief());
+            }
+            if on_thread && !side.running && side.answered {
+                return Err(format!(
+                    "the thread's transcript only showed once it had finished: {}",
+                    side.brief()
+                ));
+            }
+            Err(side.brief())
         },
     )?;
-    gate.note(format!("thread while running: {}", opened.brief()));
+    gate.note(format!("thread while running: {opened}"));
     gate.expect(
         "the thread was seen running with its transcript",
         seen_running,
-        opened.brief(),
+        opened,
     )?;
     // The result reaches the Intern: its conversation reports the token.
     let mut last_open = Instant::now() - Duration::from_secs(60);

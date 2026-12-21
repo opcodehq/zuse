@@ -1734,6 +1734,10 @@ impl Shell {
     }
 
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        let front = self.chat_surface.read(cx).front_computer_key();
+        if self.open_intern_thread(&front, &chat_id, cx) {
+            return;
+        }
         if self.open_cloud_intern_chat(&chat_id, cx) {
             return;
         }
