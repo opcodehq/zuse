@@ -1191,6 +1191,156 @@ impl SessionsEngine {
             .values()
             .any(|run| run.turn.background_live() || !lock(&run.routed_steers).is_empty())
     }
+    /// Every turn waiting for the user's answer can be carried across an
+    /// in-place runtime update: it waits on a question (not a permission or
+    /// plan approval, whose answer must reach the live agent), its agent
+    /// holds no background work or undelivered steer, and its conversation
+    /// can be resumed. A waiting turn that cannot be carried still holds the
+    /// update (2026-12-21: an Intern question held a staged update until the
+    /// supervisor was restarted by hand).
+    pub(crate) fn waiting_turns_carriable(&self) -> bool {
+        self.waiting_chats()
+            .iter()
+            .all(|chat_id| self.question_carry(chat_id).is_ok())
+    }
+
+    /// Persist every waiting question so the restarted runtime can resume
+    /// its turn when the answer arrives (see [`Self::take_carried_question`]).
+    /// Called with execution admission closed, right before the update
+    /// restarts the process. Returns the chats carried; if the update does not
+    /// happen, [`Self::drop_carried_questions`] forgets them and the live
+    /// turns keep waiting as before.
+    pub(crate) fn carry_waiting_questions(&self) -> Result<Vec<String>, EngineError> {
+        let mut carried = Vec::new();
+        for chat_id in self.waiting_chats() {
+            let carry = self
+                .question_carry(&chat_id)
+                .map_err(|_| EngineError::Other("runtime_update_question_not_carriable".into()));
+            let saved = carry.and_then(|carry| match carry {
+                Some(carry) => self
+                    .inner
+                    .journal
+                    .save_carried_question(&chat_id, &carry)
+                    .map(|()| true)
+                    .map_err(EngineError::from),
+                None => Ok(false),
+            });
+            match saved {
+                Ok(true) => carried.push(chat_id),
+                Ok(false) => {}
+                Err(error) => {
+                    self.drop_carried_questions(&carried);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(carried)
+    }
+
+    /// The update did not happen: the live turns keep their questions.
+    pub(crate) fn drop_carried_questions(&self, chats: &[String]) {
+        for chat_id in chats {
+            self.inner.journal.clear_carried_question(chat_id);
+        }
+    }
+
+    /// The message whose turn waits, across a runtime update, for the answer
+    /// to a carried question in this chat.
+    pub fn carried_question_message(&self, chat_id: &str) -> Option<String> {
+        self.inner
+            .journal
+            .carried_question(chat_id)
+            .map(|carried| carried.message_id)
+    }
+
+    /// Take the chat's carried question if `request_id` answers it. Exactly
+    /// one caller gets it; every later answer finds nothing.
+    pub(crate) fn take_carried_question(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+    ) -> Option<crate::run_journal::CarriedQuestion> {
+        if lock(&self.inner.runs).contains_key(chat_id) {
+            return None; // a live run owns its own questions
+        }
+        let carried = self.inner.journal.carried_question(chat_id)?;
+        if !carried.request_ids.iter().any(|id| id == request_id) {
+            return None;
+        }
+        self.inner
+            .journal
+            .clear_carried_question(chat_id)
+            .then_some(carried)
+    }
+
+    /// Unarchived chats whose turn waits for the user.
+    fn waiting_chats(&self) -> Vec<String> {
+        let waiting: Vec<String> = lock(&self.inner.statuses)
+            .iter()
+            .filter(|(_, session)| session.status == SessionStatus::AwaitingInput)
+            .map(|(chat_id, _)| chat_id.clone())
+            .collect();
+        let workspace = self.inner.workspace();
+        waiting
+            .into_iter()
+            .filter(|chat_id| {
+                !workspace.as_ref().is_some_and(|workspace| {
+                    workspace
+                        .chat(chat_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|chat| chat.archived)
+                })
+            })
+            .collect()
+    }
+
+    /// What carrying this waiting chat's question across a restart needs.
+    /// `Ok(None)`: no live run, nothing a restart could lose. `Err`: the
+    /// restart would lose state the answer cannot bring back.
+    fn question_carry(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<crate::run_journal::CarriedQuestion>, ()> {
+        let question = lock(&self.inner.statuses).get(chat_id).is_some_and(|s| {
+            s.status == SessionStatus::AwaitingInput
+                && s.awaiting_input == Some(zuse_protocol::AwaitingInputKind::Question)
+        });
+        let (message_id, request_ids, launched) = {
+            let runs = lock(&self.inner.runs);
+            let Some(run) = runs.get(chat_id) else {
+                return Ok(None);
+            };
+            if !question
+                || run.voice_active.live()
+                || run.turn.background_live()
+                || !lock(&run.routed_steers).is_empty()
+            {
+                return Err(());
+            }
+            let message_id = run.active_message.clone().ok_or(())?;
+            let request_ids: Vec<String> = lock(&run.pending_inputs).keys().cloned().collect();
+            (message_id, request_ids, run.runtime_config.request.clone())
+        };
+        if request_ids.is_empty() {
+            return Err(());
+        }
+        // The answer continues the agent's own conversation; without its
+        // session the agent would start over without the question.
+        let resumable = lock(&self.inner.harness_sessions)
+            .get(chat_id)
+            .is_some_and(|known| !known.session_id.is_empty());
+        if !resumable {
+            return Err(());
+        }
+        Ok(Some(crate::run_journal::CarriedQuestion {
+            message_id,
+            request: self.last_request(chat_id).unwrap_or(launched),
+            request_ids,
+            saved_at: now_ms(),
+        }))
+    }
+
     /// Called only while the execution boundary is held and no turn of
     /// `agents` is working. Fresh turns must resolve the adopted CLI rather
     /// than reuse an old child, so the agents' runtimes parked between turns
@@ -1671,6 +1821,8 @@ impl SessionsEngine {
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
+            // A new turn supersedes a question carried across an update.
+            self.inner.journal.clear_carried_question(chat_id);
             let user_id = message_id.get_or_insert_with(new_id);
             if let Some(interns) = self.inner.interns.get() {
                 let masked = self.mask_secrets(&request.prompt);
@@ -2831,6 +2983,31 @@ impl SessionsEngine {
             }
             let checkpoint = checkpoints.remove(&chat_id);
             let handle = self.doc_handle(&chat_id)?;
+            if self.inner.journal.carried_question(&chat_id).is_some() {
+                // A question carried across a runtime update. The agent that
+                // asked is gone; the question stays open in the transcript and
+                // its answer resumes the turn (`take_carried_question`).
+                // Nothing failed, so the transcript says nothing about it.
+                if let Some((session_id, cwd)) = self.inner.journal_harness_session(&chat_id) {
+                    self.inner
+                        .remember_harness_session(&chat_id, &session_id, &cwd);
+                }
+                self.inner.journal.clear_update_restart(&chat_id);
+                self.inner.publish(
+                    &chat_id,
+                    &AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: None,
+                        session_id: None,
+                    },
+                );
+                let settled = handle.settle_carried_streams()?;
+                self.set_status(&chat_id, SessionStatus::Idle, false);
+                tracing::info!(chat = %chat_id, settled, "question carried across a runtime update");
+                recovered += 1;
+                continue;
+            }
             // Harness continuity first: the crashed run's session id may only
             // exist in the journal (the debounced workspace-row write may
             // never have landed) — remember it so the revived run resumes the

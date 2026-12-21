@@ -816,3 +816,459 @@ async fn review_gated_local_queue_does_not_exclude_update_swap() {
     assert_eq!(rig.prompts().len(), 1);
     rig.core.shutdown().await;
 }
+
+/// Asks one question on its first turn and waits for the answer until the
+/// process ends. Every later turn (the answer resuming the conversation)
+/// replies and completes. Records each turn's request.
+struct AskingHarness {
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+}
+
+#[async_trait]
+impl Harness for AskingHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Asking"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let first = self.requests.lock().unwrap().is_empty();
+        self.requests.lock().unwrap().push(request.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(Ok(AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: request.cwd.clone(),
+                    session_id: "asking-session".into(),
+                    assistant_message_id: uuid::Uuid::new_v4().to_string(),
+                }))
+                .await;
+            if first {
+                // The agent waits on its question; only the process ending
+                // (the update's restart) stops it.
+                let _ = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                    approval_prompt: None,
+                    approval: None,
+                    id: "q1".into(),
+                    header: "Start".into(),
+                    question: "Where should we start?".into(),
+                    options: vec!["here".into(), "there".into()],
+                    prefill: None,
+                    multiline: false,
+                    multi_select: false,
+                }])
+                .await;
+                std::future::pending::<()>().await;
+            }
+            let _ = tx
+                .send(Ok(AgentEvent::TextDelta {
+                    text: "starting here".into(),
+                }))
+                .await;
+            let _ = tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: Some("asking-session".into()),
+                }))
+                .await;
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
+fn asking_core(path: &Path, requests: Arc<Mutex<Vec<RunRequest>>>) -> EngineCore {
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(AskingHarness { requests }));
+    let profile = EngineProfile::legacy_personal(path, "owner")
+        .with_durable_command_commits()
+        .with_managed_recovery();
+    let core =
+        EngineCore::assemble_with_profile(profile, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+    core.chat_runtime.require_canonical_commands();
+    core
+}
+
+fn open_question(entries: &[SessionMessageEntry]) -> Option<String> {
+    entries.iter().find_map(|e| {
+        e.parts.iter().find_map(|p| match p {
+            zuse_model::MessagePart::Input {
+                request_id,
+                resolved: false,
+                ..
+            } => Some(request_id.clone()),
+            _ => None,
+        })
+    })
+}
+
+fn answer(id: &str, request_id: &str) -> SessionCommandEntry {
+    mailbox(
+        id,
+        SessionCommandPayload::RespondInput {
+            request_id: request_id.into(),
+            answers: vec![zuse_protocol::UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["here".into()],
+            }],
+        },
+        None,
+    )
+}
+
+/// INVARIANT UPD-17 (2026-12-21: an Intern question held a staged runtime
+/// update on a paying team's computer until someone restarted its
+/// supervisor by hand): a turn waiting only for the answer to a question
+/// does not hold the in-place runtime update. The update carries the
+/// question across its restart: nothing in the transcript says it failed,
+/// the question stays open, the answer that arrives during the swap waits in
+/// the mailbox, and on the restarted runtime it resumes the same message's
+/// conversation exactly once, however often it is delivered.
+#[test]
+fn update_carries_a_question_and_its_answer_resumes_the_turn_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests: Arc<Mutex<Vec<RunRequest>>> = Default::default();
+    let before = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (core, request_id, swap, delivered) = before.block_on(async {
+        let core = asking_core(dir.path(), requests.clone());
+        let rig = Rig {
+            core,
+            prompts: Default::default(),
+            finish: tokio::sync::broadcast::channel(1).0,
+        };
+        let client = zuse_rpc::memory_client(rig.core.rpc_service());
+        client
+            .call(
+                zuse_rpc::methods::MUTATE,
+                serde_json::json!({
+                    "op": "createChat",
+                    "chatId": CHAT,
+                    "deviceId": rig.core.device_id,
+                    "cwd": dir.path(),
+                    "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+                }),
+            )
+            .await
+            .expect("createChat");
+        rig.core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+        let runtime = &rig.core.chat_runtime;
+        runtime
+            .admit(
+                CHAT,
+                mailbox("ask", run("ask-message", "plan the work"), None),
+                None,
+            )
+            .await
+            .unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        wait_for(|| open_question(&rig.entries()).is_some(), "the question").await;
+        wait_for(
+            || {
+                rig.core.sessions.session_status(CHAT).map(|s| s.status)
+                    == Some(zuse_protocol::SessionStatus::AwaitingInput)
+            },
+            "the turn to wait for its answer",
+        )
+        .await;
+        let request_id = open_question(&rig.entries()).unwrap();
+        assert!(runtime.turn_in_flight(CHAT));
+        assert!(
+            runtime.try_park_idle().is_none(),
+            "an idle boundary still waits for the answer"
+        );
+        assert!(
+            !runtime.update_would_interrupt(),
+            "a question waiting for its answer does not hold the update"
+        );
+        let swap = runtime
+            .try_park_for_update()
+            .expect("the update carries the waiting question");
+        // An update that does not happen leaves the live turn as it was.
+        runtime.resume(swap).unwrap();
+        assert_eq!(runtime.carried_question_message(CHAT), None);
+        let swap = runtime
+            .try_park_for_update()
+            .expect("the update carries the waiting question");
+        assert_eq!(
+            runtime.carried_question_message(CHAT).as_deref(),
+            Some("ask-message")
+        );
+        // The answer arrives during the swap: closed admission refuses it
+        // whole, and the mailbox keeps it for the restarted runtime.
+        let delivered = answer("answer", &request_id);
+        assert!(runtime.admit(CHAT, delivered.clone(), None).await.is_err());
+        (rig.core, request_id, swap, delivered)
+    });
+    // The restart: every task of the old process ends where it stands, the
+    // agent waiting on its question included.
+    before.shutdown_timeout(Duration::from_secs(1));
+    drop(swap);
+    drop(core);
+
+    let after = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    after.block_on(async {
+        let core = asking_core(dir.path(), requests.clone());
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        let observed = facts.clone();
+        core.chat_runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                observed.lock().unwrap().push(fact.clone());
+                Ok(())
+            }))
+            .unwrap();
+        let rig = Rig {
+            core,
+            prompts: Default::default(),
+            finish: tokio::sync::broadcast::channel(1).0,
+        };
+        let runtime = &rig.core.chat_runtime;
+        let entries = rig.entries();
+        assert_eq!(
+            open_question(&entries).as_deref(),
+            Some(request_id.as_str()),
+            "the question stays open across the update"
+        );
+        assert!(
+            !entries.iter().any(|e| e
+                .parts
+                .iter()
+                .any(|p| matches!(p, zuse_model::MessagePart::Error { .. }))),
+            "nothing says the turn failed"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.status == Some(zuse_model::MessageStatus::Streaming)),
+            "no reply streams without an agent"
+        );
+        assert!(!runtime.turn_in_flight(CHAT));
+        assert!(!runtime.update_would_interrupt());
+
+        // The mailbox delivers the answer again, twice.
+        for _ in 0..2 {
+            runtime
+                .admit(CHAT, delivered.clone(), None)
+                .await
+                .unwrap();
+            runtime.drain(CHAT).await.unwrap();
+        }
+        wait_for(
+            || {
+                rig.command("answer")
+                    .is_some_and(|c| c.status != SessionCommandStatus::Pending)
+            },
+            "the answer's outcome",
+        )
+        .await;
+        wait_for(
+            || {
+                rig.entries().iter().any(|e| {
+                    e.status == Some(zuse_model::MessageStatus::Complete)
+                        && e.parts.iter().any(|p| {
+                            matches!(p, zuse_model::MessagePart::Text { text, .. } if text == "starting here")
+                        })
+                })
+            },
+            "the resumed turn's reply",
+        )
+        .await;
+        wait_for(|| !runtime.turn_in_flight(CHAT), "the resumed turn to end").await;
+        assert_eq!(
+            rig.command("answer").unwrap().status,
+            SessionCommandStatus::Applied
+        );
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 2, "one question, one resumed turn");
+            assert!(
+                requests[1]
+                    .prompt
+                    .contains("Where should we start? — here"),
+                "the agent gets the answer: {}",
+                requests[1].prompt
+            );
+            assert_eq!(
+                requests[1].resume.as_deref(),
+                Some("asking-session"),
+                "the answer continues the agent's conversation"
+            );
+        }
+        assert_eq!(open_question(&rig.entries()), None);
+        assert_eq!(
+            rig.entries()
+                .iter()
+                .filter(|e| e.role == MessageRole::User)
+                .count(),
+            1,
+            "the answer adds no message of its own"
+        );
+        // The resumed turn reports under the message that asked, which the
+        // server still shows as waiting for its answer.
+        let states: Vec<State> = facts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|f| f.message_id == "ask-message")
+            .map(|f| f.state)
+            .collect();
+        assert!(states.contains(&State::Running), "{states:?}");
+        assert_eq!(states.last(), Some(&State::Completed), "{states:?}");
+
+        // A second answer to the same question finds nothing to resume.
+        runtime
+            .admit(CHAT, answer("answer-again", &request_id), None)
+            .await
+            .unwrap();
+        runtime.drain(CHAT).await.unwrap();
+        wait_for(
+            || {
+                rig.command("answer-again")
+                    .is_some_and(|c| c.status != SessionCommandStatus::Pending)
+            },
+            "the second answer's outcome",
+        )
+        .await;
+        assert_eq!(
+            rig.command("answer-again").unwrap().status,
+            SessionCommandStatus::Rejected
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(runtime.carried_question_message(CHAT), None);
+        rig.core.shutdown().await;
+    });
+}
+
+/// A wait the answer cannot bring back still holds the update: here the
+/// agent's conversation never started, so nothing could resume it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_without_a_resumable_conversation_still_holds_the_update() {
+    struct Unresumable;
+    #[async_trait]
+    impl Harness for Unresumable {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Unresumable"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            _request: RunRequest,
+            controls: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(1);
+            tokio::spawn(async move {
+                let _tx = tx;
+                let _ = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                    approval_prompt: None,
+                    approval: None,
+                    id: "q1".into(),
+                    header: "Start".into(),
+                    question: "Where should we start?".into(),
+                    options: vec!["here".into()],
+                    prefill: None,
+                    multiline: false,
+                    multi_select: false,
+                }])
+                .await;
+                std::future::pending::<()>().await;
+            });
+            Ok(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            })
+            .boxed())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(Unresumable));
+    let profile =
+        EngineProfile::legacy_personal(dir.path(), "owner").with_durable_command_commits();
+    let core =
+        EngineCore::assemble_with_profile(profile, Arc::new(registry), HarnessId::Mock, None)
+            .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            zuse_rpc::methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": CHAT,
+                "deviceId": core.device_id,
+                "cwd": dir.path(),
+                "config": {"harness": "mock", "model": "fixture", "sandbox": "workspace-write"},
+            }),
+        )
+        .await
+        .unwrap();
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    let runtime = &core.chat_runtime;
+    runtime
+        .admit(
+            CHAT,
+            mailbox("ask", run("ask-message", "plan the work"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status)
+                == Some(zuse_protocol::SessionStatus::AwaitingInput)
+        },
+        "the turn to wait for its answer",
+    )
+    .await;
+    assert!(!runtime.any_working(), "waiting is not work");
+    assert!(runtime.update_would_interrupt());
+    assert!(runtime.try_park_for_update().is_none());
+    assert_eq!(runtime.carried_question_message(CHAT), None);
+    core.shutdown().await;
+}

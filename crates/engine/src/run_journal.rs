@@ -28,6 +28,20 @@ pub(crate) struct UpdateRestart {
     pub saved_at: i64,
 }
 
+/// A turn waiting for the user's answer, carried across an in-place runtime
+/// update. The update restarts the process, which ends the agent that asked;
+/// the question stays open in the transcript and its answer resumes the
+/// conversation as the same message's next turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CarriedQuestion {
+    /// The message whose turn asked: the resumed turn reports under it.
+    pub message_id: String,
+    pub request: RunRequest,
+    /// The open questions' request ids. Only an answer to one of them resumes.
+    pub request_ids: Vec<String>,
+    pub saved_at: i64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
     #[error("io: {0}")]
@@ -107,6 +121,42 @@ impl RunJournal {
         file.sync_all()?;
         std::fs::rename(temporary, path)?;
         Ok(())
+    }
+
+    fn carried_question_path(&self, chat_id: &str) -> PathBuf {
+        self.dir
+            .join(format!("{}.carried-question", sanitize_id(chat_id)))
+    }
+
+    pub(crate) fn save_carried_question(
+        &self,
+        chat_id: &str,
+        carried: &CarriedQuestion,
+    ) -> Result<(), JournalError> {
+        let path = self.carried_question_path(chat_id);
+        let temporary = path.with_extension("carried-question.tmp");
+        let mut file = File::create(&temporary)?;
+        file.write_all(&serde_json::to_vec(carried)?)?;
+        file.sync_all()?;
+        std::fs::rename(temporary, path)?;
+        Ok(())
+    }
+
+    pub(crate) fn carried_question(&self, chat_id: &str) -> Option<CarriedQuestion> {
+        let bytes = std::fs::read(self.carried_question_path(chat_id)).ok()?;
+        match serde_json::from_slice(&bytes) {
+            Ok(carried) => Some(carried),
+            Err(error) => {
+                tracing::warn!(chat = %chat_id, %error, "invalid carried question");
+                None
+            }
+        }
+    }
+
+    /// Remove the chat's carried question. `true` only for the one caller
+    /// that removed it, so an answer resumes the turn at most once.
+    pub(crate) fn clear_carried_question(&self, chat_id: &str) -> bool {
+        std::fs::remove_file(self.carried_question_path(chat_id)).is_ok()
     }
 
     pub(crate) fn update_restarts(&self) -> Result<HashMap<String, UpdateRestart>, JournalError> {
@@ -271,6 +321,7 @@ impl RunJournal {
     /// Remove a chat's journal file entirely (tests / future compaction).
     pub fn discard(&self, chat_id: &str) -> Result<(), JournalError> {
         self.clear_update_restart(chat_id);
+        self.clear_carried_question(chat_id);
         self.lock().remove(chat_id);
         let path = self.path_for(chat_id);
         if path.exists() {

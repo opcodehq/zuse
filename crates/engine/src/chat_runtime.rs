@@ -33,6 +33,9 @@ pub struct ChatRuntime {
 /// Execution closed for a memory-preserving sleep (see [`ChatRuntime::park`]).
 pub struct ParkedExecution {
     drain: ExecutionDrain,
+    /// Chats whose waiting question an update boundary carried. Resuming
+    /// without the update forgets the carry: the live turns keep waiting.
+    carried: Vec<String>,
 }
 
 impl ChatRuntime {
@@ -170,6 +173,12 @@ impl ChatRuntime {
         self.runs.turn_in_flight(chat)
     }
 
+    /// The message whose turn waits, across a runtime update, for the
+    /// answer to a question carried in this chat.
+    pub fn carried_question_message(&self, chat: &str) -> Option<String> {
+        self.runs.carried_question_message(chat)
+    }
+
     /// Any turn working or waiting on input, or a live voice session: state
     /// an in-place restart would lose. Not activity; see [`Self::any_working`].
     pub fn any_active(&self) -> bool {
@@ -255,7 +264,10 @@ impl ChatRuntime {
         tokio::time::timeout(Duration::from_secs(35), settle)
             .await
             .map_err(|_| EngineError::Other("runtime_execution_drain_timed_out".into()))??;
-        Ok(ParkedExecution { drain })
+        Ok(ParkedExecution {
+            drain,
+            carried: Vec::new(),
+        })
     }
 
     /// An update never settles or cancels an active turn. This non-waiting
@@ -275,7 +287,52 @@ impl ChatRuntime {
             self.docs.kick_drains();
             return None;
         }
-        Some(ParkedExecution { drain })
+        Some(ParkedExecution {
+            drain,
+            carried: Vec::new(),
+        })
+    }
+
+    /// An in-place runtime update would end live state the restarted runtime
+    /// cannot bring back: a working turn, a live voice call, background work,
+    /// undelivered steers, runnable queued work, or a turn waiting for an
+    /// answer that cannot be carried (see
+    /// [`SessionsEngine::waiting_turns_carriable`]). A turn that only waits
+    /// for the user's answer to a question does not hold the update.
+    pub fn update_would_interrupt(&self) -> bool {
+        self.runs.any_working()
+            || self.runs.update_has_pending_work()
+            || self.docs.has_queued_work()
+            || !self.runs.waiting_turns_carriable()
+    }
+
+    /// The boundary for an in-place runtime update. Like
+    /// [`Self::try_park_idle`], except a turn waiting for the user's answer
+    /// to a question is carried instead of holding the update: its question
+    /// is saved, stays open in the transcript, and its answer, whenever it
+    /// arrives, resumes the turn exactly once on the restarted runtime. An
+    /// answer arriving during the swap waits in the mailbox, like any message.
+    pub fn try_park_for_update(&self) -> Option<ParkedExecution> {
+        if self.update_would_interrupt() {
+            return None;
+        }
+        let drain = self.runs.execution_admission().try_close_idle()?;
+        let reopen = |drain: ExecutionDrain| {
+            let _ = drain.reopen(self.runs.execution_admission());
+            self.docs.kick_drains();
+        };
+        if self.update_would_interrupt() || self.docs.flush_all_checked().is_err() {
+            reopen(drain);
+            return None;
+        }
+        match self.runs.carry_waiting_questions() {
+            Ok(carried) => Some(ParkedExecution { drain, carried }),
+            Err(error) => {
+                tracing::warn!(%error, "runtime update could not carry a waiting question");
+                reopen(drain);
+                None
+            }
+        }
     }
     /// The boundary for adopting new CLI bundles of `agents`: none of their
     /// turns is working and no admitted operation could start one. Turns of
@@ -294,14 +351,17 @@ impl ChatRuntime {
             self.docs.kick_drains();
             return None;
         }
-        Some(ParkedExecution { drain })
+        Some(ParkedExecution {
+            drain,
+            carried: Vec::new(),
+        })
     }
     pub async fn idle_hint(&self) {
         let admission = self.runs.execution_admission();
         loop {
             let generation = admission.idle_generation();
             admission.idle_changed(generation).await;
-            if !self.update_busy() {
+            if !self.update_would_interrupt() {
                 return;
             }
         }
@@ -313,6 +373,7 @@ impl ChatRuntime {
     /// Reopen what [`Self::park`] closed and drain held work. Only after the
     /// authority renewed and the resume handshake passed.
     pub fn resume(&self, parked: ParkedExecution) -> Result<(), EngineError> {
+        self.runs.drop_carried_questions(&parked.carried);
         parked.drain.reopen(self.runs.execution_admission())?;
         self.docs.kick_drains();
         Ok(())

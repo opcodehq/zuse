@@ -2,9 +2,14 @@
 use super::*;
 use zuse_protocol::cloud_runtime_updates::{ProgressPhase, UpdateProgress};
 
-/// A runtime swap restarts the runtime in place: every turn in flight, a
-/// turn waiting for the user's answer included, would be lost.
-const SWAP_BUSY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('starting','running','waiting-input'))";
+/// A runtime swap restarts the runtime in place: a starting or running turn
+/// would be lost. A turn waiting for the user's answer is the computer's to
+/// judge: it carries a question across the swap (the answer resumes the turn
+/// under the same command), and refuses the swap itself for a wait it cannot
+/// carry. Runtimes from before carrying never ask while a turn waits
+/// (2026-12-21: an Intern question held a staged update until the supervisor
+/// was restarted by hand).
+const SWAP_BUSY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('starting','running'))";
 /// A CLI adoption only changes which bundle new turns start from; running
 /// and waiting turns keep their own. The computer checks per agent that no
 /// turn of the adopted agent is working; the server only excludes claimed
@@ -260,14 +265,15 @@ mod review_tests {
                 .unwrap(),
             "an acknowledged but parked local queue is not executing"
         );
-        // A runtime swap restarts in place: a turn in flight, waiting for the
-        // user's answer or working, holds it. A CLI adoption leaves both
-        // their bundles; only a starting turn holds it on the server (the
+        // A runtime swap restarts in place: a working turn holds it. A turn
+        // waiting for the user's answer does not: the computer carries its
+        // question or refuses the swap itself. A CLI adoption leaves every
+        // turn its bundle; only a starting turn holds it on the server (the
         // computer checks per agent that the adopted agent is not working).
         for (state, runtime, harness) in [
             ("starting", true, true),
             ("running", true, false),
-            ("waiting-input", true, false),
+            ("waiting-input", false, false),
         ] {
             sqlx::query(
                 "UPDATE zuse_rust_task_command_execution SET state=$1 WHERE command_id='first'",

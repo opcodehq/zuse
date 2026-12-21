@@ -71,8 +71,9 @@ pub const ROOT_WAIT: Duration = Duration::from_secs(2);
 /// What updates need to know about the engine. One definition of activity
 /// (the engine's): a turn is *working* while it streams or runs tools. A turn
 /// waiting for the user's answer is not working. Idle sleep, update
-/// downloads and CLI installs wait only for work; only the in-place runtime
-/// swap, which would lose a waiting turn, also waits for turns in flight.
+/// downloads and CLI installs wait only for work. The in-place runtime swap
+/// also waits for live state a restart cannot bring back; a question waiting
+/// for its answer is not such state: the swap carries it.
 pub trait Activity: Send + Sync {
     /// A turn is working (streaming, running tools). Waiting on the user's
     /// answer is not working.
@@ -81,9 +82,13 @@ pub trait Activity: Send + Sync {
     fn agent_working(&self, _agent: &str) -> bool {
         self.working()
     }
-    /// A turn is working or waiting on the user's answer: live state an
-    /// in-place runtime swap would lose. Only that swap checks it.
-    fn turn_in_flight(&self) -> bool {
+    /// Live state an in-place runtime swap would lose: a working turn, or a
+    /// turn waiting for an answer the swap cannot carry (a permission
+    /// prompt, or a turn whose conversation cannot be resumed). A turn
+    /// waiting only for the answer to a question does not count
+    /// (2026-12-21: one held a staged update until the supervisor was
+    /// restarted by hand). Only that swap checks it.
+    fn swap_would_interrupt(&self) -> bool {
         self.working()
     }
     fn idle_hint(&self) -> futures::future::BoxFuture<'_, ()> {
@@ -93,7 +98,7 @@ pub trait Activity: Send + Sync {
     fn mailbox_quiescent(&self) -> bool;
     /// The runtime may swap itself in place now.
     fn swappable(&self) -> bool {
-        !self.turn_in_flight() && self.mailbox_quiescent()
+        !self.swap_would_interrupt() && self.mailbox_quiescent()
     }
     /// Hold the runtime swap boundary: nothing in flight, execution closed.
     fn try_swap(&self) -> Option<Box<dyn SwapBoundary>> {

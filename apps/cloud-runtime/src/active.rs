@@ -421,14 +421,14 @@ impl zuse_cloud_runtime::updates::Activity for EngineActivity {
             None => self.working(),
         }
     }
-    fn turn_in_flight(&self) -> bool {
-        self.core.chat_runtime.any_active()
+    fn swap_would_interrupt(&self) -> bool {
+        self.core.chat_runtime.update_would_interrupt()
     }
     fn mailbox_quiescent(&self) -> bool {
         zuse_cloud_runtime::updates::agent::mailbox_quiescent(&self.database)
     }
     fn try_swap(&self) -> Option<Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>> {
-        let parked = self.core.chat_runtime.try_park_idle()?;
+        let parked = self.core.chat_runtime.try_park_for_update()?;
         self.boundary(parked)
     }
     fn try_adopt(
