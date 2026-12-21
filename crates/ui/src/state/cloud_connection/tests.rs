@@ -1006,3 +1006,80 @@ fn retry_and_refresh_access_reopen_an_ended_connection(cx: &mut gpui::TestAppCon
     cx.update(|cx| AppState::retry_computer(state.clone(), cx));
     assert_eq!(requests(cx), 2);
 }
+
+/// A controller that counts the status watches open on its computer: its
+/// connection to the computer lives only while one is open.
+struct Watched {
+    account: watch::Sender<Value>,
+    watching: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct Watching(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+#[async_trait]
+impl RpcService for Watched {
+    async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+        match method {
+            methods::CLOUD_ACCOUNT_STATUS => {
+                let initial = self.account.borrow().clone();
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async move { initial }).chain(stream::pending()),
+                )))
+            }
+            methods::CLOUD_ENVIRONMENT => {
+                self.watching
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let guard = Watching(self.watching.clone());
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"state":"ready","epoch":1}) }).chain(
+                        stream::unfold(guard, |guard| async move {
+                            std::future::pending::<()>().await;
+                            drop(guard);
+                            None
+                        }),
+                    ),
+                )))
+            }
+            _ => Err(RpcError::UnknownMethod(method.into())),
+        }
+    }
+}
+
+/// Prod 2026-12-21 (Intern "Wiz 2.0"): the gateway logged the app closing
+/// the woken computer's connection 2 s after the computer resumed. The
+/// controller keeps a computer's connection only while a status watch is
+/// open, and the wake dropped its watch at "ready", before the chat's link
+/// had opened its own: the connection the wake had just opened closed, and
+/// the link opened another. The wake now hands over its watch, held until
+/// the link is open, so the woken connection is the one the chat uses.
+#[tokio::test]
+async fn a_woken_computer_keeps_its_connection_until_the_chat_link_opens() {
+    let watching = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let controller = Arc::new(Watched {
+        account: watch::channel(owner_in(None)).0,
+        watching: watching.clone(),
+    });
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller)),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    };
+    let count = || watching.load(std::sync::atomic::Ordering::Acquire);
+    let hold = super::super::wake_cloud_computer(target.clone())
+        .await
+        .expect("woken");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(count(), 1, "the woken computer is still watched");
+    let source = Source::open(target).await.unwrap();
+    eventually("the link watches it too", || count() == 2).await;
+    drop(hold);
+    eventually("the wake lets go", || count() == 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(count(), 1, "the link's watch keeps the connection");
+    drop(source);
+}
