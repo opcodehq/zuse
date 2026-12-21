@@ -696,7 +696,10 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     });
     state.read_with(cx, |s, _| {
         let now = chrono::Utc::now();
-        assert!(!s.send_undelivered("session", now), "a wake is never Not delivered");
+        assert!(
+            !s.send_undelivered("session", now),
+            "a wake is never Not delivered"
+        );
         assert!(matches!(
             TurnActivity::local(s, "session", now).line,
             Line::Sending { .. }
@@ -722,14 +725,23 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     let back = chrono::Utc::now();
     state.update(cx, |s, _| {
         assert!(!s.cloud_computer_coming_up(), "it is up");
-        assert!(!s.send_undelivered("session", back), "never Failed on return");
+        assert!(
+            !s.send_undelivered("session", back),
+            "never Failed on return"
+        );
         assert!(s.send_pending("session", back));
-        assert_ne!(TurnActivity::local(s, "session", back).line, Line::NotDelivered);
+        assert_ne!(
+            TurnActivity::local(s, "session", back).line,
+            Line::NotDelivered
+        );
         s.sync_delivery_clocks(back);
         let within = back + chrono::Duration::milliseconds(crate::state::UNDELIVERED_GRACE_MS);
         assert!(!s.send_undelivered("session", within));
         let past = back + chrono::Duration::milliseconds(crate::state::UNDELIVERED_GRACE_MS + 1);
-        assert!(s.send_undelivered("session", past), "the grace runs while it is up");
+        assert!(
+            s.send_undelivered("session", past),
+            "the grace runs while it is up"
+        );
     });
     composer.read_with(cx, |c, _| assert_eq!(c.waiting_sends.len(), 1));
     let to_engine = |requests: &mut tokio::sync::mpsc::Receiver<String>| {
@@ -748,9 +760,21 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     settle(cx, &runtime);
     let sent = to_engine(&mut engine_requests);
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].contains(&message), "under its shown id: {}", sent[0]);
-    assert!(sent[0].contains(methods::QUEUE_COMMAND), "a run: {}", sent[0]);
-    assert!(!sent[0].contains("holdForTurnEnd"), "not queued: {}", sent[0]);
+    assert!(
+        sent[0].contains(&message),
+        "under its shown id: {}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains(methods::QUEUE_COMMAND),
+        "a run: {}",
+        sent[0]
+    );
+    assert!(
+        !sent[0].contains("holdForTurnEnd"),
+        "not queued: {}",
+        sent[0]
+    );
     composer.read_with(cx, |c, _| assert!(c.waiting_sends.is_empty()));
     state.read_with(cx, |s, _| {
         assert!(
@@ -758,7 +782,10 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
             "the same words as an earlier message still show"
         );
         let now = chrono::Utc::now();
-        assert!(s.send_pending("session", now), "its clock starts at the send");
+        assert!(
+            s.send_pending("session", now),
+            "its clock starts at the send"
+        );
         assert!(!s.send_undelivered("session", now + chrono::Duration::seconds(60)));
     });
 
@@ -773,7 +800,10 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
         cx.notify();
     });
     settle(cx, &runtime);
-    assert!(to_engine(&mut engine_requests).is_empty(), "sent exactly once");
+    assert!(
+        to_engine(&mut engine_requests).is_empty(),
+        "sent exactly once"
+    );
 }
 
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
