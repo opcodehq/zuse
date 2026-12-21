@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.29.2 - 2026-12-21
+
+### Added
+
+- Claude Opus 5.6 is in the model picker, with effort, context size and Fast Mode.
+
+### Fixed
+
+- Interns ask before risky actions such as pushing to main, follow your steering mid-turn, and keep their permanent worktrees.
+- A queued message the server rejects shows why instead of hanging on "Sending…".
+
 ## 0.29.1 - 2026-12-21
 
 ### Added

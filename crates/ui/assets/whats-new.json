@@ -1,4 +1,26 @@
 {
+	"0.29.2": {
+		"summary": "Claude Opus 5.6",
+		"scene": "model-picker",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Opus 5.6",
+				"body": "Anthropic's newest Opus is at the top of the model picker, with effort, context size and Fast Mode."
+			},
+			{
+				"icon": "bot",
+				"title": "Interns ask first",
+				"body": "Interns check with you before pushing to main and follow your steering mid-turn."
+			},
+			{
+				"icon": "chat",
+				"title": "No stuck sends",
+				"body": "A queued message the server turns down tells you why instead of hanging on Sending."
+			}
+		]
+	},
 	"0.29.1": {
 		"summary": "Interns for your whole team",
 		"scene": "cloud-interns",
