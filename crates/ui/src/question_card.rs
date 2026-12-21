@@ -689,6 +689,13 @@ impl AnswerMorph {
         reduced_motion: bool,
         now: Instant,
     ) -> Option<Self> {
+        // Tool permission approvals are never rendered as answered question cards.
+        if questions
+            .iter()
+            .any(|q| q.approval_prompt.is_some() || q.approval.is_some())
+        {
+            return None;
+        }
         let answered = answered_questions(questions, answers);
         // The open page moves only when it is the card's last answer;
         // otherwise the card simply appears settled.
@@ -1071,6 +1078,32 @@ pub(crate) mod tests {
         .unwrap();
         assert!(morph.settled(morph.clicked));
         assert_eq!(morph.delivery_delay(), Duration::ZERO);
+    }
+
+    #[test]
+    fn permission_approvals_never_morph_into_answered_question_cards() {
+        let mut q = question("approve", &["Allow", "Deny"]);
+        q.approval = Some(zuse_protocol::permission::ToolApproval::new(
+            "zuse:exec_command",
+            serde_json::json!({"command": "git status"}),
+            "Allow",
+            "Deny",
+        ));
+        let questions = vec![q];
+        let answers = vec![answer("approve", "Allow")];
+        assert!(
+            AnswerMorph::new(
+                "req".into(),
+                "chat".into(),
+                &questions,
+                &answers,
+                page(&["Allow", "Deny"]),
+                None,
+                false,
+                Instant::now(),
+            )
+            .is_none()
+        );
     }
 
     #[test]

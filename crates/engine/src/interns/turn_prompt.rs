@@ -641,6 +641,16 @@ impl Interns {
                 recalled.push(hit);
             }
         }
+        // If an existing coordinator chat is still pointed at the bare
+        // Intern folder, upgrade its cwd to its permanent repo worktree.
+        if let (Ok(workspace), Ok(workdir)) = (
+            self.workspace(&intern.id),
+            self.coordinator_workdir(&intern),
+        ) && workdir != workspace
+            && Path::new(&request.cwd) == workspace
+        {
+            request.cwd = workdir.to_string_lossy().into_owned();
+        }
         let mut turn = compose(
             &intern,
             &self.projects_section(&intern),

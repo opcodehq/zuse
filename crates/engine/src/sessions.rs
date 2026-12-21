@@ -547,6 +547,13 @@ impl SessionsEngine {
     pub(crate) fn intern_chat(&self, chat: &str) -> bool {
         self.inner.interns.get().is_some_and(|z| z.runs_chat(chat))
     }
+    /// Whether this chat is an Intern's coordinator conversation.
+    pub(crate) fn is_intern_coordinator(&self, chat: &str) -> bool {
+        self.inner
+            .interns
+            .get()
+            .is_some_and(|z| z.coordinator(chat).ok().flatten().is_some())
+    }
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }

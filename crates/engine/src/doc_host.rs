@@ -4358,6 +4358,16 @@ impl DocHost {
         {
             return Ok(false);
         }
+        // In an Intern's coordinator chat, steering redirects the Intern right
+        // away: stop the in-flight turn in place (keeping the warm runtime
+        // alive when supported) so the Intern drops its old reply and answers
+        // the new message instead.
+        if let Some(sessions) = self.sessions()
+            && sessions.is_intern_coordinator(chat_id)
+            && sessions.turn_in_flight(chat_id)
+        {
+            let _ = sessions.stop_turn(chat_id).await;
+        }
         if self
             .sessions()
             .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
