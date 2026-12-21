@@ -1,6 +1,7 @@
 //! Resolve only server-sealed operational bindings after mailbox authentication.
 //! Cloud paths never originate on the user's Mac or pass through an opaque RPC.
 use super::*;
+mod advertised;
 mod agent;
 use crate::mailbox::{reject, require};
 use std::path::{Component, Path};
@@ -19,6 +20,9 @@ pub struct TaskContext {
     checkout: PathBuf,
     catalog_update:
         std::sync::Arc<std::sync::Mutex<Option<zuse_protocol::cloud_catalog::CatalogUpdate>>>,
+    /// Whether this process reported (or is reporting) what its agent
+    /// advertises; see [`advertised`].
+    advertised_reported: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl TaskContext {
     pub fn new(
@@ -45,6 +49,7 @@ impl TaskContext {
             disk,
             checkout: std::fs::canonicalize(checkout)?,
             catalog_update: Default::default(),
+            advertised_reported: Default::default(),
         })
     }
     pub(super) fn effective_boot(&self) -> CloudRuntimeBootstrap {
@@ -307,6 +312,9 @@ impl EngineExecutor {
             )?;
         }
         self.conversation(&payload.session_id)?;
+        if let Ok(harness) = self.core.registry.resolve(run.selected) {
+            context.report_advertised_models(run.selected, harness);
+        }
         let mut paths = run.uploads;
         // Every file at once: each fetch mostly waits on object storage.
         let fetched = futures::future::try_join_all(
