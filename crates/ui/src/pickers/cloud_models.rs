@@ -430,7 +430,7 @@ mod model_name_tests {
     /// "Checking available agents…" forever. Its composer listed models from
     /// the computer's own engine (which a team computer never answers, and
     /// which leaves out credit models), not the workspace's Cloud offers a
-    /// cloud chat lists. Same offers in, same models out (ZAP-30).
+    /// cloud chat lists. Same offers in, same models out (ZAP-31).
     #[gpui::test]
     fn a_cloud_intern_lists_the_same_models_as_a_cloud_chat(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -473,7 +473,7 @@ mod model_name_tests {
     }
 
     /// A failed or impossible read ends in an error the picker shows with
-    /// Retry, never an endless "Checking available agents…" (ZAP-31).
+    /// Retry, never an endless "Checking available agents…" (ZAP-32).
     #[gpui::test]
     fn a_cloud_intern_catalog_that_cannot_load_ends_in_an_error(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -501,7 +501,7 @@ mod model_name_tests {
 
     /// Another computer's engine lists the models; while that computer is
     /// not connected nothing is on its way, so the picker says so with
-    /// Retry instead of spinning (ZAP-31).
+    /// Retry instead of spinning (ZAP-32).
     #[gpui::test]
     fn an_offline_computer_says_why_its_models_are_missing(cx: &mut gpui::TestAppContext) {
         let state = cx.new(|_| {
