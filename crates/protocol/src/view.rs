@@ -427,7 +427,12 @@ pub fn is_intern_tool_name(name: &str) -> bool {
     };
     matches!(
         bare,
-        "intern_command" | "intern_events" | "intern_files" | "intern_issue" | "intern_acknowledge"
+        "intern_command"
+            | "intern_events"
+            | "intern_files"
+            | "intern_issue"
+            | "intern_digest"
+            | "intern_acknowledge"
     ) || crate::interns::legacy::current_tool(bare).is_some()
 }
 

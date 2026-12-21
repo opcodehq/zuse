@@ -263,6 +263,7 @@ fn category(name: &str) -> ToolCategory {
             | "plugins_search"
             | "plugins_schema"
             | "intern_issue"
+            | "intern_digest"
             | "intern_events"
             | "intern_files"
     ) {

@@ -3314,6 +3314,7 @@ impl EngineRpc {
                             | zuse_protocol::control::INTERN_FILES
                             | zuse_protocol::control::INTERN_EVENTS
                             | zuse_protocol::control::INTERN_ISSUE
+                            | zuse_protocol::control::INTERN_DIGEST
                             | zuse_protocol::control::ACK_INTERN_EVENTS
                             | zuse_protocol::control::INTERN_THREAD
                             | zuse_protocol::control::INTERN_AUTOMATIONS
@@ -3376,6 +3377,7 @@ impl EngineRpc {
                 | zuse_protocol::control::INTERN_FILES
                 | zuse_protocol::control::INTERN_EVENTS
                 | zuse_protocol::control::INTERN_ISSUE
+                | zuse_protocol::control::INTERN_DIGEST
                 | zuse_protocol::control::INTERN_AUTOMATIONS
         ) && zuse_protocol::interns::CloudInternTarget::addressed(&params)
         {
@@ -3860,6 +3862,7 @@ impl EngineRpc {
             zuse_protocol::control::INTERN_FILES
             | zuse_protocol::control::INTERN_EVENTS
             | zuse_protocol::control::INTERN_ISSUE
+            | zuse_protocol::control::INTERN_DIGEST
             | zuse_protocol::control::INTERN_THREAD
             | zuse_protocol::control::ACK_INTERN_EVENTS => {
                 let (rpc, method) = (self.clone(), method.to_owned());
@@ -8407,6 +8410,16 @@ impl EngineRpc {
                         .find(|i| i.id == issue || i.code() == issue)
                         .ok_or_else(|| RpcError::Failed("issue not found".into()))?,
                 )
+            }
+            zuse_protocol::control::INTERN_DIGEST => {
+                let limit = params
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| {
+                        usize::try_from(v).map_err(|_| RpcError::BadParams("invalid limit".into()))
+                    })
+                    .transpose()?;
+                RpcReply::value(&interns.digest(id, limit).map_err(failure)?)
             }
             _ => {
                 let ids: Vec<String> = serde_json::from_value(

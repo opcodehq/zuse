@@ -1776,6 +1776,79 @@ impl Intern {
     }
 }
 
+/// Concise handoff / digest summary of what an Intern recently shipped and what
+/// is in shared team memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InternDigest {
+    pub intern_id: String,
+    pub intern_name: String,
+    pub status: InternStatus,
+    pub revision: u32,
+    /// Recently completed issues (status `done`), newest first.
+    pub shipped: Vec<InternDigestIssue>,
+    pub shipped_total: usize,
+    /// Open issues in review or with linked pull requests, newest first.
+    pub in_review: Vec<InternDigestIssue>,
+    pub in_review_total: usize,
+    /// Recent completed runs (automations, check-ins, and settled thread reports), newest first.
+    pub recent_runs: Vec<InternDigestRun>,
+    pub recent_runs_total: usize,
+    /// Shared team memory entries (`TEAM.md` first, then most-updated), with a short excerpt.
+    pub team_memory: Vec<InternDigestMemory>,
+    pub team_memory_total: usize,
+    /// Current blockers, pending decisions, and worker activity counts.
+    pub attention: InternDigestAttention,
+    /// Concise Markdown handoff summary combining the non-empty sections above.
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InternDigestIssue {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub status: InternIssueStatus,
+    #[ts(type = "number")]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<InternIssuePullRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InternDigestRun {
+    pub id: String,
+    /// `"automation"`, `"checkIn"`, or `"threadReport"`.
+    pub kind: String,
+    pub summary: String,
+    pub acknowledged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InternDigestMemory {
+    pub path: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InternDigestAttention {
+    pub needs_you_issues: usize,
+    pub blocked_issues: usize,
+    pub open_decisions: usize,
+    pub active_workers: usize,
+    pub queued_workers: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

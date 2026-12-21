@@ -1598,6 +1598,10 @@ impl Tools {
                 "Read one issue in full, including its whole description and older activity: supply internId and issueId (or its code, such as ZAP-3). Supply only internId for a compact list of open issues (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add closed: true to list closed issues too, or full: true for the whole board with each open issue's recent activity.",
             ),
             (
+                "intern_digest",
+                "Build a concise handoff digest for an Intern summarizing recently shipped issues, in-review PRs, recent completed runs, and shared team memory updates. Supply internId and optional limit (1-25, default 5).",
+            ),
+            (
                 "intern_acknowledge",
                 "Acknowledge handled thread reports. Supply internId and eventIds; unresolved human decisions remain separate.",
             ),
@@ -1605,7 +1609,7 @@ impl Tools {
             all.push(ToolDef {
                 name,
                 description,
-                input_schema: if name=="intern_command" {intern_command_schema()}else if name=="intern_issue" {json!({"type":"object","properties":{"internId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["internId"]})}else if name=="intern_events" {json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["internId"]})}else{json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["internId"]})},
+                input_schema: if name=="intern_command" {intern_command_schema()}else if name=="intern_issue" {json!({"type":"object","properties":{"internId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["internId"]})}else if name=="intern_digest" {json!({"type":"object","properties":{"internId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":25,"description":"Maximum items per section (default 5)."}},"required":["internId"]})}else if name=="intern_events" {json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["internId"]})}else{json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["internId"]})},
             });
         }
         if self.cloud_computers && in_chat {
@@ -1722,6 +1726,11 @@ impl Tools {
                     .control(zuse_protocol::control::INTERN_ISSUE, args)
                     .await
                     .map(|reply| issue_reply(reply, list))
+            }
+            "intern_digest" => {
+                self.zuse
+                    .control(zuse_protocol::control::INTERN_DIGEST, args)
+                    .await
             }
             "intern_acknowledge" => {
                 self.zuse

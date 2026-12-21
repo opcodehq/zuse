@@ -1729,6 +1729,61 @@ mod tests {
         core.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn intern_digest_rpc_returns_structured_work_and_team_memory_summary() {
+        use zuse_protocol::control::{INTERN_DIGEST, TEAM_MEMORY};
+        let dir = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::local(dir.path()).unwrap();
+        let core = EngineCore::assemble_with_profile(
+            profile,
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"create","internId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}}),
+        )
+        .await;
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"i1","internId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":"ship","details":{"title":"Ship v2","description":"","dueDate":null}}}),
+        )
+        .await;
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"c1","internId":"release","expectedRevision":null,"action":{"type":"closeIssue","issueId":"ship","outcome":"completed","note":"Shipped to production."}}),
+        )
+        .await;
+        value(
+            &service,
+            TEAM_MEMORY,
+            serde_json::json!({"action":"write","path":"TEAM.md","content":"# Team\nRelease window is Thursday.","expectedVersion":0}),
+        )
+        .await;
+
+        let digest = value(
+            &service,
+            INTERN_DIGEST,
+            serde_json::json!({"internId":"release","limit":5}),
+        )
+        .await;
+        assert_eq!(digest["internId"], "release");
+        assert_eq!(digest["shippedTotal"], 1);
+        assert_eq!(digest["shipped"][0]["code"], "ZAP-1");
+        assert_eq!(digest["teamMemoryTotal"], 1);
+        assert_eq!(digest["teamMemory"][0]["path"], "TEAM.md");
+        let markdown = digest["markdown"].as_str().unwrap();
+        assert!(markdown.contains("## Shipped"));
+        assert!(markdown.contains("## Shared Team Memory"));
+        core.shutdown().await;
+    }
+
     async fn value(
         service: &EngineRpc,
         method: &str,
