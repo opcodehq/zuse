@@ -102,6 +102,28 @@ func (n *Node) Forward(targetAddr string) (int, error) {
 	return impl.Forward(targetAddr)
 }
 
+// NetworkChanged notifies the embedded node of a network path change or
+// foreground resume so it rebinds sockets promptly.
+func (n *Node) NetworkChanged() {
+	n.mu.Lock()
+	impl := n.impl
+	n.mu.Unlock()
+	if impl != nil {
+		impl.NetworkChanged()
+	}
+}
+
+// LastDialError returns the most recent forwarder dial error, if any.
+func (n *Node) LastDialError() string {
+	n.mu.Lock()
+	impl := n.impl
+	n.mu.Unlock()
+	if impl == nil {
+		return ""
+	}
+	return impl.LastDialError()
+}
+
 // Logout signs out of Tailscale and stops the embedded node.
 func (n *Node) Logout() error {
 	n.mu.Lock()

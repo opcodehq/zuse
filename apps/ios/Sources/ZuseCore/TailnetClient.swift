@@ -65,7 +65,8 @@ public struct TailnetStatus: Codable, Sendable, Equatable {
 /// Host classification helpers matching `zuse_remote::routes::is_tailnet_host`.
 public enum TailnetRouting {
   public static func isTailnetHost(_ rawHost: String) -> Bool {
-    let host = rawHost
+    let host =
+      rawHost
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
       .lowercased()
@@ -83,7 +84,8 @@ public enum TailnetRouting {
 }
 
 #if !os(Linux)
-  private final class TailnetProxyAuthDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate,
+  private final class TailnetProxyAuthDelegate: NSObject, URLSessionDelegate,
+    URLSessionTaskDelegate,
     @unchecked Sendable
   {
     private let user: String
@@ -256,6 +258,29 @@ public final class TailnetManager: @unchecked Sendable {
       return parsed
     #else
       return TailnetStatus()
+    #endif
+  }
+
+  /// Notifies the embedded `tsnet` node that the device's network changed
+  /// (e.g. Wi-Fi ↔ cellular) or the app returned from background so it rebinds
+  /// sockets promptly instead of waiting out stale connections.
+  public func networkChanged() {
+    #if canImport(ZuseTailnet)
+      guard lock.withLock({ enabledFlag }), let existing = lock.withLock({ node }) else { return }
+      Task.detached(priority: .utility) {
+        existing.networkChanged()
+      }
+    #endif
+  }
+
+  /// Most recent error returned by `tsnet.Server.Dial` on a loopback forwarder, if any.
+  public func lastDialError() -> String? {
+    #if canImport(ZuseTailnet)
+      guard let existing = lock.withLock({ node }) else { return nil }
+      let err = existing.lastDialError().trimmingCharacters(in: .whitespacesAndNewlines)
+      return err.isEmpty ? nil : err
+    #else
+      return nil
     #endif
   }
 

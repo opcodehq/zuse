@@ -747,6 +747,7 @@ private struct CloudLaunch {
         "path \(path.status) wifi=\(wifi) cell=\(cellular)"
           + " expensive=\(path.isExpensive)")
       // Fires for Wi-Fi to cellular too, where the old socket is silently dead.
+      TailnetManager.shared.networkChanged()
       PairedNetwork.changed()
       Task { @MainActor in
         guard let self else { return }
@@ -2891,6 +2892,7 @@ private struct CloudLaunch {
   func sceneChanged(active: Bool) {
     foreground = active
     if active {
+      TailnetManager.shared.networkChanged()
       PairedNetwork.changed()
       // The computer reconnect and the cloud refresh are independent: a stuck computer must not
       // delay cloud chats, and a slow cloud fetch must not delay the computer. A cloud failure

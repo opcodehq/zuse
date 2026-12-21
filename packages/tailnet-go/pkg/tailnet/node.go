@@ -62,6 +62,7 @@ type Node struct {
 	status       Status
 	pollErr      string
 	exposeErr    string
+	lastDialErr  string
 	proxyLn      net.Listener
 	proxyAuthHdr string
 	forwards     map[string]*forwarder
@@ -395,14 +396,49 @@ func (n *Node) Forward(targetAddr string) (int, error) {
 	return port, nil
 }
 
+// NetworkChanged notifies tsnet's netmon to re-check interfaces and rebind
+// sockets after Wi-Fi/cellular switches or mobile foreground resume.
+func (n *Node) NetworkChanged() {
+	n.mu.RLock()
+	closed := n.closed
+	srv := n.server
+	n.mu.RUnlock()
+	if closed || srv == nil {
+		return
+	}
+	if sys := srv.Sys(); sys != nil {
+		if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
+			nm.InjectEvent()
+		}
+	}
+}
+
+// LastDialError returns the most recent error from a loopback forwarder dial,
+// cleared when a subsequent dial succeeds.
+func (n *Node) LastDialError() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.lastDialErr
+}
+
 func (n *Node) pipeToTailnet(client net.Conn, targetAddr string) {
 	defer client.Close()
 	dialCtx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 	upstream, err := n.server.Dial(dialCtx, "tcp", targetAddr)
 	cancel()
 	if err != nil {
+		n.mu.Lock()
+		if !n.closed {
+			n.lastDialErr = err.Error()
+		}
+		n.mu.Unlock()
 		return
 	}
+	n.mu.Lock()
+	if !n.closed {
+		n.lastDialErr = ""
+	}
+	n.mu.Unlock()
 	defer upstream.Close()
 	splice(client, upstream)
 }
