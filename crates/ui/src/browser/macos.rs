@@ -504,7 +504,9 @@ impl NativePage {
         parent.addSubview(&clip);
         // Keep every native tab beneath the shared GPUI overlay plane.
         for sibling in parent.subviews() {
-            if sibling.class().name() == c"GPUIOverlayView" {
+            if sibling.class().name() == c"GPUISceneOverlayView"
+                || sibling.class().name() == c"GPUIOverlayView"
+            {
                 parent.addSubview_positioned_relativeTo(
                     &clip,
                     NSWindowOrderingMode::Below,
