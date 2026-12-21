@@ -2400,10 +2400,9 @@ pub fn rows_for_entry(
                         answers,
                     } => {
                         // Tool approvals have their own permission surface in the composer.
-                        if questions
-                            .iter()
-                            .any(|question| question.approval_prompt.is_some())
-                        {
+                        if questions.iter().any(|question| {
+                            question.approval_prompt.is_some() || question.approval.is_some()
+                        }) {
                             continue;
                         }
                         // Model-generated header onto the one-line chip.

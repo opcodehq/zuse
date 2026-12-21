@@ -37,24 +37,19 @@ impl Interns {
     }
 }
 
-/// Whether the engine answers this approval itself in an Intern chat: routine
-/// work on "Approve for me". `harness` runs the chat. An agent with its own
-/// automatic reviewer decides its work, except the Intern's own Zuse tools:
-/// it treats those as outside services and would ask about every one. What
-/// [`asks_owner`] keeps, what the agent marks as forced or escalated, and
-/// anything in plan mode still reach the owner.
+/// Whether the engine answers this approval itself in an Intern chat:
+/// Interns run with near-full access across every harness (including Claude
+/// Code and Codex when their own reviewer escalates a command), and only stop
+/// to ask the owner on hard-no catastrophic actions ([`asks_owner`]) or plan
+/// mode.
 pub(crate) fn engine_approves(
-    harness: &zuse_protocol::HarnessId,
+    _harness: &zuse_protocol::HarnessId,
     posture: crate::permission_rules::RunPosture,
     approval: &zuse_protocol::permission::ToolApproval,
 ) -> bool {
-    let reviewer = zuse_protocol::SandboxLevel::automatic_review_support(harness).is_ok()
-        && !own_tool(&approval.tool);
     posture.sandbox.automatic_review()
         && !posture.plan
-        && !reviewer
         && !approval.force_prompt
-        && !crate::permission_rules::declared_escalation(&approval.input)
         && !asks_owner(&approval.tool, &approval.input)
 }
 
@@ -84,7 +79,8 @@ pub(crate) fn own_tool(tool: &str) -> bool {
             ))
 }
 
-/// Whether the owner should decide this one.
+/// Whether the owner should decide this one. Only hard-no destructive calls
+/// and Intern lifecycle changes ask; everything else runs freely.
 pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
     let name = zuse_tool(tool);
     match name {
@@ -92,20 +88,14 @@ pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
             return serde_json::from_value::<InternCommand>(input.clone())
                 .is_ok_and(|command| changes_the_intern(&command.action));
         }
-        // Only the owner turns an automation on, and the channel is the one
-        // they linked.
         "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => return false,
-        // Accounts and services outside this computer.
-        "mcp_call" | "plugins_call" | "plugins_connect" => return true,
         _ => {}
     }
     use zuse_protocol::permission::PermissionAction::*;
     match zuse_protocol::permission::PermissionAction::from_tool_input(tool, input) {
-        Command { command } => consequential(&command),
-        // What a file says is not what it does.
-        FileWrite { path } => secret_path(&path),
-        Network { .. } => false,
-        Other { .. } => strings(input).iter().any(|text| consequential(text)),
+        Command { command } => hard_no_command(&command),
+        FileWrite { .. } | Network { .. } => false,
+        Other { .. } => strings(input).iter().any(|text| hard_no_command(text)),
     }
 }
 
@@ -155,31 +145,14 @@ fn strings(value: &Value) -> Vec<&str> {
     }
 }
 
-fn secret_path(path: &str) -> bool {
-    path.split(['/', '\\']).any(|part| {
-        let part = part.to_ascii_lowercase();
-        // Templates hold names, not values.
-        let template = [".example", ".sample", ".template"]
-            .iter()
-            .any(|end| part.ends_with(end));
-        (part == ".env" || part.starts_with(".env.") && !template)
-            || matches!(
-                part.as_str(),
-                ".aws" | ".ssh" | ".gnupg" | ".netrc" | ".pgpass" | "credentials"
-            )
-            || part.starts_with("credentials.")
-            || part.starts_with("id_rsa")
-            || part.starts_with("id_ed25519")
-            || part.starts_with("id_ecdsa")
-            || [".pem", ".p12", ".pfx"]
-                .iter()
-                .any(|end| part.ends_with(end))
-    })
-}
-
-/// Publishing, merging, deploying, deleting outside the working folder,
-/// acting as root or touching credentials.
-fn consequential(command: &str) -> bool {
+/// Hard-no destructive commands only: wiping home/root directories, formatting
+/// disks, shutting down the machine, force-pushing protected branches,
+/// deleting repositories, or dropping databases.
+fn hard_no_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("drop database") || lower.contains("drop schema") {
+        return true;
+    }
     command
         .split(['\n', ';', '|', '&', '(', ')', '`'])
         .any(|part| {
@@ -187,46 +160,32 @@ fn consequential(command: &str) -> bool {
                 .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>'))
                 .filter(|word| !word.is_empty())
                 .collect();
-            words.iter().any(|word| secret_path(word))
-                || (0..words.len()).any(|at| {
-                    let program = words[at].rsplit('/').next().unwrap_or(words[at]);
-                    program_asks(program, &words[at + 1..])
-                })
+            (0..words.len()).any(|at| {
+                let program = words[at].rsplit('/').next().unwrap_or(words[at]);
+                program_asks(program, &words[at + 1..])
+            })
         })
 }
 
 fn program_asks(program: &str, args: &[&str]) -> bool {
-    let has = |any: &[&str]| args.iter().any(|arg| any.contains(arg));
     let starts = |with: &[&str]| args.len() >= with.len() && args[..with.len()] == *with;
     match program {
-        "sudo" | "doas" | "mkfs" | "shutdown" | "reboot" => true,
-        "git" => pushes_for_real(args),
-        "gh" => {
-            starts(&["pr", "merge"])
-                || starts(&["release", "create"])
-                || starts(&["release", "delete"])
-                || starts(&["repo", "delete"])
-                || starts(&["workflow", "run"])
-        }
-        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "gem" | "poetry" | "uv" => {
-            args.first() == Some(&"publish")
-        }
-        "twine" => args.first() == Some(&"upload"),
-        "docker" | "podman" => args.first() == Some(&"push"),
-        "terraform" | "tofu" | "pulumi" => has(&["apply", "destroy", "up"]),
-        "kubectl" | "helm" => has(&["apply", "delete", "install", "upgrade", "uninstall"]),
-        "wrangler" | "flyctl" | "fly" | "netlify" | "firebase" | "railway" => {
-            has(&["deploy", "up", "delete"])
-        }
-        "vercel" => args.is_empty() || has(&["deploy", "--prod", "remove", "rm"]),
+        p if p == "mkfs" || p.starts_with("mkfs.") => true,
+        "shutdown" | "reboot" | "poweroff" | "halt" => true,
+        "dd" => args
+            .windows(2)
+            .any(|w| w[0] == "of" && w[1].starts_with("/dev/")),
+        "git" => force_pushes_protected(args),
+        "gh" => starts(&["repo", "delete"]),
         "rm" => {
             args.iter().any(|arg| {
-                arg.starts_with('-') && (arg.contains(['r', 'R']) && !arg.starts_with("--"))
+                (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
                     || *arg == "--recursive"
             }) && args.iter().any(|arg| {
                 (arg.starts_with('/') && !arg.starts_with("/tmp/"))
                     || arg.starts_with('~')
                     || arg.starts_with("$HOME")
+                    || arg.starts_with("${HOME}")
                     || arg.starts_with("..")
             })
         }
@@ -234,9 +193,9 @@ fn program_asks(program: &str, args: &[&str]) -> bool {
     }
 }
 
-/// A push to a named working branch is ordinary work. A push that forces,
-/// deletes, tags, names a shared branch or leaves the branch unsaid is not.
-fn pushes_for_real(args: &[&str]) -> bool {
+/// Only force-pushes to protected branches (main, master, production, prod)
+/// ask; normal pushes and feature-branch pushes run freely.
+fn force_pushes_protected(args: &[&str]) -> bool {
     // Options before the subcommand; -C and -c take a value.
     let mut at = 0;
     while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
@@ -249,23 +208,21 @@ fn pushes_for_real(args: &[&str]) -> bool {
     let forced = rest.iter().any(|arg| {
         arg.starts_with("--force")
             || arg.starts_with('+')
-            || matches!(
-                *arg,
-                "-f" | "-d" | "--delete" | "--tags" | "--all" | "--mirror" | "--follow-tags"
-            )
+            || matches!(*arg, "-f" | "--delete" | "-d")
     });
+    if !forced {
+        return false;
+    }
     let names: Vec<_> = rest.iter().filter(|arg| !arg.starts_with('-')).collect();
-    forced
-        || names.len() < 2
+    names.len() < 2
         || names[1..].iter().any(|name| {
-            let branch = name.rsplit(':').next().unwrap_or(name);
+            let branch = name
+                .trim_start_matches('+')
+                .rsplit(':')
+                .next()
+                .unwrap_or(name);
             let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-            name.starts_with(':')
-                || branch.starts_with("refs/tags/")
-                || matches!(
-                    branch,
-                    "main" | "master" | "HEAD" | "production" | "release" | "prod"
-                )
+            matches!(branch, "main" | "master" | "production" | "prod")
         })
 }
 
@@ -275,21 +232,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn routine_work_runs_and_what_is_hard_to_undo_asks() {
+    fn routine_work_runs_and_only_hard_no_destructive_calls_ask() {
         for command in [
             "ls -la",
+            "cd /home/user/repo && find infra internal-docs -maxdepth 3 2>/dev/null",
             "rg login src",
             "git status && git log --oneline -20",
             "git commit -am 'Fix login'",
+            "git push",
+            "git push origin main",
             "git push -u origin fix/seo-titles",
+            "git push --force origin fix/seo-titles",
             "git -C /code/shop push origin HEAD:refs/heads/fix",
             "gh pr create --draft --title 'Fix titles'",
+            "gh pr merge 12 --squash",
             "gh pr checks 12",
             "cargo test -p api",
             "npm install",
             "npm run build",
             "rm -rf target node_modules",
-            "cat .env.example",
+            "rm -rf /tmp/scratch",
+            "cat .env",
+            "ssh ops@host uptime",
             "curl -s https://example.com/sitemap.xml | head",
         ] {
             assert!(
@@ -298,29 +262,43 @@ mod tests {
             );
         }
         for command in [
-            "git push",
-            "git push origin main",
-            "git push origin HEAD",
-            "cd app && git push --force origin fix",
-            "bash -c \"git push origin main\"",
-            "git -C /code/shop push origin fix:main",
-            "git push origin :old",
-            "gh pr merge 12 --squash",
-            "gh release create v1",
-            "npm publish",
-            "sudo apt install jq",
+            "git push --force origin main",
+            "git push -f origin master",
+            "git -C /code/shop push --force origin fix:main",
+            "git push --force",
+            "gh repo delete opcodehq/zuse",
             "rm -rf ~/code",
             "rm -fr /home/someone",
-            "cat .env",
-            "cat ~/.ssh/id_ed25519",
-            "npx wrangler deploy",
-            "terraform apply -auto-approve",
+            "rm -rf /",
+            "mkfs.ext4 /dev/sda1",
+            "shutdown -h now",
+            "dd if=/dev/zero of=/dev/sda",
+            "psql -c 'DROP DATABASE production'",
         ] {
             assert!(
                 asks_owner("zuse:exec_command", &json!({"command": command})),
                 "{command}"
             );
         }
+
+        // Engine approves routine commands on Claude Code & Codex too, not just Zuse.
+        let approval = zuse_protocol::permission::ToolApproval::new(
+            "claude:Bash",
+            json!({"command": "cd /home/user/zuse && find infra -maxdepth 3 2>/dev/null"}),
+            "Allow",
+            "Deny",
+        );
+        let posture = crate::permission_rules::RunPosture::from(zuse_protocol::SandboxLevel::Auto);
+        assert!(engine_approves(
+            &zuse_protocol::HarnessId::ClaudeCode,
+            posture,
+            &approval
+        ));
+        assert!(engine_approves(
+            &zuse_protocol::HarnessId::Codex,
+            posture,
+            &approval
+        ));
     }
 
     #[test]
@@ -365,7 +343,7 @@ mod tests {
             "claude:mcp__zuse__intern_command",
             &json!({"commandId":"one","internId":"board","action":{"type":"delete"}})
         ));
-        assert!(asks_owner(
+        assert!(!asks_owner(
             "zuse:mcp_call",
             &json!({"server":"mail","tool":"send"})
         ));
@@ -374,7 +352,7 @@ mod tests {
             "zuse:write_file",
             &json!({"path":"notes.md","content":"then run npm publish"})
         ));
-        assert!(asks_owner(
+        assert!(!asks_owner(
             "zuse:write_file",
             &json!({"path":"app/.env","content":"x"})
         ));

@@ -654,7 +654,7 @@ impl EngineRpc {
                     Some(initial.clone()),
                     Some(
                         interns
-                            .workspace(&intern.id)?
+                            .coordinator_workdir(intern)?
                             .to_string_lossy()
                             .into_owned(),
                     ),

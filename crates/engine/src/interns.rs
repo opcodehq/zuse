@@ -131,7 +131,8 @@ impl Interns {
                 repository.device_id, repository.space_id
             );
             if space.device_id == self.inner.device {
-                lines.push_str(&format!("- {name}: {} ({placement})\n", space.path));
+                let workdir = self.repo_workdir(&intern.id, &name, Path::new(&space.path));
+                lines.push_str(&format!("- {name}: {} ({placement})\n", workdir.display()));
             } else {
                 lines.push_str(&format!(
                     "- {name}: on another computer, so a thread has to look at it ({placement})\n"
@@ -598,6 +599,86 @@ impl Interns {
         let path = self.inner.root.join(id);
         std::fs::create_dir_all(&path)?;
         Ok(path)
+    }
+
+    /// Working directory for an Intern's coordinator chat. When the Intern is
+    /// linked to a single local repository on this device, returns that repo's
+    /// dedicated checkout (a permanent git worktree on desktop, or the cloud
+    /// computer's isolated checkout). With zero or multiple repos, returns the
+    /// Intern's workspace folder (with each local repo's worktree under
+    /// `worktrees/<repo>`).
+    pub fn coordinator_workdir(&self, intern: &Intern) -> Result<PathBuf> {
+        let workspace = self.workspace(&intern.id)?;
+        let Some(find) = self.inner.projects.get() else {
+            return Ok(workspace);
+        };
+        let mut local_workdirs = Vec::new();
+        for repository in &intern.config.repositories {
+            let Some(space) = find(&repository.space_id) else {
+                continue;
+            };
+            if space.device_id != self.inner.device {
+                continue;
+            }
+            let name = space.name.clone().unwrap_or_else(|| {
+                Path::new(&space.path)
+                    .file_name()
+                    .map_or_else(|| space.path.clone(), |n| n.to_string_lossy().into_owned())
+            });
+            local_workdirs.push(self.repo_workdir(&intern.id, &name, Path::new(&space.path)));
+        }
+        if local_workdirs.len() == 1 {
+            Ok(local_workdirs.remove(0))
+        } else {
+            Ok(workspace)
+        }
+    }
+
+    /// Resolve the directory an Intern should use for a local repository on
+    /// this device. On a cloud computer the checkout is already isolated to
+    /// that computer; on desktop, create or reuse a permanent git worktree
+    /// inside `<intern-workspace>/worktrees/<slug>` so the Intern never
+    /// mutates the owner's main checkout.
+    pub(crate) fn repo_workdir(&self, intern_id: &str, name: &str, repo_path: &Path) -> PathBuf {
+        if self.hosted_thread().is_some() || !repo_path.is_dir() {
+            return repo_path.to_path_buf();
+        }
+        let Ok(workspace) = self.workspace(intern_id) else {
+            return repo_path.to_path_buf();
+        };
+        if repo_path.starts_with(&workspace) {
+            return repo_path.to_path_buf();
+        }
+        let slug: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches(['-', '.']);
+        let slug = if slug.is_empty() { "repo" } else { slug };
+        let worktree = workspace.join("worktrees").join(slug);
+        if worktree.join(".git").exists() {
+            return worktree;
+        }
+        if !is_git_repo_with_head(repo_path) {
+            return repo_path.to_path_buf();
+        }
+        if let Some(parent) = worktree.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return repo_path.to_path_buf();
+        }
+        let branch = format!("intern/{intern_id}");
+        if create_permanent_worktree(repo_path, &worktree, &branch) {
+            worktree
+        } else {
+            repo_path.to_path_buf()
+        }
     }
 
     pub fn watch(&self) -> watch::Receiver<u64> {
@@ -3235,4 +3316,104 @@ mod device_tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn local_intern_gets_a_permanent_git_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("zuse");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-q"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let store = Interns::open(dir.path(), "local").unwrap();
+        let mut cfg = config();
+        cfg.home_device_id = "local".into();
+        cfg.worker_device_id = "local".into();
+        let space_id = cfg.repositories[0].space_id.clone();
+        cfg.repositories[0].device_id = "local".into();
+        let intern = store
+            .command(command(
+                "god-father",
+                "create-gf",
+                InternAction::Create { config: cfg },
+            ))
+            .unwrap()
+            .unwrap();
+        let repo_for_lookup = repo.clone();
+        store.set_projects(Arc::new(move |id| {
+            (id == space_id).then(|| {
+                serde_json::from_value(serde_json::json!({
+                    "id": space_id,
+                    "name": "zuse",
+                    "deviceId": "local",
+                    "path": repo_for_lookup,
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }))
+                .unwrap()
+            })
+        }));
+
+        let workdir = store.coordinator_workdir(&intern).unwrap();
+        assert_ne!(workdir, repo);
+        assert!(workdir.ends_with("worktrees/zuse"));
+        assert!(workdir.join(".git").exists());
+        assert!(workdir.join("README.md").exists());
+        // Calling again reuses the same permanent worktree.
+        assert_eq!(store.coordinator_workdir(&intern).unwrap(), workdir);
+        // Projects section points to the permanent worktree, not the main repo.
+        let projects = store.projects_section(&intern);
+        assert!(projects.contains(&workdir.display().to_string()));
+    }
+}
+
+fn is_git_repo_with_head(path: &Path) -> bool {
+    std::process::Command::new("git")
+        .args([
+            "-C",
+            &path.to_string_lossy(),
+            "rev-parse",
+            "--verify",
+            "HEAD",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn create_permanent_worktree(repo_path: &Path, worktree: &Path, branch: &str) -> bool {
+    let repo = repo_path.to_string_lossy();
+    let wt = worktree.to_string_lossy();
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // Try creating the Intern's dedicated branch; if it already exists, attach it;
+    // if it's already checked out elsewhere, fall back to detached HEAD.
+    run(&["-C", &repo, "worktree", "add", "-b", branch, &wt, "HEAD"])
+        || run(&["-C", &repo, "worktree", "add", &wt, branch])
+        || run(&["-C", &repo, "worktree", "add", "--detach", &wt, "HEAD"])
 }
