@@ -2328,7 +2328,7 @@ mod tests {
 
         // The turn completes before its reply's transcript frame lands (the
         // computer is read through a relay): the line stays, never a blank
-        // gap, until the reply is drawn. (ZAP-43, 2026-12-21)
+        // gap, until the reply is drawn. (ZAP-48, 2026-12-21)
         for state in [&client, &local] {
             state.update(cx, |state, _| {
                 let mut session = state.session_for(&coordinator).unwrap().clone();
@@ -2362,7 +2362,7 @@ mod tests {
 
         // The owner sends again: from the moment the message shows until
         // the computer says anything, the line and Stop show (the session
-        // still reads the last turn), the same on both. (ZAP-43)
+        // still reads the last turn), the same on both. (ZAP-48)
         let mut again = hey.clone();
         again.id = "again".into();
         again.created_at = Utc::now().timestamp_millis() + 1_000;
@@ -2377,7 +2377,9 @@ mod tests {
             });
         }
         let activity = |state: &Entity<AppState>, cx: &mut gpui::VisualTestContext| {
-            state.read_with(cx, |state, _| TurnActivity::local(state, &coordinator, Utc::now()))
+            state.read_with(cx, |state, _| {
+                TurnActivity::local(state, &coordinator, Utc::now())
+            })
         };
         let sent = activity(&client, cx);
         assert_eq!(sent.line, landing, "never an empty pane after a send");
@@ -2961,7 +2963,7 @@ mod tests {
             assert!(activity.running());
         });
         // It went the one way every cloud conversation writes: admitted by
-        // the server for its chat, which wakes the sleeping computer. (ZAP-44)
+        // the server for its chat, which wakes the sleeping computer. (ZAP-49)
         let admitted = controller.admitted.lock().unwrap().clone();
         assert_eq!(admitted.len(), 1, "admitted once");
         assert_eq!(admitted[0]["sessionId"], coordinator.as_str());
