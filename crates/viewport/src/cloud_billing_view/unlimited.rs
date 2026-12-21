@@ -9,7 +9,8 @@ use zuse_protocol::cloud_billing::plans::{
 };
 
 pub const UNLIMITED_TITLE: &str = "Unlimited open models";
-pub const UNLIMITED_LINE: &str = "Open models like DeepSeek, Kimi, Qwen and GLM without using credits";
+pub const UNLIMITED_LINE: &str =
+    "Open models like DeepSeek, Kimi, Qwen and GLM without using credits";
 const UNLIMITED_TIP: &str = "Covered open models show Unlimited in the model picker and don't use your credits. Billed monthly, separately from your Cloud plan.";
 
 /// What the add-on card shows, if anything.
