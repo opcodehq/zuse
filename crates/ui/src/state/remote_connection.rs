@@ -257,6 +257,94 @@ async fn verify_identity(
         .map_err(|_| RpcError::Transport("Computer identity timed out".into()))??;
     Ok((channel, info, origin))
 }
+/// How long a paired link may stay in `LinkState::Reattaching` before the UI
+/// treats the computer as reconnecting (holding drafts, clearing pending chat
+/// spinners, and showing Retry) instead of appearing ready while RPCs stall.
+const REATTACH_STATUS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+enum LeaseEnd {
+    Stopped,
+    Cancelled,
+    Lost,
+}
+
+fn link_is_reattaching(status: &Option<zuse_rpc::paired_link::LinkStatus>) -> bool {
+    matches!(
+        status,
+        Some(link) if link.state == zuse_rpc::paired_link::LinkState::Reattaching
+    )
+}
+
+fn link_is_connected(status: &Option<zuse_rpc::paired_link::LinkStatus>) -> bool {
+    matches!(
+        status,
+        Some(link) if link.state == zuse_rpc::paired_link::LinkState::Connected
+    )
+}
+
+/// Wait for an attached lease to end while surfacing sustained paired-link
+/// reattach attempts as `Status::Reconnecting` so the UI never hangs silently.
+async fn wait_for_lease_end(
+    stopped: &CancellationToken,
+    cancelled: &CancellationToken,
+    lease: &CancellationToken,
+    status: &tokio::sync::watch::Sender<Status>,
+    mut link: Option<LinkWatch>,
+    reattach_grace: std::time::Duration,
+) -> LeaseEnd {
+    let mut reattach_deadline = link
+        .as_mut()
+        .is_some_and(|watch| link_is_reattaching(&*watch.borrow_and_update()))
+        .then(|| tokio::time::Instant::now() + reattach_grace);
+    let mut reported_reconnecting = false;
+    loop {
+        let grace = async {
+            match reattach_deadline {
+                Some(deadline) if !reported_reconnecting => {
+                    tokio::time::sleep_until(deadline).await;
+                }
+                _ => std::future::pending::<()>().await,
+            }
+        };
+        let link_changed = async {
+            match link.as_mut() {
+                Some(watch) => watch.changed().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stopped.cancelled() => return LeaseEnd::Stopped,
+            _ = cancelled.cancelled() => return LeaseEnd::Cancelled,
+            _ = lease.cancelled() => return LeaseEnd::Lost,
+            _ = grace => {
+                reported_reconnecting = true;
+                status.send_replace(Status::Reconnecting);
+            }
+            changed = link_changed => {
+                if changed.is_err() {
+                    link = None;
+                    reattach_deadline = None;
+                    continue;
+                }
+                if let Some(watch) = link.as_mut() {
+                    let snapshot = watch.borrow_and_update().clone();
+                    if link_is_reattaching(&snapshot) {
+                        reattach_deadline
+                            .get_or_insert_with(|| tokio::time::Instant::now() + reattach_grace);
+                    } else {
+                        reattach_deadline = None;
+                        if reported_reconnecting && link_is_connected(&snapshot) {
+                            reported_reconnecting = false;
+                            status.send_replace(Status::Ready);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn reconnect(
     source: Arc<dyn Source>,
     expected: EngineInfo,
@@ -265,6 +353,7 @@ async fn reconnect(
     status: tokio::sync::watch::Sender<Status>,
     retry: Arc<tokio::sync::Notify>,
     mut lease: CancellationToken,
+    reattach_grace: std::time::Duration,
 ) {
     let stopped = control.stopped();
     let cancelled = source.cancellation();
@@ -272,7 +361,19 @@ async fn reconnect(
     // a changed network during a backoff tries again at once, from the start.
     let mut kicks = Kicks::subscribe();
     loop {
-        tokio::select! {biased;_=stopped.cancelled()=>return,_=cancelled.cancelled()=>{},_=lease.cancelled()=>{}}
+        match wait_for_lease_end(
+            &stopped,
+            &cancelled,
+            &lease,
+            &status,
+            source.link_status(),
+            reattach_grace,
+        )
+        .await
+        {
+            LeaseEnd::Stopped => return,
+            LeaseEnd::Cancelled | LeaseEnd::Lost => {}
+        }
         if cancelled.is_cancelled() {
             control.close();
             status.send_replace(Status::Blocked(source.closed_message().into()));
@@ -441,6 +542,14 @@ pub(super) async fn bootstrap(
     source: Arc<dyn Source>,
     expected_device: Option<&str>,
 ) -> anyhow::Result<EngineHandle> {
+    bootstrap_with_reattach_grace(source, expected_device, REATTACH_STATUS_GRACE).await
+}
+
+async fn bootstrap_with_reattach_grace(
+    source: Arc<dyn Source>,
+    expected_device: Option<&str>,
+    reattach_grace: std::time::Duration,
+) -> anyhow::Result<EngineHandle> {
     let (channel, info, origin) = first_connection(source.clone()).await?;
     anyhow::ensure!(
         expected_device.is_none_or(|device| info.device_id == device),
@@ -469,6 +578,7 @@ pub(super) async fn bootstrap(
         status,
         retry.clone(),
         lease,
+        reattach_grace,
     ));
     let connection_revision = control.generation();
     Ok(EngineHandle {
@@ -506,6 +616,9 @@ impl Source for Pairing {
     }
     fn legacy_identity(&self) -> bool {
         true
+    }
+    fn retry(&self, _failed: bool) {
+        self.host.retry();
     }
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError> {
         let channel = self.host.connect(self.closed.clone()).await?;

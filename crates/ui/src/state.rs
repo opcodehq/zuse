@@ -5898,6 +5898,9 @@ impl AppState {
             remote_connection::Status::Reconnecting=>ConnectionStatus::Failed("Reconnecting to the selected computer… Local edits are preserved; actions are not resent.".into()),
             remote_connection::Status::Blocked(message)=>ConnectionStatus::Failed(message.clone()),
         };
+        if !ready && self.computer_offline() {
+            self.transcript_replayed = true;
+        }
         if ready {
             self.engine = Some(current);
             self.boot_attempt
@@ -9306,6 +9309,7 @@ mod tests {
         state.chats = vec![chat("chat", 0, Some(1))];
         state.selected_chat = Some("chat".into());
         state.transcript = vec![user_entry("message")];
+        state.transcript_replayed = false;
         assert_eq!(Health::of(&state), Health::Connected);
         assert_eq!(Freshness::of(&state), Freshness::Live);
         assert!(Freshness::of(&state).note(Utc::now()).is_none());
@@ -9316,6 +9320,10 @@ mod tests {
             remote_connection::Status::Blocked("Access ended".into()),
         ] {
             assert!(state.apply_remote_status(&engine, &status));
+            assert!(
+                state.transcript_replayed,
+                "dropping offline must not leave an open chat stuck on a loading spinner"
+            );
             assert_eq!(state.spaces.len(), 1, "{status:?}");
             assert_eq!(state.chats.len(), 1, "{status:?}");
             assert_eq!(state.selected_chat.as_deref(), Some("chat"));

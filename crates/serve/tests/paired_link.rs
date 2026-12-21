@@ -227,11 +227,41 @@ async fn revocation_ends_a_session_and_refuses_resume() {
     within(rpc.call("Count", json!({}))).await.unwrap();
     host.authority.revoke(&host.invitation.id).unwrap();
     wait_for(|| host.sessions.is_empty()).await;
-    // Resume cannot succeed: the listener refuses the revoked pairing.
-    tokio::time::timeout(Duration::from_secs(70), closed.cancelled())
+    // Resume cannot succeed: the listener refuses the revoked pairing
+    // immediately instead of looping through the entire 50 s resume window.
+    tokio::time::timeout(Duration::from_secs(5), closed.cancelled())
         .await
-        .expect("channel must close once resume is impossible");
+        .expect("channel must close immediately once resume authentication is refused");
     listener.stop().await;
+}
+
+#[tokio::test]
+async fn revocation_while_disconnected_ends_reattach_immediately() {
+    let host = Host::new().await;
+    let first = host.listen().await;
+    let second = host.listen().await;
+    host.routes.send_replace(vec![Route {
+        kind: RouteKind::Lan,
+        origin: second.origin.clone(),
+    }]);
+    let paired = host.paired(&first.origin);
+    let channel = within(paired.connect(CancellationToken::new()))
+        .await
+        .unwrap();
+    let closed = channel.closed.clone();
+    let rpc = client(channel);
+    within(rpc.call("Count", json!({}))).await.unwrap();
+    wait_for(|| paired.routes().len() >= 2).await;
+
+    // Revoke after the first listener is stopped so the client enters
+    // `reattach()` without receiving `Control::End`, then hits auth failure
+    // on the surviving route.
+    first.stop().await;
+    host.authority.revoke(&host.invitation.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), closed.cancelled())
+        .await
+        .expect("auth failure during reattach must close immediately instead of waiting 50 s");
+    second.stop().await;
 }
 
 #[tokio::test]

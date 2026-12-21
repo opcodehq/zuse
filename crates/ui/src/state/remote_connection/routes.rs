@@ -318,6 +318,14 @@ impl Source for Routes {
     fn blocked_error(&self, _: &RpcError) -> bool {
         self.closed.is_cancelled()
     }
+    fn retry(&self, failed: bool) {
+        if let Some(index) = self.in_use()
+            && let Ok(guard) = self.routes[index].source.try_lock()
+            && let Some(source) = guard.as_ref()
+        {
+            source.retry(failed);
+        }
+    }
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError> {
         self.in_use.store(NONE, Ordering::Release);
         let standby = self
