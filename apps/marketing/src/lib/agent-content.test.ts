@@ -23,7 +23,8 @@ describe("agent-facing content", () => {
 	it("follows the llmstxt.org format with markdown file-list links and a single H1", () => {
 		expect(LLMS_TEXT).toMatch(/^# Zuse$/m);
 		expect(LLMS_TEXT.match(/^# /gm)).toHaveLength(1);
-		expect(LLMS_TEXT).toMatch(/^> Open source desktop workspace/m);
+		expect(LLMS_TEXT).toMatch(/^> Open source AI interns/m);
+		expect(LLMS_TEXT).toContain("https://docs.zuse.sh/composer/interns");
 		for (const heading of [
 			"## Docs",
 			"## Compare & alternatives",

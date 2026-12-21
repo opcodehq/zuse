@@ -7,7 +7,7 @@ import type { WebsiteLocale } from "./registry";
  * as its metadata and FAQ. Product names stay in English.
  */
 const fr: LandingCopy = {
-	badge: "Les Zappers s'appellent désormais Interns",
+	badge: "Nouveau : Interns IA avec mémoire d'équipe partagée",
 	title: "Des Interns IA pour votre équipe d'ingénierie.",
 	subtitle:
 		"Confiez-leur des tickets dans Slack, Linear ou GitHub. Ils travaillent avec {agents} sur leurs propres ordinateurs cloud et reviennent avec des pull requests à relire.",
@@ -122,7 +122,7 @@ const fr: LandingCopy = {
 };
 
 const de: LandingCopy = {
-	badge: "Aus Zappers werden Interns",
+	badge: "Neu: KI-Interns mit geteiltem Team-Speicher",
 	title: "KI-Interns für Ihr Engineering-Team.",
 	subtitle:
 		"Geben Sie ihnen Tickets in Slack, Linear oder GitHub. Sie arbeiten mit {agents} auf eigenen Cloud-Computern und kommen mit Pull Requests zurück, die Sie prüfen.",
@@ -237,7 +237,7 @@ const de: LandingCopy = {
 };
 
 const zhHans: LandingCopy = {
-	badge: "Zappers 现已更名为 Interns",
+	badge: "新功能：支持共享团队记忆的 AI Intern",
 	title: "为工程团队配备 AI Intern。",
 	subtitle:
 		"在 Slack、Linear 或 GitHub 中把工单交给他们。他们在各自的云端电脑上用 {agents} 工作，完成后带回拉取请求供你审查。",
@@ -350,7 +350,7 @@ const zhHans: LandingCopy = {
 };
 
 const zhHant: LandingCopy = {
-	badge: "Zappers 現已更名為 Interns",
+	badge: "新功能：支援共享團隊記憶的 AI Intern",
 	title: "為工程團隊配備 AI Intern。",
 	subtitle:
 		"在 Slack、Linear 或 GitHub 中把工單交給他們。他們在各自的雲端電腦上用 {agents} 工作，完成後帶回拉取要求供你審查。",
@@ -463,7 +463,7 @@ const zhHant: LandingCopy = {
 };
 
 const ja: LandingCopy = {
-	badge: "Zappers は Interns になりました",
+	badge: "新機能：共有チームメモリを備えた AI Intern",
 	// Zero-width spaces mark where the headline may wrap, so the long katakana
 	// words never split mid-word at the hero's size.
 	title: "エンジニアリング\u200bチームの\u200bための\u200bAI Intern",
@@ -579,7 +579,7 @@ const ja: LandingCopy = {
 };
 
 const ko: LandingCopy = {
-	badge: "Zappers가 Interns로 바뀌었습니다",
+	badge: "신규: 공유 팀 메모리를 갖춘 AI Intern",
 	title: "엔지니어링 팀을 위한 AI Intern.",
 	subtitle:
 		"Slack, Linear, GitHub에서 티켓을 맡기세요. 각자의 클라우드 컴퓨터에서 {agents}로 작업하고, 검토할 풀 리퀘스트를 가지고 돌아옵니다.",

@@ -6,7 +6,7 @@
 
 <h1 align="center">Zuse</h1>
 
-<p align="center">The open-source workspace for running coding agents in parallel.</p>
+<p align="center">Open-source AI interns and parallel coding-agent workspace for your engineering team.</p>
 
 <p align="center">
   <a href="https://www.zuse.sh/download"><strong>Download</strong></a> ·
@@ -33,10 +33,12 @@
   </a>
 </p>
 
-Zuse runs the coding agents you already use, such as Claude Code, Codex, Cursor and OpenCode, side by side on one repository. Each task can run in its own Git worktree and branch, so agents don't overwrite each other, and you review every diff before you push or open a pull request. Run it on your own computer, or send a task to a hosted cloud computer and follow it from your phone.
+Zuse gives your engineering team open-source **AI Interns** — persistent coordinators you can brief in Slack, Linear, GitHub, or the Zuse app — alongside a parallel workspace for the coding agents you already use, such as Claude Code, Codex, Cursor, and OpenCode. Interns delegate work to coding-agent threads in isolated Git worktrees or hosted cloud computers, share workspace-wide **team memory** (`TEAM.md`, `knowledge/`, `decisions/`), and return pull requests for you to review before anything ships.
 
 ## What you get
 
+- **AI Interns for your team.** Persistent coordinators that take tickets from Slack, Linear, GitHub, or schedules, split goals into worker threads, and ping you only when they need a decision.
+- **Shared team memory.** Tell one Intern a team convention, architecture detail, or deployment rule and every Intern in the workspace knows it — backed by versioned `TEAM.md`, `knowledge/`, and `decisions/` files with optimistic locking.
 - **Parallel agents without collisions.** Every chat can get its own worktree and branch. A setup action prepares each new checkout, and archiving a merged chat cleans it up.
 - **Your agents, your subscriptions.** Zuse drives the agent CLIs you have installed and signed in to. It never resells or marks up tokens.
 - **Switch agents mid-task.** Hit a usage limit? Continue in another agent with the plan, transcript and changed files.
@@ -73,6 +75,10 @@ The installer needs Python 3.11+ and verifies checksums. Open Zuse from your app
 Zuse needs at least one agent installed and signed in on the computer. For example, install [Claude Code](https://code.claude.com) and run `claude auth login`, or install the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) and run `codex login`. First-run setup finds the agents you have, and **Settings → Providers & accounts** can install the rest.
 
 ## Features
+
+### AI Interns and shared team memory
+
+Create an Intern for a standing responsibility — triaging PRs, handling Slack mentions, running weekly maintenance, or shipping tickets from Linear and GitHub. Each Intern tracks its own issues, delegates repository edits to isolated worker threads, and maintains versioned notes alongside **shared team memory** (`TEAM.md`, `knowledge/<topic>.md`, and `decisions/<key>.md`) that is automatically available to every Intern in the workspace. [Interns and shared team memory](https://docs.zuse.sh/composer/interns)
 
 ### Run agents in parallel
 
@@ -137,6 +143,7 @@ The desktop app is free during the beta. Zuse never charges for model tokens: ag
 ## Documentation
 
 - [Get started](https://docs.zuse.sh/start)
+- [AI Interns and shared team memory](https://docs.zuse.sh/composer/interns)
 - [Projects and worktrees](https://docs.zuse.sh/projects)
 - [Providers](https://docs.zuse.sh/providers)
 - [Remote access and mobile](https://docs.zuse.sh/remote)
