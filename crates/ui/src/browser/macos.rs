@@ -504,9 +504,7 @@ impl NativePage {
         parent.addSubview(&clip);
         // Keep every native tab beneath the shared GPUI overlay plane.
         for sibling in parent.subviews() {
-            if sibling.class().name() == c"GPUISceneOverlayView"
-                || sibling.class().name() == c"GPUIOverlayView"
-            {
+            if is_overlay_view(&sibling) {
                 parent.addSubview_positioned_relativeTo(
                     &clip,
                     NSWindowOrderingMode::Below,
@@ -882,6 +880,11 @@ impl NativePage {
     }
 }
 
+fn is_overlay_view(view: &NSView) -> bool {
+    let name = view.class().name();
+    name == c"GPUISceneOverlayView" || name == c"GPUIOverlayView"
+}
+
 fn has_focus(view: &NSView) -> bool {
     view.window()
         .and_then(|w| w.firstResponder())
@@ -1152,7 +1155,7 @@ impl NativePage {
             .clone()
             .subviews()
             .iter()
-            .any(|v| v.class().name() == c"GPUIOverlayView" && !v.isHidden())
+            .any(|v| is_overlay_view(&v) && !v.isHidden())
     }
     pub fn fixture_visibility_changes(&self) -> u64 {
         let host = self.0.borrow();
@@ -1177,7 +1180,7 @@ impl NativePage {
         );
         parent
             .hitTest(point)
-            .is_some_and(|hit| hit.class().name() == c"GPUIOverlayView")
+            .is_some_and(|hit| is_overlay_view(&hit))
     }
     pub fn fixture_click(&self, x: f64, y: f64) {
         self.fixture_move_cursor(x, y);

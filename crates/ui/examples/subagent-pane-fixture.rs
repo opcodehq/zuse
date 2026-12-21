@@ -28,7 +28,7 @@ fn present(window: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
     window
         .update(cx, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             window.present_if_needed();
         })
         .ok();

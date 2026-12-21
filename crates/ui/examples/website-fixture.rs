@@ -58,7 +58,7 @@ impl Scenario {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.window
             .update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.present_if_needed();
                 window.on_next_frame(move |_, _| {
                     let _ = tx.send(());
@@ -292,7 +292,7 @@ impl Scenario {
                 else {
                     panic!("The website fixture requires its native Windows handle");
                 };
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.present_if_needed();
                 unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
                     .expect("Could not present the website fixture");
@@ -313,7 +313,7 @@ impl Scenario {
         let captured = self
             .window
             .update(cx, |_, w, cx| {
-                w.draw(cx).clear();
+                w.draw(cx).clear(cx);
                 w.present_if_needed();
                 if let Ok(image) = w.render_to_image() {
                     image.save(&path).unwrap();
@@ -441,7 +441,7 @@ impl Scenario {
             .unwrap();
         let draw = |cx: &mut AsyncApp| {
             self.window
-                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
         };
         draw(cx);

@@ -263,7 +263,7 @@ async fn capture_frame(
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         return gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             window
                 .render_to_image()?
                 .save(directory.join(format!("{name}.png")))?;

@@ -76,7 +76,7 @@ fn main() {
                 let window: gpui::AnyWindowHandle = window.into();
                 window
                     .update(cx, |_, window, cx| {
-                        window.draw(cx).clear();
+                        window.draw(cx).clear(cx);
                         window.present_if_needed();
                         match window.render_to_image() {
                             Ok(image) => image.save(&out).expect("save"),

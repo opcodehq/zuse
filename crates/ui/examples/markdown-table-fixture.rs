@@ -108,7 +108,7 @@ fn main() -> anyhow::Result<()> {
                         gpui::AnyWindowHandle::from(window).update(
                             cx,
                             |_, w, cx| -> anyhow::Result<()> {
-                                w.draw(cx).clear();
+                                w.draw(cx).clear(cx);
                                 w.render_to_image()?
                                     .save(output.join(format!("table-{name}.png")))?;
                                 Ok(())
@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<()> {
                             gpui::AnyWindowHandle::from(window).update(
                                 cx,
                                 |_, w, cx| -> anyhow::Result<()> {
-                                    w.draw(cx).clear();
+                                    w.draw(cx).clear(cx);
                                     w.render_to_image()?
                                         .save(output.join("table-narrow-scrolled.png"))?;
                                     Ok(())

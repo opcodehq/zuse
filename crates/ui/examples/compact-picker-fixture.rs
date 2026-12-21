@@ -45,7 +45,7 @@ async fn capture(
 ) -> anyhow::Result<()> {
     pause(cx).await;
     window.update(cx, |_, window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         window.present_if_needed();
         match window.render_to_image() {
             Ok(image) => image.save(output.join(name))?,

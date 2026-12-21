@@ -219,7 +219,7 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or(2500);
                 pause(hold).await;
                 let captured = gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
-                    w.draw(cx).clear();
+                    w.draw(cx).clear(cx);
                     w.present_if_needed();
                     match w.render_to_image() {
                         Ok(image) => image.save(&out).map_err(anyhow::Error::from),

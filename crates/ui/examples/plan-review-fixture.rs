@@ -162,7 +162,7 @@ fn main() -> anyhow::Result<()> {
             drop(state);
             let _ = gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                 window.disable_focus();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 window.remove_window();
             });
             pause(cx, 100).await;

@@ -290,7 +290,7 @@ fn main() -> anyhow::Result<()> {
             }.await;
             if let Err(error)=run {eprintln!("Approval capture failed: {error:#}"); *result.lock().unwrap()=Some(format!("{error:#}"));}
             drop(controls); drop(state);
-            let _=gpui::AnyWindowHandle::from(window).update(cx,|_,window,cx| {window.disable_focus(); window.draw(cx).clear(); window.remove_window();}); pause(cx,100).await; cx.update(|cx|cx.quit());
+            let _=gpui::AnyWindowHandle::from(window).update(cx,|_,window,cx| {window.disable_focus(); window.draw(cx).clear(cx); window.remove_window();}); pause(cx,100).await; cx.update(|cx|cx.quit());
         }).detach();
     });
     runtime.block_on(core.shutdown());
