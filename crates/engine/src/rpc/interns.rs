@@ -262,10 +262,77 @@ impl EngineRpc {
                     "ok": true,
                 }))
             }
+            "seed" => {
+                let repo_path = self.resolve_team_memory_seed_repo(&params)?;
+                let overwrite = params["overwrite"].as_bool().unwrap_or(false);
+                let command_id = params["commandId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("team-mem-seed-{}", uuid::Uuid::new_v4()));
+                let report = interns
+                    .team_memory_seed_from_repo(&repo_path, &command_id, overwrite)
+                    .map_err(failed)?;
+                RpcReply::value(&report)
+            }
             other => Err(RpcError::BadParams(format!(
                 "Unknown team_memory action: {other}"
             ))),
         }
+    }
+
+    /// Resolve the local repository directory for `TeamMemory { action: "seed" }`.
+    /// Accepts an explicit `spaceId`, an explicit `repoPath` (restricted to
+    /// registered spaces when called by an Intern), or falls back to the first
+    /// registered space on this device.
+    fn resolve_team_memory_seed_repo(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<std::path::PathBuf, RpcError> {
+        let from_intern = params.get("_internActor").is_some();
+        if let Some(space_id) = params["spaceId"].as_str().filter(|s| !s.trim().is_empty()) {
+            let space = self
+                .workspace
+                .space(space_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .ok_or_else(|| RpcError::BadParams("repository is not registered".into()))?;
+            if space.device_id != self.doc_host.device_id() {
+                return Err(RpcError::BadParams("repository device mismatch".into()));
+            }
+            return Ok(std::path::PathBuf::from(space.path));
+        }
+        if let Some(repo_path) = params["repoPath"].as_str().filter(|s| !s.trim().is_empty()) {
+            if from_intern {
+                let device = self.doc_host.device_id();
+                let spaces = self
+                    .workspace
+                    .read_spaces()
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let registered = spaces
+                    .into_iter()
+                    .any(|s| s.device_id == device && s.path == repo_path);
+                if !registered {
+                    return Err(RpcError::BadParams(
+                        "repoPath must match a registered repository on this device".into(),
+                    ));
+                }
+            }
+            return Ok(std::path::PathBuf::from(repo_path));
+        }
+        let device = self.doc_host.device_id();
+        let space = self
+            .workspace
+            .read_spaces()
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .into_iter()
+            .find(|s| s.device_id == device)
+            .ok_or_else(|| {
+                RpcError::BadParams(
+                    "No registered repository found on this device; pass spaceId or repoPath"
+                        .into(),
+                )
+            })?;
+        Ok(std::path::PathBuf::from(space.path))
     }
 
     pub fn set_website_connector(
