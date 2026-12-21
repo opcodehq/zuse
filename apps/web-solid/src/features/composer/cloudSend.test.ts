@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, queueHeader, queueParams, readSendError, rowRevision, runParams, runSelection, sendKind, steerParams, steersInto } from "./cloudSend";
+import { goalPill, queueHeader, queueParams, readSendError, rowRevision, runParams, runSelection, sendKind, steerParams, steersInto, taskCommandRequest } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const id = { chatId: "chat", commandId: "command", messageId: "message" };
@@ -70,4 +70,29 @@ test("a goal shows until it is complete", () => {
   assert.equal(goalPill({ objective: "Ship", status: "usageLimited" })?.title, "Goal · usage limit");
   assert.equal(goalPill({ objective: "Ship", status: "complete" }), null);
   assert.equal(goalPill(null), null);
+});
+
+test("typed taskCommandRequest builds direct server-admitted run, steer, and queue payloads", () => {
+  const asset = { assetId: "asset-1", originalName: "pic.png" };
+  const encoded = Buffer.from(JSON.stringify(asset)).toString("base64url");
+  const refs = [`cloud-asset://${encoded}/pic.png`, "/data/uploads/1-a.png"];
+
+  const run = taskCommandRequest(id, "run", "hi", "hi", selection, refs) as any;
+  assert.equal(run.commandId, "command");
+  assert.equal(run.sessionId, "chat");
+  assert.equal(run.wake, "explicit-resume");
+  assert.equal(run.action.type, "submit");
+  assert.deepEqual(run.action.attachments, [asset]);
+  assert.deepEqual(run.action.payload.request.attachments, ["/data/uploads/1-a.png"]);
+
+  const queued = taskCommandRequest(id, "queue", "later", "later", selection, refs) as any;
+  assert.equal(queued.wake, "preserve-sleep");
+  assert.equal(queued.action.type, "queue");
+  assert.deepEqual(queued.action.input.runSelection, selection);
+  assert.deepEqual(queued.action.input.attachments, [asset]);
+  assert.deepEqual(queued.action.input.computerFiles, ["/data/uploads/1-a.png"]);
+
+  const steer = taskCommandRequest(id, "steer", "nudge", "nudge", selection, []) as any;
+  assert.equal(steer.action.type, "submit");
+  assert.deepEqual(steer.action.payload, { kind: "steer", prompt: "nudge", messageId: "message" });
 });

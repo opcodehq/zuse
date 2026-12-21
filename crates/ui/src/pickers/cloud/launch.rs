@@ -201,6 +201,9 @@ pub(super) fn offers_in(
         {
             &context["taskOffers"]
         }
+        None if context["taskWorkspaceId"].is_string() && context["taskOffers"].is_object() => {
+            &context["taskOffers"]
+        }
         _ => match provider {
             Some(provider) => &context["providerOffers"][provider],
             None => &Value::Null,

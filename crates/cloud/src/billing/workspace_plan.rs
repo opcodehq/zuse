@@ -152,6 +152,46 @@ pub(crate) async fn billing_required(
     Ok(!paid_subscription(connection, owner, now).await?)
 }
 
+/// Unified workspace entitlement view separating UI subscription visibility
+/// (which intentionally includes settling `pending` checkouts) from compute
+/// execution eligibility and credit model eligibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceEntitlement {
+    pub subscription_visible: bool,
+    pub can_run_cloud: bool,
+    pub can_use_credits: bool,
+    pub execution_block: Option<&'static str>,
+}
+
+pub(crate) async fn entitlement(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<WorkspaceEntitlement, ApiError> {
+    let blocked = billing_required(connection, owner, now).await?;
+    let can_use_credits = credit_eligible(connection, owner, now).await?;
+    let subscription_visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM api_entitlements
+            WHERE account_id = $1
+              AND kind = 'cloud-workspace'
+              AND status IN ('pending', 'active', 'grace', 'ended')
+              AND (paid_through IS NULL OR paid_through > $2)
+        )",
+    )
+    .bind(owner)
+    .bind(now)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(WorkspaceEntitlement {
+        subscription_visible,
+        can_run_cloud: !blocked,
+        can_use_credits,
+        execution_block: blocked
+            .then_some(zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED),
+    })
+}
+
 pub(crate) async fn require_plan(
     connection: &mut sqlx::PgConnection,
     owner: &str,

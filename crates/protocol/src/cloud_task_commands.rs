@@ -128,7 +128,7 @@ pub enum WakePolicy {
 }
 /// Immutable agent choices saved with a queued item, not mutable conversation defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RunSelection {
     pub harness: crate::HarnessId,
     pub model: String,
@@ -136,6 +136,11 @@ pub struct RunSelection {
     #[serde(default)]
     pub model_options: serde_json::Map<String, serde_json::Value>,
     pub sandbox: crate::SandboxLevel,
+    /// Optional explicit payer for this turn (`credits` or a workspace/member
+    /// connection). Omitted by older clients; accepted additively by newer
+    /// servers without breaking version skew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer: Option<crate::cloud_launch::Payer>,
 }
 impl RunSelection {
     /// Whether a queued message chose the same agent, model, reasoning and
@@ -153,6 +158,11 @@ impl RunSelection {
         catalog: Option<&crate::cloud_catalog::CloudAgentModels>,
     ) -> bool {
         if self.harness != active.harness {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (&self.payer, &active.payer)
+            && a != b
+        {
             return false;
         }
         let catalog = catalog.filter(|catalog| catalog.id == active.harness);
@@ -206,7 +216,7 @@ impl RunSelection {
 }
 pub const QUEUE_RUN_SELECTION_VERSION: u32 = 1;
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Input {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_selection: Option<RunSelection>,
@@ -234,7 +244,7 @@ pub struct Input {
     pub source: Option<crate::slack::MessageSource>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Request {
     /// Client-minted once per logical action; retained across lost responses.
     pub command_id: String,
@@ -244,7 +254,7 @@ pub struct Request {
     pub wake: WakePolicy,
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Action {
     /// Persist an empty conversation before its first command or computer wake.
     #[serde(rename_all = "camelCase")]
@@ -405,6 +415,7 @@ mod steer_selection_tests {
             reasoning: Some(ReasoningLevel::Medium),
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
+            payer: None,
         };
         edit(&mut selection);
         selection
@@ -423,6 +434,7 @@ mod steer_selection_tests {
             reasoning: None,
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
+            payer: None,
         };
         let mut followup = active.clone();
         followup.reasoning = Some(ReasoningLevel::High);
@@ -435,6 +447,28 @@ mod steer_selection_tests {
             .model_options
             .insert("serviceTier".into(), json!("fast"));
         assert!(!followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+    }
+
+    #[test]
+    fn additive_fields_and_payer_mismatch_are_handled_safely() {
+        // Older/newer peers adding unknown fields must deserialize cleanly (version-skew.md).
+        let parsed: RunSelection = serde_json::from_value(json!({
+            "harness": "claude-code",
+            "model": "claude-opus-5-5",
+            "reasoning": "high",
+            "modelOptions": {},
+            "sandbox": "workspace-write",
+            "payer": {"kind": "credits"},
+            "futureFieldFromNewerClient": true
+        }))
+        .unwrap();
+        assert_eq!(parsed.payer, Some(crate::cloud_launch::Payer::Credits));
+
+        let mut other_payer = parsed.clone();
+        other_payer.payer = Some(crate::cloud_launch::Payer::Connection {
+            connection_id: "conn-1".into(),
+        });
+        assert!(!other_payer.steers_into(&parsed, Some(&claude())));
     }
 
     #[test]
