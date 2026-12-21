@@ -15931,6 +15931,60 @@ mod tests {
 
     use zuse_doc::MessagePart;
 
+    /// Owner, 2026-12-21: a finished cloud thread's report showed in the
+    /// Intern's chat as a bubble, "Sent by Context: Legion repo (…)" over
+    /// its status, turn, delivery and reply ids. It reads as one notice line
+    /// named as the Intern's lists name the thread, opening it when the
+    /// Intern knows it; nothing of the report's envelope shows.
+    #[test]
+    fn a_threads_report_shows_as_one_notice_line_never_its_envelope() {
+        use zuse_protocol::presentation::intern_message::{InternSender, ReportOutcome, parse};
+        let mut state = crate::state::AppState::default();
+        let intern: zuse_protocol::interns::Intern = serde_json::from_value(serde_json::json!({
+            "id": "wiz", "revision": 1,
+            "config": {"name": "Wiz 2.0", "purpose": "", "homeDeviceId": "", "workerDeviceId": "",
+                "repositories": [], "coordinatorModel": {"harness": "codex", "model": null},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3},
+            "status": "active", "coordinatorChatId": "zapper-wiz-0",
+            "previousCoordinatorChats": [], "decisions": [], "issues": [],
+            "workers": [{"chatId": "zapper-worker-1", "deviceId": "", "spaceId": "",
+                "followups": 0, "objective": "Journey copy for onboarding"}]
+        }))
+        .unwrap();
+        state.interns = vec![intern];
+        let report = zuse_protocol::presentation::intern_message::from_sender(
+            &InternSender {
+                intern_id: "wiz".into(),
+                chat_id: "zapper-worker-1".into(),
+                name: "Context: Legion repo (staging)".into(),
+                avatar: None,
+                activity: true,
+                person: None,
+            },
+            "Status: completed\nTurn: launch:workspace_e004\nDelivery: journey-copy-delegate-2\nReply: b458d1f4\nThe thread finished a turn on its own computer.",
+        );
+        let (sender, body) = parse(&report).unwrap();
+        let shown = thread_report(&state, &sender, body);
+        assert_eq!(
+            shown,
+            ThreadReport {
+                name: "Journey copy for onboarding".into(),
+                outcome: ReportOutcome::Finished,
+                updates: 1,
+                thread: Some("zapper-worker-1".into()),
+            }
+        );
+        // A thread its Intern does not list (yet): its sender's name, with
+        // nothing to open.
+        let mut unknown = sender.clone();
+        unknown.chat_id = "elsewhere".into();
+        unknown.name = "[Delegated by cloud workspace w1 session s1]\nAudit".into();
+        let shown = thread_report(&state, &unknown, "Status: waiting-input");
+        assert_eq!(shown.outcome, ReportOutcome::NeedsYou);
+        assert_eq!(shown.thread, None);
+        assert!(!shown.name.contains("Delegated"), "{}", shown.name);
+    }
+
     #[test]
     fn intern_reply_keeps_one_quote_and_the_user_message() {
         use crate::context_items::{extract_badges, upsert, with_contexts};
