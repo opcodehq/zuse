@@ -20,6 +20,7 @@
 - A cloud Intern's model picker lists the same Cloud models as a cloud chat and never stays on "Checking available agents"; anything it cannot load offers Retry.
 - A cloud computer stays connected through sign-in refreshes and brief connection drops. Retry and Refresh access reconnect it instead of leaving the chat stuck on "Cloud access ended".
 - The Interns icon opens your Interns instead of New Intern while the list is still loading.
+- The app no longer hangs while it reconnects to a paired computer.
 - Deleting a workspace asks for the right confirmation, is limited to its owner and cleans up everything it created.
 
 ## 0.29.0 - 2026-12-21
