@@ -339,14 +339,22 @@ fn queue_and_send_next(gate: &mut Gate) -> Result<(), String> {
     )?;
     gate.note(format!("asked for a long task: {how}"));
     gate.wait_clean(
-        "the Intern works on it (the working line shows)",
+        "the Intern is running the task (its `sleep 90` call shows and the working line is up)",
         Duration::from_secs(180),
         |gate| {
+            // The working line shows as soon as a message is sent; only a
+            // turn that is really running makes the next message queue.
             let screen = gate.screen();
-            if screen.line.starts_with("working") || screen.line.starts_with("subagents") {
+            let working =
+                screen.line.starts_with("working") || screen.line.starts_with("subagents");
+            let running = screen
+                .tools
+                .iter()
+                .any(|tool| tool.contains("sleep 90") && !tool.contains(" -> "));
+            if working && running {
                 Ok(())
             } else {
-                Err(screen.brief())
+                Err(format!("{}; tools {:?}", screen.brief(), screen.tools))
             }
         },
     )?;
