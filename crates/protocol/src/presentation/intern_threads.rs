@@ -133,6 +133,7 @@ pub fn thread_label(intern: &Intern, chat_id: &str, chat_title: Option<&str>) ->
             title => format!("{} \u{b7} {title}", issue.code()),
         };
     }
+    let chat_title = chat_title.map(without_delegation_header);
     if let Some(title) = chat_title.map(single_line).filter(|title| {
         // A worker's first prompt is the handoff envelope; a chat named
         // from it says nothing, so fall through to the objective.
@@ -145,8 +146,80 @@ pub fn thread_label(intern: &Intern, chat_id: &str, chat_title: Option<&str>) ->
         .workers
         .iter()
         .find(|worker| worker.chat_id == chat_id)
-        .map(|worker| single_line(&worker.objective))
+        .map(|worker| single_line(without_delegation_header(&worker.objective)))
         .filter(|objective| !objective.trim().is_empty())
         .map(|objective| objective.chars().take(OBJECTIVE_CHARS).collect())
         .unwrap_or_else(|| "Earlier thread".into())
+}
+
+/// Opens the prompt a thread delegated from a cloud conversation runs with:
+/// it tells the thread's agent where the work came from. It is for the agent
+/// only; no title, tab, panel or list ever shows it.
+pub const DELEGATION_HEADER: &str = "[Delegated by cloud workspace ";
+
+/// The prompt a delegated thread's agent receives: [`DELEGATION_HEADER`]
+/// naming the delegating conversation, then the task.
+pub fn delegated_prompt(workspace: &str, session: &str, task: &str) -> String {
+    format!("{DELEGATION_HEADER}{workspace} session {session}]\n{task}")
+}
+
+/// `text` without a leading [`DELEGATION_HEADER`] line: the task as its
+/// author wrote it. A title cut inside the header (it was named from the
+/// prompt's first line) is all header, so nothing is left.
+pub fn without_delegation_header(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with(DELEGATION_HEADER) {
+        return text;
+    }
+    match trimmed.split_once(']') {
+        Some((_, rest)) => rest.trim_start(),
+        None => "",
+    }
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    #[test]
+    fn thread_titles_never_show_the_delegation_header() {
+        let prompt = delegated_prompt("w1", "s1", "Audit the sitemap\nDetails");
+        assert!(prompt.starts_with(DELEGATION_HEADER));
+        assert_eq!(
+            without_delegation_header(&prompt),
+            "Audit the sitemap\nDetails"
+        );
+        // Named from the prompt's first line, cut short.
+        assert_eq!(
+            without_delegation_header("[Delegated by cloud workspace w1 se"),
+            ""
+        );
+        assert_eq!(without_delegation_header("Fix login"), "Fix login");
+
+        let intern: Intern = serde_json::from_value(serde_json::json!({
+            "id": "seo", "revision": 1,
+            "config": {"name": "seo agent", "purpose": "", "homeDeviceId": "", "workerDeviceId": "",
+                "repositories": [], "coordinatorModel": {"harness": "codex", "model": null},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3},
+            "status": "active", "coordinatorChatId": "intern-seo-0",
+            "previousCoordinatorChats": [], "decisions": [], "issues": [],
+            "workers": [{"chatId": "w", "deviceId": "", "spaceId": "", "followups": 0,
+                "objective": prompt}]
+        }))
+        .unwrap();
+        for title in [
+            Some("[Delegated by cloud workspace w1 session s1]"),
+            Some("[Delegated by cloud workspace w1 se"),
+            None,
+        ] {
+            assert_eq!(
+                thread_label(&intern, "w", title),
+                "Audit the sitemap Details"
+            );
+        }
+        assert_eq!(
+            thread_label(&intern, "w", Some("Sitemap audit")),
+            "Sitemap audit"
+        );
+    }
 }

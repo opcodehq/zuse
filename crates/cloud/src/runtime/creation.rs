@@ -1625,7 +1625,10 @@ impl RuntimeControl {
 /// blocks often open with blank lines or table padding, so the literal first
 /// line is not enough. Only a message with no text falls back to the branch.
 fn launch_title(first_message: Option<&str>, branch: &str) -> String {
+    // A delegated thread is named for its task, never for the header that
+    // tells its agent where the task came from.
     let text = first_message
+        .map(zuse_protocol::presentation::intern_threads::without_delegation_header)
         .map(zuse_protocol::attachment_mentions::attachment_mention_prompt)
         .unwrap_or_default();
     let line = text
