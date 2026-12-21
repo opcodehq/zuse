@@ -77,7 +77,17 @@ test("typed taskCommandRequest builds direct server-admitted run, steer, and que
   const encoded = Buffer.from(JSON.stringify(asset)).toString("base64url");
   const refs = [`cloud-asset://${encoded}/pic.png`, "/data/uploads/1-a.png"];
 
-  const run = taskCommandRequest(id, "run", "hi", "hi", selection, refs) as any;
+  type RunReq = {
+    commandId: string;
+    sessionId: string;
+    wake: string;
+    action: {
+      type: string;
+      attachments: unknown[];
+      payload: { request: { attachments: string[] } };
+    };
+  };
+  const run = taskCommandRequest(id, "run", "hi", "hi", selection, refs) as unknown as RunReq;
   assert.equal(run.commandId, "command");
   assert.equal(run.sessionId, "chat");
   assert.equal(run.wake, "explicit-resume");
@@ -85,14 +95,31 @@ test("typed taskCommandRequest builds direct server-admitted run, steer, and que
   assert.deepEqual(run.action.attachments, [asset]);
   assert.deepEqual(run.action.payload.request.attachments, ["/data/uploads/1-a.png"]);
 
-  const queued = taskCommandRequest(id, "queue", "later", "later", selection, refs) as any;
+  type QueueReq = {
+    wake: string;
+    action: {
+      type: string;
+      input: {
+        runSelection: typeof selection;
+        attachments: unknown[];
+        computerFiles: string[];
+      };
+    };
+  };
+  const queued = taskCommandRequest(id, "queue", "later", "later", selection, refs) as unknown as QueueReq;
   assert.equal(queued.wake, "preserve-sleep");
   assert.equal(queued.action.type, "queue");
   assert.deepEqual(queued.action.input.runSelection, selection);
   assert.deepEqual(queued.action.input.attachments, [asset]);
   assert.deepEqual(queued.action.input.computerFiles, ["/data/uploads/1-a.png"]);
 
-  const steer = taskCommandRequest(id, "steer", "nudge", "nudge", selection, []) as any;
+  type SteerReq = {
+    action: {
+      type: string;
+      payload: { kind: string; prompt: string; messageId: string };
+    };
+  };
+  const steer = taskCommandRequest(id, "steer", "nudge", "nudge", selection, []) as unknown as SteerReq;
   assert.equal(steer.action.type, "submit");
   assert.deepEqual(steer.action.payload, { kind: "steer", prompt: "nudge", messageId: "message" });
 });
