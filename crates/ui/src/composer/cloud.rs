@@ -307,6 +307,20 @@ impl Composer {
         if !config.is_object() {
             config = json!({});
         }
+        // Before its computer lists the chat (asleep, starting, or never
+        // connected here), an Intern's coordinator runs its Intern's model,
+        // with full access (Interns run full access).
+        if let Some(model) = state
+            .coordinator_for_chat(&chat)
+            .map(|intern| intern.config.coordinator_model.clone())
+        {
+            config["agent"] = json!(model.harness);
+            config["model"] = json!(model.model);
+            if let Some(options) = model.model_options {
+                config["modelOptions"] = Value::Object(options);
+            }
+            config["runtimeMode"] = json!("full-access");
+        }
         if let Some(chat_config) = state.selected_chat_row().and_then(|row| row.config.as_ref()) {
             config["agent"] = serde_json::to_value(chat_config.harness).unwrap_or(Value::Null);
             config["model"] = json!(chat_config.model);
@@ -319,7 +333,10 @@ impl Composer {
         if let Some(local) = crate::computers::local_engine(cx) {
             target.controller = local;
         }
+        let asleep = state.computer_asleep();
         self.set_cloud_task(target, config, cx);
+        // A message to a sleeping computer asks the server to wake it.
+        self.set_cloud_task_sleeping(asleep);
     }
 
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
