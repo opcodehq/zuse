@@ -180,7 +180,7 @@ function Unlimited() {
       <Group title="Unlimited open models" help={UNLIMITED_TIP} action={<Show when={state()}>{(s) => <Badge tone={s().tone}>{s().label}</Badge>}</Show>}>
         <Row
           title={state()?.line ?? `${dollars(offer()?.priceMicros ?? 0)}/mo`}
-          description="Open models like Qwen and GLM without using credits"
+          description="Open models like DeepSeek, Kimi, Qwen and GLM without using credits"
           action={
             <Show
               when={offer()}
