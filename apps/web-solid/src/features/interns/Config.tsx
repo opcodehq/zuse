@@ -18,7 +18,9 @@ import { defaultAvatar } from "./Avatar";
 import { CharacterPicker, MemoryOptions } from "./CharacterPicker";
 import { hostedInterns } from "./cloud";
 import { NewCloudIntern } from "./NewCloudIntern";
+import { StarterTemplates } from "./StarterTemplates";
 import { command, commandState, openIntern } from "./state";
+import { applyInternTemplate, type InternTemplate } from "./templates";
 
 export function ConfigPage() {
   const id = () =>
@@ -69,11 +71,17 @@ function ConfigForm(props: { existing?: Intern }) {
   const [draft, setDraft] = createSignal<InternConfig>(() =>
     untrack(() => structuredClone(snapshot(initial()))),
   );
+  const [templateId, setTemplateId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const change = <K extends keyof InternConfig>(
     key: K,
     value: InternConfig[K],
   ) => setDraft((d) => ({ ...d, [key]: value }));
+  const applyTemplate = (template: InternTemplate) => {
+    setDraft((d) => applyInternTemplate(d, template));
+    setTemplateId(template.id);
+    setError(null);
+  };
   const devices = createMemo(() => Object.values(state.devices));
   const save = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -117,6 +125,12 @@ function ConfigForm(props: { existing?: Intern }) {
         when it needs a decision and keeps its notes between conversations.
       </p>
       <form onSubmit={save} class="zp-form">
+        <Show when={!props.existing}>
+          <StarterTemplates
+            selectedId={templateId()}
+            onSelect={applyTemplate}
+          />
+        </Show>
         <label>
           Name
           <input
