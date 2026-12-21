@@ -278,18 +278,9 @@ impl Slack {
                     .await,
             );
         }
-        // The most recent ones, within a small budget.
-        let mut kept: Vec<String> = vec![];
-        let mut size = 0;
-        for line in lines.into_iter().rev().take(BETWEEN_LIMIT) {
-            size += line.len();
-            if size > BETWEEN_BYTES {
-                break;
-            }
-            kept.push(line);
-        }
-        kept.reverse();
-        kept.join("\n")
+        // The most recent ones whole, within a budget; what is left out or
+        // cut is said in the text, never dropped silently.
+        super::context::quoted_lines(lines, BETWEEN_BYTES, BETWEEN_LIMIT).join("\n")
     }
     async fn channel_routes(&self, e: &Event) -> Result<Vec<Route>, ApiError> {
         let rows = sqlx::query("SELECT z.workspace_id,z.zapper_id,z.route_number FROM zuse_rust_slack_zappers z JOIN zuse_rust_slack_installs i USING(team_id) WHERE z.team_id=$1 AND z.channel_id=$2 AND z.account_id=i.scope_owner ORDER BY z.route_number")
@@ -508,6 +499,11 @@ impl Slack {
                 between_people: Some(&between),
             }
             .prompt();
+            if e.text.len() > wire::MAX_TEXT_BYTES {
+                e.result =
+                    Some("This request is too long. Shorten it, or continue in Zuse.".into());
+                return self.save(e, "finish", 0).await;
+            }
             e.session = Some(intern.coordinator_chat_id);
             let conflicting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND (workspace_id IS DISTINCT FROM $4 OR zapper_id IS DISTINCT FROM $5))")
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&workspace).bind(&intern_id).fetch_one(&self.pool).await?;
@@ -771,5 +767,6 @@ pub(crate) async fn queue_worker_reply(
 
 /// At most this many between-people replies ride with a request…
 const BETWEEN_LIMIT: usize = 20;
-/// …within this many bytes.
-const BETWEEN_BYTES: usize = 8_000;
+/// …within this many bytes. The request itself (up to Slack's 40,000
+/// characters) rides on top, inside a task command's 128 KiB text bound.
+const BETWEEN_BYTES: usize = 24_000;
