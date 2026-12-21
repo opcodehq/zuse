@@ -607,13 +607,15 @@ impl Pickers {
             binding.choice.as_ref().is_some_and(|choice| {
                 binding.running_choice.as_ref().is_none_or(|running| {
                     let selection =
-                        |choice: &ChatConfig| zuse_protocol::cloud_task_commands::RunSelection {
-                            harness: choice.harness,
-                            model: choice.model.clone().unwrap_or_default(),
-                            reasoning: choice.reasoning,
-                            model_options: choice.model_options.clone(),
-                            sandbox: choice.sandbox,
-                            payer: None,
+                        |choice: &ChatConfig, payer: Option<zuse_protocol::cloud_launch::Payer>| {
+                            zuse_protocol::cloud_task_commands::RunSelection {
+                                harness: choice.harness,
+                                model: choice.model.clone().unwrap_or_default(),
+                                reasoning: choice.reasoning,
+                                model_options: choice.model_options.clone(),
+                                sandbox: choice.sandbox,
+                                payer,
+                            }
                         };
                     let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {
                         catalog
@@ -621,7 +623,8 @@ impl Pickers {
                             .iter()
                             .find(|agent| agent.id == running.harness)
                     });
-                    !selection(choice).steers_into(&selection(running), catalog)
+                    !selection(choice, self.cloud_task_payer())
+                        .steers_into(&selection(running, None), catalog)
                 })
             })
         })
@@ -632,6 +635,45 @@ impl Pickers {
             choice,
             self.cloud.catalog.as_ref(),
         ))
+    }
+    /// Resolve the explicit `Payer` for the currently selected cloud model from
+    /// the loaded `Offers` (returns `None` when offers aren't published yet).
+    pub(crate) fn cloud_task_payer(&self) -> Option<zuse_protocol::cloud_launch::Payer> {
+        use zuse_protocol::cloud_launch::{Billing, OfferPayer, Payer};
+        let choice = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .and_then(|b| b.choice.as_ref())?;
+        let model = choice.model.as_deref()?;
+        if matches!(Billing::of(choice.harness, model), Some(Billing::Credits)) {
+            return Some(Payer::Credits);
+        }
+        let target_agent = Billing::of(choice.harness, model)
+            .and_then(Billing::agent)
+            .unwrap_or(choice.harness);
+        let preferred_conn = self
+            .cloud
+            .connection_choices
+            .borrow()
+            .get(&target_agent)
+            .cloned();
+        self.cloud
+            .offers
+            .offers
+            .iter()
+            .filter(|offer| offer.agent == target_agent && offer.resolve(model).is_some())
+            .find_map(|offer| match &offer.payer {
+                OfferPayer::Connection { connection_id, .. }
+                    if preferred_conn.is_none()
+                        || preferred_conn.as_deref() == Some(connection_id.as_str()) =>
+                {
+                    Some(Payer::Connection {
+                        connection_id: connection_id.clone(),
+                    })
+                }
+                _ => None,
+            })
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(

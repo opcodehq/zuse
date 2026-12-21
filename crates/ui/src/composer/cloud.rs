@@ -539,10 +539,15 @@ impl Composer {
             self.refuse(Refusal::CloudChoiceIncomplete, cx);
             return None;
         }
+        let payer = self.pickers.read(cx).cloud_task_payer();
         let sandbox = resolved.sandbox;
         let queue = kind == SendKind::Queue;
         let action = if queue {
-            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":{"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox}},"holdForTurnEnd":true})
+            let mut run_selection = json!({"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox});
+            if let Some(payer) = payer {
+                run_selection["payer"] = json!(payer);
+            }
+            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":run_selection},"holdForTurnEnd":true})
         } else {
             json!({"type":"submit","messageId":message,"payload":{"kind":"run","messageId":message,"request":{
                 "prompt":prompt,"harness":harness,"model":model,"reasoning":resolved.reasoning,
