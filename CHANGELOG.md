@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.29.1 - 2026-12-21
+
+### Added
+
+- New Intern offers one-click starter templates.
+- Interns can share a short handoff digest of shipped work and what the team has learned, and new team memory starts from your repository's guidance files.
+
+### Changed
+
+- Switching to a workspace you have opened before no longer waits for the server.
+- A new Intern shows its name and a thinking line from the moment it opens, never a blank pane.
+
+### Fixed
+
+- Interns in team workspaces take your answers and messages. Their cloud computers now answer the app, like personal ones.
+- A cloud Intern's model picker lists the same Cloud models as a cloud chat and never stays on "Checking available agents"; anything it cannot load offers Retry.
+- A cloud computer stays connected through sign-in refreshes and brief connection drops. Retry and Refresh access reconnect it instead of leaving the chat stuck on "Cloud access ended".
+- The Interns icon opens your Interns instead of New Intern while the list is still loading.
+- Deleting a workspace asks for the right confirmation, is limited to its owner and cleans up everything it created.
+
 ## 0.29.0 - 2026-12-21
 
 ### Added
