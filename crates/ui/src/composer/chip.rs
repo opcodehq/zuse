@@ -415,7 +415,14 @@ pub(crate) fn paint_chip(
         }
         ChipIcon::PluginLogo(logo) => match logo.clone().use_render_image(window, cx) {
             Some(render) => {
-                let _ = window.paint_image(bounds, bounds, gpui::Corners::all(px(3.0)), render, 0, false);
+                let _ = window.paint_image(
+                    bounds,
+                    bounds,
+                    gpui::Corners::all(px(3.0)),
+                    render,
+                    0,
+                    false,
+                );
             }
             // Still decoding: the plug holds the well meanwhile.
             None => {
