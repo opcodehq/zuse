@@ -127,7 +127,7 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
         .configure_scope_authority(
             Arc::new(crate::github::native::admission_fixture::PersonalIdentity),
             Some(github.github.clone()),
-            vec![],
+            false,
         )
         .unwrap();
     let mut store = crate::store::Store::from_pool(pool.clone());

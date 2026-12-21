@@ -134,7 +134,6 @@ async fn bootstrap_storage_bind_is_idempotent_and_fenced_on_gateway_commit() {
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(control.clone()),
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },

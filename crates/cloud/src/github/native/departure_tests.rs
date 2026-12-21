@@ -44,11 +44,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
             .unwrap(),
     ));
     control
-        .configure_scope_authority(
-            Arc::new(BrowserIdentity),
-            Some(independent.clone()),
-            vec!["team".into()],
-        )
+        .configure_scope_authority(Arc::new(BrowserIdentity), Some(independent.clone()), true)
         .unwrap();
     for migration in [
         include_str!("../../../migrations/0002_gateway_leases.sql"),
@@ -142,7 +138,11 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .command_lease("task", "runtime-fixture", &lease_request, now())
         .await
         .unwrap();
-    assert_eq!(slack.leases.len(), 1, "a member's Slack request is delivered");
+    assert_eq!(
+        slack.leases.len(),
+        1,
+        "a member's Slack request is delivered"
+    );
     let slack = &slack.leases[0];
     assert_eq!(slack.command.command_id, "slack-request");
     assert_eq!(

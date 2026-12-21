@@ -161,7 +161,6 @@ impl Fixture {
             store,
             identity: people.clone(),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(Arc::new(runtime)),
             gateway: Arc::new(Hub::default()),
         };
@@ -485,7 +484,6 @@ async fn sole_owner_keeps_access_until_a_workspace_has_another_owner() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
     f.state.organizations_enabled = true;
-    f.state.organization_ids = Arc::new(vec!["team".into()]);
     f.state.store.workspace_directory =
         Some(Arc::new(WorkosDirectory::fixture(origin.parse().unwrap())));
 
@@ -543,7 +541,6 @@ async fn deleting_the_only_members_account_queues_workspace_closure() {
         .unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, directory).await.unwrap() });
     fixture.state.organizations_enabled = true;
-    fixture.state.organization_ids = Arc::new(vec!["team".into()]);
     fixture.state.store.workspace_directory = Some(Arc::new(WorkosDirectory::fixture(origin)));
 
     let (status, impact) = fixture

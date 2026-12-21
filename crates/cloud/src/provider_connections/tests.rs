@@ -387,7 +387,6 @@ fn router(db: &Db, enabled: bool) -> axum::Router {
             store,
             identity: Arc::new(Accounts),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: None,
             gateway: Arc::new(crate::gateway::Hub::default()),
         },

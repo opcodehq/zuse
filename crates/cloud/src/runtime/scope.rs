@@ -35,7 +35,7 @@ struct Observation {
 pub struct ScopeAuthority {
     pub(super) identity: Arc<dyn Identity>,
     pub(super) github: Option<Arc<crate::github::native::NativeGithub>>,
-    pub(super) organizations: Vec<String>,
+    pub(super) organizations_enabled: bool,
     personal_workspaces: tokio::sync::Mutex<std::collections::HashSet<String>>,
     members:
         tokio::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<Option<Observation>>>>>,
@@ -75,13 +75,13 @@ impl RuntimeControl {
         &self,
         identity: Arc<dyn Identity>,
         github: Option<Arc<crate::github::native::NativeGithub>>,
-        organizations: Vec<String>,
+        organizations_enabled: bool,
     ) -> Result<(), ApiError> {
         self.scope_authority
             .set(Arc::new(ScopeAuthority {
                 identity,
                 github,
-                organizations,
+                organizations_enabled,
                 members: Default::default(),
                 personal_workspaces: Default::default(),
             }))
@@ -190,20 +190,6 @@ impl RuntimeControl {
             .scope_authority
             .get()
             .ok_or_else(|| ApiError::conflict("workspace_scope_authority_required"))?;
-        if !authority.organizations.iter().any(|id| id == org) {
-            let installed: bool =
-                sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
-                    .fetch_one(&self.pool)
-                    .await?;
-            let registered = if installed {
-                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_workspace_provisioning WHERE organization_id=$1)").bind(org).fetch_one(&self.pool).await?
-            } else {
-                false
-            };
-            if !registered {
-                return Err(ApiError::forbidden("organization_workspaces_disabled"));
-            }
-        }
         let mut enrollment:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
         let enrollment_observation = enrollment.clone();
         let key = (actor.to_owned(), org.to_owned());
@@ -226,12 +212,15 @@ impl RuntimeControl {
         }) {
             current.membership.clone()
         } else {
-            let membership = authority.identity.membership(actor, org).await?;
-            if membership.status != "active"
-                || membership.user_id != actor
-                || membership.organization_id != org
-                || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
-                    .is_some_and(|role| role.can_run())
+            let membership = crate::access::organization_member(
+                authority.identity.as_ref(),
+                authority.organizations_enabled,
+                actor,
+                org,
+            )
+            .await?;
+            if !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
+                .is_some_and(|role| role.can_run())
             {
                 return Err(ApiError::forbidden("organization_access_denied"));
             }
@@ -668,7 +657,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         control
-            .configure_scope_authority(identity.clone(), None, vec!["team".into()])
+            .configure_scope_authority(identity.clone(), None, true)
             .unwrap();
         let policy = json!({"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[],"revision":1});
         sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','task','rust',1)")

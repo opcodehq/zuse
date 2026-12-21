@@ -141,7 +141,7 @@ impl RuntimeControl {
                 .scope_authority
                 .get()
                 .ok_or_else(|| ApiError::forbidden("workspace_scope_authority_required"))?;
-            if !authority.organizations.iter().any(|s| s == org) {
+            if !authority.organizations_enabled {
                 return Err(ApiError::forbidden("organization_workspaces_disabled"));
             }
             for member in authority.identity.organization_members(org).await? {

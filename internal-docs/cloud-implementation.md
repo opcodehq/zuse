@@ -467,7 +467,6 @@ Configuration:
 | `WORKOS_JWKS_URL` | Existing WorkOS JWKS URL derived from the client ID |
 | `WORKOS_API_KEY` | Required for live organization membership reads; remains server-side |
 | `ORGANIZATION_WORKSPACES_ENABLED` | Defaults false |
-| `ZUSE_CLOUD_ORGANIZATION_IDS` | Explicit migration allowlist; default empty denies all org access |
 | `ZUSE_CLOUD_ALLOWED_ORIGINS` | Comma-separated exact HTTPS browser origins; empty denies cross-origin browser access |
 | `ZUSE_CLOUD_RUNTIME_WRITES` | Defaults disabled; literal `true` enables owner-fenced bootstrap/ACK/renewal |
 | `CLOUD_DATA_ENCRYPTION_KEY` | Existing master key required for runtime writes; legacy fallback `CLOUD_CREDENTIAL_VAULT_KEY` |

@@ -47,6 +47,14 @@ mod hosted_controller_tests {
         if org.as_deref() == Some("org-a") && user != "actor-a" {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
+        if path == "/v1/workspaces" {
+            let workspaces = if user == "actor-a" {
+                json!([{"id":"org-a"}])
+            } else {
+                json!([])
+            };
+            return axum::Json(json!({"workspaces":workspaces})).into_response();
+        }
         if path == "/v1/cloud/workspaces/workspace/task-commands" {
             let bytes = axum::body::to_bytes(request.into_body(), 128 * 1024)
                 .await
@@ -75,7 +83,6 @@ mod hosted_controller_tests {
             auth,
             scope,
             controller_id: format!("controller-{actor}"),
-            organizations: Arc::new(vec!["org-a".into()]),
             requests: Arc::new(Semaphore::new(32)),
             login_slots: Arc::new(Semaphore::new(4)),
             shared_requests: Arc::new(Semaphore::new(32)),
@@ -193,6 +200,10 @@ mod hosted_controller_tests {
             .lock()
             .unwrap()
             .push((verb, path.clone(), scope, actor.clone(), body.clone()));
+        if path == "/v1/workspaces" {
+            return axum::Json(json!({"workspaces":[{"id":"org-a"},{"id":"org-b"}]}))
+                .into_response();
+        }
         if path == "/v1/organizations" {
             return axum::Json(json!([
                 {"id":"org-a","name":"Team A","role":"owner"},

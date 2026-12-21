@@ -145,7 +145,7 @@ async fn durable_join_seats_invitations_races_and_uncertain_workos_recovery() {
         pool.clone(),
         directory.clone(),
         Arc::new(FakeRoster),
-        vec!["team".into()],
+        crate::access_policy::Accounts::listed(["organization:team".to_owned()]),
     );
     let now = chrono::Utc::now().timestamp_millis();
     let (a, b) = tokio::join!(
@@ -236,7 +236,7 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
         pool.clone(),
         directory.clone(),
         Arc::new(FakeRoster),
-        vec!["team".into()],
+        crate::access_policy::Accounts::listed(["organization:team".to_owned()]),
     );
     let now = chrono::Utc::now().timestamp_millis();
     let mut prior = member("returning");

@@ -134,7 +134,6 @@ async fn main() -> anyhow::Result<()> {
         store: Store::from_pool(pool).with_plugin_control(host),
         identity: Arc::new(LocalIdentity),
         organizations_enabled: false,
-        organization_ids: Arc::new(vec![]),
         runtime: None,
         gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
     };

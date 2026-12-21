@@ -59,7 +59,6 @@ pub struct AppState {
     pub store: Store,
     pub identity: Arc<dyn Identity>,
     pub organizations_enabled: bool,
-    pub organization_ids: Arc<Vec<String>>,
     pub runtime: Option<Arc<RuntimeControl>>,
     pub gateway: Arc<Hub>,
 }
@@ -109,45 +108,14 @@ impl AppState {
         headers: &HeaderMap,
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
-        let mut organizations = self.organization_ids.as_ref().clone();
-        if self.organizations_enabled {
-            if let Some(org) = headers
-                .get("x-zuse-workspace")
-                .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.strip_prefix("organization:"))
-            {
-                if !organizations.iter().any(|id| id == org)
-                    && self.store.registered_workspace_organization(org).await?
-                {
-                    organizations.push(org.to_owned());
-                }
-            }
-        }
         let access = access::authorize(
             self.identity.as_ref(),
             headers,
             kind,
             self.organizations_enabled,
-            &organizations,
         )
         .await?;
         Ok(access)
-    }
-
-    /// All organizations enabled on this deployment: the union of statically
-    /// configured `ZUSE_CLOUD_ORGANIZATION_IDS` and self-serve workspaces
-    /// provisioned in `zuse_workspace_provisioning`.
-    pub(crate) async fn enabled_organization_ids(&self) -> Result<Vec<String>, ApiError> {
-        if !self.organizations_enabled {
-            return Ok(Vec::new());
-        }
-        let mut ids = self.organization_ids.as_ref().clone();
-        for org in self.store.registered_workspace_organizations().await? {
-            if !ids.iter().any(|existing| existing == &org) {
-                ids.push(org);
-            }
-        }
-        Ok(ids)
     }
 }
 
@@ -203,7 +171,6 @@ mod gateway_listener_tests {
                 store: Store::from_pool(pool),
                 identity: Arc::new(UnusedIdentity),
                 organizations_enabled: false,
-                organization_ids: Arc::new(vec![]),
                 runtime: None,
                 gateway: Arc::new(Hub::default()),
             },
@@ -3985,27 +3952,15 @@ async fn github_browser_access(
             .owner
             .strip_prefix("organization:")
             .ok_or_else(|| ApiError::forbidden("github_browser_scope_mismatch"))?;
-        if !state.organizations_enabled
-            || (!state
-                .organization_ids
-                .iter()
-                .any(|id| id == organization_id)
-                && !state
-                    .store
-                    .registered_workspace_organization(organization_id)
-                    .await?)
-        {
-            return Err(ApiError::forbidden("organization_workspaces_disabled"));
-        }
-        let member = state
-            .identity
-            .membership(&actor.account_id, organization_id)
-            .await?;
-        if member.status != "active"
-            || member.user_id != actor.account_id
-            || member.organization_id != organization_id
-            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
-                .is_some_and(|role| role.can_run())
+        let member = access::organization_member(
+            state.identity.as_ref(),
+            state.organizations_enabled,
+            &actor.account_id,
+            organization_id,
+        )
+        .await?;
+        if !zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+            .is_some_and(|role| role.can_run())
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
@@ -4825,7 +4780,6 @@ mod http_compression_and_etag_tests {
             store,
             identity: Arc::new(RejectIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::default(),
             runtime: None,
             gateway: Arc::new(Hub::default()),
         };
