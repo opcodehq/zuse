@@ -1,10 +1,21 @@
 //! One owner for native configuration watches, coalesced writes and uncertainty.
+//!
+//! A pick is never refused because the chat's computer is asleep, waking,
+//! reconnecting or not yet confirmed. It becomes the chat's desired
+//! configuration at once (shown in the picker and carried by the next send)
+//! and waits in [`Pending`] until the computer's saved choices are confirmed;
+//! then it is written like any other pick. Only a write that was sent and
+//! whose outcome is unknown is never replayed.
 use crate::state::AppState;
 use gpui::{Context, Task};
 use std::{collections::HashMap, time::Duration};
 use zuse_protocol::{Chat, ChatConfig, ChatConfigPatch};
 use zuse_rpc::{ChatConfigTarget, RpcClient, RpcError, methods};
 
+/// The user's choices for one chat that the host has not saved yet. While a
+/// write is on its way (`tasks` holds its key) newer picks wait in `queued`;
+/// with no write on its way the whole of `queued` waits for the host's
+/// saved choices to be confirmed, then goes as one write.
 struct Pending {
     id: uuid::Uuid,
     target: ChatConfigTarget,
@@ -43,6 +54,9 @@ fn configuration_watch_notice(error: Option<&RpcError>) -> Option<String> {
 struct Outcome {
     snapshot: Option<Option<ChatConfig>>,
     error: Option<String>,
+    /// A write may have reached the host. False when the first read failed,
+    /// so the choices can wait and go again without replaying anything.
+    attempted: bool,
 }
 
 async fn save(
@@ -57,6 +71,7 @@ async fn save(
             return Outcome {
                 snapshot: None,
                 error: Some(error.to_string()),
+                attempted: false,
             };
         }
     };
@@ -64,13 +79,17 @@ async fn save(
         return Outcome {
             snapshot: Some(before),
             error: None,
+            attempted: false,
         };
     }
+    // The user's explicit pick is the last writer: it lands on top of
+    // whatever the host saved meanwhile, field by field.
     let desired = patch.apply_to(before.as_ref().unwrap_or(&fallback));
     if before.as_ref() == Some(&desired) {
         return Outcome {
             snapshot: Some(before),
             error: None,
+            attempted: false,
         };
     }
     let error = client
@@ -84,6 +103,7 @@ async fn save(
         Ok(config) => Outcome {
             snapshot: Some(config),
             error,
+            attempted: true,
         },
         Err(read) => Outcome {
             snapshot: None,
@@ -91,6 +111,7 @@ async fn save(
                 Some(write) => format!("{write}. Could not read saved choices: {read}"),
                 None => format!("Could not confirm saved choices: {read}"),
             }),
+            attempted: true,
         },
     }
 }
@@ -107,10 +128,41 @@ impl AppState {
         })
     }
 
+    /// A configuration write for the selected chat is on its way to its
+    /// host. A pick waiting for the host to be confirmed is not saving: it
+    /// is already the chat's choice, and nothing dims or waits for it.
     pub(crate) fn configuration_saving(&self) -> bool {
         self.selected_chat
             .as_ref()
-            .is_some_and(|id| self.chat_configuration.pending.contains_key(id))
+            .is_some_and(|id| self.chat_configuration.tasks.contains_key(id))
+    }
+
+    /// The host's saved choices for `target` are confirmed over a live
+    /// engine, so a waiting pick can be written now.
+    fn configuration_ready(&self, target: &ChatConfigTarget) -> bool {
+        self.engine().is_some()
+            && self.chat_configuration.target.as_ref() == Some(target)
+            && self.chat_configuration.confirmed.is_some()
+    }
+
+    /// Write the chat's waiting picks once its host is confirmed. Nothing
+    /// happens while a write is already on its way; its completion sends
+    /// what queued behind it.
+    fn flush_waiting_configuration(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.chat_configuration.tasks.contains_key(chat_id) {
+            return;
+        }
+        let Some(target) = self
+            .chat_configuration
+            .pending
+            .get(chat_id)
+            .map(|pending| pending.target.clone())
+        else {
+            return;
+        };
+        if self.configuration_ready(&target) {
+            self.pump_configuration(chat_id.to_owned(), cx);
+        }
     }
 
     /// A configuration change for the selected chat is saving or its result
@@ -245,6 +297,20 @@ impl AppState {
                                     ) {
                                         changed = true;
                                     }
+                                    // A pick made while the host was asleep,
+                                    // waking or unconfirmed goes now.
+                                    if !state
+                                        .chat_configuration
+                                        .tasks
+                                        .contains_key(&target.chat_id)
+                                        && state
+                                            .chat_configuration
+                                            .pending
+                                            .contains_key(&target.chat_id)
+                                    {
+                                        state.flush_waiting_configuration(&target.chat_id, cx);
+                                        changed = true;
+                                    }
                                     if changed {
                                         cx.notify();
                                     }
@@ -330,24 +396,28 @@ impl AppState {
         let Some(target) = self.configuration_target() else {
             return false;
         };
+        let in_flight = self.chat_configuration.tasks.contains_key(&chat_id);
         if let Some(pending) = self.chat_configuration.pending.get_mut(&chat_id) {
             if pending.target != target {
-                self.chat_configuration.notice = Some((chat_id, "Wait for the previous host’s configuration request to finish before choosing again.".into()));
-                cx.notify();
-                return false;
+                if in_flight {
+                    self.chat_configuration.notice = Some((chat_id, "Wait for the previous host’s configuration request to finish before choosing again.".into()));
+                    cx.notify();
+                    return false;
+                }
+                // Nothing was sent to the old host: the picks follow the
+                // chat to its new one.
+                pending.target = target;
             }
             pending.projection = patch.apply_to(&pending.projection);
             pending.queued.merge(patch);
             let config = pending.projection.clone();
             self.apply_chat_config(&chat_id, config);
+            self.flush_waiting_configuration(&chat_id, cx);
             cx.notify();
             return true;
         }
-        if self.engine().is_none() || self.configuration_blocked() {
-            self.chat_configuration.notice = Some((chat_id, "Connect to the execution host and refresh saved chat choices before changing them.".into()));
-            cx.notify();
-            return false;
-        }
+        // Asleep, waking, reconnecting or not yet confirmed: the pick is the
+        // chat's choice now and is written once the host is confirmed.
         let projection = patch.apply_to(
             self.selected_chat_row()
                 .and_then(|chat| chat.config.as_ref())
@@ -372,7 +442,7 @@ impl AppState {
             },
         );
         self.apply_chat_config(&chat_id, projection);
-        self.pump_configuration(chat_id, cx);
+        self.flush_waiting_configuration(&chat_id, cx);
         cx.notify();
         true
     }
@@ -385,6 +455,7 @@ impl AppState {
         let id = pending.id;
         let target = pending.target.clone();
         let patch = std::mem::take(&mut pending.queued);
+        let sent = patch.clone();
         let fallback = pending.fallback.clone();
         let key = chat_id.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -392,12 +463,28 @@ impl AppState {
             let timeout = cx.background_executor().timer(Duration::from_secs(15));
             let result = match futures::future::select(Box::pin(operation), Box::pin(timeout)).await {
                 futures::future::Either::Left((outcome, _)) => outcome,
-                futures::future::Either::Right(_) => Outcome { snapshot: None, error: Some("Timed out confirming the configuration. Refresh saved choices; no write will be replayed.".into()) },
+                futures::future::Either::Right(_) => Outcome { snapshot: None, error: Some("Timed out confirming the configuration. Refresh saved choices; no write will be replayed.".into()), attempted: true },
             };
             let _ = this.update(cx, |state, cx| {
                 if !state.chat_configuration.pending.get(&chat_id).is_some_and(|pending| pending.id == id) { return; }
-                let mut pending = state.chat_configuration.pending.remove(&chat_id).unwrap();
                 state.chat_configuration.tasks.remove(&chat_id);
+                if result.snapshot.is_none() && !result.attempted {
+                    // The host went away before anything was written. The
+                    // picks wait again, still shown and carried by the next
+                    // send, and go once the host is confirmed again.
+                    tracing::info!(chat = %chat_id, device = %target.device_id, error = ?result.error, "chat configuration waits for its host");
+                    let pending = state.chat_configuration.pending.get_mut(&chat_id).unwrap();
+                    let mut queued = sent;
+                    queued.merge(std::mem::take(&mut pending.queued));
+                    pending.queued = queued;
+                    if state.chat_configuration.target.as_ref() == Some(&target) {
+                        state.chat_configuration.confirmed = None;
+                    }
+                    state.retry_waiting_configuration(chat_id, id, cx);
+                    cx.notify();
+                    return;
+                }
+                let mut pending = state.chat_configuration.pending.remove(&chat_id).unwrap();
                 let same_host = state.chats.iter().any(|chat| chat.id == chat_id && chat.device_id == target.device_id);
                 if let Some(config) = &result.snapshot {
                     if state.chat_configuration.target.as_ref() == Some(&target) {
@@ -429,6 +516,43 @@ impl AppState {
         self.chat_configuration.tasks.insert(key, task);
     }
 
+    /// Picks whose write never reached the host try again shortly, so a
+    /// healthy watch that has nothing new to say does not leave them waiting.
+    /// A watch that reconnects writes them sooner.
+    fn retry_waiting_configuration(
+        &mut self,
+        chat_id: String,
+        id: uuid::Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |state, cx| {
+                if !state
+                    .chat_configuration
+                    .pending
+                    .get(&chat_id)
+                    .is_some_and(|pending| pending.id == id)
+                {
+                    return;
+                }
+                if state.chat_configuration.tasks.contains_key(&chat_id) {
+                    return;
+                }
+                if state.chat_configuration.target.as_ref().is_some_and(|target| {
+                    target.chat_id == chat_id
+                        && state.chat_configuration.watch.is_some()
+                        && state.chat_configuration.confirmed.is_none()
+                }) {
+                    // Reopen the read: its first snapshot writes the picks.
+                    state.chat_configuration.watch = None;
+                    state.reconcile_configuration_watch(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The selected chat's configuration, as if its computer had just
     /// confirmed it.
     #[cfg(test)]
@@ -444,8 +568,15 @@ impl AppState {
         self.chat_configuration.generation = uuid::Uuid::new_v4();
         self.chat_configuration.clear_notice_on_confirm = false;
         self.chat_configuration.watch_notice = None;
-        self.chat_configuration.tasks.clear();
-        for (_, pending) in std::mem::take(&mut self.chat_configuration.pending) {
+        let in_flight = std::mem::take(&mut self.chat_configuration.tasks);
+        // Picks that never left this app wait for the next connection. Only a
+        // write that was on its way (its outcome unknown) is never replayed.
+        let (sent, waiting): (HashMap<_, _>, HashMap<_, _>) =
+            std::mem::take(&mut self.chat_configuration.pending)
+                .into_iter()
+                .partition(|(chat_id, _)| in_flight.contains_key(chat_id));
+        self.chat_configuration.pending = waiting;
+        for (_, pending) in sent {
             let id = pending.target.chat_id;
             self.chat_configuration
                 .uncertain
@@ -651,6 +782,95 @@ mod tests {
             })
         });
         assert_eq!(host.writes.load(Ordering::SeqCst), 1);
+    }
+    /// A pick while the chat's computer is away (asleep, waking, reconnecting
+    /// or not yet confirmed) is never refused: it is the chat's choice at
+    /// once, survives a connection change, and is saved once the computer's
+    /// choices are confirmed, on top of what another device saved meanwhile.
+    #[gpui::test]
+    fn native_config_pick_while_unconfirmed_is_kept_shown_and_saved_once_confirmed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let host = Arc::new(Host::new(false));
+        // The first write is not held back in this test.
+        host.gate.notify_one();
+        let state = cx.update(|cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, cx| {
+                state.chats = vec![row(&host.config.lock().unwrap())];
+                state.selected_chat = Some("chat".into());
+                // No engine: the computer is asleep or reconnecting.
+                state.reconcile_configuration_watch(cx);
+            });
+            state
+        });
+        let picked = config("picked", SandboxLevel::WorkspaceWrite);
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                assert!(state.configuration_blocked());
+                assert!(state.stage_chat_configuration(
+                    ChatConfigPatch::model(picked.clone()),
+                    picked.clone(),
+                    cx
+                ));
+                // The connection changes before the computer answers.
+                state.reset_configuration_transport();
+            })
+        });
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert_eq!(state.configuration_notice(), None, "no banner");
+            assert!(!state.configuration_saving(), "nothing dims or spins");
+            assert_eq!(
+                state.selected_chat_row().unwrap().config.as_ref(),
+                Some(&picked),
+                "the picker shows the pick at once"
+            );
+        });
+        // A replicated list cannot take the pick away while it waits.
+        cx.update(|cx| {
+            state.update(cx, |state, _| {
+                let mut chats = vec![row(&config("original", SandboxLevel::WorkspaceWrite))];
+                state.overlay_chat_configuration(&mut chats);
+                assert_eq!(chats[0].config.as_ref(), Some(&picked));
+            })
+        });
+        assert_eq!(host.writes.load(Ordering::SeqCst), 0);
+        // Another device narrowed access meanwhile.
+        {
+            let mut saved = host.config.lock().unwrap();
+            saved.sandbox = SandboxLevel::ReadOnly;
+            host.snapshots.send_replace(snapshot(&saved));
+        }
+        // The computer is back: its confirmed choices take the waiting pick.
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zuse_rpc::memory_client(host.clone()),
+                ));
+                state.reconcile_configuration_watch(cx);
+            })
+        });
+        settle(cx, &runtime, || {
+            cx.read(|cx| !state.read(cx).configuration_blocked())
+        });
+        let mut expected = picked.clone();
+        expected.sandbox = SandboxLevel::ReadOnly;
+        assert_eq!(host.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(*host.config.lock().unwrap(), expected);
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert_eq!(state.configuration_notice(), None);
+            assert_eq!(
+                state.selected_chat_row().unwrap().config.as_ref(),
+                Some(&expected)
+            );
+        });
     }
     #[gpui::test]
     fn native_config_transport_replacement_ignores_late_receipts_and_discards_unsent_choices(
