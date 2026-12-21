@@ -152,3 +152,19 @@ fn every_brokered_managed_start_runs_alongside_checkout() {
     assert!(!starts_alongside_checkout(true, false, true));
     assert!(!starts_alongside_checkout(true, true, false));
 }
+
+/// A thread an Intern delegates is named for its task: the header that tells
+/// its agent where the task came from never becomes its title.
+#[test]
+fn a_delegated_thread_is_named_for_its_task() {
+    let prompt = zuse_protocol::presentation::intern_threads::delegated_prompt(
+        "w1",
+        "s1",
+        "Audit the sitemap\nmore",
+    );
+    assert_eq!(
+        launch_title(Some(&prompt), "zuse/branch"),
+        "Audit the sitemap"
+    );
+    assert_eq!(launch_title(Some("Fix login"), "zuse/branch"), "Fix login");
+}

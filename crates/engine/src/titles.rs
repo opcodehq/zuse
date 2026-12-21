@@ -142,7 +142,11 @@ impl TitleGenerator {
             return Ok(()); // already named
         }
 
-        let reply = if let Some(direct) = direct_title_from_prompt(&turn.prompt) {
+        // A delegated thread is named for its task, not for the header
+        // that tells its agent where the task came from.
+        let task =
+            zuse_protocol::presentation::intern_threads::without_delegation_header(&turn.prompt);
+        let reply = if let Some(direct) = direct_title_from_prompt(task) {
             NamingReply {
                 title: direct,
                 branch: String::new(),
@@ -152,7 +156,7 @@ impl TitleGenerator {
                 Some(reply) => reply,
                 // A completed turn still names the chat from its request.
                 None if fallback => NamingReply {
-                    title: first_words(&turn.prompt),
+                    title: first_words(task),
                     branch: String::new(),
                 },
                 None => return Ok(()),
@@ -238,7 +242,12 @@ impl TitleGenerator {
             zuse_providers::TITLE_INSTRUCTIONS,
             &format!(
                 "Session request (JSON string):\n{}",
-                serde_json::to_string(&turn.prompt).ok()?
+                serde_json::to_string(
+                    zuse_protocol::presentation::intern_threads::without_delegation_header(
+                        &turn.prompt
+                    )
+                )
+                .ok()?
             ),
         )
         .await?;
