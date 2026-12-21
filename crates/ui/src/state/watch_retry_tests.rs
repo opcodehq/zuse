@@ -171,6 +171,7 @@ fn transcript(message: &str) -> Value {
         context_usage: None,
         thread_goal: None,
         replay_baseline: None,
+        rejected_sends: Vec::new(),
     })
 }
 

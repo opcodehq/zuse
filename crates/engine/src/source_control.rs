@@ -380,6 +380,15 @@ impl CheckoutChangeRequestLookup for ChangeRequestResolver {
 pub struct GitHubCli {
     runner: Arc<dyn ProcessRunner>,
     managed_launcher: Option<GitHubCommandLauncher>,
+    /// Direct HTTP transport (header-driven quota, ETag 304, GitHub App + `gh` fallback).
+    /// `None` when a custom mock `ProcessRunner` is injected in tests.
+    http: Option<crate::github_http::GitHubHttpClient>,
+    /// 5-minute per-repository cache for `REPO_METADATA_QUERY` (`assignableUsers`, open PRs).
+    repo_metadata_cache: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<String, (Instant, crate::github_graphql::RepoMetadata)>,
+        >,
+    >,
     pr_cache: Arc<tokio::sync::Mutex<PrRequestCache>>,
     /// The board's on-disk first pages. `None` keeps everything in memory
     /// (tests, and engines without a data directory).
@@ -436,16 +445,57 @@ impl GitHubCli {
 
     pub(crate) async fn uncached_summary(&self, url: &str) -> PrResult {
         let url = validated_pull_request_url(url)?;
-        self.fetch_summary_data(&url, false).await
+        self.fetch_summary_data(&url, false, true).await
     }
 
     pub(crate) async fn summary_request(&self, url: &str, refresh: bool) -> PrResult {
+        self.summary_request_with_origin(url, refresh, true).await
+    }
+
+    async fn summary_request_with_origin(
+        &self,
+        url: &str,
+        refresh: bool,
+        interactive: bool,
+    ) -> PrResult {
         let url = validated_pull_request_url(url)?;
         let github = self.clone();
         self.cached_pr_request(format!("summary:{url}"), refresh, async move {
-            github.fetch_summary_data(&url, false).await
+            github.fetch_summary_data(&url, false, interactive).await
         })
         .await
+    }
+
+    pub(crate) async fn invalidate_pr_cache(&self) {
+        let mut cache = self.pr_cache.lock().await;
+        cache.entries.clear();
+        cache.in_flight.clear();
+    }
+
+    /// Direct HTTP client when running locally (never bypasses a required cloud managed launcher or test mocks).
+    pub(crate) fn direct_http(&self) -> Option<&crate::github_http::GitHubHttpClient> {
+        if self
+            .managed_launcher
+            .as_ref()
+            .is_some_and(|launcher| launcher.is_required())
+        {
+            return None;
+        }
+        self.http.as_ref()
+    }
+
+    pub(crate) async fn batch_watch_fingerprints(
+        &self,
+        targets: &[crate::github_graphql::PrWatchTarget],
+        interactive: bool,
+    ) -> Result<
+        std::collections::HashMap<(String, String, u64), crate::github_graphql::PrWatchFingerprint>,
+        ChangeRequestError,
+    > {
+        let Some(client) = self.direct_http() else {
+            return Err(ChangeRequestError::CommandFailed);
+        };
+        crate::github_graphql::batch_watch_fingerprints(client, targets, interactive).await
     }
 
     pub(crate) async fn watch_detail(
@@ -458,10 +508,21 @@ impl GitHubCli {
         let url = validated_pull_request_url(url)?;
         let scope = self.credential_scope().await;
         let github = self.clone();
+        let last_good: Arc<
+            tokio::sync::Mutex<
+                Option<(
+                    serde_json::Value,
+                    Option<chrono::DateTime<chrono::Utc>>,
+                    Option<chrono::DateTime<chrono::Utc>>,
+                    bool,
+                )>,
+            >,
+        > = Arc::new(tokio::sync::Mutex::new(None));
         Ok(self.refresh.watch(format!("pr:{url}:{scope}"), move || {
             let github = github.clone();
             let url = url.clone();
             let scope = scope.clone();
+            let last_good = last_good.clone();
             async move {
                 if github.credential_scope().await != scope {
                     return Err(
@@ -469,8 +530,50 @@ impl GitHubCli {
                             .into(),
                     );
                 }
+                // Zero-cost ETag 304 revalidation before spending GraphQL quota.
+                // Only reuse `last_good` when the validators belong to that successful snapshot.
+                if let Some(client) = github.direct_http()
+                    && let Some((owner, repo, number)) = parse_pr_url_parts(&url)
+                {
+                    let baseline = last_good.lock().await.clone();
+                    if let Some((cached_value, updated_at, closed_at, synced)) = baseline
+                        && synced
+                    {
+                        match client
+                            .revalidate_pr_checks(&format!("{owner}/{repo}"), number, false)
+                            .await
+                        {
+                            Ok(crate::github_http::ChecksRevalidation::Unchanged { .. }) => {
+                                if let Ok(detail) =
+                                    serde_json::from_value::<zuse_protocol::ChangeRequestDetail>(
+                                        cached_value.clone(),
+                                    )
+                                {
+                                    let delay = crate::github_graphql::next_poll_interval(
+                                        &detail.state,
+                                        detail.ci.state,
+                                        updated_at,
+                                        closed_at,
+                                        chrono::Utc::now(),
+                                    )
+                                    .unwrap_or(Duration::from_secs(600));
+                                    return Ok((cached_value, delay));
+                                }
+                            }
+                            Ok(crate::github_http::ChecksRevalidation::Changed { .. }) => {
+                                if let Some(entry) = last_good.lock().await.as_mut() {
+                                    entry.3 = false;
+                                }
+                            }
+                            Err(ChangeRequestError::RateLimited) => {
+                                return Err(ChangeRequestError::RateLimited.to_string());
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
                 let value = github
-                    .summary_request(&url, true)
+                    .summary_request_with_origin(&url, true, false)
                     .await
                     .map_err(|e| e.to_string())?;
                 if github.credential_scope().await != scope {
@@ -481,16 +584,40 @@ impl GitHubCli {
                 }
                 let detail: zuse_protocol::ChangeRequestDetail =
                     serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                let seconds = if detail.state != "OPEN" {
-                    600
-                } else if detail.ci.state
-                    == zuse_protocol::change_request_assessment::CiState::Pending
+                let now = chrono::Utc::now();
+                let updated_at = detail
+                    .activity_comments()
+                    .filter_map(|c| {
+                        let ts = if c.submitted_at.is_empty() {
+                            &c.created_at
+                        } else {
+                            &c.submitted_at
+                        };
+                        chrono::DateTime::parse_from_rfc3339(ts)
+                            .ok()
+                            .map(|d| d.with_timezone(&chrono::Utc))
+                    })
+                    .max();
+                let synced = if let Some(client) = github.direct_http()
+                    && let Some((owner, repo, number)) = parse_pr_url_parts(&url)
                 {
-                    15
+                    client
+                        .revalidate_pr_checks(&format!("{owner}/{repo}"), number, false)
+                        .await
+                        .is_ok()
                 } else {
-                    60
+                    false
                 };
-                Ok((value, Duration::from_secs(seconds)))
+                *last_good.lock().await = Some((value.clone(), updated_at, None, synced));
+                let delay = crate::github_graphql::next_poll_interval(
+                    &detail.state,
+                    detail.ci.state,
+                    updated_at,
+                    None,
+                    now,
+                )
+                .unwrap_or(Duration::from_secs(600));
+                Ok((value, delay))
             }
         }))
     }
@@ -551,6 +678,9 @@ impl GitHubCli {
         if let Some(index) = cache.entries.iter().position(|entry| entry.0 == key) {
             let entry = cache.entries.remove(index);
             let ttl = match &entry.2 {
+                Err(ChangeRequestError::RateLimited) if self.direct_http().is_some() => {
+                    Duration::ZERO
+                }
                 Err(ChangeRequestError::RateLimited) => Duration::from_secs(15 * 60),
                 // An explicit retry always reaches GitHub again.
                 Err(_) if refresh => Duration::ZERO,
@@ -565,9 +695,11 @@ impl GitHubCli {
                 return result;
             }
         }
-        if cache.rate_limited_at.as_ref().is_some_and(|(account, at)| {
-            account == &scope && at.elapsed() < Duration::from_secs(15 * 60)
-        }) {
+        if self.direct_http().is_none()
+            && cache.rate_limited_at.as_ref().is_some_and(|(account, at)| {
+                account == &scope && at.elapsed() < Duration::from_secs(15 * 60)
+            })
+        {
             return Err(ChangeRequestError::RateLimited);
         }
         let pending = match cache.in_flight.get(&key) {
@@ -839,42 +971,73 @@ impl GitHubCli {
             "repos/{}/{}/issues/{}/comments",
             parts[0], parts[1], parts[3]
         );
-        let output = self
-            .runner
-            .run(ProcessRequest {
-                // The body travels on stdin: a long comment would not fit a
-                // Windows command line.
-                args: vec![
-                    "api".into(),
-                    "--method".into(),
-                    "POST".into(),
-                    endpoint,
-                    "--input".into(),
-                    "-".into(),
-                ],
-                stdin: Some(
-                    serde_json::to_vec(&serde_json::json!({ "body": body }))
-                        .map_err(|_| ChangeRequestError::Decode)?,
-                ),
-                ..github_request()
-            })
-            .await;
-        // A lost receipt may still represent an accepted write. Evict on every
-        // attempt, including timeouts, and retire reads that predate it.
-        let mut cache = self.pr_cache.lock().await;
-        cache.entries.retain(|entry| !entry.0.contains(&url));
-        cache.in_flight.retain(|entry, _| !entry.contains(&url));
-        drop(cache);
-        self.invalidate_watches();
-        let output = output.map_err(classify_run_error)?;
-        if !output.success {
-            return Err(classify_github_failure(&output.stderr));
-        }
-        if output.stdout_truncated {
-            return Err(ChangeRequestError::Decode);
-        }
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+        let direct_value = if let Some(client) = self.direct_http() {
+            let resp = client
+                .rest_write_json(
+                    reqwest::Method::POST,
+                    &endpoint,
+                    &serde_json::json!({ "body": body }),
+                    true,
+                )
+                .await;
+            client
+                .invalidate_etags(&format!(
+                    "repos/{}/{}/pulls/{}",
+                    parts[0], parts[1], parts[3]
+                ))
+                .await;
+            let mut cache = self.pr_cache.lock().await;
+            cache.entries.retain(|entry| !entry.0.contains(&url));
+            cache.in_flight.retain(|entry, _| !entry.contains(&url));
+            drop(cache);
+            self.invalidate_watches();
+            let resp = resp?;
+            Some(
+                serde_json::from_str::<serde_json::Value>(&resp.body)
+                    .map_err(|_| ChangeRequestError::Decode)?,
+            )
+        } else {
+            None
+        };
+        let value = if let Some(value) = direct_value {
+            value
+        } else {
+            let output = self
+                .runner
+                .run(ProcessRequest {
+                    // The body travels on stdin: a long comment would not fit a
+                    // Windows command line.
+                    args: vec![
+                        "api".into(),
+                        "--method".into(),
+                        "POST".into(),
+                        endpoint,
+                        "--input".into(),
+                        "-".into(),
+                    ],
+                    stdin: Some(
+                        serde_json::to_vec(&serde_json::json!({ "body": body }))
+                            .map_err(|_| ChangeRequestError::Decode)?,
+                    ),
+                    ..github_request()
+                })
+                .await;
+            // A lost receipt may still represent an accepted write. Evict on every
+            // attempt, including timeouts, and retire reads that predate it.
+            let mut cache = self.pr_cache.lock().await;
+            cache.entries.retain(|entry| !entry.0.contains(&url));
+            cache.in_flight.retain(|entry, _| !entry.contains(&url));
+            drop(cache);
+            self.invalidate_watches();
+            let output = output.map_err(classify_run_error)?;
+            if !output.success {
+                return Err(classify_github_failure(&output.stderr));
+            }
+            if output.stdout_truncated {
+                return Err(ChangeRequestError::Decode);
+            }
+            serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?
+        };
         Ok(zuse_protocol::ChangeRequestComment {
             id: value["node_id"].as_str().unwrap_or_default().into(),
             url: value["html_url"].as_str().unwrap_or_default().into(),
@@ -936,23 +1099,121 @@ impl GitHubCli {
             let value = if share_summary {
                 self.summary_request(&url, true).await?
             } else {
-                self.fetch_summary_data(&url, false).await?
+                self.fetch_summary_data(&url, false, true).await?
             };
             let mut detail: zuse_protocol::ChangeRequestDetail =
                 serde_json::from_value(value).map_err(|_| ChangeRequestError::Decode)?;
             detail.review_threads = self.fetch_review_threads(&url).await.ok();
             return serde_json::to_value(detail).map_err(|_| ChangeRequestError::Decode);
         }
-        self.fetch_summary_data(&url, diff).await
+        self.fetch_summary_data(&url, diff, true).await
     }
 
-    async fn fetch_summary_data(&self, url: &str, diff: bool) -> PrResult {
+    async fn cached_repo_metadata(
+        &self,
+        client: &crate::github_http::GitHubHttpClient,
+        owner: &str,
+        repo: &str,
+    ) -> Option<crate::github_graphql::RepoMetadata> {
+        let key = format!(
+            "{}/{}",
+            owner.to_ascii_lowercase(),
+            repo.to_ascii_lowercase()
+        );
+        {
+            let cache = self.repo_metadata_cache.lock().await;
+            if let Some((at, meta)) = cache.get(&key)
+                && at.elapsed() < crate::github_graphql::REPO_METADATA_TTL
+            {
+                return Some(meta.clone());
+            }
+        }
+        let response = client
+            .graphql(
+                crate::github_graphql::REPO_METADATA_QUERY,
+                serde_json::json!({ "owner": owner, "name": repo }),
+                false,
+            )
+            .await
+            .ok()?;
+        let meta = crate::github_graphql::parse_repo_metadata(&response);
+        self.repo_metadata_cache
+            .lock()
+            .await
+            .insert(key, (Instant::now(), meta.clone()));
+        Some(meta)
+    }
+
+    async fn fetch_summary_data(&self, url: &str, diff: bool, interactive: bool) -> PrResult {
         let _slot = self
             .read_slots
             .acquire()
             .await
             .map_err(|_| ChangeRequestError::CommandFailed)?;
         let url = validated_pull_request_url(url)?;
+
+        // Fast path: direct HTTP transport (1 GraphQL call + 5-min cached repo metadata,
+        // or conditional ETag REST diff) instead of spawning two `gh` subprocesses.
+        if let Some(client) = self.direct_http()
+            && let Some((owner, repo, number)) = parse_pr_url_parts(&url)
+        {
+            if diff {
+                let resp = client
+                    .rest_get_conditional(
+                        &format!("repos/{owner}/{repo}/pulls/{number}"),
+                        "application/vnd.github.diff",
+                        interactive,
+                    )
+                    .await?;
+                return Ok(serde_json::Value::String(resp.body));
+            }
+            let response = client
+                .graphql(
+                    crate::github_graphql::PR_DETAIL_QUERY,
+                    serde_json::json!({
+                        "owner": owner,
+                        "name": repo,
+                        "number": number,
+                    }),
+                    interactive,
+                )
+                .await?;
+            let (mut detail, _, _) = crate::github_graphql::parse_pr_detail(&response)?;
+            if let Some(meta) = self.cached_repo_metadata(client, &owner, &repo).await {
+                if detail.viewer_login.is_none() {
+                    detail.viewer_login = meta.viewer_login;
+                }
+                detail.mentionable = meta.mentionable;
+                let mut open = meta.open_prs;
+                let same_repository = detail.head_repository.as_ref().is_none_or(|head| {
+                    url.to_ascii_lowercase().contains(&format!(
+                        "github.com/{}/",
+                        head.name_with_owner.to_ascii_lowercase()
+                    ))
+                });
+                if detail.state.eq_ignore_ascii_case("open")
+                    && same_repository
+                    && !open.iter().any(|pr| pr.number == detail.number)
+                {
+                    open.push(zuse_protocol::ChangeRequestStackEntry {
+                        number: detail.number,
+                        title: detail.title.clone(),
+                        url: detail.url.clone(),
+                        head_ref_name: detail.head_ref_name.clone(),
+                        base_ref_name: detail.base_ref_name.clone(),
+                        is_draft: detail.is_draft,
+                    });
+                }
+                detail.stack = pull_request_stack(detail.number, &open);
+                detail.stack_partial = stack_partial(
+                    &detail.stack,
+                    meta.more_open,
+                    meta.default_branch.as_deref(),
+                );
+            }
+            return serde_json::to_value(detail).map_err(|_| ChangeRequestError::Decode);
+        }
+
         let mut args = vec![
             "pr".into(),
             if diff { "diff".into() } else { "view".into() },
@@ -1204,13 +1465,17 @@ impl GitHubCli {
     }
 
     pub fn new() -> Self {
-        Self::with_runner(Arc::new(SystemProcessRunner))
+        let mut cli = Self::with_runner(Arc::new(SystemProcessRunner));
+        cli.http = Some(crate::github_http::GitHubHttpClient::new(None));
+        cli
     }
 
     fn with_runner(runner: Arc<dyn ProcessRunner>) -> Self {
         Self {
             runner,
             managed_launcher: None,
+            http: None,
+            repo_metadata_cache: Default::default(),
             pr_cache: Default::default(),
             store: None,
             account: Default::default(),
@@ -1220,11 +1485,27 @@ impl GitHubCli {
         }
     }
 
+    /// Configure the local GitHub App session directory without opening the PR board store.
+    pub(crate) fn with_app_session_dir(mut self, data_dir: &Path) -> Self {
+        if self.http.is_some() {
+            self.http = Some(crate::github_http::GitHubHttpClient::new(Some(data_dir)));
+        }
+        self
+    }
+
     /// Keep the board's first pages in `data_dir`, so it opens at once.
     pub(crate) fn with_store(mut self, data_dir: &Path) -> Self {
         self.store = Some(crate::change_request_store::ChangeRequestStore::new(
             data_dir,
         ));
+        if self.http.is_some()
+            && !self
+                .http
+                .as_ref()
+                .is_some_and(|c| c.credentials().app_sign_in().has_session_path())
+        {
+            self.http = Some(crate::github_http::GitHubHttpClient::new(Some(data_dir)));
+        }
         self
     }
 
@@ -1398,40 +1679,54 @@ impl GitHubCli {
             zuse_protocol::ChangeRequestFilter::Merged => "is:merged ",
             zuse_protocol::ChangeRequestFilter::AllStates => "",
         };
-        let request = ProcessRequest {
-            args: vec![
-                "api".into(),
-                "graphql".into(),
-                "-f".into(),
-                format!("query={GITHUB_SEARCH_QUERY}"),
-                "-f".into(),
-                format!("owner={owner}"),
-                "-f".into(),
-                format!("name={name}"),
-                "-f".into(),
-                format!("search=is:pr {qualifier}repo:{repository} sort:updated-desc"),
-            ]
-            .into_iter()
-            .chain(
-                after
-                    .into_iter()
-                    .flat_map(|cursor| ["-f".into(), format!("after={cursor}")]),
-            )
-            .collect(),
-            stdin: None,
-            ..github_request()
-        };
-        let output = self.runner.run(request).await.map_err(classify_run_error)?;
-        let response = (!output.stdout_truncated)
-            .then(|| serde_json::from_slice::<GhSearchResponse>(&output.stdout).ok())
-            .flatten();
-        // `gh` exits non-zero whenever the response carries `errors`, including
-        // the one that accompanies results the viewer cannot read. Those pages
-        // are still usable once the repository itself resolved.
-        let response = match response {
-            Some(response) if output.success || response.data.repository.is_some() => response,
-            _ if !output.success => return Err(classify_github_failure(&output.stderr)),
-            _ => return Err(ChangeRequestError::Decode),
+        let response = if let Some(client) = self.direct_http() {
+            let mut vars = serde_json::json!({
+                "owner": owner,
+                "name": name,
+                "search": format!("is:pr {qualifier}repo:{repository} sort:updated-desc"),
+            });
+            if let Some(cursor) = after {
+                vars["after"] = serde_json::Value::String(cursor.to_owned());
+            }
+            let raw = client.graphql(GITHUB_SEARCH_QUERY, vars, true).await?;
+            serde_json::from_value::<GhSearchResponse>(raw)
+                .map_err(|_| ChangeRequestError::Decode)?
+        } else {
+            let request = ProcessRequest {
+                args: vec![
+                    "api".into(),
+                    "graphql".into(),
+                    "-f".into(),
+                    format!("query={GITHUB_SEARCH_QUERY}"),
+                    "-f".into(),
+                    format!("owner={owner}"),
+                    "-f".into(),
+                    format!("name={name}"),
+                    "-f".into(),
+                    format!("search=is:pr {qualifier}repo:{repository} sort:updated-desc"),
+                ]
+                .into_iter()
+                .chain(
+                    after
+                        .into_iter()
+                        .flat_map(|cursor| ["-f".into(), format!("after={cursor}")]),
+                )
+                .collect(),
+                stdin: None,
+                ..github_request()
+            };
+            let output = self.runner.run(request).await.map_err(classify_run_error)?;
+            let parsed = (!output.stdout_truncated)
+                .then(|| serde_json::from_slice::<GhSearchResponse>(&output.stdout).ok())
+                .flatten();
+            // `gh` exits non-zero whenever the response carries `errors`, including
+            // the one that accompanies results the viewer cannot read. Those pages
+            // are still usable once the repository itself resolved.
+            match parsed {
+                Some(response) if output.success || response.data.repository.is_some() => response,
+                _ if !output.success => return Err(classify_github_failure(&output.stderr)),
+                _ => return Err(ChangeRequestError::Decode),
+            }
         };
         let partial_metadata = !response.errors.is_empty();
         let canonical = response.data.repository.map(|repo| repo.name_with_owner);
@@ -2604,6 +2899,17 @@ fn to_list_item(
         created_at: pull_request.created_at,
         updated_at: pull_request.updated_at,
     })
+}
+
+pub(crate) fn parse_pr_url_parts(url: &str) -> Option<(String, String, u64)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
+    if parts.len() == 4 && parts[2] == "pull" {
+        let number = parts[3].parse::<u64>().ok()?;
+        Some((parts[0].to_owned(), parts[1].to_owned(), number))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {

@@ -14,6 +14,7 @@ export const DOCS_START_URL = "https://docs.zuse.sh/start";
 export const CLOUD_AGENTS_DIRECTORY_PATH = "/cloud-coding-agents";
 export const PRICING_PATH = "/pricing";
 export const BLOG_PATH = "/blog";
+export const FEATURES_PATH = "/features";
 export const CHANGELOG_PATH = "/changelog";
 
 export const TAGLINE =

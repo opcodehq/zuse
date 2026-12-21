@@ -1,19 +1,28 @@
 ---
+import type { CollectionEntry } from "astro:content";
 import PostCover from "@/components/blog/PostCover.astro";
 import { blogCopy } from "@/lib/blog-copy";
-import { CATEGORY_LABELS, formatDate, type Post } from "@/lib/blog";
+import { CATEGORY_LABELS, formatDate } from "@/lib/blog";
+import { FEATURE_CATEGORY_LABELS } from "@/lib/features";
 import type { ChineseLocale } from "@/lib/chinese-locales";
 
+type CardPost = CollectionEntry<"blog" | "blogZhHans" | "blogZhHant" | "features">;
+
 interface Props {
-	post: Post;
+	post: CardPost;
 	size?: "md" | "lg";
 	/** Language of the post; translations link to /<locale>/blog/<id>. */
 	locale?: "en" | ChineseLocale;
+	basePath?: "/blog" | "/features";
 }
-const { post, size = "md", locale = "en" } = Astro.props;
+const { post, size = "md", locale = "en", basePath = "/blog" } = Astro.props;
 const copy = blogCopy(locale);
-const href = locale === "en" ? `/blog/${post.id}` : `/${locale}/blog/${post.id}`;
-const category = locale === "en" ? CATEGORY_LABELS[post.data.category] : copy.categories[post.data.category];
+const href = locale === "en" ? `${basePath}/${post.id}` : `/${locale}${basePath}/${post.id}`;
+const allLabels: Record<string, string> = { ...CATEGORY_LABELS, ...FEATURE_CATEGORY_LABELS };
+const category =
+	locale === "en" || basePath === "/features"
+		? (allLabels[post.data.category] ?? post.data.category)
+		: copy.categories[post.data.category as "Guide" | "Note" | "News"];
 const date =
 	locale === "en"
 		? formatDate(post.data.date)

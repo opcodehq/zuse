@@ -1929,6 +1929,7 @@ mod tests {
                         context_usage: None,
                         thread_goal: None,
                         replay_baseline: None,
+                        rejected_sends: Vec::new(),
                     });
                     Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                         futures::stream::once(async move { frame })
@@ -2038,6 +2039,7 @@ mod tests {
             context_usage: None,
             thread_goal: None,
             replay_baseline: None,
+            rejected_sends: Vec::new(),
         });
         zuse_rpc::RpcReply::Stream(Box::pin(
             futures::stream::once(async move { frame }).chain(futures::stream::pending()),
@@ -2314,6 +2316,193 @@ mod tests {
         root.read_with(cx, |shell, _| {
             let same = shell.computers.client_of(&key).unwrap();
             assert_eq!(same.entity_id(), client.entity_id());
+        });
+    }
+
+    /// A desktop-sized window on this computer, with a project, motion off.
+    fn new_intern_window(
+        root: &Entity<Shell>,
+        state: &Entity<AppState>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        cx.update(|_, cx| seed_state(state, "local", "Laptop", cx));
+        root.update(cx, |shell, _| shell.reduced_motion = true);
+    }
+
+    /// What a new Intern's pane shows before its computer has said anything
+    /// (no chat row, no transcript, nothing connected): never a blank pane.
+    /// `(name pill, thinking row, opening label, first reply)` on screen.
+    fn new_intern_pane(cx: &mut gpui::VisualTestContext) -> (bool, bool, bool, bool) {
+        settings_redraw(cx);
+        (
+            cx.debug_bounds("intern-identity").is_some(),
+            cx.debug_bounds("intern-working-row").is_some(),
+            cx.debug_bounds("intern-opening-label").is_some(),
+            cx.debug_bounds("intern-reply-0").is_some(),
+        )
+    }
+
+    /// A new cloud Intern opened on its computer still starting (no chat
+    /// row, no transcript yet) shows its name pill and the Intern thinking
+    /// row at once, never a blank pane or a starting banner; its first reply
+    /// takes the thinking row's place under the same opening label. (ZAP-30)
+    #[gpui::test]
+    fn a_new_cloud_intern_shows_its_name_and_thinking_before_its_computer_answers(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_intern_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let client = root.read_with(cx, |shell, cx| {
+            shell
+                .computers
+                .client_of(&crate::computers::cloud_key("seo-computer"))
+                .unwrap()
+        });
+        client.read_with(cx, |client, _| {
+            assert!(client.selected_chat_row().is_none(), "no chat row yet");
+            assert!(client.transcript.is_empty(), "nothing said yet");
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, true, true, false),
+            "its name and the thinking row, never a blank pane"
+        );
+        assert!(
+            cx.debug_bounds("composer-tray").is_none(),
+            "no starting or connecting row"
+        );
+
+        let mut hello = reply("hello");
+        hello.created_at = Utc::now().timestamp_millis();
+        hello.parts = vec![zuse_model::MessagePart::Text {
+            id: "hello-text".into(),
+            text: "Hi, I'm your seo agent.".into(),
+        }];
+        client.update(cx, |client, cx| {
+            client.apply_transcript(vec![hello]);
+            cx.notify();
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, false, true, true),
+            "the first reply replaces the thinking row"
+        );
+    }
+
+    /// A new local Intern opened before this computer's engine lists its
+    /// coordinator's chat reads exactly as a cloud one does: its name pill
+    /// and the thinking row, never the new-chat canvas or a blank pane, and
+    /// its first reply takes the thinking row's place. (ZAP-30)
+    #[gpui::test]
+    fn a_new_local_intern_shows_its_name_and_thinking_before_its_chat_is_listed(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        let mut intern = seo_intern();
+        intern.workers.clear();
+        let coordinator = intern.coordinator_chat_id.clone();
+        state.update(cx, |state, cx| {
+            state.interns = vec![intern];
+            cx.notify();
+        });
+        root.update(cx, |shell, cx| {
+            shell.open_intern_chat_on(crate::computers::LOCAL, coordinator.clone(), cx)
+        });
+        pump_cloud(&runtime, cx);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some(coordinator.as_str()));
+            assert!(state.selected_chat_row().is_none(), "no chat row yet");
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, true, true, false),
+            "its name and the thinking row, never a blank pane"
+        );
+
+        let mut hello = reply("hello");
+        hello.created_at = Utc::now().timestamp_millis();
+        hello.parts = vec![zuse_model::MessagePart::Text {
+            id: "hello-text".into(),
+            text: "Hi, I'm your seo agent.".into(),
+        }];
+        state.update(cx, |state, cx| {
+            state.apply_transcript(vec![hello]);
+            cx.notify();
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, false, true, true),
+            "the first reply replaces the thinking row"
+        );
+    }
+
+    /// The Interns icon with a teammate's cloud Intern known but not read
+    /// yet shows the Interns list, never New Intern, and opens that Intern
+    /// on its own computer once its record arrives. (ZAP-40)
+    #[gpui::test]
+    fn the_interns_icon_never_opens_new_intern_while_interns_load(cx: &mut TestAppContext) {
+        use crate::shell::navigation_rail::ListSection;
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        state.update(cx, |state, _| {
+            state.set_test_engine(
+                crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(controller))
+                    .with_test_capabilities(&[zuse_protocol::interns::CAPABILITY]),
+            );
+            state.set_cloud_interns_listed(true);
+            // A team Intern: its computer is listed, its record not read yet.
+            state.cloud_intern_computers.insert(
+                "seo".into(),
+                serde_json::json!({"workspaceId": "seo-computer", "owned": false}),
+            );
+        });
+        root.update(cx, |shell, cx| {
+            shell.settings.experimental_navigation_rail = true;
+            assert!(
+                !shell.intern_computer_choices(cx).is_empty(),
+                "New Intern could open here"
+            );
+            assert!(!shell.state.read(cx).intern_list_settled());
+            shell.open_interns(cx);
+            assert_ne!(shell.route, Route::Intern, "never New Intern while loading");
+            assert_eq!(shell.list_section(cx), ListSection::Interns);
+            assert!(shell.awaiting_intern(cx));
+        });
+        pump_cloud(&runtime, cx);
+        root.read_with(cx, |shell, _| assert_ne!(shell.route, Route::Intern));
+
+        // Its record arrives: the Intern opens, on its own computer.
+        list_seo_intern(&state, cx);
+        pump_cloud(&runtime, cx);
+        let key = crate::computers::cloud_key("seo-computer");
+        root.read_with(cx, |shell, cx| {
+            assert_ne!(shell.route, Route::Intern);
+            assert_eq!(shell.front_key(cx), key, "the Intern opened");
+        });
+
+        // Clicked again from Threads, with it listed: the Intern again.
+        root.update(cx, |shell, cx| {
+            shell.open_threads(cx);
+            shell.open_interns(cx);
+        });
+        pump_cloud(&runtime, cx);
+        root.read_with(cx, |shell, cx| {
+            assert_ne!(shell.route, Route::Intern);
+            assert_eq!(shell.front_key(cx), key);
         });
     }
 
@@ -3206,6 +3395,7 @@ mod tests {
                     context_usage: None,
                     thread_goal: None,
                     replay_baseline: None,
+                    rejected_sends: Vec::new(),
                 });
                 Ok(zuse_rpc::RpcReply::Stream(Box::pin(
                     futures::stream::once(async move { frame }).chain(futures::stream::pending()),

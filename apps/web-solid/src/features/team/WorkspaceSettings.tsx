@@ -211,8 +211,8 @@ function Departure() {
         <Show when={role() === "owner"}>
           <Row
             title="Delete workspace"
-            description={manage.deletion ? `Deletion ${manage.deletion}.` : "Cancels billing, stops cloud computers and removes workspace data for everyone."}
-            action={<Action class="pc-action-danger" disabled={!!team.busy || !!manage.deletion} busy={team.busy === "delete" && !manage.confirm} onClick={() => void previewDeletion()}>Delete…</Action>}
+            description={manage.deletion ? `Deletion ${manage.deletion}.` : "Deletes this workspace, its chats and cloud computers, removes teammates, and cancels its subscription."}
+            action={<Action class="pc-action-danger" disabled={!!team.busy || !!manage.deletion} onClick={() => void previewDeletion()}>Delete…</Action>}
           />
         </Show>
       </Group>

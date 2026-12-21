@@ -213,6 +213,8 @@ cat > /usr/local/lib/zuse/launch-rust-runtime <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 export ZUSE_HARNESS_ROOT=/opt/zuse/harnesses ZUSE_HARNESS_CHANNEL=staging
+# agy (in ~/.local/bin) changes only with a new base, also when run from a terminal.
+export AGY_CLI_DISABLE_AUTO_UPDATE=1
 # Agents find what `npm i -g` installed as the task user (see ~/.npmrc).
 export PATH="/home/zuse/.local/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 exec /usr/local/lib/zuse/launch-rust-runtime-core "$@"
@@ -239,6 +241,41 @@ node_user_check="$(sudo -n -u zuse /usr/bin/env -i HOME=/home/zuse PATH=/home/zu
   /bin/bash --noprofile --norc -ec 'cd "$HOME"; node --version; npm --version >/dev/null; npx --version >/dev/null; corepack --version >/dev/null; npm prefix -g; rm -rf "$HOME/.npm"')" \
   || { printf '%s\n' node_task_user_unavailable >&2; exit 1; }
 [[ "$node_user_check" == "v$node_version"$'\n'/home/zuse/.local ]] || { printf '%s\n' node_task_user_unexpected >&2; exit 1; }
+# Antigravity CLI (agy), pinned like Node: one exact version and the SHA-512
+# Google's release manifest lists for it (the manifest that
+# https://antigravity.google/cli/install.sh reads), installed where that
+# installer puts it, the task user's ~/.local/bin. The runtime finds it there.
+# It never updates itself (AGY_CLI_DISABLE_AUTO_UPDATE=1): agy changes only
+# with a new base. No sign-in is baked: each computer gets its account's own
+# Google login at start, and only agy reads it (managed-base-preparation.py
+# refuses a base that holds ~/.gemini/antigravity-cli).
+agy_version=1.6.1
+agy_url=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
+agy_sha512=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0
+# SHA-256 of the extracted executable: the pin the base release lists for the
+# antigravity harness (managed-base-release.py reads both agy_ values from here).
+agy_sha256=93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57
+agy_work="$(mktemp -d /var/tmp/zuse-agy.XXXXXX)"
+curl -fsSL --retry 3 --proto '=https' -o "$agy_work/agy.tar.gz" "$agy_url"
+printf '%s  %s\n' "$agy_sha512" "$agy_work/agy.tar.gz" | sha512sum -c --quiet - \
+  || { printf '%s\n' agy_checksum_mismatch >&2; exit 1; }
+tar -xzf "$agy_work/agy.tar.gz" -C "$agy_work" --no-same-owner antigravity
+printf '%s  %s\n' "$agy_sha256" "$agy_work/antigravity" | sha256sum -c --quiet - \
+  || { printf '%s\n' agy_executable_mismatch >&2; exit 1; }
+rm -f -- /home/zuse/.local/bin/agy
+install -o zuse -g zuse -m 755 "$agy_work/antigravity" /home/zuse/.local/bin/agy
+rm -rf -- "$agy_work"
+printf '%s\n' '# Antigravity CLI: updates only with a new base image.' 'export AGY_CLI_DISABLE_AUTO_UPDATE=1' \
+  > /etc/profile.d/zuse-agy.sh
+chmod 644 /etc/profile.d/zuse-agy.sh
+# Probe as the task user with a throwaway HOME, so nothing lands in ~/.gemini.
+agy_probe_home="$(mktemp -d /var/tmp/zuse-agy-probe.XXXXXX)"
+chown zuse:zuse "$agy_probe_home"
+agy_user_check="$(sudo -n -u zuse /usr/bin/env -i HOME="$agy_probe_home" AGY_CLI_DISABLE_AUTO_UPDATE=1 \
+  PATH=/home/zuse/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash --noprofile --norc -ec 'command -v agy; agy --version')" \
+  || { printf '%s\n' agy_task_user_unavailable >&2; exit 1; }
+rm -rf -- "$agy_probe_home"
+[[ "$agy_user_check" == /home/zuse/.local/bin/agy$'\n'"$agy_version" ]] || { printf '%s\n' agy_task_user_unexpected >&2; exit 1; }
 
 chown -R zuse:zuse /home/zuse /var/lib/zuse/workspace /var/lib/zuse/recovery /opt/zuse/preparation
 install -o zuse -g zuse -m 444 "$bundle_root/prepare-plan.json" /opt/zuse/preparation/plan.json

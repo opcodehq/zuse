@@ -21,7 +21,7 @@ use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
 use route::Route;
-pub use route::{PlanCredential, PlanUpstream};
+pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -33,6 +33,7 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
+use zuse_protocol::model_offer::Placement;
 /// The request table and its later columns, for tests that build it alone.
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0095_managed_inference.sql"),
@@ -165,16 +166,11 @@ impl Inference {
         } else {
             vec![]
         };
-        let offered: Vec<&Model> = self
-            .models
-            .iter()
-            .filter(|model| managed_model_allowed(&allowed, &model.id))
-            .collect();
-        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
-        let unlimited = self.unlimited(owner, &ids).await;
-        let models: Vec<_> = offered
+        let models: Vec<_> = self
+            .offered(owner, &allowed, Placement::Cloud)
+            .await
             .into_iter()
-            .map(|model| model.launch_model(unlimited.contains(&model.id)))
+            .map(|(model, unlimited)| model.launch_model(unlimited))
             .collect();
         Ok(
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
@@ -185,6 +181,30 @@ impl Inference {
             }),
         )
     }
+    /// The models a chat on `owner`'s own computer may run: only those the
+    /// account's plan covers, narrowed by the workspace model policy
+    /// ([`zuse_protocol::model_offer::offered`] with [`Placement::Local`]).
+    /// Never a credit model.
+    pub(crate) async fn local_catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Vec<Model>, ApiError> {
+        if self.authorize(owner).is_err() {
+            return Ok(vec![]);
+        }
+        let allowed = workspace_allowed_models(connection, owner).await?;
+        Ok(self.local_offer(owner, &allowed).await)
+    }
+    async fn local_offer(&self, owner: &str, allowed: &[String]) -> Vec<Model> {
+        self.offered(owner, allowed, Placement::Local)
+            .await
+            .into_iter()
+            .map(|(model, _)| model.clone())
+            .collect()
+    }
+    /// A request from a cloud computer: any credit model, on the plan when
+    /// it covers the model, else on credits.
     async fn execute(
         self: Arc<Self>,
         ledger: Arc<dyn Ledger>,
@@ -194,9 +214,36 @@ impl Inference {
         body: Value,
         workload: Option<&InferenceGrant>,
     ) -> Result<Response, ApiError> {
+        self.serve(ledger, owner, id, chat, body, workload, Placement::Cloud)
+            .await
+    }
+    /// A request from the user's own computer: only a plan-covered model,
+    /// only on the plan. Credit models are refused before anything is held.
+    async fn execute_local(
+        self: Arc<Self>,
+        ledger: Arc<dyn Ledger>,
+        owner: String,
+        id: String,
+        chat: String,
+        body: Value,
+    ) -> Result<Response, ApiError> {
+        self.serve(ledger, owner, id, chat, body, None, Placement::Local)
+            .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn serve(
+        self: Arc<Self>,
+        ledger: Arc<dyn Ledger>,
+        owner: String,
+        id: String,
+        chat: String,
+        body: Value,
+        workload: Option<&InferenceGrant>,
+        placement: Placement,
+    ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
-        let (plan, endpoint, bearer) = match self.route(&owner, &model).await? {
+        let (plan, endpoint, bearer) = match self.route(&owner, &model, placement).await? {
             Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
             Route::Plan(credential) => {
                 // Name the billing owner upstream, so a shared team key's
@@ -366,23 +413,24 @@ impl Inference {
         }
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
-        let mut accounting = stream::Accounting::default();
+        let mut accounting = stream::Accounting::new(*plan);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
-            let end = accounting.push(&chunk)?;
-            let chunk = chunk.slice(..end);
-            // Backpressure, never a drop: upstream is read only as fast as the
-            // consumer takes chunks, so a slow consumer still gets the whole
-            // reply. A consumer that is gone (disconnected, or idle past
-            // `consumer_idle`) cancels upstream by dropping its stream here.
-            // Nothing it was not sent is charged: without terminal usage the
-            // request reconciles and its hold is released.
-            match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
-                Err(_) => {
-                    forwarding_failed.store(true, Ordering::Release);
-                    return Err(ApiError::unavailable("inference_consumer_idle"));
+            let chunk = accounting.push_chunk(chunk)?;
+            if !chunk.is_empty() {
+                // Backpressure, never a drop: upstream is read only as fast as the
+                // consumer takes chunks, so a slow consumer still gets the whole
+                // reply. A consumer that is gone (disconnected, or idle past
+                // `consumer_idle`) cancels upstream by dropping its stream here.
+                // Nothing it was not sent is charged: without terminal usage the
+                // request reconciles and its hold is released.
+                match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                    Err(_) => {
+                        forwarding_failed.store(true, Ordering::Release);
+                        return Err(ApiError::unavailable("inference_consumer_idle"));
+                    }
                 }
             }
             if accounting.terminal {
@@ -494,10 +542,12 @@ pub(crate) async fn models_relay(
     };
     inference.authorize(&owner)?;
     let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
+    // The runtime of a cloud computer lists these.
     let models: Vec<_> = inference
-        .models
-        .iter()
-        .filter(|model| managed_model_allowed(&allowed, &model.id))
+        .offered(&owner, &allowed, Placement::Cloud)
+        .await
+        .into_iter()
+        .map(|(model, _)| model)
         .collect();
     Ok(Json(json!({"data": models, "object":"list"})))
 }
@@ -552,6 +602,89 @@ pub(crate) async fn responses_relay(
             Some(&grant),
         )
         .await
+}
+/// The Unlimited models a chat on the signed-in member's own computer may
+/// run in the selected workspace. Empty, never an error, when the account
+/// has no add-on: the device then lists none.
+pub async fn local_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = state
+        .access(&headers, crate::access::AccessKind::Content)
+        .await?;
+    let Some(inference) = &state.store.inference else {
+        return Ok(Json(json!({"data":[],"object":"list"})));
+    };
+    let models = inference
+        .local_catalog(&mut *state.store.pool.acquire().await?, &access.owner_id)
+        .await?;
+    Ok(Json(json!({"data": models, "object":"list"})))
+}
+/// One request from a chat on the signed-in member's own computer, served
+/// on the account's add-on. A credit model is refused with [`CLOUD_ONLY`],
+/// so no app version can spend credits from a device.
+pub async fn local_responses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let access = state
+        .access(&headers, crate::access::AccessKind::Content)
+        .await?;
+    let owner = access.owner_id;
+    let inference = state
+        .store
+        .inference
+        .clone()
+        .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?;
+    let allowed = workspace_allowed_models(&mut *state.store.pool.acquire().await?, &owner).await?;
+    if let Some(model) = body["model"].as_str()
+        && !managed_model_allowed(&allowed, model)
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "workspace_model_not_allowed",
+        ));
+    }
+    let id =
+        header(&headers, "x-zuse-request-id")?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let chat = header(&headers, "x-zuse-chat-id")?.unwrap_or_else(|| id.clone());
+    inference
+        .execute_local(
+            Arc::new(ledger::Database(state.store.clone())),
+            owner,
+            id,
+            chat,
+            body,
+        )
+        .await
+}
+/// [`local_models`] for a named workspace.
+pub async fn workspace_local_models(
+    State(state): State<AppState>,
+    Path(organization): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    local_models(
+        State(state),
+        crate::routes::workspace_scoped(headers, &organization)?,
+    )
+    .await
+}
+/// [`local_responses`] for a named workspace.
+pub async fn workspace_local_responses(
+    State(state): State<AppState>,
+    Path(organization): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    local_responses(
+        State(state),
+        crate::routes::workspace_scoped(headers, &organization)?,
+        Json(body),
+    )
+    .await
 }
 /// A workspace-scoped alias checks that the grant belongs to the named workspace.
 pub async fn workspace_models(

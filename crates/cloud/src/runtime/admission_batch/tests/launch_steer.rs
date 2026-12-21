@@ -26,9 +26,9 @@ pub(super) async fn exercise(
     config["rustActorId"] = json!(access.actor.account_id);
     let row = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":"chat:launch-steer","initial_session_id":sid,"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
     let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"claude","catalog":crate::model_catalog::claude_code()}]});
-    // The create body as the desktop sends it for Opus 5.5 with omitted effort and no
+    // The create body as the desktop sends it for Opus 5.6 with omitted effort and no
     // option changed: creation keeps only what was sent (no modelOptions).
-    let intent = json!({"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"runtimeMode":"approval-required","model":"claude-opus-5-5","reasoning":null,"firstMessage":"Build the feature","title":"Launch steer fixture","attachments":[]});
+    let intent = json!({"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"runtimeMode":"approval-required","model":"claude-opus-5-6","reasoning":null,"firstMessage":"Build the feature","title":"Launch steer fixture","attachments":[]});
     actual["commandId"] = json!(format!("launch:{id}"));
     actual["turnId"] = json!(format!("turn:{id}"));
     actual["initialTaskCommand"] = serde_json::to_value(
@@ -57,7 +57,7 @@ pub(super) async fn exercise(
     let unchanged = |edit: &dyn Fn(&mut w::RunSelection)| {
         let mut selection = w::RunSelection {
             harness: zuse_protocol::HarnessId::ClaudeCode,
-            model: "claude-opus-5-5".into(),
+            model: "claude-opus-5-6".into(),
             reasoning: Some(zuse_protocol::ReasoningLevel::High),
             model_options: Default::default(),
             sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
@@ -66,7 +66,7 @@ pub(super) async fn exercise(
         selection
     };
     assert_eq!(launch.reasoning, None, "launch omitted reasoning");
-    assert_eq!(launch.model, "claude-opus-5-5");
+    assert_eq!(launch.model, "claude-opus-5-6");
     let mut index = 0;
     let mut steer = |explicit: bool, selection: Option<w::RunSelection>| {
         index += 1;

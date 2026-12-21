@@ -1260,94 +1260,148 @@ impl UsageDashboard {
     fn limits(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut cards = div().grid().grid_cols(if wide { 2 } else { 1 }).gap(px(4.));
         for (harness, _, name, art) in PROVIDERS {
-            let account = self
+            let mut matched: Vec<&zuse_protocol::AgentAccount> = self
                 .accounts
                 .accounts
                 .iter()
-                .find(|a| a.harness == harness && a.active);
-            let primary = account.and_then(|a| a.usage_windows.first());
-            let mut info = column().flex_1().min_w_0();
-            let mut heading = row().justify_between().gap(px(12.)).child(
-                column()
-                    .min_w_0()
-                    .child(label(name, 12.).font_weight(FontWeight::MEDIUM))
+                .filter(|a| a.harness == harness)
+                .collect();
+            if !matched.iter().any(|a| a.active) {
+                matched.clear();
+            }
+            matched.sort_by_key(|a| !a.active);
+            let multi = matched.len() > 1;
+            let entries: Vec<(String, Option<&zuse_protocol::AgentAccount>)> = if matched.is_empty()
+            {
+                vec![(name.to_owned(), None)]
+            } else {
+                let short: Vec<String> = matched
+                    .iter()
+                    .map(|a| {
+                        a.display_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| a.email.as_deref().and_then(|e| e.split('@').next()))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&a.id)
+                            .to_owned()
+                    })
+                    .collect();
+                let unique_short = short
+                    .iter()
+                    .enumerate()
+                    .all(|(i, tag)| !tag.is_empty() && !short[..i].contains(tag));
+                matched
+                    .into_iter()
+                    .zip(short)
+                    .map(|(account, tag)| {
+                        let title = if multi {
+                            let suffix = if unique_short {
+                                tag
+                            } else {
+                                account
+                                    .email
+                                    .as_deref()
+                                    .map(zuse_protocol::presentation::masked_email)
+                                    .unwrap_or(tag)
+                            };
+                            format!("{name} · {suffix}")
+                        } else {
+                            name.to_owned()
+                        };
+                        (title, Some(account))
+                    })
+                    .collect()
+            };
+            for (title, account) in entries {
+                let primary = account.and_then(|a| a.usage_windows.first());
+                let mut info = column().flex_1().min_w_0();
+                let mut heading = row().justify_between().gap(px(12.)).child(
+                    column()
+                        .min_w_0()
+                        .child(label(title, 12.).font_weight(FontWeight::MEDIUM))
+                        .child(
+                            label(
+                                account
+                                    .and_then(|a| a.plan_label.clone())
+                                    .or_else(|| primary.map(|w| w.label.clone()))
+                                    .unwrap_or_else(|| "Usage limits".into()),
+                                10.,
+                            )
+                            .truncate()
+                            .text_color(rgb(MUTED)),
+                        ),
+                );
+                let right = column()
+                    .items_end()
+                    .flex_none()
                     .child(
                         label(
-                            account
-                                .and_then(|a| a.plan_label.clone())
-                                .or_else(|| primary.map(|w| w.label.clone()))
-                                .unwrap_or_else(|| "Usage limits".into()),
+                            primary
+                                .map(|w| {
+                                    format!(
+                                        "{:.0}% left",
+                                        (1. - w.used_fraction.clamp(0., 1.)) * 100.
+                                    )
+                                })
+                                .unwrap_or_else(|| "—".into()),
+                            14.,
+                        )
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        label(
+                            primary
+                                .and_then(|w| w.resets_at)
+                                .map(|at| {
+                                    at.with_timezone(&Local)
+                                        .format("%b %-d, %-I:%M %p")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| {
+                                    if primary.is_some() {
+                                        "No reset".into()
+                                    } else {
+                                        "Usage unavailable".into()
+                                    }
+                                }),
                             10.,
                         )
-                        .truncate()
                         .text_color(rgb(MUTED)),
+                    );
+                heading = heading.child(right);
+                info = info.child(heading);
+                if let Some(primary) = primary {
+                    info = info.child(meter(primary.used_fraction).mt(px(8.)));
+                } else if let Some(error) = account
+                    .and_then(|a| a.usage_error.as_deref())
+                    .or(self.limits_error.as_deref())
+                {
+                    info = info.child(
+                        label(error.to_owned(), 10.)
+                            .text_color(rgb(MUTED))
+                            .mt(px(4.)),
+                    );
+                }
+                cards = cards.child(
+                    card().min_h(px(80.)).p(px(12.)).child(
+                        row()
+                            .gap(px(12.))
+                            .child(
+                                row()
+                                    .size(px(32.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .bg(style::frame_bg().opacity(0.45))
+                                    .child(icon(art).size(px(16.))),
+                            )
+                            .child(info),
                     ),
-            );
-            let right = column()
-                .items_end()
-                .flex_none()
-                .child(
-                    label(
-                        primary
-                            .map(|w| {
-                                format!("{:.0}% left", (1. - w.used_fraction.clamp(0., 1.)) * 100.)
-                            })
-                            .unwrap_or_else(|| "—".into()),
-                        14.,
-                    )
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::MEDIUM),
-                )
-                .child(
-                    label(
-                        primary
-                            .and_then(|w| w.resets_at)
-                            .map(|at| {
-                                at.with_timezone(&Local)
-                                    .format("%b %-d, %-I:%M %p")
-                                    .to_string()
-                            })
-                            .unwrap_or_else(|| {
-                                if primary.is_some() {
-                                    "No reset".into()
-                                } else {
-                                    "Usage unavailable".into()
-                                }
-                            }),
-                        10.,
-                    )
-                    .text_color(rgb(MUTED)),
-                );
-            heading = heading.child(right);
-            info = info.child(heading);
-            if let Some(primary) = primary {
-                info = info.child(meter(primary.used_fraction).mt(px(8.)));
-            } else if let Some(error) = account
-                .and_then(|a| a.usage_error.as_deref())
-                .or(self.limits_error.as_deref())
-            {
-                info = info.child(
-                    label(error.to_owned(), 10.)
-                        .text_color(rgb(MUTED))
-                        .mt(px(4.)),
                 );
             }
-            cards = cards.child(
-                card().min_h(px(80.)).p(px(12.)).child(
-                    row()
-                        .gap(px(12.))
-                        .child(
-                            row()
-                                .size(px(32.))
-                                .flex_none()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .bg(style::frame_bg().opacity(0.45))
-                                .child(icon(art).size(px(16.))),
-                        )
-                        .child(info),
-                ),
-            );
         }
         frame()
             .child(

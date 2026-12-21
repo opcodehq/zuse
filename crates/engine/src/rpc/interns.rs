@@ -74,7 +74,12 @@ impl EngineRpc {
             .await
             .map_err(failed)?;
             return RpcReply::value(
-                &serde_json::json!({ "cloudInternDeleted": command.intern_id }),
+                // Also under its pre-rename key, which apps from before the
+                // rename read from a relayed engine.
+                &serde_json::json!({
+                    "cloudInternDeleted": command.intern_id,
+                    "cloudZapperDeleted": command.intern_id,
+                }),
             );
         }
         let workspace = workspace.as_str();
@@ -183,6 +188,151 @@ impl EngineRpc {
                 .await
                 .map_err(failed)?,
         )
+    }
+
+    pub(super) async fn team_memory(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let interns = self
+            .interns
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability(zuse_protocol::interns::CAPABILITY.into()))?;
+        let action = params["action"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("action is required".into()))?;
+        match action {
+            "list" => {
+                let files = interns.team_memory_list().map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "files": files }))
+            }
+            "read" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let version = params["version"]
+                    .as_u64()
+                    .map(|v| {
+                        u32::try_from(v).map_err(|_| RpcError::BadParams("invalid version".into()))
+                    })
+                    .transpose()?;
+                let file = interns.team_memory_read(path, version).map_err(failed)?;
+                RpcReply::value(&file)
+            }
+            "search" => {
+                let query = params["query"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("query is required".into()))?;
+                let hits = interns.team_memory_search(query).map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "hits": hits }))
+            }
+            "history" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let versions = interns.team_memory_history(path).map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "path": path, "versions": versions }))
+            }
+            "write" => {
+                let path = params["path"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("path is required".into()))?;
+                let content = params["content"]
+                    .as_str()
+                    .ok_or_else(|| RpcError::BadParams("content is required".into()))?;
+                let expected = params["expectedVersion"]
+                    .as_u64()
+                    .ok_or_else(|| RpcError::BadParams("expectedVersion is required".into()))
+                    .and_then(|v| {
+                        u32::try_from(v)
+                            .map_err(|_| RpcError::BadParams("invalid expectedVersion".into()))
+                    })?;
+                let command_id = params["commandId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("team-mem-{}", uuid::Uuid::new_v4()));
+                let version = interns
+                    .team_memory_write(&command_id, path, content, expected)
+                    .map_err(failed)?;
+                RpcReply::value(&serde_json::json!({
+                    "path": path,
+                    "version": version,
+                    "ok": true,
+                }))
+            }
+            "seed" => {
+                let repo_path = self.resolve_team_memory_seed_repo(&params)?;
+                let overwrite = params["overwrite"].as_bool().unwrap_or(false);
+                let command_id = params["commandId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("team-mem-seed-{}", uuid::Uuid::new_v4()));
+                let report = interns
+                    .team_memory_seed_from_repo(&repo_path, &command_id, overwrite)
+                    .map_err(failed)?;
+                RpcReply::value(&report)
+            }
+            other => Err(RpcError::BadParams(format!(
+                "Unknown team_memory action: {other}"
+            ))),
+        }
+    }
+
+    /// Resolve the local repository directory for `TeamMemory { action: "seed" }`.
+    /// Accepts an explicit `spaceId`, an explicit `repoPath` (restricted to
+    /// registered spaces when called by an Intern), or falls back to the first
+    /// registered space on this device.
+    fn resolve_team_memory_seed_repo(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<std::path::PathBuf, RpcError> {
+        let from_intern = params.get("_internActor").is_some();
+        if let Some(space_id) = params["spaceId"].as_str().filter(|s| !s.trim().is_empty()) {
+            let space = self
+                .workspace
+                .space(space_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .ok_or_else(|| RpcError::BadParams("repository is not registered".into()))?;
+            if space.device_id != self.doc_host.device_id() {
+                return Err(RpcError::BadParams("repository device mismatch".into()));
+            }
+            return Ok(std::path::PathBuf::from(space.path));
+        }
+        if let Some(repo_path) = params["repoPath"].as_str().filter(|s| !s.trim().is_empty()) {
+            if from_intern {
+                let device = self.doc_host.device_id();
+                let spaces = self
+                    .workspace
+                    .read_spaces()
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let registered = spaces
+                    .into_iter()
+                    .any(|s| s.device_id == device && s.path == repo_path);
+                if !registered {
+                    return Err(RpcError::BadParams(
+                        "repoPath must match a registered repository on this device".into(),
+                    ));
+                }
+            }
+            return Ok(std::path::PathBuf::from(repo_path));
+        }
+        let device = self.doc_host.device_id();
+        let space = self
+            .workspace
+            .read_spaces()
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .into_iter()
+            .find(|s| s.device_id == device)
+            .ok_or_else(|| {
+                RpcError::BadParams(
+                    "No registered repository found on this device; pass spaceId or repoPath"
+                        .into(),
+                )
+            })?;
+        Ok(std::path::PathBuf::from(space.path))
     }
 
     pub fn set_website_connector(
@@ -421,7 +571,7 @@ impl EngineRpc {
                 || base.trim().is_empty()
             {
                 return Err(RpcError::BadParams(
-                    "delegate chatId must be intern-worker-<commandId>, with an explicit base ref"
+                    "delegate chatId must be zapper-worker-<commandId>, with an explicit base ref"
                         .into(),
                 ));
             }
@@ -504,7 +654,7 @@ impl EngineRpc {
                     Some(initial.clone()),
                     Some(
                         interns
-                            .workspace(&intern.id)?
+                            .coordinator_workdir(intern)?
                             .to_string_lossy()
                             .into_owned(),
                     ),
@@ -696,7 +846,9 @@ fn cloud_create_request(
             zuse_protocol::interns::InternModel::for_launch(agent, &model, &options);
     }
     // One computer per Intern, created once: retries carry the same command.
-    sealed.command_id = format!("intern-launch-{}", sealed.intern_id);
+    // The pre-rename prefix: a desktop from before Zappers were renamed
+    // Interns retries this same launch under it.
+    sealed.command_id = format!("zapper-launch-{}", sealed.intern_id);
     sealed.expected_revision = None;
     let sealed = serde_json::to_value(&sealed).map_err(|e| RpcError::Failed(e.to_string()))?;
     if let (Some(target), Some(fields)) = (command.as_object_mut(), sealed.as_object()) {
@@ -705,19 +857,24 @@ fn cloud_create_request(
         }
         target.remove("expectedRevision");
     }
-    create["purpose"] = serde_json::json!(zuse_protocol::interns::COMPUTER_PURPOSE);
-    create[zuse_protocol::interns::LAUNCH_FIELD] = sealed;
+    let key = zuse_protocol::interns::computer_key(&sealed_id(&sealed));
+    // Pre-rename purpose, field and command fields (`zapperId`): a server or
+    // computer from before Zappers were renamed Interns only reads those;
+    // newer ones read both.
+    use zuse_protocol::interns::legacy;
+    create["purpose"] = serde_json::json!(legacy::COMPUTER_PURPOSE);
+    create[legacy::LAUNCH_FIELD] = legacy::to_legacy_params(sealed);
     create["firstMessage"] = serde_json::Value::Null;
     create["sizeId"] = serde_json::Value::Null;
     create["forkSource"] = serde_json::Value::Null;
     create["attachments"] = serde_json::json!([]);
     create["pendingAttachments"] = serde_json::json!([]);
-    create["idempotencyKey"] = serde_json::json!(zuse_protocol::interns::computer_key(
-        create[zuse_protocol::interns::LAUNCH_FIELD]["internId"]
-            .as_str()
-            .unwrap_or_default()
-    ));
+    create["idempotencyKey"] = serde_json::json!(key);
     Ok(create)
+}
+
+fn sealed_id(sealed: &serde_json::Value) -> String {
+    sealed["internId"].as_str().unwrap_or_default().to_owned()
 }
 
 fn claude_model(
@@ -767,16 +924,20 @@ mod tests {
         retry["commandId"] = serde_json::json!("attempt-two");
         let second = cloud_create_request(&mut retry, launch.clone()).unwrap();
         assert_eq!(first, second);
-        assert_eq!(first["purpose"], "intern");
-        assert_eq!(first["idempotencyKey"], "intern:captain");
+        // Pre-rename names, which servers and computers of every version read.
+        assert_eq!(first["purpose"], "zapper");
+        assert_eq!(first["idempotencyKey"], "zapper:captain");
+        assert!(first.get(LAUNCH_FIELD).is_none());
         assert!(first["firstMessage"].is_null());
         assert!(first["sizeId"].is_null());
         assert!(first["forkSource"].is_null());
         assert_eq!(first["attachments"], serde_json::json!([]));
         // The launch carries the Intern, coordinated on the launch's model
         // (a native GPT model runs on Zuse's own harness, paid by Codex).
-        let sealed = &first[LAUNCH_FIELD];
-        assert_eq!(sealed["commandId"], "intern-launch-captain");
+        let sealed = &first[legacy::LAUNCH_FIELD];
+        assert_eq!(sealed["commandId"], "zapper-launch-captain");
+        assert_eq!(sealed["zapperId"], "captain");
+        assert!(sealed.get("internId").is_none());
         assert_eq!(
             sealed["action"]["config"]["coordinatorModel"],
             serde_json::json!({"harness":"zuse","model":"chatgpt/gpt-6.1-sol"})
@@ -784,7 +945,7 @@ mod tests {
         // What the app sends the computer afterwards is that same command.
         assert_eq!(
             parse_command(sent.clone()).unwrap().command_id,
-            "intern-launch-captain"
+            "zapper-launch-captain"
         );
         assert_eq!(sent["action"], sealed["action"]);
         let mut delete = command.clone();
@@ -1265,7 +1426,7 @@ mod tests {
         let service = core.rpc_service();
         value(&service, "Mutate", serde_json::json!({"op":"createChat","chatId":"worker","deviceId":core.device_id,"spaceId":"repo"})).await;
         let created = value(&service, "ZapperCommand", serde_json::json!({"commandId":"create","zapperId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[{"deviceId":core.device_id,"spaceId":"repo"}],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
-        assert_eq!(created["coordinatorChatId"], "intern-release-0");
+        assert_eq!(created["coordinatorChatId"], "zapper-release-0");
         value(&service, "ZapperCommand", serde_json::json!({"commandId":"adopt","zapperId":"release","expectedRevision":null,"action":{"type":"adoptWorker","worker":{"chatId":"worker","deviceId":core.device_id,"spaceId":"repo","objective":"Work","followups":0}}})).await;
         value(&service, "ZapperCommand", serde_json::json!({"commandId":"issue","zapperId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":"linked","details":{"title":"Work","description":"","dueDate":null}}})).await;
         value(&service, "ZapperCommand", serde_json::json!({"commandId":"link","zapperId":"release","expectedRevision":null,"action":{"type":"linkIssueThread","issueId":"linked","chatId":"worker"}})).await;
@@ -1338,6 +1499,17 @@ mod tests {
         )
         .await;
         assert_eq!(via_call, files);
+        // A control call by a pre-rename name is answered in the old shape.
+        let events_via_call = value(
+            &service,
+            zuse_protocol::control::CALL,
+            serde_json::json!({"token":token,"method":"ZapperEvents","params":{"zapperId":"release"}}),
+        )
+        .await;
+        assert_eq!(events_via_call, events);
+        // Hosted web tabs and engines from before the rename send Zot names.
+        let zot_files = value(&service, "ZotFiles", serde_json::json!({"zotId":"release"})).await;
+        assert_eq!(zot_files, files);
         core.shutdown().await;
     }
 
@@ -1554,6 +1726,61 @@ mod tests {
         let pending = pending.as_array().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["id"], "new");
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn intern_digest_rpc_returns_structured_work_and_team_memory_summary() {
+        use zuse_protocol::control::{INTERN_DIGEST, TEAM_MEMORY};
+        let dir = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::local(dir.path()).unwrap();
+        let core = EngineCore::assemble_with_profile(
+            profile,
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"create","internId":"release","expectedRevision":null,"action":{"type":"create","config":{"name":"Release","purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}}),
+        )
+        .await;
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"i1","internId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":"ship","details":{"title":"Ship v2","description":"","dueDate":null}}}),
+        )
+        .await;
+        value(
+            &service,
+            "InternCommand",
+            serde_json::json!({"commandId":"c1","internId":"release","expectedRevision":null,"action":{"type":"closeIssue","issueId":"ship","outcome":"completed","note":"Shipped to production."}}),
+        )
+        .await;
+        value(
+            &service,
+            TEAM_MEMORY,
+            serde_json::json!({"action":"write","path":"TEAM.md","content":"# Team\nRelease window is Thursday.","expectedVersion":0}),
+        )
+        .await;
+
+        let digest = value(
+            &service,
+            INTERN_DIGEST,
+            serde_json::json!({"internId":"release","limit":5}),
+        )
+        .await;
+        assert_eq!(digest["internId"], "release");
+        assert_eq!(digest["shippedTotal"], 1);
+        assert_eq!(digest["shipped"][0]["code"], "ZAP-1");
+        assert_eq!(digest["teamMemoryTotal"], 1);
+        assert_eq!(digest["teamMemory"][0]["path"], "TEAM.md");
+        let markdown = digest["markdown"].as_str().unwrap();
+        assert!(markdown.contains("## Shipped"));
+        assert!(markdown.contains("## Shared Team Memory"));
         core.shutdown().await;
     }
 

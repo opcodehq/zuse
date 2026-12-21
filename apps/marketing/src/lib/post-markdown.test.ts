@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { llmsText } from "./agent-content";
 import { postMarkdown } from "./post-markdown";
 import { rssXml } from "./rss";
-import { readBlogPosts } from "./test-support/blog-posts";
+import { readBlogPosts, readFeaturePosts } from "./test-support/blog-posts";
 
 const post = (body: string) => ({
 	id: "sample",
@@ -46,6 +46,11 @@ Read [this](/blog/other).
 	it("converts every real post without leaving components behind", () => {
 		for (const real of readBlogPosts()) {
 			const prose = postMarkdown(real).replace(/^(```|~~~)[\s\S]*?^\1[ \t]*$/gm, "");
+			expect(prose, real.id).not.toMatch(/^(<\/?[A-Z]|import .* from )/m);
+			expect(prose, real.id).not.toContain("undefined");
+		}
+		for (const real of readFeaturePosts()) {
+			const prose = postMarkdown(real, "/features").replace(/^(```|~~~)[\s\S]*?^\1[ \t]*$/gm, "");
 			expect(prose, real.id).not.toMatch(/^(<\/?[A-Z]|import .* from )/m);
 			expect(prose, real.id).not.toContain("undefined");
 		}

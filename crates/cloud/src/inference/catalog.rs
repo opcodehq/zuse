@@ -13,6 +13,11 @@ pub struct Model {
     pub price_version: String,
     #[serde(default)]
     pub reasoning: Vec<String>,
+    /// Runs only on a plan that covers it (the Boundless add-on), because
+    /// the credits upstream cannot serve it. Accounts whose plan does not
+    /// cover it never see it, and it never falls back to credits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_only: bool,
 }
 impl Model {
     /// The picker's row. `unlimited`: the account's plan covers it.

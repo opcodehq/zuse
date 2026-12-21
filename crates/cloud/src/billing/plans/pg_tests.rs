@@ -78,6 +78,7 @@ fn sub(owner: &str, id: &str, offer: &str, trialing: bool, start: i64, end: i64)
         customer: None,
         trialing,
         card_fingerprint: Some(format!("fp-{owner}")),
+        canceling: false,
     }
 }
 async fn project(control: &BillingControl, sub: &Subscription, now: i64) {

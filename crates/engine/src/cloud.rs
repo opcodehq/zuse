@@ -1082,7 +1082,7 @@ impl CloudApi {
                         Some("discord_bot_not_connected") => "Connect a Discord bot first.",
                         Some("workspace_admin_required") =>
                             "Only a workspace admin can add Zuse to a Discord server.",
-                        Some("intern_owner_required") =>
+                        Some("zapper_owner_required" | "intern_owner_required") =>
                             "Only this Intern's owner or a workspace admin can change its Discord bot.",
                         Some("discord_server_connected_elsewhere") =>
                             "That Discord server is already connected to another Zuse workspace.",
@@ -1096,8 +1096,11 @@ impl CloudApi {
                             "That request expired. Connect Discord again.",
                         Some("discord_rate_limited") =>
                             "Discord is limiting requests. Try again in a minute.",
-                        Some("cloud_intern_not_found" | "cloud_workspace_not_found") =>
-                            "This Intern is no longer available.",
+                        Some(
+                            "cloud_zapper_not_found"
+                            | "cloud_intern_not_found"
+                            | "cloud_workspace_not_found",
+                        ) => "This Intern is no longer available.",
                         _ if status.as_u16() == 404 =>
                             "Discord is not enabled on this cloud service.",
                         _ =>
@@ -2819,7 +2822,7 @@ impl CloudApi {
                     .request_scoped(
                         &token,
                         &["v1", "cloud", "workspaces"],
-                        Some(serde_json::to_value(request)?),
+                        Some(request.to_wire()?),
                         organization.as_deref(),
                         &[],
                     )
@@ -2858,8 +2861,13 @@ impl CloudApi {
                 // from a server that ignores the chats-only ask.
                 rows.retain(|row| {
                     row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
-                        && row.workspace.computer_purpose.as_deref()
-                            != Some(zuse_protocol::interns::COMPUTER_PURPOSE)
+                        && !matches!(
+                            row.workspace.computer_purpose.as_deref(),
+                            Some(
+                                zuse_protocol::interns::COMPUTER_PURPOSE
+                                    | zuse_protocol::interns::legacy::COMPUTER_PURPOSE
+                            )
+                        )
                 });
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
@@ -3372,26 +3380,33 @@ impl CloudApi {
                 let interns = self
                     .request_scoped(
                         &token,
-                        &["v1", "cloud", "workspaces", id, "interns"],
+                        // Pre-rename route: the deployed server only mounts this one.
+                        &["v1", "cloud", "workspaces", id, "zappers"],
                         None,
                         organization.as_deref(),
                         &[],
                     )
                     .await?;
-                json!({"accountId":account,"interns":interns})
+                json!({"accountId":account,"interns":current_snapshots(interns)})
             }
             zuse_protocol::methods::CLOUD_INTERN_COMPUTERS => {
                 let computers = match self
                     .request_unmapped(
                         &token,
-                        &["v1", "cloud", "intern-computers"],
+                        // Pre-rename route: the deployed server only mounts this one.
+                        &["v1", "cloud", "zapper-computers"],
                         None,
                         organization.as_deref(),
                         reqwest::Method::GET,
                     )
                     .await
                 {
-                    Ok(value) => value["internComputers"].clone(),
+                    Ok(value) => ["zapperComputers", "internComputers"]
+                        .into_iter()
+                        .map(|key| value[key].clone())
+                        .find(|list| !list.is_null())
+                        .map(current_computers)
+                        .unwrap_or_else(|| json!([])),
                     // A server from before Intern computers were their own
                     // lists none; it is deployed before apps that ask.
                     Err(error)
@@ -3408,6 +3423,7 @@ impl CloudApi {
             zuse_protocol::methods::CLOUD_INTERN_COMPUTER_DELETE => {
                 let intern = params["internId"]
                     .as_str()
+                    .or_else(|| params[zuse_protocol::interns::legacy::ID_FIELD].as_str())
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| anyhow::anyhow!("Select an Intern."))?;
                 ensure!(
@@ -3418,7 +3434,7 @@ impl CloudApi {
                 let deleted = self
                     .request_scoped_verb(
                         &token,
-                        &["v1", "cloud", "intern-computers", intern],
+                        &["v1", "cloud", "zapper-computers", intern],
                         None,
                         organization.as_deref(),
                         &[],
@@ -3510,6 +3526,31 @@ impl CloudApi {
         Ok(result)
     }
 }
+/// Intern copies as servers send them (`zapper`, written by runtimes of
+/// every version), under the current name this engine's clients read.
+fn current_snapshots(mut snapshots: Value) -> Value {
+    for snapshot in snapshots.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = snapshot.as_object_mut()
+            && !fields.contains_key("intern")
+            && let Some(intern) = fields.remove(zuse_protocol::interns::legacy::LAUNCH_FIELD)
+        {
+            fields.insert("intern".into(), intern);
+        }
+    }
+    snapshots
+}
+/// Intern computers as servers list them (`zapperId`, a launch with
+/// `zapperId`), under the current names this engine's clients read.
+fn current_computers(mut computers: Value) -> Value {
+    use zuse_protocol::interns::legacy;
+    for computer in computers.as_array_mut().into_iter().flatten() {
+        if let Some(launch) = computer.get_mut("launch") {
+            *launch = legacy::from_legacy_params(launch.take());
+        }
+        *computer = legacy::from_legacy_params(computer.take());
+    }
+    computers
+}
 /// Discord settings of one cloud Intern: which bot it answers as, and which
 /// Discord user the caller is.
 pub(crate) async fn discord_intern(auth: &Auth, method: &str, params: &Value) -> Result<Value> {
@@ -3517,18 +3558,25 @@ pub(crate) async fn discord_intern(auth: &Auth, method: &str, params: &Value) ->
     let workspace = params["cloudWorkspaceId"]
         .as_str()
         .context("Discord bots need a cloud Intern.")?;
-    let intern = params["internId"].as_str().context("Choose an Intern.")?;
-    let path = ["v1", "cloud", "discord", "interns"];
+    let intern = params["internId"]
+        .as_str()
+        .or_else(|| params[zuse_protocol::interns::legacy::ID_FIELD].as_str())
+        .context("Choose an Intern.")?;
+    // Pre-rename route and field: the deployed server only knows these.
+    let path = ["v1", "cloud", "discord", "zappers"];
     let data = if method == zuse_protocol::methods::DISCORD_INTERN {
         let query = [
             ("workspaceId".to_owned(), workspace.to_owned()),
-            ("internId".to_owned(), intern.to_owned()),
+            (
+                zuse_protocol::interns::legacy::ID_FIELD.to_owned(),
+                intern.to_owned(),
+            ),
         ];
         link_request(auth, reqwest::Method::GET, &path, None, &query).await?
     } else {
         let mut body = json!({
             "workspaceId": workspace,
-            "internId": intern,
+            "zapperId": intern,
             "action": params["action"],
         });
         for key in ["token", "install", "pendingId", "accept", "guildId", "on"] {
@@ -3753,6 +3801,27 @@ pub(crate) fn workspace_header(organization: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Servers list Interns under pre-rename names; this engine's clients
+    /// read the current ones.
+    #[test]
+    fn intern_listings_reach_clients_under_current_names() {
+        let snapshots = current_snapshots(json!([
+            {"zapper": {"id": "seo"}, "files": []},
+            {"intern": {"id": "new"}, "files": []},
+        ]));
+        assert_eq!(snapshots[0]["intern"]["id"], "seo");
+        assert!(snapshots[0].get("zapper").is_none());
+        assert_eq!(snapshots[1]["intern"]["id"], "new");
+        let computers = current_computers(json!([
+            {"zapperId": "seo", "workspace": {}, "launch": {"zapperId": "seo"}, "owned": true},
+            {"internId": "new", "workspace": {}, "launch": null},
+        ]));
+        assert_eq!(computers[0]["internId"], "seo");
+        assert_eq!(computers[0]["launch"]["internId"], "seo");
+        assert!(computers[0].get("zapperId").is_none());
+        assert_eq!(computers[1]["internId"], "new");
+    }
 
     #[test]
     fn every_request_names_its_workspace() {
@@ -4364,6 +4433,7 @@ mod history_1rtt_tests {
             context_usage: None,
             thread_goal: None,
             replay_baseline: None,
+            rejected_sends: Vec::new(),
         };
         let head_value = json!({
             "schemaVersion": 1,

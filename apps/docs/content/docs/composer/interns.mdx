@@ -9,7 +9,7 @@ providers: []
 prerequisites: [/composer/orchestration]
 related: [/composer/orchestration, /composer/subagents, /composer/monitor-delegated-work]
 next: /workspace/changes-pull-requests
-lastVerified: "2026-11-27"
+lastVerified: "2026-12-20"
 ---
 
 An Intern is a persistent coordinator. It has a purpose, a set of repositories, its own instructions and notes, and a backlog of issues. It works by starting and messaging ordinary worker threads: each thread keeps its own computer, agent, model, checkout, and history, while the Intern keeps the plan, the decisions, and the reports.
@@ -35,9 +35,22 @@ When the Intern waits for an answer, choose an option above the message box or t
 
 A character's face shows what the Intern is doing: calm and glancing around when idle, focused and bouncing while it works, scanning while only its threads work, wide-eyed and hopping when it needs you, worried after a failed turn, smiling when it has finished and you haven't looked yet, and asleep when paused. An Intern whose computer is offline closes its eyes and fades, so old status never looks live. Screen readers announce the state with the Intern's name, and in the web app hovering an Intern in the sidebar shows it. With reduced motion on, each state holds a still face.
 
-## Documents
+## Documents and per-Intern memory
 
-Each Intern keeps versioned documents: `INSTRUCTIONS.md` for its rules, `NOTES.md`, and `DIGEST.md`, its running summary. They're stored privately with the Intern, not in your repositories. Every edit is kept in **Document versions**, and you can restore an earlier version. You can also add your own documents.
+Each Intern keeps private, versioned documents: `INSTRUCTIONS.md` for its standing rules, `USER.md` for explicit 1:1 owner preferences, `MEMORY.md` for its role-specific knowledge index, `NOTES.md`, and `DIGEST.md` for its running summary, along with role-specific notes under `knowledge/` and dated entries under `memory/`. They're stored privately with the Intern, not in your repositories. Every edit is kept in **Document versions**, and you can restore an earlier version. You can also add your own documents.
+
+## Shared team memory
+
+Alongside each Intern's private memory, every workspace has a **shared team memory** store that all Interns in the workspace read and write together. Tell one Intern a team convention, deployment rule, architecture detail, or customer context, and every other Intern in the workspace can use it on future turns.
+
+- **Where it lives:** In cloud workspaces, shared team memory is stored under `/team-memory/` on the workspace Drive so all Interns and members share one source of truth. On desktop, it is stored locally under a dedicated workspace-wide `__team__` scope in `intern_files`. Regular workspace chats can read the same store without any migration.
+- **Recommended layout:**
+  - `TEAM.md` — a short, crisp index of team-wide knowledge. Zuse automatically injects `TEAM.md` into every Intern's turn prompt as data whenever it changes (or after context compaction).
+  - `knowledge/<topic>.md` — detailed, sourced topic files (for example, `knowledge/deploy.md`).
+  - `decisions/<key>.md` — team-wide decisions and their rationale (for example, `decisions/use-pnpm.md`).
+- **How Interns read and search it:** On each owner turn, Zuse injects `TEAM.md` when updated and runs a full-text search across shared team memory against the incoming message, attaching up to three matching snippets alongside the Intern's own recalled notes. Interns can also call the `team_memory` tool directly with `list`, `read`, `search`, and `history` to inspect any file or earlier version.
+- **How Interns write safely:** Writes go through `team_memory` (`action: "write"`) with optimistic concurrency via `expectedVersion` (`0` for a new file, or the current version from `list` / `read`). If another Intern updated the file first, Zuse rejects the write with a version conflict so the Intern re-reads and merges instead of overwriting. Every write increments the version and preserves history (the 20 most recent versions are listed by `history`, and any historical version can be read). Each file is capped at 128 KiB — split larger topics into separate files under `knowledge/`.
+- **What stays out of team memory:** Individual-Intern files (`SOUL.md`, `AGENTS.md`, `INSTRUCTIONS.md`, `WORKERS.md`, `USER.md`, `DIGEST.md`) and read-only `guide/` paths cannot be written to shared team memory. Keep private 1:1 preferences in the Intern's own `USER.md`, role-specific notes in its own `intern_files`, and never store credentials or secrets in team memory.
 
 ## Issues
 

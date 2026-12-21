@@ -2,26 +2,28 @@
 import { type CollectionEntry, render } from "astro:content";
 import PostCard from "@/components/blog/PostCard.astro";
 import PostCover from "@/components/blog/PostCover.astro";
-import { getOgPath } from "@/lib/og/paths";
+import { getFeatureOgPath, getOgPath } from "@/lib/og/paths";
 import ProseTable from "@/components/blog/ProseTable.astro";
 import DownloadButton from "@/components/site/DownloadButton.astro";
 import Base from "@/layouts/Base.astro";
 import { blogCopy } from "@/lib/blog-copy";
 import { CATEGORY_LABELS, formatDate, type Post as EnglishPost, relatedPosts } from "@/lib/blog";
+import { FEATURE_CATEGORY_LABELS } from "@/lib/features";
 import type { ChineseLocale } from "@/lib/chinese-locales";
 import { getSEO } from "@/lib/seo";
 import { createArticleStructuredData } from "@/lib/structured-data/article-structured-data";
 import { openGraphLocale } from "@/lib/website-localization";
 import "@/styles/prose.css";
 
-/** A Journal post: English at /blog/<id>, translations at /<locale>/blog/<id>. */
-type AnyPost = CollectionEntry<"blog" | "blogZhHans" | "blogZhHant">;
+/** A Journal or Features post: English at /blog/<id> or /features/<id>, translations at /<locale>/blog/<id>. */
+type AnyPost = CollectionEntry<"blog" | "blogZhHans" | "blogZhHant" | "features">;
 
 interface Props {
 	post: AnyPost;
-	/** Every post in the same language, for "Keep reading". */
+	/** Every post in the same section/language, for "Keep reading". */
 	posts: AnyPost[];
 	locale?: "en" | ChineseLocale;
+	basePath?: "/blog" | "/features";
 }
 
 /** Strings this layout needs beyond the shared blog copy. */
@@ -46,7 +48,7 @@ const LAYOUT_COPY = {
 	},
 } as const;
 
-const { post, posts, locale = "en" } = Astro.props;
+const { post, posts, locale = "en", basePath = "/blog" } = Astro.props;
 const shared = blogCopy(locale);
 const t = { ...shared, ...LAYOUT_COPY[locale] };
 const translated = locale !== "en";
@@ -56,11 +58,15 @@ if (post.data.faq?.length) toc.push({ depth: 2, slug: "faq", text: t.questions }
 // Every collection shares one schema, so the English helpers apply as they are.
 const related = relatedPosts(post as EnglishPost, posts as EnglishPost[]);
 const { data } = post;
-const originalPath = `/blog/${post.id}`;
+const originalPath = `${basePath}/${post.id}`;
 const path = translated ? `/${locale}${originalPath}` : originalPath;
 // The share card renders Latin fonts only, so translations reuse the English card.
-const image = getOgPath(post.id);
-const category = translated ? shared.categories[data.category] : CATEGORY_LABELS[data.category];
+const image = basePath === "/features" ? getFeatureOgPath(post.id) : getOgPath(post.id);
+const allLabels: Record<string, string> = { ...CATEGORY_LABELS, ...FEATURE_CATEGORY_LABELS };
+const category = translated
+	? shared.categories[data.category as "Guide" | "Note" | "News"]
+	: (allLabels[data.category] ?? data.category);
+const backLabel = basePath === "/features" ? "Features" : t.back;
 const date = translated
 	? data.date.toLocaleDateString(shared.dateLocale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" })
 	: formatDate(data.date);
@@ -101,11 +107,11 @@ const structuredData = [
 	<main>
 		<header class="container-page pt-14 md:pt-20">
 			<a
-				href="/blog"
+				href={basePath}
 				hreflang={translated ? "en" : undefined}
 				class="text-muted hover:text-ink inline-flex items-center gap-1.5 text-sm transition-colors"
 			>
-				<span aria-hidden="true">←</span> {t.back}
+				<span aria-hidden="true">←</span> {backLabel}
 			</a>
 			<div class="mt-8 max-w-[860px]">
 				<p class="text-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -207,7 +213,7 @@ const structuredData = [
 		<section class="container-page pt-24">
 			<h2 class="text-3xl md:text-4xl">{t.keepReading}</h2>
 			<div class="mt-8 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
-				{related.map((p) => <PostCard post={p} locale={locale} />)}
+				{related.map((p) => <PostCard post={p} locale={locale} basePath={basePath} />)}
 			</div>
 		</section>
 

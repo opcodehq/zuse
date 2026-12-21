@@ -10,6 +10,7 @@ use zuse_protocol::interns::*;
 pub(crate) mod autonomy;
 mod capture;
 mod collaboration;
+mod digest;
 mod files;
 mod guide;
 mod introduction;
@@ -21,6 +22,7 @@ mod remote_threads;
 mod requests;
 mod slack;
 mod supervision;
+mod team_memory;
 mod turn_prompt;
 mod turns;
 
@@ -34,9 +36,12 @@ pub use supervision::InternSupervisor;
 
 /// Who a turn an Intern starts by itself (its introduction, its wakes) is
 /// issued by, for admission on a computer that runs only admitted commands.
+/// Kept under its pre-rename prefix: it is stored with the queued command
+/// and compared on replay, so a retry across an upgrade must match.
 pub(crate) fn turn_issuer(intern: &str) -> String {
-    format!("intern:{intern}")
+    format!("{TURN_ISSUER_PREFIX}{intern}")
 }
+pub(crate) const TURN_ISSUER_PREFIX: &str = "zapper:";
 
 #[derive(Clone)]
 pub struct Interns {
@@ -47,8 +52,9 @@ pub struct Interns {
 pub struct WorkerBinding {
     pub chat_id: String,
     pub home_device_id: String,
-    // Legacy, remove after one release: homes from before the rename send `zotId`.
-    #[serde(alias = "zotId")]
+    // Legacy, remove after one release: homes from before the rename send
+    // `zapperId` (or `zotId`).
+    #[serde(alias = "zapperId", alias = "zotId")]
     pub intern_id: String,
     pub revision: u32,
     pub instructions: String,
@@ -60,8 +66,9 @@ struct Inner {
     db: Mutex<Connection>,
     memory_index: Mutex<Option<memory::Index>>,
     root: PathBuf,
-    /// The pre-rename folder, while one exists (see [`Interns::workspace`]).
-    legacy_root: Option<PathBuf>,
+    /// The pre-rename folders that exist, newest name first: `zappers/`,
+    /// then `zots/` (see [`Interns::workspace`]).
+    legacy_roots: Vec<PathBuf>,
     device: String,
     changed: watch::Sender<u64>,
     token: String,
@@ -124,7 +131,8 @@ impl Interns {
                 repository.device_id, repository.space_id
             );
             if space.device_id == self.inner.device {
-                lines.push_str(&format!("- {name}: {} ({placement})\n", space.path));
+                let workdir = self.repo_workdir(&intern.id, &name, Path::new(&space.path));
+                lines.push_str(&format!("- {name}: {} ({placement})\n", workdir.display()));
             } else {
                 lines.push_str(&format!(
                     "- {name}: on another computer, so a thread has to look at it ({placement})\n"
@@ -155,7 +163,7 @@ impl Interns {
             valid_id(&intern.id).is_ok()
                 && self
                     .inner
-                    .legacy_root
+                    .legacy_roots
                     .iter()
                     .chain(std::iter::once(&self.inner.root))
                     .any(|base| canonical(base.join(&intern.id)).as_ref() == Some(&checkout))
@@ -404,13 +412,20 @@ impl Interns {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         }
-        let legacy_root = [
+        // A profile that went from Zots to Zappers has both folders: the
+        // Zapper engine copied the state into `zappers/` but left older
+        // Interns' own folders in `zots/`.
+        let legacy_roots: Vec<PathBuf> = [
             profile.join(legacy::DATA_DIR),
             profile.join(legacy::ZOT_DATA_DIR),
         ]
         .into_iter()
-        .find(|dir| dir.is_dir());
-        if let Some(legacy) = &legacy_root {
+        .filter(|dir| dir.is_dir())
+        .collect();
+        if let Some(legacy) = legacy_roots
+            .iter()
+            .find(|dir| dir.join("state.sqlite").exists())
+        {
             migrate::move_state(legacy, &root)?;
         }
         let mut db = Connection::open(root.join("state.sqlite"))?;
@@ -493,7 +508,7 @@ impl Interns {
                 db: Mutex::new(db),
                 memory_index: Mutex::new(None),
                 root,
-                legacy_root,
+                legacy_roots,
                 device: device.into(),
                 changed: watch::channel(0).0,
                 token,
@@ -557,7 +572,7 @@ impl Interns {
         file.persist(self.inner.root.join("control.json"))?;
         // Legacy, remove after one release: SDKs and `zuse-control` from
         // before the rename look for discovery in the old folder.
-        if let Some(legacy) = &self.inner.legacy_root {
+        for legacy in &self.inner.legacy_roots {
             let mut file = tempfile::NamedTempFile::new_in(legacy)?;
             file.write_all(serde_json::to_string(&value)?.as_bytes())?;
             file.as_file().sync_all()?;
@@ -572,14 +587,98 @@ impl Interns {
     /// coordinator's conversation. Legacy, remove after one release.
     pub fn workspace(&self, id: &str) -> Result<PathBuf> {
         valid_id(id)?;
-        if let Some(legacy) = &self.inner.legacy_root
-            && legacy.join(id).is_dir()
+        if let Some(legacy) = self
+            .inner
+            .legacy_roots
+            .iter()
+            .map(|root| root.join(id))
+            .find(|folder| folder.is_dir())
         {
-            return Ok(legacy.join(id));
+            return Ok(legacy);
         }
         let path = self.inner.root.join(id);
         std::fs::create_dir_all(&path)?;
         Ok(path)
+    }
+
+    /// Working directory for an Intern's coordinator chat. When the Intern is
+    /// linked to a single local repository on this device, returns that repo's
+    /// dedicated checkout (a permanent git worktree on desktop, or the cloud
+    /// computer's isolated checkout). With zero or multiple repos, returns the
+    /// Intern's workspace folder (with each local repo's worktree under
+    /// `worktrees/<repo>`).
+    pub fn coordinator_workdir(&self, intern: &Intern) -> Result<PathBuf> {
+        let workspace = self.workspace(&intern.id)?;
+        let Some(find) = self.inner.projects.get() else {
+            return Ok(workspace);
+        };
+        let mut local_workdirs = Vec::new();
+        for repository in &intern.config.repositories {
+            let Some(space) = find(&repository.space_id) else {
+                continue;
+            };
+            if space.device_id != self.inner.device {
+                continue;
+            }
+            let name = space.name.clone().unwrap_or_else(|| {
+                Path::new(&space.path)
+                    .file_name()
+                    .map_or_else(|| space.path.clone(), |n| n.to_string_lossy().into_owned())
+            });
+            local_workdirs.push(self.repo_workdir(&intern.id, &name, Path::new(&space.path)));
+        }
+        if local_workdirs.len() == 1 {
+            Ok(local_workdirs.remove(0))
+        } else {
+            Ok(workspace)
+        }
+    }
+
+    /// Resolve the directory an Intern should use for a local repository on
+    /// this device. On a cloud computer the checkout is already isolated to
+    /// that computer; on desktop, create or reuse a permanent git worktree
+    /// inside `<intern-workspace>/worktrees/<slug>` so the Intern never
+    /// mutates the owner's main checkout.
+    pub(crate) fn repo_workdir(&self, intern_id: &str, name: &str, repo_path: &Path) -> PathBuf {
+        if self.hosted_thread().is_some() || !repo_path.is_dir() {
+            return repo_path.to_path_buf();
+        }
+        let Ok(workspace) = self.workspace(intern_id) else {
+            return repo_path.to_path_buf();
+        };
+        if repo_path.starts_with(&workspace) {
+            return repo_path.to_path_buf();
+        }
+        let slug: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches(['-', '.']);
+        let slug = if slug.is_empty() { "repo" } else { slug };
+        let worktree = workspace.join("worktrees").join(slug);
+        if worktree.join(".git").exists() {
+            return worktree;
+        }
+        if !is_git_repo_with_head(repo_path) {
+            return repo_path.to_path_buf();
+        }
+        if let Some(parent) = worktree.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return repo_path.to_path_buf();
+        }
+        let branch = format!("intern/{intern_id}");
+        if create_permanent_worktree(repo_path, &worktree, &branch) {
+            worktree
+        } else {
+            repo_path.to_path_buf()
+        }
     }
 
     pub fn watch(&self) -> watch::Receiver<u64> {
@@ -2019,14 +2118,16 @@ pub(crate) enum HoldSource {
     Thread,
 }
 pub(crate) const HOLD_USER: &str = "user: Stopped by the user";
-pub(crate) const HOLD_INTERN: &str = "intern: Stopped by the Intern";
+/// Stored in `intern_worker_holds.reason`; the `zapper:` source prefix is the
+/// one every engine before the rename wrote, so saved holds keep their source.
+pub(crate) const HOLD_INTERN: &str = "zapper: Stopped by the Intern";
 pub(crate) const HOLD_THREAD_FAILED: &str = "thread: The thread failed";
 pub(crate) const HOLD_THREAD_STOPPED: &str = "thread: The thread stopped before finishing its turn";
 impl HoldSource {
     /// Holds written before sources were recorded can't say who paused the
     /// thread, so they keep needing the user.
     pub(crate) fn of(reason: &str) -> Self {
-        if reason.starts_with("intern:") {
+        if reason.starts_with("zapper:") || reason.starts_with("intern:") {
             Self::Intern
         } else if reason.starts_with("thread:") {
             Self::Thread
@@ -3106,14 +3207,14 @@ mod project_tests {
             .space_id
             .clone();
         let prompt = || {
-            store.forget_coordinator_turn("intern-release-0").unwrap();
+            store.forget_coordinator_turn("zapper-release-0").unwrap();
             let mut request = serde_json::from_value(serde_json::json!({
                 "prompt": "How can we improve SEO?", "cwd": "/tmp", "sandbox": "workspace-write"
             }))
             .unwrap();
             store
                 .prepare_request(
-                    "intern-release-0",
+                    "zapper-release-0",
                     zuse_protocol::HarnessId::Codex,
                     &mut request,
                 )
@@ -3215,4 +3316,104 @@ mod device_tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn local_intern_gets_a_permanent_git_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("zuse");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-q"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let store = Interns::open(dir.path(), "local").unwrap();
+        let mut cfg = config();
+        cfg.home_device_id = "local".into();
+        cfg.worker_device_id = "local".into();
+        let space_id = cfg.repositories[0].space_id.clone();
+        cfg.repositories[0].device_id = "local".into();
+        let intern = store
+            .command(command(
+                "god-father",
+                "create-gf",
+                InternAction::Create { config: cfg },
+            ))
+            .unwrap()
+            .unwrap();
+        let repo_for_lookup = repo.clone();
+        store.set_projects(Arc::new(move |id| {
+            (id == space_id).then(|| {
+                serde_json::from_value(serde_json::json!({
+                    "id": space_id,
+                    "name": "zuse",
+                    "deviceId": "local",
+                    "path": repo_for_lookup,
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }))
+                .unwrap()
+            })
+        }));
+
+        let workdir = store.coordinator_workdir(&intern).unwrap();
+        assert_ne!(workdir, repo);
+        assert!(workdir.ends_with("worktrees/zuse"));
+        assert!(workdir.join(".git").exists());
+        assert!(workdir.join("README.md").exists());
+        // Calling again reuses the same permanent worktree.
+        assert_eq!(store.coordinator_workdir(&intern).unwrap(), workdir);
+        // Projects section points to the permanent worktree, not the main repo.
+        let projects = store.projects_section(&intern);
+        assert!(projects.contains(&workdir.display().to_string()));
+    }
+}
+
+fn is_git_repo_with_head(path: &Path) -> bool {
+    std::process::Command::new("git")
+        .args([
+            "-C",
+            &path.to_string_lossy(),
+            "rev-parse",
+            "--verify",
+            "HEAD",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn create_permanent_worktree(repo_path: &Path, worktree: &Path, branch: &str) -> bool {
+    let repo = repo_path.to_string_lossy();
+    let wt = worktree.to_string_lossy();
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // Try creating the Intern's dedicated branch; if it already exists, attach it;
+    // if it's already checked out elsewhere, fall back to detached HEAD.
+    run(&["-C", &repo, "worktree", "add", "-b", branch, &wt, "HEAD"])
+        || run(&["-C", &repo, "worktree", "add", &wt, branch])
+        || run(&["-C", &repo, "worktree", "add", "--detach", &wt, "HEAD"])
 }

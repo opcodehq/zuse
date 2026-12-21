@@ -32,7 +32,8 @@ export function threadMark(queued: boolean, status: ThreadStatus, started: boole
 const singleLine = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
 const OBJECTIVE_CHARS = 80;
 /** A worker's first prompt is this handoff envelope; a chat named from it says nothing, so its name falls through to the objective. */
-const INTERN_MESSAGE_PREFIX = "[Message from Intern ";
+// Engines write the pre-rename header; any of these opens a handoff envelope.
+const INTERN_MESSAGE_PREFIXES = ["[Message from Zapper ", "[Message from Intern ", "[Message from Zot "];
 
 /** A thread's name: `CODE · issue title` for the issue it works on (the one it owns, else one that lists it), else its conversation's title, else its objective. */
 export function threadLabel(intern: Pick<Intern, "workers" | "issues">, chatId: string, title?: string | null): string {
@@ -43,7 +44,7 @@ export function threadLabel(intern: Pick<Intern, "workers" | "issues">, chatId: 
     return name ? `ZAP-${issue.number} · ${name}` : `ZAP-${issue.number}`;
   }
   const chatTitle = singleLine(title ?? "");
-  if (chatTitle && !chatTitle.startsWith(INTERN_MESSAGE_PREFIX)) return chatTitle;
+  if (chatTitle && !INTERN_MESSAGE_PREFIXES.some((prefix) => chatTitle.startsWith(prefix))) return chatTitle;
   const objective = singleLine(intern.workers.find(w => w.chatId === chatId)?.objective ?? "");
   return objective ? Array.from(objective).slice(0, OBJECTIVE_CHARS).join("") : "Earlier thread";
 }

@@ -337,6 +337,7 @@ fun ModelTrigger(name: String, enabled: Boolean = true, provider: String = "", o
                 15.dp,
                 Modifier.padding(end = 5.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                model = name,
             )
         Text(
             name.ifEmpty { "Choose model" },

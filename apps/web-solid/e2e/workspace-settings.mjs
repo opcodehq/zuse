@@ -127,7 +127,7 @@ try {
   await limits.getByText("Member limits saved.").waitFor();
   assert.deepEqual(await sent(page, "CloudBillingMemberLimitsUpdate"), [{ expectedRevision: 1, defaultMachineMinutes: null, overrides: [{ membershipId: "om_ada", machineMinutes: 2000 }, { membershipId: "om_me", machineMinutes: 8000 }] }]);
 
-  // Delete: a retry after a lost answer keeps its key.
+  // Delete: opens immediately, requires workspace name, keeps idempotency key across retry, and switches out on success.
   await button(page, "Delete…").click();
   const remove = button(page, "Delete workspace", dialog(page));
   assert.equal(await remove.isDisabled(), true);
@@ -137,7 +137,7 @@ try {
   await dialog(page).getByText("Zuse Cloud didn't answer. Try again in a moment.").waitFor();
   await shot(page, "delete");
   await remove.click();
-  await page.getByText("Deletion requested.").waitFor();
+  await page.getByText("Acme Labs is being deleted.").waitFor();
   const [look, first, second] = await sent(page, "CloudWorkspaceDeletionRequest");
   assert.equal(look.previewOnly, true);
   assert.deepEqual(first, second);

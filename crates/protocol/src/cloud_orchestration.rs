@@ -31,7 +31,14 @@ pub enum Action {
         prompt: String,
         branch: Option<String>,
         /// An Intern's worker thread: report each finished turn to it.
-        #[serde(default, skip_serializing_if = "Option::is_none", alias = "zapper")]
+        /// Sent under its pre-rename name: a server from before Zappers were
+        /// renamed Interns refuses unknown fields.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "zapper",
+            alias = "intern"
+        )]
         intern: Option<InternThread>,
     },
     #[serde(rename_all = "camelCase")]
@@ -69,9 +76,60 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InternThread {
-    #[serde(alias = "zapperId")]
+    /// Written under its pre-rename name: servers, runtimes and desktops from
+    /// before Zappers were renamed Interns read only that.
+    #[serde(rename = "zapperId", alias = "internId")]
     pub intern_id: String,
     pub coordinator_chat_id: String,
     pub worker_chat_id: String,
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Servers, runtimes and desktops from before Zappers were renamed
+    /// Interns read only the pre-rename names (and the server refuses unknown
+    /// fields), so these go out under them; either name reads.
+    #[test]
+    fn intern_links_go_out_under_pre_rename_names() {
+        let link = InternThread {
+            intern_id: "seo".into(),
+            coordinator_chat_id: "zapper-seo-0".into(),
+            worker_chat_id: "zapper-worker-1".into(),
+            name: "Audit".into(),
+        };
+        let action = serde_json::to_value(Action::CreateThread {
+            request_id: "r".into(),
+            prompt: "p".into(),
+            branch: None,
+            intern: Some(link.clone()),
+        })
+        .unwrap();
+        assert_eq!(action["zapper"]["zapperId"], "seo");
+        assert!(action.get("intern").is_none());
+        let mut current = action.clone();
+        let mut thread = current.as_object_mut().unwrap().remove("zapper").unwrap();
+        let id = thread.as_object_mut().unwrap().remove("zapperId").unwrap();
+        thread["internId"] = id;
+        current["intern"] = thread;
+        for wire in [action, current] {
+            let Action::CreateThread { intern, .. } = serde_json::from_value(wire).unwrap() else {
+                panic!("not a thread creation");
+            };
+            assert_eq!(intern, Some(link.clone()));
+        }
+
+        let slack: crate::slack::InternSlackRequest =
+            serde_json::from_value(json!({"internId":"seo","request":{"action":"channels"}}))
+                .unwrap();
+        assert_eq!(serde_json::to_value(&slack).unwrap()["zapperId"], "seo");
+        let discord: crate::discord::InternDiscordRequest =
+            serde_json::from_value(json!({"zapperId":"seo","request":{"action":"channels"}}))
+                .unwrap();
+        assert_eq!(discord.intern_id.as_deref(), Some("seo"));
+        assert_eq!(serde_json::to_value(&discord).unwrap()["zapperId"], "seo");
+    }
 }

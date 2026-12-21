@@ -149,7 +149,7 @@ impl Slack {
         let interns: bool = sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_threads' AND column_name='zapper_id')").fetch_one(&pool).await?;
         anyhow::ensure!(
             interns,
-            "Apply 0105_slack_cloud_interns.sql before enabling Slack"
+            "Apply 0105_slack_cloud_zappers.sql before enabling Slack"
         );
         let posts: bool =
             sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zapper_posts') IS NOT NULL")
@@ -157,7 +157,7 @@ impl Slack {
                 .await?;
         anyhow::ensure!(
             posts,
-            "Apply 0106_slack_intern_posts.sql before enabling Slack"
+            "Apply 0106_slack_zapper_posts.sql before enabling Slack"
         );
         let scopes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_installs' AND column_name='granted_scopes')").fetch_one(&pool).await?;
         anyhow::ensure!(
@@ -167,7 +167,7 @@ impl Slack {
         let routes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='zuse_rust_slack_zappers'::regclass AND conname='slack_zapper_routes_pkey')").fetch_one(&pool).await?;
         anyhow::ensure!(
             routes,
-            "Apply 0109_slack_channel_interns.sql before enabling Slack"
+            "Apply 0109_slack_channel_zappers.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
@@ -201,6 +201,11 @@ impl Slack {
             .route("/v1/cloud/slack/confirm", post(http::confirm))
             .route("/v1/cloud/slack/update", post(http::update))
             .route("/v1/cloud/slack/channels", get(links::channels))
+            // Apps from before the rename call `/zappers`.
+            .route(
+                "/v1/cloud/slack/zappers",
+                get(interns::get).post(interns::change),
+            )
             .route(
                 "/v1/cloud/slack/interns",
                 get(interns::get).post(interns::change),
@@ -473,9 +478,15 @@ struct Event {
     /// `<message>` without its `-message` suffix (a chat's launch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_command: Option<String>,
-    #[serde(default)]
+    // Queued jobs keep the pre-rename names, which older servers read.
+    #[serde(default, rename = "zapper", alias = "intern")]
     intern: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "zapper_routes",
+        alias = "intern_routes"
+    )]
     intern_routes: Vec<interns::Route>,
     #[serde(default)]
     persona: Option<zuse_protocol::slack::Persona>,

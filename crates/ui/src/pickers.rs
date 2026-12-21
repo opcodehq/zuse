@@ -57,6 +57,7 @@ use gpui::{
 
 use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
 use zuse_protocol::cloud_catalog::resolve_model;
+use zuse_protocol::model_offer::Placement;
 use zuse_protocol::{
     ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef, SandboxLevel, Space,
 };
@@ -733,6 +734,16 @@ enum SettingScope {
 /// credits, as opposed to a subscription or the user's own key.
 pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
     zuse_protocol::cloud_launch::is_credit_model(model)
+}
+
+/// Narrow `models` to the ones a chat at `placement` may offer: every row
+/// on a cloud computer, and on this computer no credit model except the
+/// Unlimited ones the account's add-on covers. The one rule both pickers
+/// apply ([`zuse_protocol::model_offer::offered`]); the server enforces it.
+pub(crate) fn offered_rows(placement: Placement, models: &mut Vec<Model>) {
+    models.retain(|model| {
+        zuse_protocol::model_offer::offered(placement, &model.id, model.unlimited, false)
+    });
 }
 
 /// The badge and tooltip a model row wears for how it is paid: "Unlimited"
@@ -1442,7 +1453,7 @@ impl Pickers {
     }
 
     /// Persist the sticky defaults (best-effort; picks are rare and tiny).
-    fn save_defaults(&self) {
+    pub(super) fn save_defaults(&self) {
         // The title picker never writes run picks into the composer's memory.
         if self.is_settings_model() || self.is_automation() {
             return;
@@ -1692,6 +1703,28 @@ impl Pickers {
     /// The run this picker currently selects (see [`run_selection`]).
     fn selection<'a>(&'a self, cx: &'a App) -> run_selection::Selection<'a> {
         run_selection::select(self.sources(cx), self.catalog(cx))
+    }
+
+    /// Why the model lists cannot load right now, when nothing is on its way:
+    /// the computer that lists them is not connected (and not merely asleep,
+    /// which shows "Waking the computer…" while a wake runs). The loads skip
+    /// an offline computer, so without this the picker read "Checking
+    /// available agents…" for as long as it stayed offline. Retry reconnects.
+    pub(super) fn catalog_unreachable(&self, cx: &App) -> Option<String> {
+        if self.cloud_models_active(cx) || self.is_settings_model() {
+            return None;
+        }
+        let state = self.state.read(cx);
+        if state.computer_asleep() {
+            return None;
+        }
+        let name = state
+            .computer_label
+            .clone()
+            .unwrap_or_else(|| "This computer".to_owned());
+        state
+            .computer_offline()
+            .then(|| format!("{name} isn't connected, so its models can't be listed. Retry."))
     }
 
     pub(crate) fn local_agent_unverified(&self, cx: &App) -> bool {
@@ -2235,7 +2268,7 @@ impl Pickers {
                     match result {
                         Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
                             Ok(mut models) => {
-                                models.retain(|model| !is_billed_by_zuse(&model.id));
+                                offered_rows(Placement::Local, &mut models);
                                 Loadable::Ready(normalize_model_rows(harness, models))
                             }
                             Err(err) => Loadable::Error(err.to_string()),
@@ -2800,11 +2833,9 @@ impl Pickers {
             config.sandbox = existing.sandbox;
             config.plan = existing.plan;
         }
-        let (agent, connection) = (
-            config.harness,
-            zuse_providers::claude::connection_options(&config.model_options),
-        );
+        let agent = config.harness;
         change(&mut config);
+        let connection = zuse_providers::claude::connection_options(&config.model_options);
         self.clamp_to_catalog(&mut config, cx);
         config
             .model_options
@@ -3057,7 +3088,9 @@ impl Pickers {
     /// icon and then the model.
     /// All row and detail controls select through the same billing transition.
     fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        // An Unlimited row spends no credits, so it says nothing.
         let starts_billing = is_billed_by_zuse(&row.model.id)
+            && !row.model.unlimited
             && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
         if self.selection(cx).harness != Some(row.harness) {
             if self.harness_locked(cx) {
@@ -4915,6 +4948,12 @@ impl Pickers {
                     self.refresh_cloud_models(cx);
                     return;
                 }
+                if self.catalog_unreachable(cx).is_some() {
+                    // The lists load once the computer is back.
+                    AppState::retry_computer(self.state.clone(), cx);
+                    cx.notify();
+                    return;
+                }
                 self.harnesses = Loadable::Idle;
                 self.models.clear();
                 self.model_refresh_errors.clear();
@@ -5364,7 +5403,7 @@ impl Pickers {
         let is_selected = self.row_is_selected(row, cx);
         let is_active = ix == self.active;
         let is_fav = self.defaults.is_favorite(row.harness, &row.model.id);
-        let (icon_path, tint) = harness_brand_icon(row.harness);
+        let (icon_path, tint) = ModelGroup::of(row.harness, &row.model).icon();
         let label: SharedString = row.model.label.clone().into();
         let harness_name = row.harness_name.clone();
         let harness = row.harness;
@@ -7365,6 +7404,14 @@ impl Render for Pickers {
             }
             _ => model_label,
         };
+        let model_label = if !self.is_settings_model()
+            && !model_label.is_empty()
+            && let Some(account) = self.selected_account_label(cx)
+        {
+            format!("{account} · {model_label}").into()
+        } else {
+            model_label
+        };
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.
         let chip_icon_loading = self.title.is_none()
@@ -7637,6 +7684,44 @@ mod tests {
         let mut subscription = bare_model("claude-sonnet-5", "Sonnet");
         subscription.unlimited = true;
         assert!(payment_badge(&subscription).is_none());
+    }
+
+    #[test]
+    fn this_computer_lists_no_credit_models_but_the_unlimited_ones() {
+        let mut unlimited = bare_model("managed/qwen4-35b-a3b", "Qwen4 35B");
+        unlimited.unlimited = true;
+        let mut closed = bare_model("managed/claude-sonnet-5", "Sonnet");
+        closed.unlimited = true;
+        let rows = vec![
+            bare_model("managed/kimi-k3", "Kimi K3"),
+            unlimited,
+            closed,
+            bare_model("claude-sonnet-5", "Sonnet"),
+        ];
+        let ids = |placement| {
+            let mut rows = rows.clone();
+            offered_rows(placement, &mut rows);
+            rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        // Local: no credit model; an Unlimited open model only; never a
+        // closed model, even marked Unlimited.
+        assert_eq!(
+            ids(Placement::Local),
+            vec!["managed/qwen4-35b-a3b", "claude-sonnet-5"]
+        );
+        // Cloud keeps the full credit list.
+        assert_eq!(ids(Placement::Cloud).len(), 4);
+    }
+
+    #[test]
+    fn without_the_add_on_this_computer_lists_no_credit_model_at_all() {
+        // What an engine lists without the add-on, or an older engine.
+        let mut rows = vec![
+            bare_model("managed/kimi-k3", "Kimi K3"),
+            bare_model("managed/qwen4-35b-a3b", "Qwen4 35B"),
+        ];
+        offered_rows(Placement::Local, &mut rows);
+        assert!(rows.is_empty());
     }
 
     pub(super) fn bare_model(id: &str, label: &str) -> Model {

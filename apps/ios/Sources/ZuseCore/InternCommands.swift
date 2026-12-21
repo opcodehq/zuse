@@ -20,7 +20,8 @@ public struct InternCommand: Sendable, Hashable, Identifiable {
   }
   public func payload() throws -> [String: JSONValue] {
     var payload: [String: JSONValue] = [
-      "commandId": .string(commandId), "internId": .string(internId), "action": try action.json(),
+      "commandId": .string(commandId), InternProtocol.Legacy.idField: .string(internId),
+      "action": try action.json(),
     ]
     if let expectedRevision { payload["expectedRevision"] = .number(Double(expectedRevision)) }
     return payload
@@ -95,7 +96,7 @@ public enum InternCommands {
     var attempt = 0
     while true {
       do {
-        let result = try await call("InternCommand", payload)
+        let result = try await call(InternProtocol.Legacy.command, payload)
         if result == .null { return nil }
         do { return try result.decode(Intern.self) } catch {
           // Applied, but this client can't read the reply; the watch stream catches up.

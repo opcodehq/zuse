@@ -10,6 +10,7 @@ pub mod image_note;
 pub mod intern_files;
 pub mod intern_mascots;
 pub mod intern_panel;
+pub mod intern_templates;
 pub mod intern_threads;
 mod model_config;
 pub mod motion;

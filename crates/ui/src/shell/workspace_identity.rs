@@ -39,11 +39,19 @@ impl Shell {
                     let method = request.method;
                     let params = request.params.clone();
                     cx.spawn(async move |this, cx| {
+                        let started = std::time::Instant::now();
                         let result = engine
                             .client()
                             .call(method, params)
                             .await
                             .map_err(|error| error.to_string());
+                        if method == methods::SELECT_ORG {
+                            tracing::info!(
+                                ms = started.elapsed().as_millis() as u64,
+                                ok = result.is_ok(),
+                                "workspace switch: selection replied"
+                            );
+                        }
                         let _ = this.update(cx, |this, cx| {
                             if let Some(card) = card.upgrade() {
                                 this.receive_workspace_identity_reply(

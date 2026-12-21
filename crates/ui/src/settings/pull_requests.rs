@@ -41,11 +41,31 @@ enum Reviewer {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingDevicePrompt {
+    user_code: String,
+    verification_uri: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubAppStatus {
+    enabled: bool,
+    signed_in: bool,
+    pending: Option<PendingDevicePrompt>,
+    error: Option<String>,
+}
+
 pub struct PullRequestsPage {
     state: Entity<AppState>,
     scroll: widgets::PageScroll,
     settings: PullRequestSettings,
     reviewer: Reviewer,
+    github_app: GitHubAppStatus,
+    github_app_busy: bool,
+    github_app_copied: bool,
+    github_app_poll: Option<Task<()>>,
     accounts: Vec<AgentAccount>,
     models: Vec<Model>,
     models_for: Option<ReviewBackend>,
@@ -87,6 +107,10 @@ impl PullRequestsPage {
             scroll: widgets::PageScroll::default(),
             settings,
             reviewer: Reviewer::Unknown,
+            github_app: GitHubAppStatus::default(),
+            github_app_busy: false,
+            github_app_copied: false,
+            github_app_poll: None,
             accounts: Vec::new(),
             models: Vec::new(),
             models_for: None,
@@ -115,6 +139,10 @@ impl PullRequestsPage {
     }
 
     pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.github_app.pending.is_some() {
+            self.cancel_github_app_sign_in(cx);
+            return true;
+        }
         for reach in [
             (|p: &mut Self| &mut p.naming_select) as fn(&mut Self) -> &mut widgets::SelectState,
             |p: &mut Self| &mut p.open_as_select,
@@ -160,6 +188,23 @@ impl PullRequestsPage {
                 .client()
                 .call(methods::GET_CODE_REVIEW_SETUP, json!({}))
                 .await;
+            let mut github_app = engine
+                .client()
+                .call(methods::GET_GITHUB_APP_STATUS, json!({}))
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<GitHubAppStatus>(value).ok());
+            if github_app.is_none() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                github_app = engine
+                    .client()
+                    .call(methods::GET_GITHUB_APP_STATUS, json!({}))
+                    .await
+                    .ok()
+                    .and_then(|value| serde_json::from_value::<GitHubAppStatus>(value).ok());
+            }
             let accounts = engine
                 .client()
                 .call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage": false}))
@@ -172,11 +217,133 @@ impl PullRequestsPage {
                     Ok(value) if value["installed"] == true => Reviewer::Available,
                     _ => Reviewer::Unavailable,
                 };
+                if let Some(github_app) = github_app {
+                    let should_poll = github_app.pending.is_some();
+                    page.github_app = github_app;
+                    if should_poll {
+                        page.start_github_app_poll(cx);
+                    }
+                }
                 page.accounts = accounts;
                 page.load_models(cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn start_github_app_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.github_app_busy {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.github_app_busy = true;
+        self.github_app_copied = false;
+        self.github_app.error = None;
+        cx.notify();
+        self.github_app_poll = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::START_GITHUB_APP_SIGN_IN, json!({}))
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                page.github_app_busy = false;
+                match result.map_err(|e| e.to_string()).and_then(|v| {
+                    serde_json::from_value::<PendingDevicePrompt>(v).map_err(|e| e.to_string())
+                }) {
+                    Ok(prompt) => {
+                        page.github_app.pending = Some(prompt);
+                        page.github_app.error = None;
+                        page.start_github_app_poll(cx);
+                    }
+                    Err(err) => {
+                        page.github_app.pending = None;
+                        page.github_app.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn start_github_app_poll(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.github_app_poll = Some(cx.spawn(async move |this, cx| {
+            let mut consecutive_failures = 0u32;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let status = engine
+                    .client()
+                    .call(methods::GET_GITHUB_APP_STATUS, json!({}))
+                    .await
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<GitHubAppStatus>(v).ok());
+                let Some(status) = status else {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    if consecutive_failures >= 5 {
+                        let _ = this.update(cx, |page, cx| {
+                            page.github_app.pending = None;
+                            page.github_app.error = Some(
+                                "Lost connection while waiting for GitHub approval. Try again."
+                                    .into(),
+                            );
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    continue;
+                };
+                consecutive_failures = 0;
+                let keep_going = status.pending.is_some();
+                let updated = this.update(cx, |page, cx| {
+                    page.github_app = status;
+                    cx.notify();
+                });
+                if updated.is_err() || !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn cancel_github_app_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.github_app_poll = None;
+        self.github_app.pending = None;
+        self.github_app.error = None;
+        cx.notify();
+        cx.spawn(async move |_, _| {
+            let _ = engine
+                .client()
+                .call(methods::CANCEL_GITHUB_APP_SIGN_IN, json!({}))
+                .await;
+        })
+        .detach();
+    }
+
+    fn sign_out_github_app(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        self.github_app_poll = None;
+        self.github_app.signed_in = false;
+        self.github_app.pending = None;
+        self.github_app.error = None;
+        cx.notify();
+        cx.spawn(async move |_, _| {
+            let _ = engine
+                .client()
+                .call(methods::SIGN_OUT_GITHUB_APP, json!({}))
+                .await;
+        })
+        .detach();
     }
 
     fn load_models(&mut self, cx: &mut Context<Self>) {
@@ -637,6 +804,152 @@ impl Render for PullRequestsPage {
                 ))
         });
 
+        let github_app_section =
+            (self.github_app.enabled || self.github_app.signed_in).then(|| {
+                let mut card = widgets::section_card(&theme).mt_0();
+                if self.github_app.signed_in {
+                    card = card.child(row(
+                        true,
+                        copy(
+                            &theme,
+                            "Zuse for GitHub",
+                            "Dedicated App rate limits · falls back to gh CLI on other repos",
+                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(widgets::badge_active(&theme, "Connected"))
+                            .child(
+                                widgets::text_action(
+                                    &theme,
+                                    widgets::ActionTone::Quiet,
+                                    "Sign out",
+                                )
+                                .id("pr-github-app-signout")
+                                .on_click(cx.listener(
+                                    |page, _, _, cx| {
+                                        page.sign_out_github_app(cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                        false,
+                    ));
+                } else {
+                    let busy = self.github_app_busy || self.github_app.pending.is_some();
+                    card = card.child(row(
+                        true,
+                        copy(
+                            &theme,
+                            "Zuse for GitHub",
+                            "Higher rate limits and PR attribution via the GitHub App",
+                        ),
+                        widgets::text_action(
+                            &theme,
+                            widgets::ActionTone::Filled,
+                            if busy { "Signing in…" } else { "Sign in" },
+                        )
+                        .id("pr-github-app-signin")
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.start_github_app_sign_in(cx);
+                        }))
+                        .into_any_element(),
+                        false,
+                    ));
+                }
+                let error = self
+                    .github_app
+                    .error
+                    .as_ref()
+                    .map(|msg| widgets::error_strip(&theme, msg.clone()));
+                widgets::section(&theme, "GitHub", card).children(error)
+            });
+
+        let device_dialog = self.github_app.pending.as_ref().map(|pending| {
+            let code = pending.user_code.clone();
+            let code_for_open = code.clone();
+            let uri = pending.verification_uri.clone();
+            let copied = self.github_app_copied;
+            let code_field = popover::dialog_field(
+                div()
+                    .id("pr-github-app-code")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                        page.github_app_copied = true;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .font_family(theme.font_mono.clone())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_strong)
+                            .child(pending.user_code.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(if copied {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(if copied { "Copied" } else { "Copy" }),
+                    )
+                    .into_any_element(),
+            )
+            .mt(px(14.0));
+            let card = popover::dialog_card(&theme)
+                .child(popover::dialog_title(&theme, "Sign in with Zuse for GitHub"))
+                .child(
+                    popover::dialog_body(
+                        &theme,
+                        "Copy this code and approve Zuse in your browser. This closes automatically once approved.",
+                    )
+                    .mt(px(6.0)),
+                )
+                .child(code_field)
+                .child(
+                    div()
+                        .mt(px(10.0))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child("Waiting for approval…"),
+                )
+                .child(
+                    popover::dialog_footer(&theme)
+                        .child(
+                            popover::btn_ghost(&theme, "Cancel", "pr-github-app-cancel")
+                                .id("pr-github-app-cancel")
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.cancel_github_app_sign_in(cx);
+                                })),
+                        )
+                        .child(
+                            popover::btn_primary(&theme, "Open GitHub")
+                                .id("pr-github-app-open")
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        code_for_open.clone(),
+                                    ));
+                                    page.github_app_copied = true;
+                                    cx.open_url(&uri);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            popover::modal(
+                "pr-github-app-device-modal",
+                window.viewport_size(),
+                card.into_any_element(),
+            )
+        });
+
         let scrollbar = popover::rail(self, "pull-requests-page-scrollbar", &theme, cx);
         div()
             .id("pull-requests-page-host")
@@ -662,6 +975,7 @@ impl Render for PullRequestsPage {
                                 ))
                                 .child(
                                     widgets::section_stack()
+                                        .children(github_app_section)
                                         .child(widgets::section(&theme, "Branches", branches))
                                         .child(widgets::section(&theme, "Opening pull requests", opening))
                                         .child(
@@ -686,5 +1000,6 @@ impl Render for PullRequestsPage {
                 .fade_overflow_y(&self.scroll.scroll),
             )
             .children(scrollbar)
+            .children(device_dialog)
     }
 }

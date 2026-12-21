@@ -68,6 +68,11 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
     let mut invitations = Vec::new();
     let mut names = std::collections::HashMap::new();
     for (row, organization, id) in candidates {
+        if super::super::workspace_administration::is_closing(&state.store.pool, organization)
+            .await?
+        {
+            continue;
+        }
         if !names.contains_key(organization) {
             match workspace_name(api, organization).await {
                 Ok(name) => {

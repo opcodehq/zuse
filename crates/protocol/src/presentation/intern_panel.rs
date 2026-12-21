@@ -247,22 +247,23 @@ pub fn intern_owns_chat(interns: &[crate::interns::Intern], chat_id: &str) -> bo
 }
 
 /// Whether `chat_id` has the shape the engine gives Intern conversations:
-/// `intern-<intern>-<n>` for coordinators and `intern-worker-<command>` for the
+/// `zapper-<intern>-<n>` for coordinators and `zapper-worker-<command>` for the
 /// threads they start. Lets clients keep a brand-new thread out of project
 /// lists before the Intern's own list catches up. Ids minted before the
-/// rename (`zot-…`) still count.
+/// renames (`zot-…`, `intern-…`) still count.
 pub fn intern_chat_id(chat_id: &str) -> bool {
-    use crate::interns::{COORDINATOR_CHAT_PREFIX, legacy};
-    chat_id.starts_with(COORDINATOR_CHAT_PREFIX)
-        || chat_id.starts_with(legacy::COORDINATOR_CHAT_PREFIX)
+    crate::interns::COORDINATOR_CHAT_PREFIXES
+        .iter()
+        .any(|prefix| chat_id.starts_with(prefix))
 }
 
 /// Whether `chat_id` is a thread an Intern started: the engine names every
-/// delegated thread `intern-worker-<command>` and the id never changes, so this
+/// delegated thread `zapper-worker-<command>` and the id never changes, so this
 /// still holds after the Intern releases, stops or archives it.
 pub fn intern_thread_chat_id(chat_id: &str) -> bool {
-    use crate::interns::{WORKER_CHAT_PREFIX, legacy};
-    chat_id.starts_with(WORKER_CHAT_PREFIX) || chat_id.starts_with(legacy::WORKER_CHAT_PREFIX)
+    crate::interns::WORKER_CHAT_PREFIXES
+        .iter()
+        .any(|prefix| chat_id.starts_with(prefix))
 }
 
 /// Whether a chat stays out of project lists for good: a conversation a

@@ -795,6 +795,60 @@ pub async fn serve_guest(
     serve_guest_connected(service, grant, workspace, owner, cancel, None).await
 }
 
+/// Why a direct connection to this computer's engine was refused. The client
+/// gets it as the error of every request it sends, so it fails at once
+/// instead of waiting out its own timeout.
+pub const DIRECT_ACCESS_REFUSED: &str = "cloud_direct_access_refused";
+
+/// Who may open a direct connection to the engine of the computer owned by
+/// `owner`. The gateway only forwards a `client.open` for a grant the server
+/// signed after checking the actor's current access to this computer, and it
+/// revalidates every edit peer while it stays connected (close 4102 when the
+/// access ends). The runtime checks what that grant says:
+///
+/// - Only `edit` serves a peer. The engine has no read-only mode, so a viewer
+///   reads the chat through the server instead.
+/// - A personal computer serves only its owner.
+/// - A team computer serves any member the server granted edit. It cannot
+///   compare the actor with its owner (the organization), so it requires a
+///   well-formed member id and never the organization itself. Work a member
+///   starts still goes through server admission, which records the member
+///   and checks their access per command (see the supervisor).
+///
+/// Before 2026-12-21 a team computer ignored every `client.open`, so the
+/// desktop's identity check on the remote engine never got an answer and a
+/// team cloud Intern could not take an answer or a message.
+pub fn admits_direct_client(owner: &str, actor: &str, permission: &str) -> bool {
+    if permission != "edit" || owner.is_empty() {
+        return false;
+    }
+    match owner.strip_prefix("organization:") {
+        Some(organization) => {
+            !organization.is_empty()
+                && !actor.is_empty()
+                && actor.len() <= 512
+                && !actor.starts_with("organization:")
+                && !actor.chars().any(|c| c.is_control() || c.is_whitespace())
+        }
+        None => actor == owner,
+    }
+}
+
+/// The error reply to a request on a refused connection, or `None` for a
+/// frame that expects no reply (a cancel, or one that is not a request).
+fn refusal_reply(text: &str) -> Option<String> {
+    let frame: crate::ClientFrame = serde_json::from_str(text).ok()?;
+    if frame.cancel || frame.method.is_none() {
+        return None;
+    }
+    serde_json::to_string(&crate::ServerFrame {
+        id: frame.id,
+        err: Some(DIRECT_ACCESS_REFUSED.into()),
+        ..Default::default()
+    })
+    .ok()
+}
+
 /// Signals only after the authenticated WebSocket upgrade has succeeded.
 pub async fn serve_guest_connected(
     service: Arc<dyn RpcService>,
@@ -804,8 +858,8 @@ pub async fn serve_guest_connected(
     cancel: CancellationToken,
     connected: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(), RpcError> {
-    // Organization runtimes use this authenticated connection for startup
-    // acknowledgement and mailbox hints. Client RPC still requires a personal owner.
+    // Besides client RPC, this authenticated connection carries startup
+    // acknowledgement, mailbox hints and the inference relay.
     let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
     let (_inference_connection, mut inference_requests) =
         crate::cloud_inference::connect(workspace);
@@ -816,6 +870,9 @@ pub async fn serve_guest_connected(
     push.connected();
     let _push_connection = PushConnection(push);
     let mut peers = HashMap::<String, Peer>::new();
+    // Connections refused by `admits_direct_client`: each request on one is
+    // answered with `DIRECT_ACCESS_REFUSED`, and the socket stays up.
+    let mut refused = std::collections::HashSet::<String>::new();
     let (output, mut outgoing) = mpsc::channel::<(String, String)>(16);
     let (binary_output, mut binary_outgoing) = mpsc::channel::<(String, Vec<u8>)>(256);
     let mut liveness = Liveness::new(std::time::Instant::now());
@@ -831,7 +888,10 @@ pub async fn serve_guest_connected(
         mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
     >::new()));
     let inference_replies = inference_pending.clone();
-    let handle_control = |text: &str, peers: &mut HashMap<String, Peer>| -> Result<(), RpcError> {
+    let handle_control = |text: &str,
+                          peers: &mut HashMap<String, Peer>,
+                          refused: &mut std::collections::HashSet<String>|
+     -> Result<(), RpcError> {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
             if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REPLY {
                 if let Ok(reply) = serde_json::from_value::<
@@ -859,17 +919,27 @@ pub async fn serve_guest_connected(
                 actor_id,
                 permission,
             } => {
-                if owner.starts_with("organization:") {
-                    return Ok(());
-                }
                 if connection_id.is_empty()
                     || connection_id.len() > 512
-                    || actor_id != owner
-                    || permission != "edit"
-                    || peers.len() >= 64
+                    || peers.len() + refused.len() >= 64
                 {
                     return Err(rejected());
                 }
+                if !admits_direct_client(owner, &actor_id, &permission) {
+                    // A refusal concerns this one client. Failing the whole
+                    // socket would cut every other chat on this computer.
+                    tracing::info!(
+                        workspace,
+                        connection = %connection_id,
+                        permission = %permission,
+                        reason = DIRECT_ACCESS_REFUSED,
+                        "Direct client refused"
+                    );
+                    peers.remove(&connection_id);
+                    refused.insert(connection_id);
+                    return Ok(());
+                }
+                refused.remove(&connection_id);
                 let (input, receiver) = mpsc::channel(8);
                 let (sender, mut replies) = mpsc::channel(8);
                 let service = service.clone();
@@ -897,6 +967,7 @@ pub async fn serve_guest_connected(
             }
             Control::Close { connection_id } => {
                 peers.remove(&connection_id);
+                refused.remove(&connection_id);
             }
             Control::Command => push.received(),
             Control::RuntimeUpdatePollNow => runtime_update_poll_requests().notify_one(),
@@ -917,7 +988,7 @@ pub async fn serve_guest_connected(
             },
             incoming=socket.next()=>{liveness.received(std::time::Instant::now());match incoming {
                 Some(Ok(Message::Text(text)))=> {
-                    handle_control(&text, &mut peers)?;
+                    handle_control(&text, &mut peers, &mut refused)?;
                 }
                 Some(Ok(Message::Binary(bytes)))=> {
                     let payload = if let Some(dec) = &mut decoder {
@@ -930,11 +1001,19 @@ pub async fn serve_guest_connected(
                         Payload::Binary(bytes)
                     };
                     match payload {
-                        Payload::Text(text) => handle_control(&text, &mut peers)?,
+                        Payload::Text(text) => handle_control(&text, &mut peers, &mut refused)?,
                         Payload::Binary(bytes) => {
                             let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
                             if frame.direction!=Direction::Client {return Err(rejected());}
-                            if let Some(peer)=peers.get_mut(&frame.connection_id) {
+                            if refused.contains(&frame.connection_id) {
+                                if let Payload::Text(text) = &frame.payload {
+                                    if let Some(reply) = refusal_reply(text) {
+                                        // Best effort: a full queue drops the
+                                        // reply, and the client times out.
+                                        let _ = output.try_send((frame.connection_id.clone(), reply));
+                                    }
+                                }
+                            } else if let Some(peer)=peers.get_mut(&frame.connection_id) {
                                 match frame.payload {
                                     Payload::Text(text) => {
                                         if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
@@ -974,7 +1053,7 @@ pub async fn serve_guest_connected(
             }
             reply=outgoing.recv()=> {
                 let Some((id,payload))=reply else {return Err(RpcError::Closed);};
-                if !peers.contains_key(&id) {continue;}
+                if !peers.contains_key(&id) && !refused.contains(&id) {continue;}
                 let frame=Frame {direction:Direction::Runtime,connection_id:id,payload:Payload::Text(payload)}.encode().ok_or_else(rejected)?;
                 let encoded = encode_gateway_frame(&mut encoder, GATEWAY_KIND_BINARY, &frame).map_err(|_| rejected())?;
                 let msg = encoded.unwrap_or_else(|| Message::Binary(frame));
@@ -1096,7 +1175,7 @@ mod control_tests {
     }
 
     #[tokio::test]
-    async fn organization_guest_connects_without_opening_a_direct_rpc_peer() {
+    async fn organization_guest_refuses_a_viewer_without_dropping_the_computer() {
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let workspace = "workspace-test";
@@ -1131,7 +1210,9 @@ mod control_tests {
                 Ok(response)
             }).await.unwrap();
             connection.await.unwrap();
-            socket.send(Message::Text(r#"{"type":"client.open","connectionId":"test-peer","actorId":"user-member","permission":"edit"}"#.into())).await.unwrap();
+            // A viewer's grant opens no direct peer: its request is refused
+            // at once, and the computer's socket stays up.
+            socket.send(Message::Text(r#"{"type":"client.open","connectionId":"test-peer","actorId":"user-member","permission":"view"}"#.into())).await.unwrap();
             let frame = Frame {
                 direction: Direction::Client,
                 connection_id: "test-peer".into(),
@@ -1139,8 +1220,23 @@ mod control_tests {
             };
             socket.send(Message::Binary(frame.encode().unwrap())).await.unwrap();
             socket.send(Message::Ping(b"still-connected".to_vec().into())).await.unwrap();
-            let reply = socket.next().await.unwrap().unwrap();
-            assert_eq!(reply, Message::Pong(b"still-connected".to_vec().into()));
+            let (mut pong, mut refusal) = (false, false);
+            while !(pong && refusal) {
+                match socket.next().await.unwrap().unwrap() {
+                    Message::Pong(bytes) => {
+                        assert_eq!(&bytes[..], b"still-connected");
+                        pong = true;
+                    }
+                    Message::Binary(bytes) => {
+                        let frame = Frame::decode(&bytes).unwrap();
+                        let Payload::Text(text) = frame.payload else { panic!("expected a text reply") };
+                        let reply: crate::ServerFrame = serde_json::from_str(&text).unwrap();
+                        assert_eq!((reply.id, reply.err.as_deref()), (1, Some(DIRECT_ACCESS_REFUSED)));
+                        refusal = true;
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
             let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
                 id:"relay-request".into(), token:"exportable-grant".into(),operation:"models".into(),headers:Default::default(),body:serde_json::Value::Null,
             }).await.unwrap();
@@ -1154,6 +1250,149 @@ mod control_tests {
             cancel.cancel();
             guest.await.unwrap().unwrap();
         }).await.unwrap();
+    }
+
+    struct AnswersEngineInfo;
+    #[async_trait::async_trait]
+    impl RpcService for AnswersEngineInfo {
+        async fn handle(
+            &self,
+            method: &str,
+            _: serde_json::Value,
+        ) -> Result<crate::RpcReply, RpcError> {
+            assert_eq!(method, "EngineInfo");
+            crate::RpcReply::value(&serde_json::json!({"deviceId":"team-computer"}))
+        }
+    }
+
+    /// INVARIANT (prod 2026-12-21, a team's cloud Intern could not take an
+    /// answer): a team computer's runtime answers a member the server
+    /// granted edit, like a personal computer answers its owner. It refuses,
+    /// at once and without dropping the computer's socket, a viewer, an
+    /// empty actor and the organization itself. Before, it ignored every
+    /// `client.open`, so the desktop's identity check timed out forever.
+    #[tokio::test]
+    async fn organization_runtime_answers_an_edit_member_and_refuses_the_rest() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let workspace = "workspace-team-direct";
+        let grant = Grant {
+            workspace_id: workspace.into(),
+            ws_url: format!(
+                "ws://{}/v1/cloud/workspaces/{workspace}/gateway",
+                listener.local_addr().unwrap()
+            ),
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "local-test".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 10_000,
+            storage_binding: None,
+        };
+        let cancel = CancellationToken::new();
+        let (connected, connection) = tokio::sync::oneshot::channel();
+        let guest = tokio::spawn(serve_guest_connected(
+            Arc::new(AnswersEngineInfo),
+            grant,
+            workspace,
+            "organization:team",
+            cancel.clone(),
+            Some(connected),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                response.headers_mut().insert("sec-websocket-protocol", RUST_PROTOCOL.parse().unwrap());
+                Ok(response)
+            }).await.unwrap();
+            connection.await.unwrap();
+            for (peer, actor, permission) in [
+                ("member", "user-member", "edit"),
+                ("viewer", "user-viewer", "view"),
+                ("empty", "", "edit"),
+                ("org", "organization:team", "edit"),
+            ] {
+                let open = serde_json::json!({"type":"client.open","connectionId":peer,"actorId":actor,"permission":permission});
+                socket.send(Message::Text(open.to_string().into())).await.unwrap();
+                let frame = Frame {
+                    direction: Direction::Client,
+                    connection_id: peer.into(),
+                    payload: Payload::Text(r#"{"id":7,"method":"EngineInfo","params":{}}"#.into()),
+                };
+                socket.send(Message::Binary(frame.encode().unwrap())).await.unwrap();
+            }
+            let mut replies = HashMap::new();
+            while replies.len() < 4 {
+                let Message::Binary(bytes) = socket.next().await.unwrap().unwrap() else { continue };
+                let frame = Frame::decode(&bytes).unwrap();
+                let Payload::Text(text) = frame.payload else { panic!("expected a text reply") };
+                let reply: crate::ServerFrame = serde_json::from_str(&text).unwrap();
+                assert_eq!(reply.id, 7);
+                replies.insert(frame.connection_id, reply);
+            }
+            assert_eq!(replies["member"].ok.as_ref().unwrap()["deviceId"], "team-computer");
+            for refused in ["viewer", "empty", "org"] {
+                assert_eq!(replies[refused].err.as_deref(), Some(DIRECT_ACCESS_REFUSED), "{refused}");
+                assert!(replies[refused].ok.is_none(), "{refused}");
+            }
+            // The computer's socket is still up after the refusals.
+            socket.send(Message::Ping(b"up".to_vec().into())).await.unwrap();
+            loop {
+                if let Message::Pong(bytes) = socket.next().await.unwrap().unwrap() {
+                    assert_eq!(&bytes[..], b"up");
+                    break;
+                }
+            }
+            cancel.cancel();
+            guest.await.unwrap().unwrap();
+        }).await.unwrap();
+    }
+
+    #[test]
+    fn direct_clients_need_edit_and_a_member_or_the_personal_owner() {
+        // Personal: only the owner, only with edit.
+        assert!(admits_direct_client("user-owner", "user-owner", "edit"));
+        assert!(!admits_direct_client("user-owner", "user-other", "edit"));
+        assert!(!admits_direct_client("user-owner", "user-owner", "view"));
+        assert!(!admits_direct_client("", "", "edit"));
+        // Team: any well-formed member the server granted edit.
+        assert!(admits_direct_client(
+            "organization:team",
+            "user_01member",
+            "edit"
+        ));
+        assert!(!admits_direct_client(
+            "organization:team",
+            "user_01member",
+            "view"
+        ));
+        assert!(!admits_direct_client(
+            "organization:team",
+            "user_01member",
+            ""
+        ));
+        assert!(!admits_direct_client("organization:team", "", "edit"));
+        assert!(!admits_direct_client(
+            "organization:team",
+            "organization:team",
+            "edit"
+        ));
+        assert!(!admits_direct_client(
+            "organization:team",
+            "user\nforged",
+            "edit"
+        ));
+        assert!(!admits_direct_client(
+            "organization:team",
+            &"a".repeat(513),
+            "edit"
+        ));
+        assert!(!admits_direct_client(
+            "organization:",
+            "user_01member",
+            "edit"
+        ));
     }
 
     #[test]

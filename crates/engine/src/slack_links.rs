@@ -157,11 +157,17 @@ impl SlackLinks {
     ) -> Result<Value> {
         if let (Some(workspace), Some(intern)) = (
             params["cloudWorkspaceId"].as_str(),
-            params["internId"].as_str(),
+            params["internId"]
+                .as_str()
+                .or_else(|| params[zuse_protocol::interns::legacy::ID_FIELD].as_str()),
         ) {
+            // Pre-rename route and field: the deployed server only knows these.
             let query = vec![
                 ("workspaceId".into(), workspace.to_owned()),
-                ("internId".into(), intern.to_owned()),
+                (
+                    zuse_protocol::interns::legacy::ID_FIELD.into(),
+                    intern.to_owned(),
+                ),
             ];
             let (verb, path, body, query) = match method {
                 methods::SLACK_CHANNELS => (
@@ -172,7 +178,7 @@ impl SlackLinks {
                 ),
                 methods::SLACK_CHAT_LINK => (
                     reqwest::Method::GET,
-                    vec!["v1", "cloud", "slack", "interns"],
+                    vec!["v1", "cloud", "slack", "zappers"],
                     None,
                     query,
                 ),
@@ -183,9 +189,9 @@ impl SlackLinks {
                         method == methods::SLACK_CHAT_LINK_REMOVE || params["sync"] == false;
                     (
                         reqwest::Method::POST,
-                        vec!["v1", "cloud", "slack", "interns"],
+                        vec!["v1", "cloud", "slack", "zappers"],
                         Some(
-                            json!({"workspaceId":workspace,"internId":intern,"teamId":params["teamId"],"channelId":params["channelId"],"remove":remove}),
+                            json!({"workspaceId":workspace,"zapperId":intern,"teamId":params["teamId"],"channelId":params["channelId"],"remove":remove}),
                         ),
                         vec![],
                     )

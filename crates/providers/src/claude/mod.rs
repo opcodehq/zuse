@@ -360,7 +360,7 @@ impl ClaudeHarness {
         .map(str::to_owned)
         .into();
         if request.prompt_suggestions_enabled() {
-            args.push("--prompt-suggestions".into());
+            args.push("--prompt-suggestions=true".into());
         }
         if let Some(model) = model_arg(request) {
             args.push("--model".into());

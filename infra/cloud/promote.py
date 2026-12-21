@@ -20,18 +20,31 @@ def require_approval(environment):
         )
 
 
-def transition(database, table, sha, previous, target):
+# Base follows runtime (ROLL-10, internal-docs/base-follows-runtime.md): a
+# runtime becomes stable only once a verified managed base boots it, the same
+# rule `zuse-cloud-api set-runtime-release-state` enforces
+# (runtime_release_stable_requires_base). Without one, every new computer runs
+# its first turn on an older runtime and swaps in place only afterwards.
+BASE_BOOTS_RUNTIME = (
+    "EXISTS(SELECT 1 FROM cloud_managed_bases WHERE state='verified' "
+    "AND runtime_manifest#>>'{manifest,commandAdmission,runtimeSha256}'=%s)"
+)
+
+
+def transition(database, table, sha, previous, target, require_base=False):
     import psycopg
 
     # The table comes exclusively from the component enum below. A retirement
-    # concurrent with approval/upload must never be overwritten by promotion.
+    # concurrent with approval/upload must never be overwritten by promotion,
+    # and a base retired meanwhile must not let a runtime through.
+    guard = ' AND ' + BASE_BOOTS_RUNTIME if require_base else ''
     with psycopg.connect(database) as db:
         row = db.execute(
             'UPDATE '
             + table
             + " SET state=%s,updated_at=(extract(epoch from clock_timestamp())*1000)::bigint "
-            'WHERE sha256=%s AND state=%s RETURNING sha256',
-            (target, sha, previous),
+            'WHERE sha256=%s AND state=%s' + guard + ' RETURNING sha256',
+            (target, sha, previous) + ((sha,) if require_base else ()),
         ).fetchone()
         if row != (sha,):
             raise ValueError('release state changed; refusing promotion')
@@ -70,12 +83,16 @@ def promote():
         current = db.execute(
             'SELECT state FROM ' + table + ' WHERE sha256=%s', (sha,)
         ).fetchone()
+        stable_runtime = kind == 'runtime' and state == 'stable'
+        baked = db.execute('SELECT ' + BASE_BOOTS_RUNTIME, (sha,)).fetchone() if stable_runtime else None
     if state == 'stable':
         if current != ('canary',):
             raise ValueError('stable requires canary; no skipped promotion')
+        if stable_runtime and baked != (True,):
+            raise ValueError('stable requires a verified base that boots this runtime; register the base first')
         # Canary already verified, uploaded and registered these signed bytes.
         # Promotion remains possible after the build artifact expires.
-        transition(database, table, sha, 'canary', 'stable')
+        transition(database, table, sha, 'canary', 'stable', require_base=stable_runtime)
         return
     if current not in (None, ('staging',)):
         raise ValueError('canary requires staging')

@@ -88,7 +88,7 @@ fn intern_command_description() -> &'static str {
         format!(
             "Apply one Intern command: commandId (new and unique; reuse only to retry a lost result), internId, expectedRevision (optional: the revision you read; it only conflicts when what the action depends on changed since, such as the issue you edit) and action {{type, ...fields}} (an object, or the same object as a JSON string). \
 Actions (? = optional): {}. \
-Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: intern | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: intern-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
+Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: intern | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
 Returns a compact result: the new revision, the changed issue, worker, decision or file, and a one-line summary. Pass fullState: true to get the whole Intern state instead.",
             zuse_protocol::interns::action_catalog()
         )
@@ -181,6 +181,7 @@ fn coordinator_tool(name: &str) -> bool {
                 | "get_chat"
                 | "read_chat"
                 | "wait_for_turn"
+                | "team_memory"
         )
 }
 
@@ -1563,6 +1564,25 @@ impl Tools {
                 }
             }),
         });
+        all.push(ToolDef {
+            name: "team_memory",
+            description: "Shared team memory across all Interns in this workspace. Use this (not intern_files) when a fact, architecture detail, convention, deploy rule, customer context, or decision should be known by the whole team rather than just your own area. Keep TEAM.md as a short index (auto-loaded into every Intern's turns), detailed topics under knowledge/<topic>.md, and team decisions under decisions/<key>.md. Never store secrets or private personal preferences here. Pass expectedVersion (0 for new files, or the current version from read/list) on write; re-read and merge on version conflict. Use action=seed to idempotently seed TEAM.md from repository guidance files (AGENTS.md, CLAUDE.md, .cursorrules, README.md).",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["action"],
+                "properties":{
+                    "action":{"type":"string","enum":["list","read","search","write","history","seed"]},
+                    "path":{"type":"string","description":"Relative path such as TEAM.md, knowledge/deploy.md, or decisions/use-pnpm.md."},
+                    "query":{"type":"string","description":"Search terms for action=search."},
+                    "content":{"type":"string","description":"Full file text for action=write."},
+                    "expectedVersion":{"type":"integer","minimum":0,"description":"0 for a new file, or the current version from list/read."},
+                    "version":{"type":"integer","minimum":1,"description":"Optional historical version for action=read."},
+                    "commandId":{"type":"string","description":"Optional idempotency id for action=write or action=seed."},
+                    "spaceId":{"type":"string","description":"Optional registered repository spaceId for action=seed (defaults to the first registered repository on this device)."},
+                    "overwrite":{"type":"boolean","description":"For action=seed: replace existing TEAM.md instead of appending only unseeded sections (default false)."}
+                }
+            }),
+        });
         for (name, description) in [
             ("intern_command", intern_command_description()),
             (
@@ -1578,6 +1598,10 @@ impl Tools {
                 "Read one issue in full, including its whole description and older activity: supply internId and issueId (or its code, such as ZAP-3). Supply only internId for a compact list of open issues (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add closed: true to list closed issues too, or full: true for the whole board with each open issue's recent activity.",
             ),
             (
+                "intern_digest",
+                "Build a concise handoff digest for an Intern summarizing recently shipped issues, in-review PRs, recent completed runs, and shared team memory updates. Supply internId and optional limit (1-25, default 5).",
+            ),
+            (
                 "intern_acknowledge",
                 "Acknowledge handled thread reports. Supply internId and eventIds; unresolved human decisions remain separate.",
             ),
@@ -1585,12 +1609,13 @@ impl Tools {
             all.push(ToolDef {
                 name,
                 description,
-                input_schema: if name=="intern_command" {intern_command_schema()}else if name=="intern_issue" {json!({"type":"object","properties":{"internId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["internId"]})}else if name=="intern_events" {json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["internId"]})}else{json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["internId"]})},
+                input_schema: if name=="intern_command" {intern_command_schema()}else if name=="intern_issue" {json!({"type":"object","properties":{"internId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["internId"]})}else if name=="intern_digest" {json!({"type":"object","properties":{"internId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":25,"description":"Maximum items per section (default 5)."}},"required":["internId"]})}else if name=="intern_events" {json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["internId"]})}else{json!({"type":"object","properties":{"internId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["internId"]})},
             });
         }
         if self.cloud_computers && in_chat {
             all.extend(crate::publications::definitions());
         }
+        all.extend(crate::pull_requests::definitions());
         all.extend(crate::machine_setup::definitions());
         let machine_setup = in_chat && self.machine_setup;
         all.into_iter()
@@ -1702,6 +1727,11 @@ impl Tools {
                     .await
                     .map(|reply| issue_reply(reply, list))
             }
+            "intern_digest" => {
+                self.zuse
+                    .control(zuse_protocol::control::INTERN_DIGEST, args)
+                    .await
+            }
             "intern_acknowledge" => {
                 self.zuse
                     .control(zuse_protocol::control::ACK_INTERN_EVENTS, args)
@@ -1723,6 +1753,11 @@ impl Tools {
             "intern_discord" => {
                 self.zuse
                     .control(zuse_protocol::control::INTERN_DISCORD, args)
+                    .await
+            }
+            "team_memory" => {
+                self.zuse
+                    .control(zuse_protocol::control::TEAM_MEMORY, args)
                     .await
             }
             PLUGINS_CONNECT => self.plugins_connect(parse(args)?).await,
@@ -1774,6 +1809,9 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_UI => self.show_ui(parse(args)?).await,
+            other if crate::pull_requests::NAMES.contains(&other) => {
+                crate::pull_requests::call(&self.zuse, other, args).await
+            }
             other => return Err(format!("unknown tool: {other}")),
         };
         result.map_err(|e| format!("{e:#}"))
@@ -3141,7 +3179,7 @@ mod tests {
         .with_control_context(None, true);
         let tools = super::Tools::new(std::sync::Arc::new(zuse)).list();
         let has = |name: &str| tools.iter().any(|t| t.name == name);
-        assert!(has("intern_automation") && has("intern_slack"));
+        assert!(has("intern_automation") && has("intern_slack") && has("team_memory"));
         assert!(!has("automation_save"));
 
         // The shapes the tool describes are the ones the engine reads.

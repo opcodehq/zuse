@@ -16,6 +16,17 @@ use std::sync::Arc;
 use crate::parts::MessagePart;
 use crate::schema::SessionMessageEntry;
 
+/// A queued `Run`/`Steer` command whose user message never landed because the
+/// host rejected or expired its latest attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedSend {
+    pub message_id: String,
+    pub command_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Transcript changes and the current host-owned context snapshot travel together.
 /// Older readers ignore `contextUsage`; older hosts decode as unknown usage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +43,10 @@ pub struct TranscriptUpdate {
     /// encoding. Omitted on ordinary live updates and by older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_baseline: Option<TranscriptBaseline>,
+    /// Queued sends whose latest command was rejected or expired before
+    /// persisting a user message. Omitted when empty and by older engines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_sends: Vec<RejectedSend>,
 }
 
 /// Compact presentation watermark: stable part ids and text byte lengths.
@@ -592,6 +607,7 @@ mod context_update_tests {
                 tokens: Some(0),
                 window: Some(200000),
             }),
+            rejected_sends: Vec::new(),
         })
         .unwrap();
         assert_eq!(value["contextUsage"]["tokens"], 0);

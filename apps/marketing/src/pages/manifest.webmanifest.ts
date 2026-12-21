@@ -5,7 +5,7 @@ export const GET: APIRoute = () =>
 		JSON.stringify({
 			name: "Zuse",
 			short_name: "Zuse",
-			description: "Open-source autonomous coding workspace for local and cloud agents.",
+			description: "Open-source AI interns and coding-agent workspace for engineering teams.",
 			start_url: "/",
 			display: "standalone",
 			background_color: "#101010",

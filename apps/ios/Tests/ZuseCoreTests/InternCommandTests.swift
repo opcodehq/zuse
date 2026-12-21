@@ -9,7 +9,7 @@ private actor Engine {
   var replies: [Result<JSONValue, ClientError>]
   init(_ replies: [Result<JSONValue, ClientError>]) { self.replies = replies }
   func call(_ method: String, _ payload: [String: JSONValue]) throws -> JSONValue {
-    #expect(method == "InternCommand")
+    #expect(method == "ZapperCommand")
     sent.append(payload)
     return try replies.removeFirst().get()
   }

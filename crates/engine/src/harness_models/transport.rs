@@ -125,6 +125,11 @@ impl Transport {
     }
 }
 impl Transport {
+    /// What serves `managed/` models here: a cloud computer's credit models
+    /// when it has them, else this computer's Unlimited models.
+    pub(super) fn managed_models(&self) -> Option<&crate::harness_managed::ManagedModels> {
+        self.managed.get().or_else(|| self.unlimited.get())
+    }
     pub(super) async fn require_model_policy(&self, model: &str) -> Result<(), Error> {
         if let Some(workspace) = self.workspace.get() {
             let policy = workspace.policy().await?;
@@ -147,8 +152,7 @@ impl Transport {
     ) -> Result<ModelOutput, Error> {
         if input.model.starts_with("managed/") {
             return self
-                .managed
-                .get()
+                .managed_models()
                 .ok_or(Error::AccountsUnavailable)?
                 .request(connection_id, input, self.wire.as_ref())
                 .await;
@@ -249,7 +253,7 @@ impl BrokerHost for Transport {
     async fn connections(&self, input: &ModelInput) -> Result<Vec<BrokerConnection>, Error> {
         self.require_model_policy(&input.model).await?;
         if input.model.starts_with("managed/") {
-            let managed = self.managed.get().ok_or(Error::AccountsUnavailable)?;
+            let managed = self.managed_models().ok_or(Error::AccountsUnavailable)?;
             let (_, credential) = managed.credential(&input.model).await?;
             return Ok(vec![BrokerConnection {
                 id: credential.connection_id,

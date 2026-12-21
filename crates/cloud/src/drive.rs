@@ -288,7 +288,7 @@ impl<'a> Drive<'a> {
             .bind(&access.owner_id).bind(item).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
         self.authorized(tx, access, item, true).await?;
         if expected.is_some_and(|expected| current != Some(expected as i64)) {
-            return Err(ApiError::conflict("intern_file_version_conflict"));
+            return Err(ApiError::conflict("zapper_file_version_conflict"));
         }
         Ok(())
     }
@@ -343,7 +343,7 @@ impl<'a> Drive<'a> {
                 path,
                 item_id: Some(id),
                 version: u32::try_from(version)
-                    .map_err(|_| ApiError::conflict("intern_file_version_overflow"))?,
+                    .map_err(|_| ApiError::conflict("zapper_file_version_overflow"))?,
             });
         }
         Ok(files)
@@ -504,6 +504,63 @@ impl<'a> Drive<'a> {
             return Err(ApiError::conflict("drive_name_taken"));
         }
         self.read_in(tx, access, &id).await
+    }
+
+    /// Look up or create a top-level Drive folder shared across the whole
+    /// workspace (`organization` + `edit` in organization scopes; private to
+    /// the owner in personal scopes). Child files and folders inherit this policy.
+    pub(crate) async fn ensure_shared_root_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        name: &str,
+        now: i64,
+    ) -> Result<String, ApiError> {
+        if !valid_name(name) {
+            return Err(invalid());
+        }
+        self.lock_tree_tx(tx, access).await?;
+        if let Some(existing) = self.child_tx(tx, access, None, name).await? {
+            return Ok(existing.id);
+        }
+        let id = new_id();
+        let membership = access
+            .membership
+            .as_ref()
+            .map(|m| m.id.as_str())
+            .unwrap_or(&access.actor.account_id);
+        let (audience, permission) = if access.scope.organization_id().is_some() {
+            ("organization", "edit")
+        } else {
+            ("private", "view")
+        };
+        let sharing = serde_json::json!({
+            "audience": audience,
+            "permission": permission,
+            "creatorSubject": access.actor.account_id,
+            "creatorMembershipId": membership,
+            "grants": [],
+            "revision": 1,
+        });
+        sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,$2,NULL,$3,'folder',$4,$5,$6,$6) ON CONFLICT DO NOTHING")
+            .bind(&access.owner_id)
+            .bind(&id)
+            .bind(name)
+            .bind(&access.actor.account_id)
+            .bind(sharing)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        let resolved = self
+            .child_tx(tx, access, None, name)
+            .await?
+            .ok_or_else(|| {
+                ApiError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "drive_shared_root_missing",
+                )
+            })?;
+        Ok(resolved.id)
     }
 
     /// Signed links to read one version of a file, the current one by default.
@@ -693,7 +750,7 @@ impl<'a> Drive<'a> {
     ) -> Result<ResolvedVersion, ApiError> {
         let (chain, _) = self.authorized(connection, access, item, false).await?;
         if root.is_some_and(|root| !chain.iter().any(|row| row.item_id == root)) {
-            return Err(ApiError::not_found("intern_file_not_found"));
+            return Err(ApiError::not_found("zapper_file_not_found"));
         }
         let version = version
             .map(|v| v as i64)

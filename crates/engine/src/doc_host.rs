@@ -4358,6 +4358,16 @@ impl DocHost {
         {
             return Ok(false);
         }
+        // In an Intern's coordinator chat, steering redirects the Intern right
+        // away: stop the in-flight turn in place (keeping the warm runtime
+        // alive when supported) so the Intern drops its old reply and answers
+        // the new message instead.
+        if let Some(sessions) = self.sessions()
+            && sessions.is_intern_coordinator(chat_id)
+            && sessions.turn_in_flight(chat_id)
+        {
+            let _ = sessions.stop_turn(chat_id).await;
+        }
         if self
             .sessions()
             .is_some_and(|sessions| sessions.defers_to_turn_end(chat_id, None))
@@ -6576,12 +6586,18 @@ impl DocHost {
                                         && let Some((project_actions, _)) =
                                             self.inner.project_action_runtime.get()
                                     {
+                                        // Unblock the setup-handoff poller so
+                                        // worktree progress clears immediately.
+                                        // The rejection reason travels via
+                                        // Outcome::rejected → rejected_sends
+                                        // instead of a "Setup action failed"
+                                        // toast (no setup action ran).
                                         project_actions.complete_setup_handoff(
                                             &entry.id,
                                             chat_id,
                                             ProjectActionSetupHandoff {
                                                 setup_action: None,
-                                                setup_error: Some(error.to_string()),
+                                                setup_error: None,
                                             },
                                         );
                                     }
@@ -8160,8 +8176,9 @@ mod stop_target_tests {
 }
 
 /// Issuers of turns a computer starts by itself; see
-/// [`DocHost::admit_computer_command`].
-const COMPUTER_ISSUERS: &[&str] = &["automation:", "intern:"];
+/// [`DocHost::admit_computer_command`]. Interns issue theirs as
+/// [`crate::interns::TURN_ISSUER_PREFIX`] (`zapper:`, as before the rename).
+const COMPUTER_ISSUERS: &[&str] = &["automation:", crate::interns::TURN_ISSUER_PREFIX];
 
 /// A turn this computer starts by itself, as
 /// [`DocHost::admit_computer_command`] admits it: an Intern's introduction

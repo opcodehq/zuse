@@ -1304,6 +1304,7 @@ impl Shell {
                             .child(
                                 div()
                                     .id("intern-identity")
+                                    .debug_selector(|| "intern-identity".into())
                                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                         this.intern_ui.identity_hovered = *hovered;
                                         cx.notify();

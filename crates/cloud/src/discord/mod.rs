@@ -75,7 +75,7 @@ impl Discord {
                 .await?;
         anyhow::ensure!(
             exists,
-            "Apply 0110_discord_interns.sql before enabling Discord"
+            "Apply 0110_discord_zappers.sql before enabling Discord"
         );
         let shared = shared::Config::from_env()?.map(Arc::new);
         let master = MasterKey::parse(
@@ -118,6 +118,11 @@ impl Discord {
             .route(
                 "/v1/cloud/discord/disconnect",
                 post(http::account_disconnect),
+            )
+            // Apps from before the rename call `/zappers`.
+            .route(
+                "/v1/cloud/discord/zappers",
+                get(http::get).post(http::change),
             )
             .route(
                 "/v1/cloud/discord/interns",

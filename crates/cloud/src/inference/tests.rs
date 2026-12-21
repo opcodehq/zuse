@@ -12,6 +12,7 @@ fn model() -> Model {
         output_micros_per_million: 2_000_000,
         price_version: "fixture-v1".into(),
         reasoning: vec!["max".into()],
+        plan_only: false,
     }
 }
 fn body() -> Value {
@@ -1277,9 +1278,11 @@ async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
         .unwrap();
 }
 
-/// Covers `fixture/model` for `plan-account` only, like an account with the
-/// unlimited add-on; every other owner or model runs on credits.
-/// `plan-down`'s plan fails, like the plan's API being unreachable.
+/// Covers `fixture/model` and the plan-only `fixture/plan-only` for
+/// `plan-account` only, like an account with the unlimited add-on; every
+/// other owner or model runs on credits. `plan-down`'s plan fails, like the
+/// plan's API being unreachable.
+const PLAN_COVERED: [&str; 2] = ["fixture/model", "fixture/plan-only"];
 struct FixturePlan {
     endpoint: String,
 }
@@ -1292,7 +1295,7 @@ impl PlanUpstream for FixturePlan {
     ) -> Result<std::collections::BTreeSet<String>, ApiError> {
         Ok(models
             .iter()
-            .filter(|model| owner == "plan-account" && **model == "fixture/model")
+            .filter(|model| owner == "plan-account" && PLAN_COVERED.contains(*model))
             .map(|model| (*model).to_owned())
             .collect())
     }
@@ -1305,7 +1308,7 @@ impl PlanUpstream for FixturePlan {
             return Err(ApiError::unavailable("boundless_unavailable"));
         }
         Ok(
-            (owner == "plan-account" && model == "fixture/model").then(|| PlanCredential {
+            (owner == "plan-account" && PLAN_COVERED.contains(&model)).then(|| PlanCredential {
                 key: Zeroizing::new("plan-key".into()),
                 endpoint: self.endpoint.clone(),
                 model: "maker/fixture-model".into(),
@@ -1415,5 +1418,566 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
             .await
             .is_empty()
     );
+    task.abort();
+}
+
+/// Parse SSE `data:` payloads from a wire stream and verify the concatenated
+/// `response.output_text.delta` text matches `response.completed` `output_text`
+/// (the same invariant `zuse_harness::transport::stream` enforces).
+fn parse_sse_events(wire: &[u8]) -> Vec<Value> {
+    std::str::from_utf8(wire)
+        .unwrap()
+        .split("\n\n")
+        .filter_map(|block| {
+            let data = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!data.is_empty() && data != "[DONE]").then(|| serde_json::from_str(&data).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
+    // 1. Upstream drops a leading token ("Funny ") from deltas, but includes it in
+    //    both `response.output_item.done` and `response.completed`.
+    let dropped_prefix = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"coincidence: \"}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Zuse itself.\"}\n\n",
+        "event: response.output_item.done\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence: Zuse itself.\"}]}}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence: Zuse itself.\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+        "data: trailing-after-terminal\n\n",
+    );
+    let mut accounting = stream::Accounting::new(true);
+    let mut wire = Vec::new();
+    // Feed in small chunks to exercise split-frame buffering.
+    for part in dropped_prefix.as_bytes().chunks(17) {
+        let out = accounting
+            .push_chunk(axum::body::Bytes::copy_from_slice(part))
+            .unwrap();
+        wire.extend_from_slice(&out);
+        if accounting.terminal {
+            break;
+        }
+    }
+    assert!(accounting.terminal);
+    assert_eq!(accounting.usage, Some((10, 5)));
+    let events = parse_sse_events(&wire);
+    let deltas: String = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_text.delta")
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(deltas, "coincidence: Zuse itself.");
+    let item_done = events
+        .iter()
+        .find(|e| e["type"] == "response.output_item.done")
+        .unwrap();
+    assert_eq!(
+        item_done["item"]["content"][0]["text"],
+        "coincidence: Zuse itself."
+    );
+    let completed = events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        "coincidence: Zuse itself."
+    );
+    assert_eq!(completed["response"]["usage"]["output_tokens"], 5);
+
+    // 2. Upstream omits trailing text from deltas, only putting it in `response.completed`.
+    let missing_suffix = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello world!\"}]}],\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n",
+    );
+    let mut accounting = stream::Accounting::new(true);
+    let out = accounting
+        .push_chunk(axum::body::Bytes::from_static(missing_suffix.as_bytes()))
+        .unwrap();
+    assert!(accounting.terminal);
+    assert_eq!(accounting.usage, Some((4, 2)));
+    let events = parse_sse_events(&out);
+    let deltas: String = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_text.delta")
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(deltas, "Hello world!");
+    let completed = events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        "Hello world!"
+    );
+}
+
+#[tokio::test]
+async fn unlimited_plan_reconciles_stream_text_mismatch_while_credits_pass_through() {
+    let mismatched = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"coincidence\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Funny coincidence\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+    );
+    let router = Router::new().route(
+        "/{upstream}/responses",
+        post(move || async move {
+            (
+                StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                mismatched,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let ledger = Arc::new(FakeLedger::default());
+
+    let plan_response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "plan-account".into(),
+            "plan-1".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let plan_wire = axum::body::to_bytes(plan_response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let plan_events = parse_sse_events(&plan_wire);
+    let plan_completed = plan_events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        plan_completed["response"]["output"][0]["content"][0]["text"],
+        "coincidence"
+    );
+
+    let credit_response = inference
+        .execute(
+            ledger,
+            "credit-account".into(),
+            "credit-1".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let credit_wire = axum::body::to_bytes(credit_response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let credit_events = parse_sse_events(&credit_wire);
+    let credit_completed = credit_events
+        .iter()
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(
+        credit_completed["response"]["output"][0]["content"][0]["text"],
+        "Funny coincidence"
+    );
+
+    task.abort();
+}
+
+/// A plan upstream at `http://{address}/{upstream}/responses` that records
+/// every request it receives, for the placement tests below.
+async fn recording_upstream() -> (
+    std::net::SocketAddr,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let router = {
+        let seen = seen.clone();
+        Router::new().route(
+            "/{upstream}/responses",
+            post(
+                move |axum::extract::Path(upstream): axum::extract::Path<String>, body: String| {
+                    let seen = seen.clone();
+                    async move {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        let model = body["model"].as_str().unwrap().to_owned();
+                        seen.lock().unwrap().push((upstream, model));
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            SUCCESS,
+                        )
+                    }
+                },
+            ),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (address, seen, task)
+}
+
+#[tokio::test]
+async fn local_requests_run_only_on_the_plan_and_never_on_credits() {
+    let (address, seen, task) = recording_upstream().await;
+    let mut inference = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let ledger = Arc::new(FakeLedger::default());
+    // The add-on covers the model: it runs on the plan, uncharged.
+    let response = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap();
+    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    // No add-on: a credit model from the user's own computer is refused
+    // before anything is held or sent upstream, whatever app asks.
+    let refused = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "credit-account".into(),
+            "two".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CLOUD_ONLY);
+    // The plan is down: a cloud computer would fall back to credits, the
+    // user's own computer fails instead of spending them.
+    let down = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-down".into(),
+            "three".into(),
+            "chat".into(),
+            body(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(down.code, PLAN_UNAVAILABLE);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("plan".into(), "maker/fixture-model".into())]
+    );
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true]);
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(0)]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_local_catalog_lists_only_models_the_add_on_covers() {
+    let mut other = model();
+    other.id = "other/model".into();
+    let inference = Inference::new("fixture-key".into(), vec![model(), other], None)
+        .unwrap()
+        .with_plan(Arc::new(FixturePlan {
+            endpoint: "http://127.0.0.1:9/plan/responses".into(),
+        }));
+    let ids = |models: Vec<Model>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(inference.local_offer("plan-account", &[]).await),
+        vec!["fixture/model"]
+    );
+    // No add-on: no model at all, never the credit list.
+    assert!(
+        inference
+            .local_offer("credit-account", &[])
+            .await
+            .is_empty()
+    );
+    // The workspace model policy still narrows it.
+    assert!(
+        inference
+            .local_offer("plan-account", &["other/model".into()])
+            .await
+            .is_empty()
+    );
+    // Without a plan upstream nothing is Unlimited, so nothing is local.
+    let credits_only = Inference::new("fixture-key".into(), vec![model()], None).unwrap();
+    assert!(
+        credits_only
+            .local_offer("plan-account", &[])
+            .await
+            .is_empty()
+    );
+}
+
+/// Covers every model for every owner, closed ones included, like a
+/// misconfigured allow-list.
+struct EverythingPlan {
+    endpoint: String,
+}
+#[async_trait::async_trait]
+impl PlanUpstream for EverythingPlan {
+    async fn covered(
+        &self,
+        _: &str,
+        models: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        Ok(models.iter().map(|model| (*model).to_owned()).collect())
+    }
+    async fn credential(&self, _: &str, model: &str) -> Result<Option<PlanCredential>, ApiError> {
+        Ok(Some(PlanCredential {
+            key: Zeroizing::new("plan-key".into()),
+            endpoint: self.endpoint.clone(),
+            model: model.into(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn closed_models_never_reach_the_plan_from_anywhere() {
+    let (address, seen, task) = recording_upstream().await;
+    let mut closed = model();
+    closed.id = "claude-fixture".into();
+    let mut inference = Inference::new("fixture-key".into(), vec![closed], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(EverythingPlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let mut request = body();
+    request["model"] = json!("claude-fixture");
+    let ledger = Arc::new(FakeLedger::default());
+    // A cloud computer runs it on credits, never on the plan.
+    let response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "plan-account".into(),
+            "one".into(),
+            "chat".into(),
+            request.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    // The user's own computer is refused: it is a credit model there.
+    let refused = inference
+        .clone()
+        .execute_local(
+            ledger.clone(),
+            "plan-account".into(),
+            "two".into(),
+            "chat".into(),
+            request,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, CLOUD_ONLY);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("credits".into(), "claude-fixture".into())]
+    );
+    // Nor is it ever marked Unlimited, so no picker lists it locally.
+    assert!(
+        inference
+            .unlimited("plan-account", &["claude-fixture"])
+            .await
+            .is_empty()
+    );
+    assert!(inference.local_offer("plan-account", &[]).await.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_member_session_never_reaches_the_cloud_computer_inference_route() {
+    // Older apps never call the local route; a member session sent to the
+    // cloud computer route (any app version) is refused before anything.
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer member-session".parse().unwrap());
+    let Err(refused) = principal(None, &headers, Some("computer")).await else {
+        panic!("a member session reached the cloud computer route");
+    };
+    assert_eq!(refused.code, "managed_inference_cloud_computer_required");
+}
+
+#[test]
+fn plan_only_defaults_off_and_round_trips() {
+    let models: Vec<Model> = serde_json::from_value(json!([
+        {"id":"a","label":"A","contextWindowTokens":10,"maxOutputTokens":5,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v1"},
+        {"id":"b","label":"B","contextWindowTokens":10,"maxOutputTokens":5,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v1","planOnly":true}
+    ]))
+    .unwrap();
+    assert!(!models[0].plan_only && models[1].plan_only);
+    // Only a plan-only model carries the field, so model lists stay as before.
+    assert!(
+        serde_json::to_value(&models[0])
+            .unwrap()
+            .get("planOnly")
+            .is_none()
+    );
+    assert_eq!(serde_json::to_value(&models[1]).unwrap()["planOnly"], true);
+}
+
+#[tokio::test]
+async fn plan_only_models_are_offered_and_run_only_on_a_covering_plan() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let router = {
+        let seen = seen.clone();
+        Router::new().route(
+            "/{upstream}/responses",
+            post(
+                move |axum::extract::Path(upstream): axum::extract::Path<String>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.lock().unwrap().push(upstream);
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            SUCCESS,
+                        )
+                    }
+                },
+            ),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let plan_only = Model {
+        id: "fixture/plan-only".into(),
+        plan_only: true,
+        ..model()
+    };
+    let mut inference =
+        Inference::new("fixture-key".into(), vec![model(), plan_only], None).unwrap();
+    inference.endpoint = format!("http://{address}/credits/responses");
+    let inference = Arc::new(inference.with_plan(Arc::new(FixturePlan {
+        endpoint: format!("http://{address}/plan/responses"),
+    })));
+    let offered = |owner: &'static str| {
+        let inference = inference.clone();
+        async move {
+            inference
+                .offered(owner, &[], Placement::Cloud)
+                .await
+                .into_iter()
+                .map(|(model, unlimited)| (model.id.clone(), unlimited))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        offered("plan-account").await,
+        vec![
+            ("fixture/model".into(), true),
+            ("fixture/plan-only".into(), true)
+        ]
+    );
+    // Without a covering plan the plan-only model is not listed at all.
+    assert_eq!(
+        offered("credit-account").await,
+        vec![("fixture/model".into(), false)]
+    );
+    // The workspace model policy still narrows a covering plan's list.
+    assert_eq!(
+        inference
+            .offered(
+                "plan-account",
+                &["managed/fixture/model".into()],
+                Placement::Cloud
+            )
+            .await
+            .into_iter()
+            .map(|(model, _)| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fixture/model"]
+    );
+    // The same rule on the user's own computer: only what the plan covers.
+    let local = |owner: &'static str| {
+        let inference = inference.clone();
+        async move {
+            inference
+                .offered(owner, &[], Placement::Local)
+                .await
+                .into_iter()
+                .map(|(model, _)| model.id.clone())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        local("plan-account").await,
+        vec!["fixture/model".to_owned(), "fixture/plan-only".to_owned()]
+    );
+    assert!(local("credit-account").await.is_empty());
+    let ledger = Arc::new(FakeLedger::default());
+    let mut request = body();
+    request["model"] = json!("fixture/plan-only");
+    for (owner, id, refused) in [
+        ("plan-account", "one", None),
+        // No plan, or a plan that is down: never falls back to credits.
+        ("credit-account", "two", Some(PLAN_ONLY)),
+        ("plan-down", "three", Some(PLAN_UNAVAILABLE)),
+    ] {
+        let result = inference
+            .clone()
+            .execute(
+                ledger.clone(),
+                owner.into(),
+                id.into(),
+                "chat".into(),
+                request.clone(),
+                None,
+            )
+            .await;
+        match result {
+            Ok(response) if refused.is_none() => {
+                axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+                    .await
+                    .unwrap();
+            }
+            Err(error) if refused == Some(error.code) => {}
+            _ => panic!("{owner}: unexpected outcome"),
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*seen.lock().unwrap(), vec!["plan".to_owned()]);
+    // Refused requests are never admitted, so nothing is held or charged.
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true]);
     task.abort();
 }

@@ -80,6 +80,8 @@ pub struct ComposerDefaults {
     pub connection: Option<String>,
     /// Last model picked, per harness (restored on harness switch).
     pub model_by_harness: HashMap<HarnessId, RememberedModel>,
+    /// Last saved account picked, per harness (restored on new chats).
+    pub account_by_harness: HashMap<HarnessId, String>,
     /// Last reasoning level picked (global, like zuse's `reasoning` key).
     /// The fallback for models with no level of their own yet.
     pub reasoning: Option<ReasoningLevel>,
@@ -189,6 +191,16 @@ impl ComposerDefaults {
     /// The remembered model for a harness, if any.
     pub fn model_for(&self, harness: HarnessId) -> Option<&RememberedModel> {
         self.model_by_harness.get(&harness)
+    }
+
+    /// The remembered account id for a harness, if any.
+    pub fn account_for(&self, harness: HarnessId) -> Option<&str> {
+        self.account_by_harness.get(&harness).map(String::as_str)
+    }
+
+    /// Remember an account pick for a harness on new chats.
+    pub fn remember_account(&mut self, harness: HarnessId, id: String) {
+        self.account_by_harness.insert(harness, id);
     }
 
     /// Remember a pick (zuse `saveDefaults({ harness, modelByHarness })`).

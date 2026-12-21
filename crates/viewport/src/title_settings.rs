@@ -232,7 +232,8 @@ impl WorkspaceView {
                             .gap_2()
                             .when_some(provider.clone(), |view, provider| {
                                 view.child(
-                                    icon(crate::shell::provider_icon(&provider)).size(px(14.)),
+                                    icon(crate::shell::agent_icon(&provider, Some(&label)))
+                                        .size(px(14.)),
                                 )
                             })
                             .child(

@@ -11,24 +11,19 @@ struct ServeSettingsView: View {
   @State private var status: String?
   @State private var notice: String?
   @State private var failure: String?
-  @Environment(\.openURL) private var openURL
-  @State private var tsEnabled = TailnetManager.shared.enabled
-  @State private var tsStatus = TailnetManager.shared.status()
-  @State private var tsError: String?
-  @State private var tsConnecting = false
-  @State private var tsAutoOpenedUrl: String?
   @AppStorage("native.serveExecutable") private var executable = "zuse"
 
   var body: some View {
-    Form {
-      #if os(macOS)
+    #if os(macOS)
+      Form {
         Section {
           Text(
             "Keep Zuse running on this Mac so your phone and other devices can connect to it."
           )
           .font(.callout).foregroundStyle(.secondary)
-          Toggle("Allow devices on this network", isOn: $lan)
-          Toggle("Also share over Tailscale HTTPS", isOn: $tailscaleServe).disabled(!lan)
+          Toggle("Allow devices on this network", isOn: $lan).tint(AppTheme.accent)
+          Toggle("Also share over Tailscale HTTPS", isOn: $tailscaleServe)
+            .tint(AppTheme.accent).disabled(!lan)
           LabeledContent("Command") {
             Text(ShareComputer.serveCommand(lan: lan, tailscaleServe: tailscaleServe))
               .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
@@ -65,145 +60,67 @@ struct ServeSettingsView: View {
         Section("Zuse command line") {
           TextField("Executable", text: $executable).verbatimInput()
         }
-      #else
-        Section {
-          Text("On a desktop, open Zuse and choose Settings → Devices → Connect a device.")
-            .font(.callout).foregroundStyle(.secondary)
-        } header: {
-          Text("Desktop")
+        if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+        if let failure { Text(failure).font(.footnote).foregroundStyle(.red) }
+      }
+      .settingsList()
+      .navigationTitle("Share this Mac")
+      .disabled(busy)
+      .overlay { if busy { ProgressView() } }
+      .task { await refresh() }
+    #else
+      List {
+        Section("Desktop") {
+          SettingsRow(
+            title: "Zuse on Mac, Windows, or Linux",
+            subtitle: "Open Zuse and choose Settings → Devices → Connect a device.",
+            icon: "desktopcomputer",
+            subtitleLines: nil
+          )
         }
         Section {
-          Text("Run this on the computer to accept connections from your network:")
-            .font(.callout).foregroundStyle(.secondary)
-          CopyableCommand(command: ShareComputer.serveCommand(lan: true))
-          Text("Then print a link to scan or paste here:").font(.callout)
-            .foregroundStyle(.secondary)
-          CopyableCommand(command: ShareComputer.pairCommand)
-          Text("To keep it running after a restart:").font(.callout).foregroundStyle(.secondary)
-          CopyableCommand(
-            command: "zuse " + ShareComputer.serviceArguments(lan: true).joined(separator: " "))
+          SetupCommandStep(
+            caption: "Accept connections on your network",
+            command: ShareComputer.serveCommand(lan: true)
+          )
+          SetupCommandStep(
+            caption: "Print a pairing link to scan or paste",
+            command: ShareComputer.pairCommand
+          )
+          SetupCommandStep(
+            caption: "Keep running after a restart",
+            command: "zuse " + ShareComputer.serviceArguments(lan: true).joined(separator: " ")
+          )
         } header: {
           Text("Headless or server")
         } footer: {
           Text("Or skip the commands: Add computer → Connect with SSH sets it up for you.")
         }
         Section {
-          Text(
-            "Use Tailscale (or your own Headscale server) on both devices, or link the computer to your Zuse account:"
+          SetupCommandStep(
+            caption: "Link to your Zuse account",
+            command: ShareComputer.linkCommand
           )
-          .font(.callout).foregroundStyle(.secondary)
-          CopyableCommand(command: ShareComputer.linkCommand)
+          NavigationLink {
+            TailscaleSettingsView()
+          } label: {
+            HStack(spacing: 12) {
+              SettingsIcon(symbol: "point.3.connected.trianglepath.dotted")
+              VStack(alignment: .leading, spacing: 1) {
+                Text("Built-in Tailscale").foregroundStyle(.primary)
+                Text("Reach your tailnet directly from Zuse")
+                  .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+              }
+              Spacer(minLength: 8)
+              TailscaleStatusBadge()
+            }
+            .contentShape(Rectangle())
+          }
         } header: {
           Text("Reach it from anywhere")
         }
-      #endif
-      Section("Tailscale") {
-        Text("Reach your computers from anywhere on your tailnet.")
-          .font(.callout).foregroundStyle(.secondary)
-        Toggle("Tailscale", isOn: $tsEnabled)
-          .onChange(of: tsEnabled) { _, on in
-            if on {
-              tsError = nil
-              tsConnecting = true
-              tsAutoOpenedUrl = nil
-              let dir = FileManager.default.urls(
-                for: .applicationSupportDirectory, in: .userDomainMask
-              ).first?.appendingPathComponent("zuse-tailscale").path
-              Task.detached(priority: .userInitiated) {
-                if let dir { TailnetManager.shared.setStateDirectory(dir) }
-                do {
-                  try TailnetManager.shared.start()
-                  let next = TailnetManager.shared.status()
-                  await MainActor.run { tsStatus = next }
-                } catch {
-                  await MainActor.run {
-                    tsError = error.localizedDescription
-                    tsEnabled = false
-                    tsConnecting = false
-                    tsStatus = TailnetManager.shared.status()
-                  }
-                }
-              }
-            } else {
-              tsConnecting = false
-              tsAutoOpenedUrl = nil
-              Task.detached(priority: .userInitiated) {
-                TailnetManager.shared.stop()
-                let next = TailnetManager.shared.status()
-                await MainActor.run { tsStatus = next }
-              }
-            }
-          }
-        if tsEnabled {
-          LabeledContent("Status") {
-            if tsStatus.isRunning {
-              Text(tsStatus.dnsName ?? tsStatus.ips.first ?? "Connected")
-            } else if tsStatus.needsLogin {
-              Text("Finish connecting in your browser…")
-            } else if tsStatus.state == "needs_approval" {
-              Text("Waiting for admin approval")
-            } else {
-              Text("Connecting…")
-            }
-          }
-          if let login = tsStatus.loginName, !login.isEmpty {
-            LabeledContent("Account", value: login)
-          }
-          if let authUrl = tsStatus.authUrl, let url = URL(string: authUrl), !tsStatus.isRunning {
-            Link("Open browser", destination: url)
-          }
-          if tsStatus.isRunning {
-            Button("Sign out of Tailscale", role: .destructive) {
-              tsConnecting = false
-              tsAutoOpenedUrl = nil
-              Task.detached(priority: .userInitiated) {
-                do {
-                  try TailnetManager.shared.logout()
-                  await MainActor.run {
-                    tsEnabled = false
-                    tsStatus = TailnetManager.shared.status()
-                  }
-                } catch {
-                  await MainActor.run {
-                    tsEnabled = false
-                    tsError = error.localizedDescription
-                    tsStatus = TailnetManager.shared.status()
-                  }
-                }
-              }
-            }
-          }
-        }
-        if let tsError { Text(tsError).font(.caption).foregroundStyle(.red) }
       }
-      if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-      if let failure { Text(failure).font(.footnote).foregroundStyle(.red) }
-    }
-    .settingsList()
-    .task {
-      while !Task.isCancelled {
-        let next = TailnetManager.shared.status()
-        tsStatus = next
-        if next.isRunning || !tsEnabled {
-          tsConnecting = false
-          tsAutoOpenedUrl = nil
-        } else if tsConnecting,
-          let authUrl = next.authUrl, !authUrl.isEmpty,
-          tsAutoOpenedUrl != authUrl,
-          let url = URL(string: authUrl)
-        {
-          tsAutoOpenedUrl = authUrl
-          openURL(url)
-        }
-        try? await Task.sleep(for: .seconds(2))
-      }
-    }
-    #if os(macOS)
-      .navigationTitle("Share this Mac")
-      .disabled(busy)
-      .overlay { if busy { ProgressView() } }
-      .task { await refresh() }
-    #else
+      .settingsList()
       .navigationTitle("Set up a computer").compactNavigationTitle()
     #endif
   }
@@ -260,4 +177,20 @@ struct ServeSettingsView: View {
       }
     }
   #endif
+}
+
+/// A caption paired cleanly with a copyable shell command, without a divider between them.
+private struct SetupCommandStep: View {
+  let caption: String
+  let command: String
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(caption)
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      CopyableCommand(command: command)
+    }
+    .padding(.vertical, 4)
+  }
 }

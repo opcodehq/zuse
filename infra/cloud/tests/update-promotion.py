@@ -21,14 +21,15 @@ class Promotion(unittest.TestCase):
     def test_configured_production_reviewers_allow_approval_request(self):
         promotion.require_approval({'protection_rules':[{'type':'required_reviewers','reviewers':[{'type':'User','reviewer':{'id':1}}]}]})
 
-    def attempt(self, *, kind="harness", schema_ready=True, verification_ok=True, branch='main', target='canary', current=None, digest=None, transition_ok=True):
+    def attempt(self, *, kind="harness", schema_ready=True, verification_ok=True, branch='main', target='canary', current=None, digest=None, transition_ok=True, baked=True):
         sha = 'a' * 64
         self.commands = []
         env = dict(UPDATE_KIND=kind, UPDATE_BUILD_RUN='123', UPDATE_SHA256=sha,
                    UPDATE_STATE=target, ZUSE_CLOUD_RELEASE_DATABASE_URL='operator')
         db = MagicMock()
         db.connect.return_value.__enter__.return_value.execute.return_value.fetchone.side_effect = [
-            ('zuse_production',), *([(schema_ready,)] if kind=='runtime' else []), current, (sha,) if transition_ok else None]
+            ('zuse_production',), *([(schema_ready,)] if kind=='runtime' else []), current,
+            *([(baked,)] if kind=='runtime' and target=='stable' else []), (sha,) if transition_ok else None]
 
         def command(args, **kwargs):
             self.commands.append(args)
@@ -45,11 +46,30 @@ class Promotion(unittest.TestCase):
             promotion.promote()
             self.transitions = [call.args for call in db.connect.return_value.__enter__.return_value.execute.call_args_list if call.args[0].startswith('UPDATE ')]
 
+    def test_a_runtime_without_a_verified_base_that_boots_it_never_becomes_stable(self):
+        # ROLL-10 (2026-12-15, 2026-12-19): a stable runtime no base boots
+        # makes every new computer run its first turn on an older runtime.
+        with self.assertRaisesRegex(ValueError, 'verified base that boots this runtime'):
+            self.attempt(kind='runtime', target='stable', current=('canary',), baked=False)
+        self.assertEqual(self.commands, [])
+        # With one, the promotion itself re-checks the base, so a base retired
+        # after the check cannot let the runtime through.
+        self.attempt(kind='runtime', target='stable', current=('canary',))
+        query, params = self.transitions[0]
+        self.assertIn("state='verified'", query)
+        self.assertIn('runtimeSha256', query)
+        self.assertEqual(params, ('stable', 'a' * 64, 'canary', 'a' * 64))
+        # Canary and CLI bundles are never held by it.
+        self.attempt(kind='runtime')
+        self.assertNotIn('cloud_managed_bases', self.transitions[0][0])
+        self.attempt(target='stable', current=('canary',))
+        self.assertNotIn('cloud_managed_bases', self.transitions[0][0])
+
     def test_review_runtime_canary_and_stable_transitions(self):
         self.attempt(kind='runtime')
         self.assertEqual(self.transitions[0][1],('canary','a'*64,'staging'))
         self.attempt(kind='runtime',target='stable',current=('canary',))
-        self.assertEqual(self.transitions[0][1],('stable','a'*64,'canary'))
+        self.assertEqual(self.transitions[0][1][:3],('stable','a'*64,'canary'))
 
     def test_review_runtime_schema_preflight_precedes_upload_or_registration(self):
         with self.assertRaisesRegex(ValueError,'migration required'):

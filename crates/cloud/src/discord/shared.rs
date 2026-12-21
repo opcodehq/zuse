@@ -63,6 +63,8 @@ impl Config {
 pub(super) struct Target {
     pub(super) account: String,
     pub(super) workspace: String,
+    /// Stored under its pre-rename name, which older servers read.
+    #[serde(rename = "zapper", alias = "intern")]
     pub(super) intern: String,
     /// What people call it in Discord.
     pub(super) name: String,

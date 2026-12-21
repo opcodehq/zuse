@@ -100,7 +100,7 @@ struct SSHConnectView: View {
       }
       if needsStart {
         Section {
-          Toggle("Keep running after restart", isOn: $keepRunning)
+          Toggle("Keep running after restart", isOn: $keepRunning).tint(AppTheme.accent)
           Button {
             startZuse()
           } label: {

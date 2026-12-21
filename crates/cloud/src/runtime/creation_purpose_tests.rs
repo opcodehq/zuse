@@ -18,8 +18,8 @@ fn body(purpose: Option<&str>, size: Option<&str>) -> CreateWorkspace {
 
 #[test]
 fn intern_is_a_known_purpose_with_no_size_of_its_own() {
-    assert!(validate(&body(Some("intern"), None)).is_ok());
-    assert!(validate(&body(Some("intern"), Some("default"))).is_ok());
+    assert!(validate(&body(Some("zapper"), None)).is_ok());
+    assert!(validate(&body(Some("zapper"), Some("default"))).is_ok());
     assert_eq!(
         validate(&body(Some("helper"), None)).unwrap_err().code,
         "invalid_cloud_workspace_purpose"
@@ -28,7 +28,7 @@ fn intern_is_a_known_purpose_with_no_size_of_its_own() {
 
 /// A create command as the server seals it (its canonical wire form).
 fn intern_command(action: zuse_protocol::interns::InternAction) -> Value {
-    let command = json!({"commandId": "create-1", "internId": "captain", "action": action});
+    let command = json!({"commandId": "create-1", "zapperId": "captain", "action": action});
     serde_json::to_value(zuse_protocol::interns::parse_command(command).unwrap()).unwrap()
 }
 
@@ -54,9 +54,9 @@ fn launch(purpose: Option<&str>, agent: &str, model: &str, command: Value) -> Cr
         "baseRef": "main",
         "agent": agent,
         "model": model,
-        "idempotencyKey": "intern:captain",
+        "idempotencyKey": "zapper:captain",
         "purpose": purpose,
-        "intern": command,
+        "zapper": command,
     }))
     .unwrap()
 }
@@ -65,24 +65,34 @@ fn launch(purpose: Option<&str>, agent: &str, model: &str, command: Value) -> Cr
 fn a_intern_computer_seals_its_own_intern() {
     let command = intern_command(create_action("claude-code", "claude-opus-5-5"));
     let cli = launch(
-        Some("intern"),
+        Some("zapper"),
         "claude-code",
         "claude-opus-5-5",
         command.clone(),
     );
-    assert_eq!(intern_launch(&cli, true).unwrap(), Some(command));
+    let sealed = intern_launch(&cli, true).unwrap().unwrap();
+    // Sealed with the field names older runtimes parse.
+    assert_eq!(sealed["zapperId"], "captain");
+    assert!(sealed.get("internId").is_none());
+    assert_eq!(
+        sealed,
+        zuse_protocol::interns::legacy::to_legacy_params(command)
+    );
     // Native subscription models run on Zuse's own harness, paid by Codex.
     let native = intern_command(create_action("zuse", "chatgpt/gpt-6.1-sol"));
     let gpt = launch(
-        Some("intern"),
+        Some("zapper"),
         "codex",
         "chatgpt/gpt-6.1-sol",
         native.clone(),
     );
-    assert_eq!(intern_launch(&gpt, true).unwrap(), Some(native));
+    assert_eq!(
+        intern_launch(&gpt, true).unwrap(),
+        Some(zuse_protocol::interns::legacy::to_legacy_params(native))
+    );
     // No Intern, nothing sealed.
     assert_eq!(
-        intern_launch(&body(Some("intern"), None), true).unwrap(),
+        intern_launch(&body(Some("zapper"), None), true).unwrap(),
         None
     );
 }
@@ -97,12 +107,12 @@ fn only_a_new_intern_on_its_own_computer_and_model_is_sealed() {
             launch(None, "claude-code", "claude-opus-5-5", command.clone()),
             false
         ),
-        "intern_launch_requires_intern_computer"
+        "zapper_launch_requires_zapper_computer"
     );
     assert_eq!(
         refused(
             launch(
-                Some("intern"),
+                Some("zapper"),
                 "claude-code",
                 "claude-opus-5-5",
                 intern_command(zuse_protocol::interns::InternAction::Delete),
@@ -113,16 +123,19 @@ fn only_a_new_intern_on_its_own_computer_and_model_is_sealed() {
     );
     assert_eq!(
         refused(
-            launch(Some("intern"), "codex", "gpt-6.1-sol", command.clone()),
+            launch(Some("zapper"), "codex", "gpt-6.1-sol", command.clone()),
             true
         ),
         "intern_launch_model_mismatch"
     );
     let mut nameless = command;
-    nameless["internId"] = json!("");
+    // Whichever name the command was written with, an empty id is refused.
+    let object = nameless.as_object_mut().unwrap();
+    object.remove("internId");
+    object.insert("zapperId".into(), json!(""));
     assert_eq!(
         refused(
-            launch(Some("intern"), "claude-code", "claude-opus-5-5", nameless),
+            launch(Some("zapper"), "claude-code", "claude-opus-5-5", nameless),
             true
         ),
         "intern_launch_ids_required"

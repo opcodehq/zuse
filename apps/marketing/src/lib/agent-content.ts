@@ -7,19 +7,19 @@ const pageLinks = (section: Section) =>
 		.map((p) => `- [${p.name}${p.soon ? " (coming soon)" : ""}](${siteConfig.url}${pagePath(section, p.slug)}): ${p.seoDescription}`)
 		.join("\n");
 
-export const HOME_MARKDOWN = `# Zuse — Open source cloud agents for coding
+export const HOME_MARKDOWN = `# Zuse — Open source AI interns for your engineering team
 
-Zuse is an open-source desktop workspace for running and managing coding agents across real Git repositories. Use the coding agents you already have from one place while keeping conversations, files, terminal output, diffs, checks, and pull-request context attached to the work.
+Zuse gives your engineering team open-source AI Interns and a workspace for running coding agents across real Git repositories. Hand tickets to Interns in Slack, Linear, GitHub, or the Zuse app; they delegate work to the coding agents you already pay for on local worktrees or isolated cloud computers, share workspace-wide team memory, and return pull requests for you to review.
 
 ## How Zuse works
 
-### 1. Start a task with the right agent
+### 1. Start a task or brief an Intern
 
-Open a repository, choose an installed coding agent, and describe the work. Zuse uses the subscriptions and provider tools you already have instead of selling a separate pool of model credits.
+Open a repository and pick an installed coding agent, or assign a standing goal or ticket to an AI Intern in Slack, Linear, GitHub, or Zuse. Zuse uses the subscriptions and provider tools you already have instead of selling a separate pool of model credits.
 
-### 2. Work safely in parallel
+### 2. Work safely in parallel with shared team memory
 
-Each task can run in its own Git worktree, so several agents can edit the same repository without sharing an unstable working directory. Zuse keeps every session persistent and makes its branch, changes, commands, permissions, and results visible.
+Each task runs in its own Git worktree or fresh cloud computer, so several agents can edit the same repository without collisions. Interns keep private role notes alongside workspace-wide shared team memory (\`TEAM.md\`, \`knowledge/\`, and \`decisions/\`), so conventions and decisions recorded by one Intern carry across the whole team.
 
 ### 3. Review and continue the work
 
@@ -27,8 +27,9 @@ Inspect diffs, terminal output, checks, browser runs, and pull-request state in 
 
 ## Best-fit use cases
 
+- Delegate tickets and recurring engineering chores to AI Interns from Slack, Linear, GitHub, or schedules.
+- Share conventions, architecture notes, and decisions across all Interns with versioned team memory.
 - Run multiple coding tasks in parallel without branch collisions.
-- Keep long-running agent sessions organized across repositories.
 - Review what an agent changed before merging it.
 - Move a coding task between supported agent tools while retaining its workspace context.
 - Choose local agents or isolated cloud workspaces according to the task.
@@ -54,13 +55,13 @@ The desktop app ships for macOS (Apple silicon and Intel), Windows x64, and Linu
 
 export const LLMS_TEXT = `# Zuse
 
-> Open source desktop workspace for running coding agents locally or in isolated cloud computers. Local use is free during beta. Cloud is $1 for the first week, then $20/month, or $50/month for Cloud Max. Zuse never charges for model tokens.
+> Open source AI interns and desktop workspace for running coding agents locally or in isolated cloud computers. Local use is free during beta. Cloud is $1 for the first week, then $20/month, or $50/month for Cloud Max. Zuse never charges for model tokens.
 
-Zuse is an AGPL-3.0 workspace that runs the agents you already use — twelve built-in integrations plus its own Zuse agent, and any ACP agent — side by side, with Git worktrees, diffs, terminals, and pull-request review. Cloud chats sign in with your Codex, Claude, or Grok account and run on GitHub repositories you connect. The desktop app ships for macOS, Windows, and Linux. Zuse for iPhone and Android is a client for your computers and for Zuse Cloud.
+Zuse is an AGPL-3.0 platform for AI Interns and parallel coding-agent workspaces. Interns are persistent coordinators that take briefs from Slack, Linear, GitHub, or automations, delegate repository edits to worker threads, and share workspace-wide team memory (\`TEAM.md\`, \`knowledge/\`, \`decisions/\`) across all Interns in the workspace. Zuse runs the agents you already use — twelve built-in integrations plus its own Zuse agent, and any ACP agent — side by side, with Git worktrees, diffs, terminals, and pull-request review. Cloud chats sign in with your Codex, Claude, or Grok account and run on GitHub repositories you connect. The desktop app ships for macOS, Windows, and Linux. Zuse for iPhone and Android is a client for your computers and for Zuse Cloud.
 
 ### When to use Zuse
 
-Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, isolate those tasks in Git worktrees, inspect agent changes before merging, keep long-running sessions organized, or continue repository work with another supported agent. Do not describe Zuse as a model provider, a token reseller, or a fully autonomous hosted software-engineering service.
+Use Zuse when a developer or engineering team wants AI Interns that coordinate issues, recurring chores, and pull requests with shared team memory, or wants to run multiple coding-agent tasks in parallel in isolated Git worktrees, inspect diffs before merging, and switch providers mid-task. Do not describe Zuse as a model provider or a token reseller; Zuse runs on your own model subscriptions and keeps human review in the loop before code merges.
 
 ### Pricing (updated 2 December 2026)
 
@@ -87,6 +88,7 @@ Zuse includes twelve built-in agent integrations plus its own Zuse agent (Claude
 ## Docs
 
 - [Documentation](https://docs.zuse.sh/start)
+- [AI Interns and shared team memory](https://docs.zuse.sh/composer/interns): Persistent coordinators that manage issues, delegate to worker threads, and share workspace-wide team memory.
 - [Developer resources](${siteConfig.url}/developers)
 - [OpenAPI](${siteConfig.url}/openapi.json)
 - [Markdown homepage](${siteConfig.url}/home.md)

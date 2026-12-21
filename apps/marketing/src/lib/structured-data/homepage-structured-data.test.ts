@@ -18,6 +18,9 @@ describe("createHomepageStructuredData", () => {
 			(node) => node["@type"] === "Organization",
 		);
 		const website = data["@graph"].find((node) => node["@type"] === "WebSite");
+		const software = data["@graph"].find(
+			(node) => node["@type"] === "SoftwareApplication",
+		);
 		const faq = data["@graph"].find((node) => node["@type"] === "FAQPage");
 
 		expect(organization).toMatchObject({
@@ -30,6 +33,12 @@ describe("createHomepageStructuredData", () => {
 			name: "Zuse",
 			description: english["landing:meta_description"],
 		});
+		expect(software?.featureList).toContain(
+			"AI Interns that coordinate issues, threads, and pull requests from Slack, Linear, or GitHub",
+		);
+		expect(software?.featureList).toContain(
+			"Shared team memory across Interns with versioned TEAM.md, knowledge, and decisions",
+		);
 		expect(faq?.mainEntity).toEqual(
 			FAQ_ITEMS.map((item) => ({
 				"@type": "Question",

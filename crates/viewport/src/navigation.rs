@@ -3,7 +3,7 @@ use super::*;
 use crate::assets::icon;
 use crate::localization::message as tr;
 use crate::shell::{
-    BG, BORDER, FAINT, MUTED, RAISED, SURFACE, TEXT, column, icon_button, label, provider_icon, row,
+    BG, BORDER, FAINT, MUTED, RAISED, SURFACE, TEXT, agent_icon, column, icon_button, label, row,
 };
 use zuse_i18n::messages as msg;
 use zuse_protocol::presentation::{SidebarView, project_identity};
@@ -122,9 +122,10 @@ impl WorkspaceView {
                     let chat = chat.clone();
                     let title = chat["title"].as_str().map(str::to_owned).unwrap_or_else(|| format!("Chat {}", index+1));
                     let provider = chat["config"]["harness"].as_str().unwrap_or_default();
+                    let model = chat["config"]["model"].as_str();
                     row().id(SharedString::from(format!("thread-conversation-{}", chat["id"].as_str().unwrap_or_default())))
                         .h(px(28.)).px_2().gap_2().rounded(px(7.)).cursor_pointer()
-                        .child(icon(provider_icon(provider)).size(px(14.)).text_color(rgb(MUTED)))
+                        .child(icon(agent_icon(provider, model)).size(px(14.)).text_color(rgb(MUTED)))
                         .child(div().min_w_0().truncate().text_size(px(12.)).child(title))
                         .role(Role::Tab).aria_selected(active).max_w(px(180.)).flex_shrink_0()
                         .when(active, |d| d.bg(rgb(0x303030)).text_color(rgb(TEXT)))
@@ -948,7 +949,7 @@ impl WorkspaceView {
                 row()
                     .gap_2()
                     .child(
-                        icon(provider_icon(harness))
+                        icon(agent_icon(harness, chat["config"]["model"].as_str()))
                             .size(px(14.))
                             .text_color(rgb(0xd79a72)),
                     )

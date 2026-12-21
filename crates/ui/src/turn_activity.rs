@@ -57,8 +57,9 @@ pub(crate) enum Line {
         count: u32,
         since: Option<DateTime<Utc>>,
     },
-    /// A send sat unadopted past its grace window: the line is its Retry.
-    NotDelivered,
+    /// A send sat unadopted past its grace window or was rejected by the host:
+    /// the line shows the reason (when known) and its Retry affordance.
+    NotDelivered { reason: Option<SharedString> },
     /// A cloud chat's newest messages the server never took: the line is
     /// their Retry and Remove, never a turn starting for them.
     NotSent,
@@ -127,8 +128,11 @@ pub(crate) struct Local {
     /// The session's staleness-checked indicator; a send in flight reads as
     /// Working.
     pub indicator: Indicator,
-    /// A send sat unadopted past its grace window.
+    /// A send sat unadopted past its grace window or was rejected by the host.
     pub undelivered: bool,
+    /// Host-provided rejection reason when `undelivered` came from a rejected
+    /// command.
+    pub undelivered_reason: Option<String>,
     /// When the send in flight (inside its grace window, or held on a
     /// degraded path) was fired.
     pub send_started: Option<DateTime<Utc>>,
@@ -148,6 +152,7 @@ impl Default for Local {
         Self {
             indicator: Indicator::None,
             undelivered: false,
+            undelivered_reason: None,
             send_started: None,
             turn_started: None,
             degraded: false,
@@ -164,6 +169,7 @@ impl Local {
         Self {
             indicator: state.indicator_for(chat, now),
             undelivered: state.send_undelivered(chat, now),
+            undelivered_reason: state.send_rejection_reason(chat).map(str::to_owned),
             send_started,
             turn_started: session.and_then(|session| session.started_at),
             degraded: send_started.is_some() && state.chat_delivery_degraded(chat),
@@ -179,7 +185,9 @@ impl Local {
             _ => Turn::Idle,
         };
         let line = if self.undelivered {
-            Line::NotDelivered
+            Line::NotDelivered {
+                reason: self.undelivered_reason.clone().map(SharedString::from),
+            }
         } else if self.indicator != Indicator::Working {
             if self.subagents > 0 {
                 Line::Subagents {
@@ -278,7 +286,7 @@ mod tests {
         };
         assert_eq!(chat.activity().line, Line::Queued { since: at(100) });
         chat.undelivered = true;
-        assert_eq!(chat.activity().line, Line::NotDelivered);
+        assert_eq!(chat.activity().line, Line::NotDelivered { reason: None });
         assert_eq!(
             chat.activity().turn,
             Turn::Running,
@@ -289,7 +297,7 @@ mod tests {
         assert_eq!(
             chat.activity(),
             TurnActivity {
-                line: Line::NotDelivered,
+                line: Line::NotDelivered { reason: None },
                 turn: Turn::Idle,
             }
         );
@@ -411,7 +419,7 @@ mod tests {
         assert_eq!(
             TurnActivity::local(&state, "chat", later),
             TurnActivity {
-                line: Line::NotDelivered,
+                line: Line::NotDelivered { reason: None },
                 turn: Turn::Idle,
             }
         );

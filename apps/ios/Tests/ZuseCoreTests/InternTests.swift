@@ -96,7 +96,9 @@ private func decodeSnapshot() throws -> [Intern] {
     internId: "release", expectedRevision: 12, action: .decide(decision), commandId: "cmd-1")
   let payload = try command.payload()
   #expect(payload["commandId"] == .string("cmd-1"))
-  #expect(payload["internId"] == .string("release"))
+  // Sent under the pre-rename field so engines from before the rename read it too.
+  #expect(payload["zapperId"] == .string("release"))
+  #expect(payload["internId"] == nil)
   #expect(payload["expectedRevision"] == .number(12))
   #expect(payload["action"]?["type"] == .string("decide"))
   #expect(payload["action"]?["decision"]["answer"] == .string("Yes"))
@@ -118,6 +120,26 @@ private func decodeSnapshot() throws -> [Intern] {
   let unpinned = try InternCommand(internId: "z", expectedRevision: nil, action: .delete).payload()
   #expect(unpinned["expectedRevision"] == nil)
   #expect(InternCommand(internId: "z", expectedRevision: 1, action: .delete).commandId.count == 36)
+}
+
+@Test func readsAndWritesPreRenameWireNames() throws {
+  let owner = try JSONDecoder().decode(
+    InternIssueOwner.self, from: Data(#"{"type":"zapper"}"#.utf8))
+  #expect(owner == .intern)
+  let current = try JSONDecoder().decode(
+    InternIssueOwner.self, from: Data(#"{"type":"intern"}"#.utf8))
+  #expect(current == .intern)
+  let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(InternIssueOwner.intern))
+  #expect((written as? [String: String])?["type"] == "zapper")
+  let event = try JSONDecoder().decode(
+    InternEvent.self,
+    from: Data(
+      #"{"id":"e","zapperId":"z","workerChatId":"","kind":"settled","summary":"","acknowledged":false}"#
+        .utf8))
+  #expect(event.internId == "z")
+  #expect(InternProtocol.capabilities.contains("zappers.v1"))
+  #expect(InternProtocol.coordinatorPrefixes.contains("zapper-"))
+  #expect(InternProtocol.workerPrefixes.contains("zapper-worker-"))
 }
 
 @Test func mascotsAreStableAndDrawFaces() {

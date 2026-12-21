@@ -1108,9 +1108,17 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 /// dedup); past [`UNDELIVERED_GRACE_MS`] it surfaces as the explicit
 /// failed/retry state instead.
 #[derive(Debug, Clone)]
+struct RejectedPendingSend {
+    command_id: String,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 struct PendingSend {
     message_id: String,
     started: DateTime<Utc>,
+    rejected: Option<RejectedPendingSend>,
+    retried_command_id: Option<String>,
 }
 
 /// How long an unadopted send reads as Working/Sending (or Queued when the
@@ -1271,6 +1279,10 @@ pub struct AppState {
     pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
     cloud_intern_watch: Option<Task<()>>,
     cloud_intern_scope: Option<(String, Option<String>)>,
+    /// The account's cloud Intern computers have been listed for the current
+    /// scope at least once; until then the account may have cloud Interns
+    /// this app has not seen yet.
+    cloud_interns_listed: bool,
     /// The cloud conversations and Interns this app learned are gone (see
     /// [`Self::conversation_gone`]).
     ended: conversation_end::EndedConversations,
@@ -1398,6 +1410,10 @@ pub struct AppState {
     /// (a file tab opened while it sleeps). The conversation that owns the
     /// computer answers each new request once.
     pub(crate) cloud_wake_requests: u64,
+    /// Retry requests for this cloud conversation's computer (the
+    /// composer's Retry or Refresh access). Its connection belongs to the
+    /// conversation, which opens it again on each new request.
+    pub(crate) cloud_retry_requests: u64,
     /// The computer's availability, as the conversation that owns it
     /// publishes it. Online with its tools unconnected (the connection is
     /// opening, or closed meanwhile), a file waiting on it is loading, never
@@ -1636,6 +1652,7 @@ impl AppState {
             cloud_intern_computers: HashMap::new(),
             cloud_intern_watch: None,
             cloud_intern_scope: None,
+            cloud_interns_listed: false,
             ended: Default::default(),
             interns_loaded: HashSet::new(),
             interns_watching_since: None,
@@ -1681,6 +1698,7 @@ impl AppState {
             hosted_on_cloud_computer: false,
             hosted_on_remote_computer: false,
             cloud_wake_requests: 0,
+            cloud_retry_requests: 0,
             cloud_computer: CloudAvailability::default(),
             initial_cloud_chat: None,
             selected_chat: None,
@@ -2629,6 +2647,7 @@ impl AppState {
         mut snapshots: HashMap<String, Vec<zuse_protocol::interns::InternSnapshot>>,
     ) {
         use zuse_protocol::interns::{ComputerStatus, launch_placeholder};
+        self.cloud_interns_listed = true;
         let computers: Vec<(String, &serde_json::Value, &serde_json::Value, bool)> =
             listed["internComputers"]
                 .as_array()
@@ -2882,6 +2901,38 @@ impl AppState {
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
+    /// Whether this state's Intern list is complete, so an empty list means
+    /// the account truly has no Interns here: every watched computer's list
+    /// arrived (or its grace ran out), the account's cloud Intern computers
+    /// were listed, and each listed cloud Intern's own record was read. A
+    /// list still loading, or a cloud or team Intern known but not read yet,
+    /// is never "no Interns" (ZAP-40).
+    pub(crate) fn intern_list_settled(&self) -> bool {
+        let watches_due = !self.sidebar_only
+            && !self.single_chat_only
+            && self.interns_watching_since.is_none()
+            && self.engine.as_ref().is_some_and(|engine| {
+                engine
+                    .engine_info()
+                    .supports(zuse_protocol::interns::CAPABILITY)
+            });
+        let cloud_pending = self.cloud_intern_watch.is_some()
+            && self.cloud_user_id().is_some()
+            && !self.cloud_interns_listed;
+        let cloud_unread = self
+            .cloud_intern_computers
+            .keys()
+            .any(|id| !self.interns.iter().any(|intern| &intern.id == id));
+        !watches_due && !self.intern_lists_loading() && !cloud_pending && !cloud_unread
+    }
+
+    /// Test seam: the account's cloud Intern computers were (or were not)
+    /// listed yet.
+    #[cfg(test)]
+    pub(crate) fn set_cloud_interns_listed(&mut self, listed: bool) {
+        self.cloud_interns_listed = listed;
+    }
+
     /// Whether the user may delete Intern `id`: every Intern except a team
     /// cloud Intern someone else owns, which teammates may only talk to.
     pub(crate) fn owns_intern(&self, id: &str) -> bool {
@@ -2907,6 +2958,7 @@ impl AppState {
             self.interns
                 .retain(|z| !self.cloud_intern_workspaces.contains_key(&z.id));
             self.cloud_intern_workspaces.clear();
+            self.cloud_interns_listed = false;
             self.cloud_intern_snapshots.clear();
             self.cloud_intern_computers.clear();
             self.cloud_intern_computers.clear();
@@ -2944,6 +2996,7 @@ impl AppState {
                                 .interns
                                 .retain(|z| !state.cloud_intern_workspaces.contains_key(&z.id));
                             state.cloud_intern_workspaces.clear();
+                            state.cloud_interns_listed = false;
                             state.cloud_intern_snapshots.clear();
                             state.cloud_intern_computers.clear();
                             cx.notify();
@@ -3599,6 +3652,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptDesync> {
         self.receive_transcript_frame(update.frame, cx)?;
+        if let Some(doc_id) = self.selected_chat.clone()
+            && self.apply_rejected_sends(&doc_id, &update.rejected_sends)
+        {
+            cx.notify();
+        }
         if let (Some(doc_id), Some(baseline)) = (&self.selected_chat, update.replay_baseline) {
             self.transcript_baselines
                 .insert(doc_id.clone(), Arc::new(baseline));
@@ -3823,6 +3881,8 @@ impl AppState {
             PendingSend {
                 message_id: message_id.to_string(),
                 started: now,
+                rejected: None,
+                retried_command_id: None,
             },
         );
     }
@@ -3847,7 +3907,7 @@ impl AppState {
                     state
                         .pending_sends
                         .get(&chat)
-                        .is_some_and(|p| p.message_id == message)
+                        .is_some_and(|p| p.message_id == message && p.rejected.is_none())
                 })
                 .unwrap_or(false)
             {
@@ -3857,24 +3917,28 @@ impl AppState {
                     .await;
                 if let Ok(mut stream) = stream {
                     while let Some(value) = stream.recv().await {
-                        let Ok(frame) = serde_json::from_value::<TranscriptFrame>(value) else {
+                        let Ok(update) =
+                            serde_json::from_value::<zuse_doc::TranscriptUpdate>(value)
+                        else {
                             break;
                         };
-                        let delivered = this.update(cx, |state, cx| {
+                        let settled = this.update(cx, |state, cx| {
                             let waiting = state
                                 .pending_sends
                                 .get(&chat)
-                                .is_some_and(|p| p.message_id == message);
+                                .is_some_and(|p| p.message_id == message && p.rejected.is_none());
                             if !waiting {
                                 return true;
                             }
-                            if state.ack_pending_send_frame(&chat, &frame) {
+                            if state.ack_pending_send_frame(&chat, &update.frame)
+                                || state.apply_rejected_sends(&chat, &update.rejected_sends)
+                            {
                                 cx.notify();
                                 return true;
                             }
                             false
                         });
-                        if delivered.ok() != Some(false) {
+                        if settled.ok() != Some(false) {
                             return;
                         }
                     }
@@ -3883,6 +3947,36 @@ impl AppState {
             }
         });
         self.pending_send_tasks.insert(chat_id.to_owned(), task);
+    }
+
+    /// Host explicitly rejected or expired the queued command for this pending
+    /// send before writing a user entry: stop showing "Sending…" immediately
+    /// instead of waiting out the full undelivered grace window.
+    fn apply_rejected_sends(
+        &mut self,
+        chat: &str,
+        rejected_sends: &[zuse_doc::RejectedSend],
+    ) -> bool {
+        let Some(pending) = self.pending_sends.get_mut(chat) else {
+            return false;
+        };
+        let Some(rejected) = rejected_sends.iter().find(|r| {
+            r.message_id == pending.message_id
+                && pending.retried_command_id.as_deref() != Some(r.command_id.as_str())
+        }) else {
+            return false;
+        };
+        let next = RejectedPendingSend {
+            command_id: rejected.command_id.clone(),
+            reason: rejected.reason.clone(),
+        };
+        let changed = pending
+            .rejected
+            .as_ref()
+            .is_none_or(|prev| prev.command_id != next.command_id || prev.reason != next.reason);
+        pending.rejected = Some(next);
+        self.pending_send_tasks.remove(chat);
+        changed
     }
 
     /// Only a persisted user entry with the exact id proves adoption. A
@@ -3984,21 +4078,35 @@ impl AppState {
     /// all (the 30s→silence hole, 2026-08-19).
     pub fn send_pending(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                || self.chat_delivery_degraded(chat_id)
-                || self.waits_for_cloud_computer(p, now)
+            p.rejected.is_none()
+                && (now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
+                    || self.chat_delivery_degraded(chat_id)
+                    || self.waits_for_cloud_computer(p, now))
         }) && !self.cloud_wake_failed()
     }
 
-    /// The send has sat unadopted past the grace window: surface the
-    /// EXPLICIT failed state ("Not delivered — retry") instead of either
-    /// faking progress or silently forgetting the send ever happened.
+    /// The send has sat unadopted past the grace window (or was explicitly
+    /// rejected by the host): surface the EXPLICIT failed state ("Not
+    /// delivered — retry") instead of either faking progress or silently
+    /// forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
-            self.cloud_wake_failed()
+            p.rejected.is_some()
+                || self.cloud_wake_failed()
                 || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
                     && !self.waits_for_cloud_computer(p, now))
         })
+    }
+
+    /// Host-provided reason when the pending send's queued command was
+    /// rejected before writing a user message.
+    pub fn send_rejection_reason(&self, chat_id: &str) -> Option<&str> {
+        self.pending_sends
+            .get(chat_id)?
+            .rejected
+            .as_ref()?
+            .reason
+            .as_deref()
     }
 
     /// A send still on its way to a cloud computer coming up, within
@@ -4015,6 +4123,9 @@ impl AppState {
     /// Sending/Queued phase while the re-kicked delivery runs.
     pub fn retry_pending_send(&mut self, chat_id: &str, now: DateTime<Utc>) {
         if let Some(p) = self.pending_sends.get_mut(chat_id) {
+            if let Some(rejected) = p.rejected.take() {
+                p.retried_command_id = Some(rejected.command_id);
+            }
             p.started = now;
         }
     }
@@ -4028,9 +4139,11 @@ impl AppState {
         self.pending_sends
             .get(chat_id)
             .filter(|p| {
-                now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                    || self.chat_delivery_degraded(chat_id)
-                    || self.waits_for_cloud_computer(p, now)
+                p.rejected.is_none()
+                    && (now.signed_duration_since(p.started).num_milliseconds()
+                        <= UNDELIVERED_GRACE_MS
+                        || self.chat_delivery_degraded(chat_id)
+                        || self.waits_for_cloud_computer(p, now))
             })
             .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
@@ -4742,10 +4855,14 @@ impl AppState {
                     crate::settings::devices::DEVICE_ONLINE_WINDOW_SECS + 1,
                 )
             });
-        let grace = self.pending_sends.values().flat_map(|pending| {
-            [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
-                .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
-        });
+        let grace = self
+            .pending_sends
+            .values()
+            .filter(|pending| pending.rejected.is_none())
+            .flat_map(|pending| {
+                [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
+                    .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
+            });
         stale.chain(offline).chain(grace)
     }
 
@@ -4832,6 +4949,17 @@ impl AppState {
     pub fn selected_chat_row(&self) -> Option<&Chat> {
         let id = self.selected_chat.as_deref()?;
         self.chats.iter().find(|c| c.id == id)
+    }
+
+    /// Whether the selected chat is a conversation the window shows as one
+    /// (its header, transcript and chrome), not the new-chat canvas: a chat
+    /// this state lists, or an Intern's coordinator from the moment the
+    /// Intern exists. A new Intern's coordinator has no chat row until its
+    /// computer creates and lists it (a cloud computer still starting, or a
+    /// local engine that has not reported it yet), and it is already the
+    /// Intern's conversation, thinking: never a blank pane. (ZAP-30)
+    pub(crate) fn selected_conversation_exists(&self) -> bool {
+        self.selected_chat_row().is_some() || self.selected_chat_is_intern_coordinator()
     }
 
     /// The chat the Archive session shortcut acts on: the selected one, unless
@@ -5252,6 +5380,7 @@ impl AppState {
                 self.intern_watches.clear();
                 self.cloud_intern_watch = None;
                 self.cloud_intern_workspaces.clear();
+                self.cloud_interns_listed = false;
                 self.cloud_intern_snapshots.clear();
                 self.cloud_intern_computers.clear();
                 self.cloud_intern_computers.clear();
@@ -5281,6 +5410,7 @@ impl AppState {
         self.intern_watches.clear();
         self.cloud_intern_watch = None;
         self.cloud_intern_workspaces.clear();
+        self.cloud_interns_listed = false;
         self.cloud_intern_snapshots.clear();
         self.cloud_intern_computers.clear();
         self.interns_loaded.clear();
@@ -5842,12 +5972,24 @@ impl AppState {
 
     /// Try an offline computer again: nudge a live connection's reconnect,
     /// or open it afresh.
+    ///
+    /// A connection that ended for good is never a dead end: a cloud
+    /// conversation's computer is opened again by its conversation, and
+    /// any other computer is bootstrapped afresh through the current
+    /// controller.
     pub(crate) fn retry_computer(state: Entity<Self>, cx: &mut App) {
         let s = state.read(cx);
         if s.engine
             .as_ref()
             .is_some_and(|engine| engine.retry_connection())
         {
+            return;
+        }
+        if s.single_chat_only {
+            state.update(cx, |s, cx| {
+                s.cloud_retry_requests = s.cloud_retry_requests.wrapping_add(1);
+                cx.notify();
+            });
             return;
         }
         let Some(mut config) = s.boot_attempt.remote.clone() else {
@@ -5861,6 +6003,20 @@ impl AppState {
             target.controller = controller;
         }
         Self::bootstrap(state, config, cx);
+    }
+
+    /// Refresh access to a chat's saved choices: read them again, and when
+    /// the computer's connection ended for good, open it again first (the
+    /// same as Retry). Reading again on a stopped connection fails forever.
+    pub(crate) fn refresh_access(state: Entity<Self>, cx: &mut App) {
+        state.update(cx, |s, cx| s.refresh_selected_configuration(cx));
+        if state
+            .read(cx)
+            .engine()
+            .is_some_and(|engine| engine.connection_stopped())
+        {
+            Self::retry_computer(state, cx);
+        }
     }
 
     fn apply_remote_status(
@@ -5898,6 +6054,9 @@ impl AppState {
             remote_connection::Status::Reconnecting=>ConnectionStatus::Failed("Reconnecting to the selected computer… Local edits are preserved; actions are not resent.".into()),
             remote_connection::Status::Blocked(message)=>ConnectionStatus::Failed(message.clone()),
         };
+        if !ready && self.computer_offline() {
+            self.transcript_replayed = true;
+        }
         if ready {
             self.engine = Some(current);
             self.boot_attempt
@@ -8351,6 +8510,28 @@ mod tests {
         assert_eq!(Health::of(&paired), Health::Offline);
     }
 
+    /// A new Intern's coordinator is an open conversation before any chat
+    /// row exists for it, wherever it runs; any other chat needs its row,
+    /// and nothing selected is the canvas. (ZAP-30)
+    #[test]
+    fn a_new_interns_coordinator_is_an_open_conversation() {
+        let launch = serde_json::json!({"internId": "seo", "commandId": "intern-launch-seo",
+            "action": {"type": "create", "config": {"name": "seo agent", "purpose": "",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let intern = zuse_protocol::interns::launch_placeholder(&launch).unwrap();
+        let mut state = AppState::new();
+        assert!(!state.selected_conversation_exists(), "the canvas");
+        state.selected_chat = Some(intern.coordinator_chat_id.clone());
+        assert!(!state.selected_conversation_exists(), "no Intern, no row");
+        state.interns = vec![intern];
+        assert!(state.selected_chat_row().is_none());
+        assert!(state.selected_conversation_exists(), "its Intern exists");
+        state.selected_chat = Some("chat".into());
+        assert!(!state.selected_conversation_exists(), "an unlisted chat");
+    }
+
     /// A new cloud Intern on a computer still starting (or enrolling: its
     /// first connection the gateway ended as its runtime joined) shows what
     /// a local Intern shows: the plain thinking line, never a starting word
@@ -8773,6 +8954,105 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pending_send_watch_surfaces_host_rejection_immediately_and_ignores_stale_rejection_on_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(16);
+        let state = cx.new(|_| AppState::new());
+        let started = Utc::now();
+        state.update(cx, |state, cx| {
+            state.engine = Some(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
+            state.selected_chat = Some("sent-chat".into());
+            state.begin_pending_send("sent-chat", "sent-message", started);
+            state.watch_pending_send("sent-chat", cx);
+        });
+        cx.run_until_parked();
+        let mut receipt = None;
+        while let Ok(request) = requests.try_recv() {
+            let request: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
+            if request.method.as_deref() == Some(methods::WATCH_DOC_MESSAGES) {
+                receipt = Some(request.id);
+            }
+        }
+        let id = receipt.expect("pending send watch subscribed");
+        let rejected = zuse_doc::TranscriptUpdate {
+            frame: TranscriptFrame::reset(&[]),
+            context_usage: None,
+            thread_goal: None,
+            replay_baseline: None,
+            rejected_sends: vec![zuse_doc::RejectedSend {
+                message_id: "sent-message".into(),
+                command_id: "cmd-1".into(),
+                reason: Some("Could not refresh origin/main: fetch timed out.".into()),
+            }],
+        };
+        replies
+            .try_send(serde_json::json!({"id": id, "item": rejected}).to_string())
+            .unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+
+        // Rejection clears Sending… immediately (within the grace window).
+        state.read_with(cx, |state, _| {
+            assert!(!state.send_pending("sent-chat", started));
+            assert!(state.send_undelivered("sent-chat", started));
+            assert_eq!(
+                state.send_rejection_reason("sent-chat"),
+                Some("Could not refresh origin/main: fetch timed out.")
+            );
+            assert_eq!(state.indicator_for("sent-chat", started), Indicator::None);
+            assert_eq!(
+                crate::turn_activity::TurnActivity::local(state, "sent-chat", started),
+                crate::turn_activity::TurnActivity {
+                    line: crate::turn_activity::Line::NotDelivered {
+                        reason: Some("Could not refresh origin/main: fetch timed out.".into()),
+                    },
+                    turn: crate::turn_activity::Turn::Idle,
+                }
+            );
+        });
+
+        // Retrying clears the rejection and ignores stale frames for cmd-1,
+        // while a new rejection (cmd-2) still surfaces immediately.
+        let retry_at = started + TimeDelta::seconds(5);
+        state.update(cx, |state, _| {
+            state.retry_pending_send("sent-chat", retry_at);
+            assert!(state.send_pending("sent-chat", retry_at));
+            assert!(!state.send_undelivered("sent-chat", retry_at));
+            assert!(!state.apply_rejected_sends(
+                "sent-chat",
+                &[zuse_doc::RejectedSend {
+                    message_id: "sent-message".into(),
+                    command_id: "cmd-1".into(),
+                    reason: Some("stale".into()),
+                }]
+            ));
+            assert!(state.send_pending("sent-chat", retry_at));
+            assert!(state.apply_rejected_sends(
+                "sent-chat",
+                &[zuse_doc::RejectedSend {
+                    message_id: "sent-message".into(),
+                    command_id: "cmd-2".into(),
+                    reason: Some("still timed out".into()),
+                }]
+            ));
+            assert!(!state.send_pending("sent-chat", retry_at));
+            assert_eq!(
+                state.send_rejection_reason("sent-chat"),
+                Some("still timed out")
+            );
+        });
+    }
+
+    #[gpui::test]
     fn opening_tail_is_visible_but_never_replaces_or_caches_complete_history(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8783,6 +9063,7 @@ mod tests {
                 context_usage: None,
                 thread_goal: None,
                 replay_baseline: None,
+                rejected_sends: Vec::new(),
             };
             state.select_chat(Some("whale".into()), cx);
             state
@@ -9306,6 +9587,7 @@ mod tests {
         state.chats = vec![chat("chat", 0, Some(1))];
         state.selected_chat = Some("chat".into());
         state.transcript = vec![user_entry("message")];
+        state.transcript_replayed = false;
         assert_eq!(Health::of(&state), Health::Connected);
         assert_eq!(Freshness::of(&state), Freshness::Live);
         assert!(Freshness::of(&state).note(Utc::now()).is_none());
@@ -9316,6 +9598,10 @@ mod tests {
             remote_connection::Status::Blocked("Access ended".into()),
         ] {
             assert!(state.apply_remote_status(&engine, &status));
+            assert!(
+                state.transcript_replayed,
+                "dropping offline must not leave an open chat stuck on a loading spinner"
+            );
             assert_eq!(state.spaces.len(), 1, "{status:?}");
             assert_eq!(state.chats.len(), 1, "{status:?}");
             assert_eq!(state.selected_chat.as_deref(), Some("chat"));
@@ -9443,6 +9729,7 @@ mod tests {
                         window: Some(100_000),
                     }),
                     replay_baseline: None,
+                    rejected_sends: Vec::new(),
                 },
                 cx,
             )

@@ -7,7 +7,7 @@ import { coverFor, coverSvg } from "@/lib/covers";
  * date. Rendered with satori, so only flexbox.
  */
 
-export type OgCategory = "Guide" | "Note" | "News";
+export type OgCategory = "Guide" | "Note" | "News" | "Feature" | "Release";
 
 export interface OgPost {
 	id: string;
@@ -26,6 +26,8 @@ const CATEGORY_LABELS: Record<OgCategory, string> = {
 	Guide: "Guide",
 	Note: "Engineering note",
 	News: "News",
+	Feature: "Feature",
+	Release: "Release",
 };
 
 /** Long titles step down so every title fits in three lines or fewer. */

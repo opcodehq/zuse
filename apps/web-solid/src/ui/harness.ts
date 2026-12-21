@@ -2,7 +2,7 @@
 import { hasIcon } from "./Icon";
 
 const MARKS: Record<string, string> = {
-  zuse: "zuse-logo",
+  zuse: "chat-round-line",
   "claude-code": "claude-mark",
   cliproxyapi: "claude-mark",
   mock: "claude-mark",
@@ -21,6 +21,22 @@ const MARKS: Record<string, string> = {
   antigravity: "antigravity-mark",
 };
 
+/** Resolve a model id/label to its maker's icon mark (mirrors desktop `ModelMaker::of`). */
+export function modelMakerIcon(model: string | null | undefined): string | null {
+  if (!model) return null;
+  const text = model.toLowerCase();
+  if (/(claude|anthropic|opus|sonnet|haiku)/.test(text)) return "claude-mark";
+  if (/(grok|x-ai|xai\/)/.test(text)) return "grok-mark";
+  if (/(gemini|gemma)/.test(text)) return "gemini-mark";
+  if (/deepseek/.test(text)) return "deepseek-mark";
+  if (/(kimi|moonshot)/.test(text)) return "kimi-mark";
+  if (/(glm|zhipu|z-ai)/.test(text)) return "glm-mark";
+  if (/(qwen|qwq)/.test(text)) return "qwen-mark";
+  if (/minimax/.test(text)) return "minimax-mark";
+  if (/(gpt|codex|openai)/.test(text) || /\bo\d+\b/.test(text)) return "codex-mark";
+  return null;
+}
+
 /** The bundled mark for a harness id; unknown ids try the `<id>-mark` convention, then `fallback`. */
 export function harnessIcon(harness: string | null | undefined, fallback = "terminal") {
   if (!harness) return fallback;
@@ -31,8 +47,30 @@ export function harnessIcon(harness: string | null | undefined, fallback = "term
   return fallback;
 }
 
-/** Claude keeps its brand tint; every other mark takes the surface colour. */
+/** The mark a chat or subagent wears: Zuse chats show their model's maker; other harnesses show their own mark. */
+export function agentIcon(harness: string | null | undefined, model?: string | null, fallback = "terminal") {
+  if (harness === "zuse" && model) {
+    const maker = modelMakerIcon(model);
+    if (maker && hasIcon(maker)) return maker;
+  }
+  return harnessIcon(harness, fallback);
+}
+
+/** Brand tint for a harness/model pair. */
 export const harnessTint = (harness: string | null | undefined) => (harness === "claude-code" || harness === "mock" ? "#d97757" : undefined);
+
+export function agentTint(harness: string | null | undefined, model?: string | null) {
+  if (harness === "zuse" && model) {
+    const maker = modelMakerIcon(model);
+    if (maker === "claude-mark") return "#d97757";
+    if (maker === "gemini-mark") return "#4285f4";
+    if (maker === "deepseek-mark") return "#4d6bfe";
+    if (maker === "qwen-mark") return "#615ced";
+    if (maker === "minimax-mark") return "#e2167e";
+    return undefined;
+  }
+  return harnessTint(harness);
+}
 
 export const CONNECTION = "zuseClaudeConnection";
 const ACCOUNT = "zuseAgentAccount";

@@ -7,6 +7,7 @@ use crate::settings::widgets::{self, ActionTone};
 use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_files::folder_confirmation;
 use zuse_protocol::presentation::intern_mascots;
+use zuse_protocol::presentation::intern_templates;
 use zuse_viewport::onboarding::look;
 
 #[derive(Clone)]
@@ -135,6 +136,8 @@ pub(super) struct Form {
     weekly_review: bool,
     auto_memory: bool,
     collaborators: Vec<String>,
+    /// The starter template currently applied to a New Intern draft, if any.
+    template_id: Option<&'static str>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -636,6 +639,7 @@ impl Shell {
             open: None,
             max_workers,
             max_followups,
+            template_id: None,
             focus_pending: true,
             _subscriptions: subscriptions,
         }
@@ -2554,6 +2558,7 @@ impl Shell {
         let editing = form.intern.is_some();
         let selected = form.repositories.clone();
         let open = form.open;
+        let selected_template = form.template_id;
         let character_open = compact || open == Some(Section::Character);
         let cloud = form.cloud;
         let (home, worker_device) = (form.home.clone(), form.worker_device.clone());
@@ -2874,16 +2879,124 @@ impl Shell {
             .on_click(
                 cx.listener(|this, _, _, cx| this.toggle_intern_section(Section::Advanced, cx)),
             );
+        let templates =
+            (!editing).then(|| self.intern_template_picker(selected_template, &theme, cx));
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .children(character)
+            .children(templates)
             .child(identity)
             .child(purpose)
             .child(div().flex().gap(px(12.0)).child(machines).child(projects))
             .child(div().pt(px(4.0)).flex().child(options))
             .children(advanced.map(|rows| look::card(vec![rows.into_any_element()])))
+    }
+
+    /// One-click starter templates shown above Name/Purpose on New Intern.
+    fn intern_template_picker(
+        &self,
+        selected_id: Option<&'static str>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut grid = div().flex().flex_col().gap(px(8.0));
+        for pair in intern_templates::STARTER_TEMPLATES.chunks(2) {
+            let mut row = div().flex().gap(px(8.0));
+            for template in pair {
+                let template_id = template.id;
+                let active = selected_id == Some(template_id);
+                let face = InternFace::mascot(template.avatar());
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("intern-template-{template_id}")))
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(template.label))
+                        .tip(template.tagline)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .border_1()
+                        .cursor_pointer()
+                        .when(active, |d| {
+                            d.border_color(theme.border_strong).bg(theme.element_active)
+                        })
+                        .when(!active, |d| {
+                            d.border_color(look::hairline())
+                                .bg(theme.element_hover)
+                                .hover(|d| d.bg(theme.element_active))
+                        })
+                        .child(intern_mascot(&face, 22.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(look::text())
+                                        .truncate()
+                                        .child(template.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(look::muted())
+                                        .truncate()
+                                        .child(template.suggested_schedule),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_intern_template(template_id, cx)
+                        })),
+                );
+            }
+            grid = grid.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(look::muted())
+                    .child("Start from a template"),
+            )
+            .child(grid)
+    }
+
+    /// Pre-fill the New Intern draft with a starter template.
+    fn apply_intern_template(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let Some(template) = intern_templates::find(id) else {
+            return;
+        };
+        let Some(form) = self.intern_ui.page.as_mut() else {
+            return;
+        };
+        if form.intern.is_some() {
+            return;
+        }
+        if let Some(name_input) = form.inputs.first().cloned() {
+            name_input.update(cx, |input, cx| input.set_text(template.name, cx));
+        }
+        if let Some(purpose_input) = form.inputs.get(1).cloned() {
+            purpose_input.update(cx, |input, cx| input.set_text(template.purpose, cx));
+        }
+        form.avatar = template.avatar();
+        form.image = None;
+        form.template_id = Some(template.id);
+        cx.notify();
     }
 
     /// Unfold one part of the form, or fold it when it is already open.

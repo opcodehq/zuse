@@ -1,4 +1,5 @@
 //! Native tools share the controller's cloud supervisor. No grant or account token enters this backend.
+use super::cloud_account::{Check, check};
 use super::*;
 #[cfg(test)]
 mod tests;
@@ -157,6 +158,9 @@ struct Source {
     /// The runtime this source was opened on. Sync methods (a retry from a
     /// UI click) spawn on it, since the calling thread may have none.
     runtime: tokio::runtime::Handle,
+    /// The connection ended because the controller's client is gone for
+    /// good, not because the account changed.
+    controller_gone: Arc<std::sync::atomic::AtomicBool>,
     _watch: AbortOnDropHandle<()>,
 }
 /// The controller's connection stopped trying on its own: a typed reason,
@@ -175,11 +179,95 @@ fn stop_message(value: &Value) -> Option<String> {
             .to_owned()
     })
 }
-fn binding(value: &Value) -> Option<(String, Option<String>)> {
-    Some((
-        value["user"]["id"].as_str()?.to_owned(),
-        value["orgId"].as_str().map(str::to_owned),
-    ))
+pub(crate) const ACCOUNT_CHANGED_MESSAGE: &str =
+    "Cloud access ended. Return to the controller and select this workspace again.";
+pub(crate) const CONTROLLER_GONE_MESSAGE: &str =
+    "The app's cloud connection restarted. Retry to reconnect.";
+/// The first wait for a settled account status when a connection opens.
+const ACCOUNT_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Reopening an ended watch: 250 ms doubling to 15 s, the controller's own
+/// steady retry interval.
+fn reopen_delay(attempt: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(250u64 << attempt.min(6)).min(REOPEN_CEILING)
+}
+const REOPEN_CEILING: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One controller watch this connection depends on, opened again whenever
+/// it ends or cannot be opened. Its end is never news by itself: a token
+/// refresh, a workspace profile being reassembled, a controller restart or
+/// an engine reconnect all end a watch while nothing about this computer or
+/// its account changed. Before, an ended watch ended the connection for
+/// good and showed "Cloud access ended" (2026-12-21).
+struct Watch {
+    controller: EngineHandle,
+    method: &'static str,
+    params: Value,
+    current: Option<zuse_rpc::RpcSubscription>,
+    attempt: u32,
+    /// When the next open may go out. Kept across a dropped `next` (it runs
+    /// inside a `select!`), so the backoff is never restarted.
+    next_open: Option<tokio::time::Instant>,
+}
+impl Watch {
+    fn new(
+        controller: EngineHandle,
+        method: &'static str,
+        params: Value,
+        current: zuse_rpc::RpcSubscription,
+    ) -> Self {
+        Self {
+            controller,
+            method,
+            params,
+            current: Some(current),
+            attempt: 0,
+            next_open: None,
+        }
+    }
+    /// The next value, reopening the watch as often as it takes. `None`
+    /// only once the controller's client is gone for good (it never sends
+    /// again, so no watch can open on it). Cancel safe: a dropped call
+    /// loses no value and keeps its backoff.
+    async fn next(&mut self) -> Option<Value> {
+        loop {
+            if let Some(current) = self.current.as_mut() {
+                if let Some(value) = current.recv().await {
+                    self.attempt = 0;
+                    return Some(value);
+                }
+                self.current = None;
+                self.ended("ended");
+            }
+            if let Some(at) = self.next_open {
+                tokio::time::sleep_until(at).await;
+            }
+            match self
+                .controller
+                .client()
+                .subscribe_scoped(self.method, self.params.clone())
+                .await
+            {
+                Ok(subscription) => {
+                    self.next_open = None;
+                    self.current = Some(subscription);
+                }
+                Err(RpcError::Closed) => return None,
+                Err(error) => self.ended(&error.to_string()),
+            }
+        }
+    }
+    fn ended(&mut self, why: &str) {
+        if self.attempt % 10 == 0 {
+            tracing::info!(
+                method = self.method,
+                attempt = self.attempt,
+                why,
+                "cloud computer watch reopening"
+            );
+        }
+        self.next_open = Some(tokio::time::Instant::now() + reopen_delay(self.attempt));
+        self.attempt = self.attempt.saturating_add(1);
+    }
 }
 
 impl Source {
@@ -189,35 +277,85 @@ impl Source {
             .client()
             .subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS, json!({}))
             .await?;
-        let first = tokio::time::timeout(std::time::Duration::from_secs(10), auth.recv())
-            .await
-            .map_err(|_| RpcError::Transport("Account status timed out".into()))?
-            .ok_or(RpcError::Closed)?;
-        let expected = (target.subject.clone(), target.organization.clone());
-        if binding(&first) != Some(expected.clone()) {
-            return Err(RpcError::Failed(
-                "Select this cloud workspace from its original account and organization.".into(),
-            ));
-        }
-        let mut updates = target
+        let settled = |value: &Value| check(value, &target.subject, target.organization.as_deref());
+        // Wait for a settled status: one published while signing in or
+        // refreshing names no account yet. A change refuses at once; a
+        // status that never settles is transient, and the caller retries.
+        tokio::time::timeout(ACCOUNT_SETTLE_LIMIT, async {
+            loop {
+                let value = auth.recv().await.ok_or(RpcError::Closed)?;
+                match settled(&value) {
+                    Check::Owner { .. } => return Ok(()),
+                    change if change.ends_connection() => {
+                        return Err(RpcError::Failed(
+                            "Select this cloud workspace from its original account and organization."
+                                .into(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .map_err(|_| RpcError::Transport("Account status timed out".into()))??;
+        let environment_params = json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,"expectedOrganizationId":target.organization,"interactiveResume":false});
+        let updates = target
             .controller
             .client()
-            .subscribe_scoped(
-                methods::CLOUD_ENVIRONMENT,
-                json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,"expectedOrganizationId":target.organization,"interactiveResume":false}),
-            )
+            .subscribe_scoped(methods::CLOUD_ENVIRONMENT, environment_params.clone())
             .await?;
+        let mut auth = Watch::new(
+            target.controller.clone(),
+            methods::CLOUD_ACCOUNT_STATUS,
+            json!({}),
+            auth,
+        );
+        let mut updates = Watch::new(
+            target.controller.clone(),
+            methods::CLOUD_ENVIRONMENT,
+            environment_params,
+            updates,
+        );
         let closed = CancellationToken::new();
         let cancel = closed.clone();
         let (send, status) = watch::channel(json!({"state":"connecting"}));
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let controller_gone = gone.clone();
+        let (subject, organization, workspace) = (
+            target.subject.clone(),
+            target.organization.clone(),
+            target.workspace.clone(),
+        );
+        // Ends this connection for good only on a real account change.
+        // Every other status, and a watch that ends, keeps it: the last
+        // computer status stays until the reopened watch reports the next.
         let task = tokio::spawn(async move {
             loop {
                 tokio::select! {biased;
                     _=cancel.cancelled()=>return,
-                    value=auth.recv()=>{if value.as_ref().and_then(binding)!=Some(expected.clone()){cancel.cancel();return;}},
-                    value=updates.recv()=>match value {
-                        Some(value)=>{send.send_replace(value);},None=>{cancel.cancel();return;}
-                    }
+                    value=auth.next()=>{
+                        let Some(value)=value else{
+                            tracing::warn!(%workspace, "cloud computer connection ended: its controller is gone");
+                            controller_gone.store(true,std::sync::atomic::Ordering::Release);
+                            cancel.cancel();
+                            return;
+                        };
+                        let check=check(&value,&subject,organization.as_deref());
+                        if check.ends_connection(){
+                            tracing::warn!(%workspace, ?check, "cloud computer connection ended: the account changed");
+                            cancel.cancel();
+                            return;
+                        }
+                    },
+                    value=updates.next()=>match value {
+                        Some(value)=>{send.send_replace(value);},
+                        None=>{
+                            tracing::warn!(%workspace, "cloud computer connection ended: its controller is gone");
+                            controller_gone.store(true,std::sync::atomic::Ordering::Release);
+                            cancel.cancel();
+                            return;
+                        }
+                    },
                 }
             }
         });
@@ -228,6 +366,7 @@ impl Source {
             used: std::sync::atomic::AtomicU64::new(0),
             stopped: std::sync::Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
+            controller_gone: gone,
             _watch: AbortOnDropHandle::new(task),
         }))
     }
@@ -269,8 +408,18 @@ impl super::remote_connection::Source for Source {
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()
     }
+    /// Only a real account change (another user, or the owner in another
+    /// named organization) or a controller that is gone ends the
+    /// connection; Retry opens it again through the current controller.
     fn closed_message(&self) -> &'static str {
-        "Cloud access ended. Return to the controller and select this workspace again."
+        if self
+            .controller_gone
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            CONTROLLER_GONE_MESSAGE
+        } else {
+            ACCOUNT_CHANGED_MESSAGE
+        }
     }
     /// Account methods are forwarded to the controller.
     fn signs_in_on_this_machine(&self) -> bool {

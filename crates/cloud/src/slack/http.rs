@@ -162,7 +162,11 @@ pub(super) async fn events(
             .and_then(|settings| settings.slack_signing_secret.as_ref())
             .is_some_and(|secret| secret.as_str() == s.config.signing_secret)
         {
-            runtime
+            // Automations are a side consumer of this event URL. Their failure
+            // (for example an old installation record that no longer opens)
+            // must never refuse the event: that would drop every mention and
+            // reply for the workspace while Slack gives up retrying.
+            if let Err(error) = runtime
                 .automation_slack_ingress(
                     headers
                         .get("x-slack-request-timestamp")
@@ -175,7 +179,14 @@ pub(super) async fn events(
                     &body,
                     now(),
                 )
-                .await?;
+                .await
+            {
+                tracing::warn!(
+                    team = value["team_id"].as_str().unwrap_or(""),
+                    code = error.code,
+                    "Slack automation intake failed; the event still reaches Zuse"
+                );
+            }
         }
     }
     if value["event"]["type"] == "app_uninstalled" {

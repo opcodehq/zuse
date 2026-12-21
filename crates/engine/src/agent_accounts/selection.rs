@@ -115,33 +115,52 @@ impl AgentAccounts {
         );
         let marker = home.join("credential-version");
         if std::fs::read_to_string(&marker).ok().as_deref() != Some(&fingerprint) {
+            let credentials = if harness == HarnessId::ClaudeCode {
+                // Keep shared MCP/plugin OAuth keys from the live store while
+                // isolating the account's own OAuth tokens, matching `activate_claude`.
+                let (live, _) = self.read_claude_credentials().await;
+                compose_claude_credentials(&slot.credentials, live.as_ref())
+            } else {
+                slot.credentials.clone()
+            };
+            let credentials_json = credentials.to_string();
             #[cfg(target_os = "macos")]
             if harness == HarnessId::ClaudeCode {
                 let service = claude_keychain_service(Some(&home));
                 if keychain::has_item(&service).await {
-                    keychain::write_credentials(&service, &slot.credentials.to_string())
+                    keychain::write_credentials(&service, &credentials_json)
                         .await
                         .map_err(|_| fail())?;
                 }
             }
-            write_file_atomic(
-                &home.join(auth),
-                slot.credentials.to_string().as_bytes(),
-                true,
-            )
-            .map_err(|_| fail())?;
+            write_file_atomic(&home.join(auth), credentials_json.as_bytes(), true)
+                .map_err(|_| fail())?;
             if harness == HarnessId::ClaudeCode {
                 let mut config = read_json(&self.inner.config.claude_config_file)
                     .unwrap_or_else(|| serde_json::json!({}));
                 if let Some(object) = config.as_object_mut() {
-                    object.remove("oauthAccount");
-                    object.remove("userID");
-                    if let Some(identity) = slot
-                        .claude_config
-                        .as_ref()
-                        .and_then(serde_json::Value::as_object)
-                    {
-                        object.extend(identity.clone());
+                    let (oauth_account, user_id) = match &slot.claude_config {
+                        Some(cc) => (cc.get("oauthAccount").cloned(), cc.get("userID").cloned()),
+                        None => (None, None),
+                    };
+                    object.insert(
+                        "oauthAccount".into(),
+                        oauth_account.unwrap_or_else(|| {
+                            serde_json::json!({
+                                "accountUuid": slot.account_key,
+                                "emailAddress": slot.profile.email,
+                                "organizationName": slot.profile.organization,
+                                "displayName": slot.profile.display_name,
+                            })
+                        }),
+                    );
+                    match user_id.filter(|v| v.is_string()) {
+                        Some(user_id) => {
+                            object.insert("userID".into(), user_id);
+                        }
+                        None => {
+                            object.remove("userID");
+                        }
                     }
                 }
                 write_file_atomic(
@@ -285,6 +304,12 @@ mod tests {
             };
             assert_eq!(read_json(&home_a.join(auth)), Some(a.credentials.clone()));
             assert_eq!(read_json(&home_b.join(auth)), Some(b.credentials.clone()));
+            if harness == HarnessId::ClaudeCode {
+                let cfg_a = read_json(&home_a.join(".claude.json")).unwrap();
+                let cfg_b = read_json(&home_b.join(".claude.json")).unwrap();
+                assert_eq!(cfg_a["oauthAccount"]["emailAddress"], a.profile.email);
+                assert_eq!(cfg_b["oauthAccount"]["emailAddress"], b.profile.email);
+            }
             std::fs::write(home_a.join(auth), "{\"token\":\"renewed\"}").unwrap();
             accounts
                 .selected_environment(harness, Some(&request(&a.id)))

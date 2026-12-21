@@ -21,11 +21,11 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 33 | 13 | 17 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
-| Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 36 | 13 | 20 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
-| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 15 | 6 | 5 | 4 (ROLL-2, 3, 10, 14) |
+| Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
@@ -37,7 +37,7 @@ Status counts come from each file's Invariants table:
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
-| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 7 | 0 | 6 | 1 (INF-5) |
+| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 14 | 0 | 13 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
 | Brief outages told people to set up or reconnect again | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 3 | 0 | 3 | 0 |
@@ -51,7 +51,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
 | **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
 | **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
-| **Total (excluding reconnect)** | | **167** | **87** | **42** | **38** |
+| **Total (excluding reconnect)** | | **172** | **87** | **48** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
@@ -116,6 +116,12 @@ of them needs a written reason in its PR.
 13. **Fix the class, not the symptom.** When a second bug shares a root with the
     first, stop patching. Write one redesign PR (one type, one resolver, old
     paths deleted) with a test that would have caught both.
+14. **Renames stop at the boundary.** Renaming a concept changes Rust
+    identifiers and user-visible text only. Table and column names, stored
+    keys, ids, folders, sealing labels, routes, JSON fields, error codes and
+    method names keep their old values; readers may also accept the new name.
+    #1146 renamed them and broke every Slack and Discord Intern query
+    ([version-skew.md](version-skew.md)).
 
 ## Errors are logged where they happen; no catch-all messages
 

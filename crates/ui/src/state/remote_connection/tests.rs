@@ -184,3 +184,127 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
     stop.cancel();
     bounded(task).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn reattaching_paired_link_surfaces_reconnecting_after_grace_and_returns_ready() {
+    use zuse_remote::{Route, RouteKind};
+    use zuse_rpc::paired_link::{LinkState, LinkStatus};
+
+    struct FakeLinkSource {
+        link: tokio::sync::watch::Sender<Option<LinkStatus>>,
+        retries: AtomicUsize,
+        closed: CancellationToken,
+        _replies: tokio::sync::Mutex<Vec<tokio::sync::mpsc::Sender<String>>>,
+        _requests: tokio::sync::Mutex<Vec<tokio::sync::mpsc::Receiver<String>>>,
+    }
+
+    #[async_trait]
+    impl Source for FakeLinkSource {
+        fn cancellation(&self) -> CancellationToken {
+            self.closed.clone()
+        }
+        fn closed_message(&self) -> &'static str {
+            "ended"
+        }
+        fn retry(&self, _failed: bool) {
+            self.retries.fetch_add(1, Ordering::SeqCst);
+        }
+        fn link_status(&self) -> Option<LinkWatch> {
+            Some(self.link.subscribe())
+        }
+        async fn connect(
+            self: Arc<Self>,
+        ) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError> {
+            let (outgoing, requests) = tokio::sync::mpsc::channel(16);
+            let (reply, incoming) = tokio::sync::mpsc::channel(16);
+            self._requests.lock().await.push(requests);
+            self._replies.lock().await.push(reply);
+            let info = EngineInfo {
+                device_id: "paired-host".into(),
+                device_name: None,
+                workspace_scope: WorkspaceScope::Local,
+                cursor_sdk_version: None,
+                capabilities: vec![],
+                profile_id: None,
+            };
+            Ok((
+                zuse_rpc::reconnect::Channel {
+                    outgoing,
+                    incoming,
+                    closed: CancellationToken::new(),
+                    engine_info: Some(serde_json::to_value(info).unwrap()),
+                },
+                "http://100.96.243.59:27657".into(),
+            ))
+        }
+    }
+
+    let route = Route {
+        kind: RouteKind::Tailnet,
+        origin: "http://100.96.243.59:27657".into(),
+    };
+    let status_for = |state| {
+        Some(LinkStatus {
+            state,
+            route: route.clone(),
+            rtt_ms: Some(12),
+            resumable: true,
+            compressed: true,
+        })
+    };
+    let (link, _) = tokio::sync::watch::channel(status_for(LinkState::Connected));
+    let source = Arc::new(FakeLinkSource {
+        link: link.clone(),
+        retries: AtomicUsize::new(0),
+        closed: CancellationToken::new(),
+        _replies: tokio::sync::Mutex::new(Vec::new()),
+        _requests: tokio::sync::Mutex::new(Vec::new()),
+    });
+    let engine = bootstrap_with_reattach_grace(
+        source.clone(),
+        Some("paired-host"),
+        Duration::from_millis(60),
+    )
+    .await
+    .unwrap();
+    let initial_connection = engine.current_connection();
+    let mut status = engine.inner.remote_status().unwrap();
+    assert_eq!(*status.borrow_and_update(), Status::Ready);
+
+    // A short blip recovers before grace expires without flipping the UI offline.
+    link.send_replace(status_for(LinkState::Reattaching));
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    link.send_replace(status_for(LinkState::Connected));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(*status.borrow_and_update(), Status::Ready);
+
+    // A sustained reattach surfaces Status::Reconnecting so the UI stops
+    // hanging sends/loaders, and Retry reaches the link source.
+    link.send_replace(status_for(LinkState::Reattaching));
+    bounded(async {
+        loop {
+            if *status.borrow_and_update() == Status::Reconnecting {
+                break;
+            }
+            status.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(engine.retry_connection());
+    assert_eq!(source.retries.load(Ordering::SeqCst), 1);
+
+    // When reattach succeeds, the same lease returns to Ready without
+    // bumping connection_revision (so live watches don't rebuild needlessly).
+    link.send_replace(status_for(LinkState::Connected));
+    bounded(async {
+        loop {
+            if *status.borrow_and_update() == Status::Ready {
+                break;
+            }
+            status.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(engine.same_connection(&initial_connection));
+    engine.shutdown().await;
+}

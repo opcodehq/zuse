@@ -20,7 +20,7 @@ data class InternCommand(
         get() =
             obj(
                 "commandId" to commandId.json(),
-                "internId" to internId.json(),
+                InternProtocol.Legacy.ID_FIELD to internId.json(),
                 "action" to action.json,
                 "expectedRevision" to expectedRevision?.json(),
             )
@@ -82,7 +82,7 @@ object InternCommands {
         var attempt = 0
         while (true) {
             try {
-                val result = call("InternCommand", payload)
+                val result = call(InternProtocol.Legacy.COMMAND, payload)
                 if (result is JsonNull) return null
                 return Intern.from(result)
             } catch (cancelled: CancellationException) {

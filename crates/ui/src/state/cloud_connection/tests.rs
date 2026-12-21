@@ -107,11 +107,18 @@ async fn native_cloud_tools_share_workspace_authority_and_end_on_account_change(
     channel.outgoing.send(json!({"id":44,"method":methods::LIST_TERMINALS,"params":{"targetDeviceId":"cloud-local/session-one"}}).to_string()).await.unwrap();
     let reply: Value = serde_json::from_str(&channel.incoming.recv().await.unwrap()).unwrap();
     assert_eq!(reply, json!({"id":44,"ok":[],"done":true}));
+    // A sign-out is not a switch: the controller stops the computer with
+    // its own typed reason, and the owner's return resumes it.
     root.account
         .send_replace(json!({"user":null,"login":null,"error":null}));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!source.closed.is_cancelled());
+    root.account
+        .send_replace(json!({"user":{"id":"someone-else"},"login":null,"error":null}));
     tokio::time::timeout(std::time::Duration::from_secs(2), source.closed.cancelled())
         .await
         .unwrap();
+    assert_eq!(source.closed_message(), super::ACCOUNT_CHANGED_MESSAGE);
     assert!(Source::open(target).await.is_err());
 }
 
@@ -706,4 +713,296 @@ async fn a_first_connection_ends_on_the_controllers_stop() {
         .await
         .expect("a typed stop is not waited out");
     assert!(result.is_err());
+}
+
+/// A controller whose watches blip the way they do in the field: the
+/// account watch and the computer's status watch can each be made to end
+/// (a token refresh, a workspace profile reassembled, an engine
+/// reconnect), and every reopen is counted.
+struct Blips {
+    account: watch::Sender<Value>,
+    /// While set, each account watch delivers the current status and ends.
+    account_ends: std::sync::atomic::AtomicBool,
+    account_opens: std::sync::atomic::AtomicUsize,
+    /// While set, each status watch delivers `ready` and ends.
+    environment_ends: std::sync::atomic::AtomicBool,
+    environment_opens: std::sync::atomic::AtomicUsize,
+}
+impl Blips {
+    fn new(account: Value) -> Arc<Self> {
+        Arc::new(Self {
+            account: watch::channel(account).0,
+            account_ends: Default::default(),
+            account_opens: Default::default(),
+            environment_ends: Default::default(),
+            environment_opens: Default::default(),
+        })
+    }
+    fn opens(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+#[async_trait]
+impl RpcService for Blips {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        use std::sync::atomic::Ordering;
+        match method {
+            methods::CLOUD_ACCOUNT_STATUS => {
+                self.account_opens.fetch_add(1, Ordering::AcqRel);
+                let rx = self.account.subscribe();
+                let initial = rx.borrow().clone();
+                if self.account_ends.load(Ordering::Acquire) {
+                    return Ok(RpcReply::Stream(Box::pin(stream::once(
+                        async move { initial },
+                    ))));
+                }
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async move { initial }).chain(stream::unfold(
+                        rx,
+                        |mut rx| async move {
+                            rx.changed().await.ok()?;
+                            let value = rx.borrow().clone();
+                            Some((value, rx))
+                        },
+                    )),
+                )))
+            }
+            methods::CLOUD_ENVIRONMENT => {
+                self.environment_opens.fetch_add(1, Ordering::AcqRel);
+                let ready = stream::once(async { json!({"state":"ready","epoch":1}) });
+                if self.environment_ends.load(Ordering::Acquire) {
+                    return Ok(RpcReply::Stream(Box::pin(ready)));
+                }
+                Ok(RpcReply::Stream(Box::pin(ready.chain(stream::pending()))))
+            }
+            methods::CLOUD_RPC => {
+                assert_eq!(params["method"], methods::ENGINE_INFO);
+                let id = params["requestId"].clone();
+                Ok(RpcReply::Stream(Box::pin(stream::iter([
+                    json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}),
+                ]))))
+            }
+            methods::CLOUD_ENVIRONMENT_RETRY => RpcReply::value(&json!({"retrying":false})),
+            _ => Err(RpcError::UnknownMethod(method.into())),
+        }
+    }
+}
+fn team_target(controller: Arc<Blips>) -> CloudTarget {
+    CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller)),
+        subject: "owner".into(),
+        organization: Some("team".into()),
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    }
+}
+fn owner_in(organization: Option<&str>) -> Value {
+    json!({"user":{"id":"owner","email":"owner@example.test"},"login":null,"error":null,"orgId":organization})
+}
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// 2026-12-21, prod, desktop 0.29.0: a team Intern's composer showed
+/// "Couldn't connect: Cloud access ended" mid-session although nobody
+/// switched account or workspace. Any account status that was not exactly
+/// the owner in the team (one published while refreshing, with no user, or
+/// with no organization yet) ended the computer's connection for good.
+/// Such statuses now keep it; only a real switch ends it.
+#[tokio::test]
+async fn a_transient_account_status_keeps_the_connection() {
+    let controller = Blips::new(owner_in(Some("team")));
+    let target = team_target(controller.clone());
+    let engine = bootstrap(target.clone()).await.unwrap();
+    let mut link = engine.inner.remote_status().unwrap();
+    for transient in [
+        json!({"user":null,"login":null,"error":null}),
+        json!({"login":{"state":"pending"},"error":null}),
+        json!({"user":{"email":"owner@example.test"},"login":null,"error":null}),
+        json!({"user":{"id":"owner"},"login":null,"error":"Zuse sign-in is unavailable."}),
+        owner_in(None),
+        json!({"user":{"id":""},"orgId":"team"}),
+        json!({}),
+    ] {
+        controller.account.send_replace(transient.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !engine.connection_stopped(),
+            "{transient} ended the connection"
+        );
+    }
+    controller.account.send_replace(owner_in(Some("team")));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!engine.connection_stopped());
+    assert_eq!(
+        *link.borrow_and_update(),
+        super::super::remote_connection::Status::Ready,
+        "the link never left ready"
+    );
+}
+
+/// A real account change ends the connection: another user, or the same
+/// user in another named organization. Retry then opens it again only for
+/// the owner.
+#[tokio::test]
+async fn a_real_account_switch_ends_the_connection() {
+    for switched in [
+        json!({"user":{"id":"someone-else"},"orgId":"team"}),
+        json!({"user":{"id":"someone-else"},"orgId":null}),
+        owner_in(Some("another-team")),
+    ] {
+        let controller = Blips::new(owner_in(Some("team")));
+        let engine = bootstrap(team_target(controller.clone())).await.unwrap();
+        controller.account.send_replace(switched.clone());
+        eventually(&format!("{switched} ends the connection"), || {
+            engine.connection_stopped()
+        })
+        .await;
+        let mut link = engine.inner.remote_status().unwrap();
+        eventually("the link reports why", || {
+            matches!(&*link.borrow_and_update(),
+                super::super::remote_connection::Status::Blocked(message)
+                    if message == super::ACCOUNT_CHANGED_MESSAGE)
+        })
+        .await;
+        assert!(
+            !engine.retry_connection(),
+            "a stopped link has no retry of its own"
+        );
+    }
+    // A personal computer ends when the owner moves into a team.
+    let controller = Blips::new(owner_in(None));
+    let mut target = team_target(controller.clone());
+    target.organization = None;
+    let engine = bootstrap(target).await.unwrap();
+    controller.account.send_replace(owner_in(Some("team")));
+    eventually("a move into a team ends a personal computer", || {
+        engine.connection_stopped()
+    })
+    .await;
+}
+
+/// An account watch that ends (a token refresh or a workspace profile being
+/// reassembled ends the controller's stream) is opened again with backoff;
+/// it never ends the connection. A switch reported on the reopened watch
+/// still does.
+#[tokio::test]
+async fn an_ended_account_watch_is_opened_again() {
+    use std::sync::atomic::Ordering;
+    let controller = Blips::new(owner_in(Some("team")));
+    controller.account_ends.store(true, Ordering::Release);
+    let engine = bootstrap(team_target(controller.clone())).await.unwrap();
+    eventually("the account watch is opened again", || {
+        Blips::opens(&controller.account_opens) >= 3
+    })
+    .await;
+    assert!(!engine.connection_stopped());
+    controller.account_ends.store(false, Ordering::Release);
+    controller.account.send_replace(owner_in(Some("team")));
+    let opened = Blips::opens(&controller.account_opens);
+    eventually("a live watch is open again", || {
+        Blips::opens(&controller.account_opens) > opened
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!engine.connection_stopped());
+    controller
+        .account
+        .send_replace(json!({"user":{"id":"someone-else"},"orgId":"team"}));
+    eventually("a switch on the reopened watch ends it", || {
+        engine.connection_stopped()
+    })
+    .await;
+}
+
+/// The computer's status watch ending (the controller's subscription
+/// restarted, an engine reconnect) is opened again and the link stays
+/// attached; it never reads as "Cloud access ended".
+#[tokio::test]
+async fn an_ended_environment_watch_is_opened_again_and_the_link_stays() {
+    use std::sync::atomic::Ordering;
+    let controller = Blips::new(owner_in(Some("team")));
+    controller.environment_ends.store(true, Ordering::Release);
+    let engine = bootstrap(team_target(controller.clone())).await.unwrap();
+    let mut link = engine.inner.remote_status().unwrap();
+    eventually("the status watch is opened again", || {
+        Blips::opens(&controller.environment_opens) >= 3
+    })
+    .await;
+    controller.environment_ends.store(false, Ordering::Release);
+    let opened = Blips::opens(&controller.environment_opens);
+    eventually("a live status watch is open again", || {
+        Blips::opens(&controller.environment_opens) > opened
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!engine.connection_stopped());
+    assert_eq!(
+        *link.borrow_and_update(),
+        super::super::remote_connection::Status::Ready
+    );
+}
+
+/// A connection opening while the account status is still settling (no
+/// user yet) waits for the owner's status instead of refusing.
+#[tokio::test]
+async fn an_open_waits_for_a_settled_account_status() {
+    let controller = Blips::new(json!({"login":{"state":"pending"}}));
+    let open = tokio::spawn(Source::open(team_target(controller.clone())));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!open.is_finished(), "an unsettled status is waited out");
+    controller.account.send_replace(owner_in(Some("team")));
+    let source = tokio::time::timeout(std::time::Duration::from_secs(5), open)
+        .await
+        .expect("the owner's status opens it")
+        .unwrap();
+    assert!(source.is_ok());
+}
+
+/// After the connection ended, the composer's Retry and Refresh access are
+/// not dead ends: for a cloud conversation they ask the conversation that
+/// owns the computer to open it again (it reconnects past any backoff),
+/// where before Retry did nothing and the model picker and chat choices
+/// stayed unavailable until the app restarted.
+#[gpui::test]
+fn retry_and_refresh_access_reopen_an_ended_connection(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let runtime = super::super::watch_retry_tests::runtime();
+    let _entered = runtime.enter();
+    let controller = Blips::new(owner_in(Some("team")));
+    let engine = runtime
+        .block_on(bootstrap(team_target(controller.clone())))
+        .unwrap();
+    controller
+        .account
+        .send_replace(json!({"user":{"id":"someone-else"},"orgId":"team"}));
+    runtime.block_on(eventually("the switch ends the connection", || {
+        engine.connection_stopped()
+    }));
+    let state = cx.new(|_| AppState::new());
+    state.update(cx, |state, cx| {
+        state.attach_cloud_conversation(engine.clone(), "session-one".into(), cx)
+    });
+    let requests =
+        |cx: &mut gpui::TestAppContext| state.read_with(cx, |s, _| s.cloud_retry_requests);
+    assert_eq!(requests(cx), 0);
+    cx.update(|cx| AppState::retry_computer(state.clone(), cx));
+    assert_eq!(requests(cx), 1, "Retry asks the conversation to reopen it");
+    cx.update(|cx| AppState::refresh_access(state.clone(), cx));
+    assert_eq!(requests(cx), 2, "Refresh access reopens it too");
+    // A live connection is only nudged: nothing is reopened.
+    let live = runtime
+        .block_on(bootstrap(team_target(Blips::new(owner_in(Some("team"))))))
+        .unwrap();
+    state.update(cx, |state, cx| {
+        state.attach_cloud_conversation(live, "session-one".into(), cx)
+    });
+    cx.update(|cx| AppState::retry_computer(state.clone(), cx));
+    assert_eq!(requests(cx), 2);
 }

@@ -186,6 +186,29 @@ impl Pickers {
         }
         let previous = self.highlighted_model(cx);
         self.accounts.rows = rows;
+        // Prune any remembered account that was removed on this device so new
+        // chats don't launch with a stale account id.
+        let mut pruned = false;
+        self.defaults.account_by_harness.retain(|harness, id| {
+            let has_harness = self
+                .accounts
+                .rows
+                .iter()
+                .any(|a| a.harness == *harness && selectable(a));
+            let keep = !has_harness
+                || self
+                    .accounts
+                    .rows
+                    .iter()
+                    .any(|a| a.harness == *harness && selectable(a) && a.id == *id);
+            if !keep {
+                pruned = true;
+            }
+            keep
+        });
+        if pruned {
+            self.save_defaults();
+        }
         self.catalog_rev += 1;
         self.model_menu.hover.cancel();
         self.config_row = None;
@@ -439,6 +462,17 @@ impl Pickers {
         {
             return Some(id.to_owned());
         }
+        if self.state.read(cx).selected_chat.is_none()
+            && let Some(id) = self.defaults.account_for(harness)
+            && (!self.accounts.loaded
+                || self
+                    .accounts
+                    .rows
+                    .iter()
+                    .any(|a| a.harness == harness && selectable(a) && a.id == id))
+        {
+            return Some(id.to_owned());
+        }
         self.accounts
             .rows
             .iter()
@@ -446,26 +480,58 @@ impl Pickers {
             .map(|a| a.id.clone())
     }
 
-    pub(super) fn pick_row_account(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
-        let Some(id) = &row.account_id else { return };
+    /// The account id currently selected for the composer's active harness.
+    pub fn selected_account_id(&self, cx: &App) -> Option<String> {
         if self.cloud_models_active(cx) {
-            // New cloud chats launch on the connection picked here.
-            if self.choose_cloud_connection(row.harness, id) {
+            return None;
+        }
+        let harness = self.selection(cx).harness?;
+        self.effective_account_id(harness, cx)
+    }
+
+    /// The short/custom label of the selected account when the current harness
+    /// has more than one account (for the composer model pill).
+    pub(super) fn selected_account_label(&self, cx: &App) -> Option<SharedString> {
+        let harness = self.selection(cx).harness?;
+        let choices = self.account_choices(harness, cx);
+        let id = self.effective_account_id(harness, cx)?;
+        let index = choices.iter().position(|a| a.id == id)?;
+        Some(self.account_names(&choices).swap_remove(index))
+    }
+
+    /// Immediately select `id` for `harness` on the current chat or new-chat
+    /// draft (and remember it for future new chats), without requiring a global
+    /// CLI account switch.
+    pub fn select_account(&mut self, harness: HarnessId, id: String, cx: &mut Context<Self>) {
+        self.ways_view
+            .insert(family(harness), Way::Account(id.clone()));
+        if self.cloud_models_active(cx) {
+            if self.choose_cloud_connection(harness, &id) {
                 self.catalog_rev += 1;
+                cx.notify();
             }
             return;
         }
-        self.accounts.selected = Some((row.harness, id.clone()));
         if self.edits_saved_choice(cx) {
             let id = id.clone();
             self.update_chat_config(cx, move |config| {
                 config.model_options.insert(OPTION.into(), id.into());
             });
-        }
-        if self.state.read(cx).selected_chat.is_some() || self.is_automation() {
             self.accounts.selected = None;
+        } else {
+            self.accounts.selected = Some((harness, id.clone()));
+            self.defaults.remember_account(harness, id);
+            self.save_defaults();
         }
         self.catalog_rev += 1;
+        cx.notify();
+    }
+
+    pub(super) fn pick_row_account(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
+        let Some(id) = row.account_id.clone() else {
+            return;
+        };
+        self.select_account(row.harness, id, cx);
     }
 }
 

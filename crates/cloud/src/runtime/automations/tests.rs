@@ -665,8 +665,8 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
     .await
     .unwrap();
     let ids: Vec<(String, Option<i64>)> = vec![
-        ("intern-release-0".to_owned(), Some(t - 5_000)),
-        ("intern-worker-a".to_owned(), None),
+        ("zapper-release-0".to_owned(), Some(t - 5_000)),
+        ("zapper-worker-a".to_owned(), None),
     ];
     assert!(
         f.control
@@ -782,7 +782,7 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
     .await
     .unwrap();
     let t = now();
-    let intern: Intern = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"intern-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
+    let intern: Intern = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"zapper-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
     let mut intern = intern;
     intern.id = "z".repeat(160);
     let snapshot = |intern: Intern, notes: &str| InternSnapshot {
@@ -1085,7 +1085,7 @@ async fn intern_files_live_on_drive_and_retries_apply_once() {
             "ws-bob",
             "fixture-credential",
             &longest,
-            write("long-intern-id", "NOTES.md", "supported", 0),
+            write("long-zapper-id", "NOTES.md", "supported", 0),
             t,
         )
         .await
@@ -1110,7 +1110,7 @@ async fn intern_files_live_on_drive_and_retries_apply_once() {
             .await
             .unwrap_err()
             .code,
-        "intern_file_version_conflict"
+        "zapper_file_version_conflict"
     );
     let read = call(
         "release",
@@ -1220,7 +1220,7 @@ async fn intern_files_live_on_drive_and_retries_apply_once() {
         .await
         .unwrap_err()
         .code,
-        "intern_file_not_found"
+        "zapper_file_not_found"
     );
     // Each Intern has its own folder; paths can't climb out of it.
     assert_eq!(
@@ -1488,7 +1488,7 @@ async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     let link = |coordinator: &str| InternThread {
         intern_id: "release".into(),
         coordinator_chat_id: coordinator.into(),
-        worker_chat_id: "intern-worker-1".into(),
+        worker_chat_id: "zapper-worker-1".into(),
         name: "Fix login".into(),
     };
     assert!(
@@ -1506,7 +1506,7 @@ async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         .link_intern_thread(
             "ws-bob",
             "ws-alice",
-            &link("intern-release-0"),
+            &link("zapper-release-0"),
             "delegate-1",
             t,
         )
@@ -1520,8 +1520,8 @@ async fn intern_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(resolved.coordinator_chat, "intern-release-0");
-    assert_eq!(resolved.worker_chat, "intern-worker-1");
+    assert_eq!(resolved.coordinator_chat, "zapper-release-0");
+    assert_eq!(resolved.worker_chat, "zapper-worker-1");
     assert_eq!(resolved.initial_delivery, "delegate-1");
     assert!(
         f.control

@@ -127,6 +127,14 @@ pub trait PortalProvider: Send + Sync {
     ) -> Result<(), ApiError> {
         Err(unavailable())
     }
+    /// Count invoices for `customers` that are neither `paid` nor `void`.
+    async fn unpaid_invoices(
+        &self,
+        _owner: &str,
+        _customers: &[String],
+    ) -> Result<usize, ApiError> {
+        Err(unavailable())
+    }
     /// End a subscription's trial now so the plan starts and is charged.
     async fn end_trial(&self, _id: &str) -> Result<(), ApiError> {
         Err(unavailable())
@@ -481,6 +489,26 @@ impl PortalProvider for StripePortal {
             }
         }
         Ok(())
+    }
+    async fn unpaid_invoices(&self, owner: &str, customers: &[String]) -> Result<usize, ApiError> {
+        let mut unpaid = 0usize;
+        for customer in customers {
+            self.verify_customer(owner, customer).await?;
+            let invoices = self
+                .pages(
+                    &["invoices"],
+                    &[
+                        ("customer".into(), customer.clone()),
+                        ("limit".into(), "100".into()),
+                    ],
+                )
+                .await?;
+            unpaid += invoices
+                .iter()
+                .filter(|invoice| !matches!(invoice["status"].as_str(), Some("paid" | "void")))
+                .count();
+        }
+        Ok(unpaid)
     }
     async fn end_trial(&self, id: &str) -> Result<(), ApiError> {
         // Ends the trial immediately: Stripe invoices the first $20 period now.
