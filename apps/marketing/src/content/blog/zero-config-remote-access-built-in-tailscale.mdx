@@ -1,0 +1,182 @@
+---
+title: "Zero-config remote access with built-in Tailscale and Nearby Pairing"
+seoTitle: "Zero-config remote access with built-in Tailscale"
+description: "Control your local coding agents from your phone, browser, or another computer with Zuse's built-in Tailscale node, Nearby Pairing, and end-to-end encryption."
+date: "2026-12-22"
+updated: "2026-12-22"
+category: "News"
+related: ["how-your-phone-finds-your-computer", "an-agent-cockpit-for-your-phone", "local-first-by-design"]
+timeToRead: "7 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Remote", hex: "#38BDF8" },
+    { name: "Tailscale", hex: "#84CC16" },
+  ]
+faq:
+  - q: "Do I need to install the Tailscale app on my computer or phone?"
+    a: "No. Zuse embeds a userspace Tailscale node directly inside the desktop app, headless zuse serve, and the mobile apps. You sign in to your Tailscale account inside Zuse, and your device's normal VPN slot stays free."
+  - q: "Does remote access copy my repositories or agent credentials to my phone?"
+    a: "No. Repositories, agent processes, terminals, agent CLIs, and their credentials stay on the computer running Zuse. Your phone, browser, or second computer only sends requests and displays results."
+  - q: "Is my traffic encrypted on Wi-Fi, Tailscale, and account access?"
+    a: "Yes. Every paired connection is end-to-end encrypted between the device and the computer, whichever route it takes. If an old address now points to a different machine, the connection fails instead of talking to it, with no unencrypted fallback."
+  - q: "Can I give someone read-only remote access to my computer?"
+    a: "No. A paired device has full control of the computer's workspace. Each computer supports up to 32 paired devices, and revoking a device in Settings -> Remote access ends its active connections immediately."
+  - q: "How do I use built-in Tailscale on a headless Linux server?"
+    a: "Run zuse serve --tailscale. Zuse prints a Tailscale sign-in link in the terminal, or you can pass a pre-auth key with --tailscale-authkey, TS_AUTHKEY, or --tailscale-auth-key-file."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+
+You can now control your local coding-agent workstation from your phone, another computer, or a browser without installing a VPN client, forwarding router ports, or clicking past self-signed HTTPS warnings. Zuse ships a built-in Tailscale node inside the app, pairs nearby devices in seconds, and encrypts every remote session end to end.
+
+Your repositories, agent CLIs, terminals, and API credentials stay on the computer where Zuse runs. Remote devices only steer that workspace and read the results.
+
+<StepFlow
+	label="Four steps to connect from anywhere"
+	steps={[
+		{ icon: "plug", title: "Turn on Tailscale", text: "One switch in Settings" },
+		{ icon: "device", title: "Sign in once", text: "No separate app needed" },
+		{ icon: "phone", title: "Pair or approve", text: "QR code or 6 digits" },
+		{ icon: "spark", title: "Work anywhere", text: "Auto-switches routes", lit: true },
+	]}
+/>
+
+## Why reaching a local agent workstation used to be a chore
+
+Local coding agents run where your code, toolchains, and signed-in CLIs already live. That works great at your desk, but stepping away turns simple check-ins into networking work.
+
+Before built-in Tailscale, remote access usually meant one of three headaches:
+
+- **Installing and managing a system VPN app** on every laptop and phone, which often conflicts with a work VPN because mobile devices only allow one active VPN slot at a time.
+- **Opening router ports or managing SSH tunnels**, which breaks when IP addresses change or when you switch networks.
+- **Accepting self-signed browser certificates** on local networks, where every new browser tab warns you that the connection is not trusted.
+
+We make Zuse to keep local-first agents effortless even when you walk away from your desk. So we moved the networking layer directly into Zuse.
+
+## Built-in Tailscale with no separate app to install
+
+Zuse embeds a **userspace Tailscale node** (`tsnet`) inside the desktop app, the headless `zuse serve` CLI, and the iOS and Android apps. A userspace node is a self-contained Tailscale client that lives inside the Zuse process instead of changing your operating system's network settings.
+
+That gives you three practical benefits right away:
+
+- **Zero extra installs.** You do not need the standalone Tailscale app on your Mac, Linux box, Windows machine, iPhone, or Android phone.
+- **Your normal VPN slot stays free.** Because Tailscale runs inside Zuse, your phone or laptop can keep its regular corporate or personal VPN active at the same time.
+- **Trusted HTTPS on port 443.** Because the embedded node owns its own virtual network stack, port 443 is always free without root privileges. Zuse serves the web client at a clean `https://<host>.<tailnet>.ts.net` address with a certificate browsers already trust, as long as HTTPS is enabled in your tailnet DNS settings.
+
+### On desktop
+
+Open **Settings -> Remote access** and turn on **Tailscale** under **This computer**. Zuse opens your browser to sign in to your Tailscale account (or links to your Tailscale admin console if your tailnet requires device approval). Once connected, the row shows your tailnet address and the status updates to **Reachable at home and away**.
+
+### On iOS and Android
+
+On iOS, Zuse includes a dedicated **Tailscale** settings screen. Tap **Sign in to Tailscale**, finish authentication in Safari, and return to Zuse. The screen shows your live connection status, tailnet address, IP, account, and tailnet name, along with **Disconnect** and sign-out controls. Android bundles the same embedded Tailscale library so you can connect without the standalone app there too.
+
+### On headless machines
+
+If you run agents on a home server or remote Linux box without a display, start Zuse with:
+
+```sh
+zuse serve --tailscale
+```
+
+Zuse starts its built-in Tailscale node and prints a sign-in URL in your terminal. For automated or scripted setups, you can pass a pre-auth key with `--tailscale-authkey`, the `TS_AUTHKEY` environment variable, or `--tailscale-auth-key-file <path>` (use `-` to read from stdin). Add `--tailscale-hostname <name>` to set a custom node name, or combine `--lan` and `--tailscale` to offer both local Wi-Fi and your tailnet.
+
+## Pick the route that fits your setup
+
+Zuse gives you four ways to reach a workstation, and you can turn on more than one at the same time.
+
+<AnswerTiles
+	label="Which connection to use"
+	tiles={[
+		{ icon: "phone", when: "Same Wi-Fi at home or office", pick: "Wi-Fi + QR code", note: "Fastest local route" },
+		{ icon: "bolt", when: "Home and away, no Zuse account", pick: "Built-in Tailscale", note: "Trusted HTTPS included" },
+		{ icon: "terminal", when: "Headless Linux or home server", pick: "zuse serve --tailscale", note: "Supports pre-auth keys" },
+		{ icon: "cloud", when: "Any network via web or sign-in", pick: "Account access", note: "Works with code.zuse.sh" },
+	]}
+/>
+
+## Nearby Pairing and zero-code tailnet approval
+
+Turning on a route makes your computer reachable, but nothing can connect until you pair or approve it.
+
+### Pair a phone or browser with a code
+
+In **Settings -> Remote access**, click **Connect device** to open the **Pair a device** dialog. Scan the QR code from the Zuse mobile app (or copy the link on the **Computer** tab to paste into another desktop app). On a headless computer, run `zuse pair --app` for a terminal QR code, or `zuse pair` to print both app and browser links.
+
+Each pairing link or QR code works once and expires after ten minutes if unused. If your computer only listens locally, the mobile app can also pair over SSH (`Add computer -> Connect with SSH`), create its own SSH key, and optionally install `zuse serve` as a background service.
+
+### Connect two computers on a tailnet without a code
+
+When two Zuse computers are on the same tailnet, you do not even need to copy a pairing link. Zuse discovers other Zuse computers on your tailnet and lets one send a connection request to another.
+
+Being on the same tailnet is never automatic permission. Both screens display a 6-digit confirmation code, and the host owner sees the requesting device's name, platform, and Tailscale account before approving or denying it. Pending requests expire after five minutes.
+
+### Automatic route switching after you pair
+
+Once paired, your phone or laptop learns every route the host offers. If you pair on home Wi-Fi and leave the house, Zuse automatically moves the session over to Tailscale. When you walk back in, it measures the local network and moves back to Wi-Fi on its own. For the full protocol behind route racing and session resume, see [How your phone finds your computer](/blog/how-your-phone-finds-your-computer).
+
+<TickGrid
+	label="Remote access routes compared"
+	columns={["Wi-Fi", "Built-in Tailscale", "Account access"]}
+	rows={[
+		{ name: "Works away from home", cells: ["no", "yes", "yes"] },
+		{ name: "No separate VPN app needed", cells: ["yes", "yes", "yes"] },
+		{ name: "Trusted browser HTTPS", cells: [{ state: "no", note: "Self-signed cert" }, "yes", "yes"] },
+		{ name: "Needs a Zuse account", cells: ["no", "no", "yes"] },
+		{ name: "End-to-end encrypted", cells: ["yes", "yes", "yes"] },
+	]}
+/>
+
+## Reach other computers from desktop or the web
+
+Remote access is not just for phones. You can open a second Mac, a headless Linux workstation, or a teammate's approved machine right inside the Zuse desktop app or a browser tab.
+
+- **From the desktop app:** Open **Settings -> Remote access**, click **+** next to **Devices**, and paste a pairing link, or approve a tailnet request, or click **Connect** on a computer linked to your Zuse account. Work continues to run on the remote host, and removing it from your client deletes nothing on that machine.
+- **From a browser:** Open the host's Tailscale HTTPS address (`https://<host>.<tailnet>.ts.net`) or a pairing link from `zuse pair`. The web client strips `#pair=` from the address bar immediately after reading it and remembers up to 16 paired computers per address after they connect once.
+- **Through your Zuse account:** Run `zuse link --name studio-mac` (or `zuse serve --account` on a headless box) to make the computer discoverable across your signed-in desktop, mobile, and [code.zuse.sh](https://code.zuse.sh) clients without Tailscale or open router ports. Run `zuse unlink` anytime to disconnect it from your account; local chats and Wi-Fi or Tailscale pairings stay intact.
+
+### Quick CLI reference for headless hosts
+
+| Goal | Command |
+| --- | --- |
+| Start with built-in Tailscale | `zuse serve --tailscale` |
+| Offer both Wi-Fi and Tailscale | `zuse serve --lan --tailscale` |
+| Headless Tailscale with key file | `zuse serve --tailscale --tailscale-auth-key-file ./key` |
+| Print a phone QR code | `zuse pair --app` |
+| Link to your Zuse account | `zuse link --name studio-mac` |
+| Remove from your Zuse account | `zuse unlink` |
+
+## Security guarantees and honest limits
+
+Every remote connection option in Zuse starts off by default until you enable it. Once enabled, Zuse enforces the same security boundary across every transport, as documented in [Remote access security](https://docs.zuse.sh/remote/security).
+
+- **End-to-end encrypted on every route.** Every paired connection runs an encrypted handshake using the pairing secret, whether it travels over Wi-Fi, Tailscale, your account, or a relay. A route is only a pipe. If an old address now points to a different machine, the handshake fails instead of talking to it, and there is no unencrypted fallback.
+- **Credentials never leave the host.** Agent CLIs, API keys, repositories, and terminals stay on the computer running Zuse. Permission prompts still apply on every device, so approve only what you intend.
+- **Local network browser caveat.** On a local network without Tailscale HTTPS, Zuse serves the web client on port `27659` with a certificate generated for that computer. Chat traffic stays end-to-end encrypted, but because of the browser certificate warning, the browser cannot prove the page itself came from your computer. On networks you do not trust, use Tailscale HTTPS or account access instead.
+
+<Callout title="A paired device has full workspace control">
+There is no read-only pairing mode. Treat a live pairing link like a password. One computer can have up to 32 paired devices, and revoking a device under **Devices** in **Settings -> Remote access** ends its active connections immediately.
+</Callout>
+
+### Where Zuse remote access stops
+
+This setup is built for controlling your own local or headless machines. It is not the right fit in a few cases:
+
+- **You need read-only observer links.** Every paired device has full control of the host workspace.
+- **Your agents all run in the cloud.** If you do not have a local machine to reach, open [code.zuse.sh](https://code.zuse.sh) directly for cloud workspaces without pairing anything.
+- **Your corporate firewall blocks Tailscale traffic.** Built-in Tailscale still connects to Tailscale's coordination and relay infrastructure; on locked-down networks where that is blocked, use account access or local Wi-Fi instead.
+
+## Try it in two minutes
+
+1. On your workstation, open **Settings -> Remote access** and turn on **Tailscale** (and **Wi-Fi** if you want local speed at home).
+2. Finish the Tailscale sign-in in your browser.
+3. Click **Connect device** and scan the QR code from the Zuse mobile app, or copy the **Open in a browser** Tailscale HTTPS URL.
+4. Walk off Wi-Fi onto cellular and keep steering your running agents without reconnecting.
+
+For full setup details and recovery steps, see the [Remote access docs](https://docs.zuse.sh/remote/).
