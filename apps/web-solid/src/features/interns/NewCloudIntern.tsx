@@ -13,6 +13,8 @@ import { CharacterPicker, MemoryOptions, OptionRow } from "./CharacterPicker";
 import { clearCloudInternError, cloudInterns, createCloudIntern, loadLaunchOptions, openCloudIntern } from "./cloud";
 import { coordinatorFor, defaultModel, launchModels, launchRefusal } from "./cloud-model";
 import { InternSelect } from "./Controls";
+import { StarterTemplates } from "./StarterTemplates";
+import { applyInternTemplate, type InternTemplate } from "./templates";
 import "./interns.css";
 
 /** The computer sets its own ids when it starts, so a launch leaves them empty. */
@@ -25,6 +27,7 @@ export function NewCloudIntern() {
   // One id for the whole form: a second press after a lost reply is the same launch, never a second computer.
   const id = uuid();
   const [draft, setDraft] = createSignal(blank(id));
+  const [templateId, setTemplateId] = createSignal<string | null>(null);
   const [projectId, setProjectId] = createSignal("");
   const [modelKey, setModelKey] = createSignal("");
   const [more, setMore] = createSignal(false);
@@ -33,6 +36,11 @@ export function NewCloudIntern() {
 
   const launch = () => cloudInterns.launch;
   const patch = (value: Partial<InternConfig>) => setDraft(d => ({ ...d, ...value }));
+  const applyTemplate = (template: InternTemplate) => {
+    setDraft(d => applyInternTemplate(d, template));
+    setTemplateId(template.id);
+    setProblem(null);
+  };
   // With one project there is nothing to choose.
   const project = createMemo(() => launch().projects.find(p => p.projectId === projectId()) ?? (launch().projects.length === 1 ? launch().projects[0]! : null));
   const projectName = (row: { projectId: string; [key: string]: unknown }) => (typeof row.repositoryIdentity === "string" && row.repositoryIdentity ? row.repositoryIdentity : row.projectId);
@@ -59,6 +67,7 @@ export function NewCloudIntern() {
         <h1>New Intern</h1>
         <p class="zp-muted">An agent that looks after your projects.</p>
         <form onSubmit={event => void submit(event)} class="zp-form">
+          <StarterTemplates selectedId={templateId()} onSelect={applyTemplate} />
           <div class="zp-new-name">
             <button type="button" aria-label="Change character" title="Change character" onClick={() => setMore(true)}><Avatar avatar={draft().avatar ?? defaultAvatar(id)} image={draft().avatarImage} size={40} /></button>
             <input aria-label="Name" value={draft().name} placeholder="Name your Intern" onInput={e => patch({ name: e.currentTarget.value })} />
