@@ -17,10 +17,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     task::JoinSet,
     time::Instant,
 };
@@ -44,6 +44,11 @@ const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TICK: Duration = Duration::from_secs(2);
 const PATH_CHANGE_CHECK_MS: u64 = 3_000;
 const MAX_REATTACH_BACKOFF: Duration = Duration::from_secs(2);
+/// Upper bound on how long the host can keep a silent session alive:
+/// 90 s active-socket silence timeout (`zuse_serve::paired_session`) plus
+/// `HOST_HOLD_MS` (60 s) detached hold window. Past this wall-clock gap
+/// (e.g. after laptop suspend), resuming the old session cannot succeed.
+const MAX_SESSION_SILENCE: Duration = Duration::from_millis(session::HOST_HOLD_MS + 90_000);
 
 type Ws = WebSocketStream<MaybeTlsStream<ProgressIo<tokio::net::TcpStream>>>;
 
@@ -71,6 +76,7 @@ struct Shared {
     table: Mutex<RouteTable>,
     store: Option<PathBuf>,
     status: watch::Sender<Option<LinkStatus>>,
+    retry: Notify,
     /// Only one link per host measures routes; auxiliary links follow it.
     supervised: AtomicBool,
     epoch: Instant,
@@ -83,13 +89,22 @@ impl Shared {
         self.epoch.elapsed().as_millis() as u64
     }
     fn persist(&self) {
-        let Some(path) = &self.store else { return };
+        let Some(path) = self.store.clone() else {
+            return;
+        };
         let saved = self.table().saved();
         let Ok(bytes) = serde_json::to_vec(&saved) else {
             return;
         };
-        if let Err(error) = write_private(path, &bytes) {
-            tracing::debug!(%error, "paired routes could not be saved");
+        let write = move || {
+            if let Err(error) = write_private(&path, &bytes) {
+                tracing::debug!(%error, "paired routes could not be saved");
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(write);
+        } else {
+            write();
         }
     }
     fn learn(&self, reported: Vec<Route>) {
@@ -152,6 +167,7 @@ impl PairedHost {
             table: Mutex::new(table),
             store,
             status: watch::Sender::new(None),
+            retry: Notify::new(),
             supervised: AtomicBool::new(false),
             epoch: Instant::now(),
         }))
@@ -173,6 +189,10 @@ impl PairedHost {
     pub fn learn(&self, routes: Vec<Route>) {
         self.0.learn(routes);
     }
+    /// Nudge an active reattach loop to dial again right away.
+    pub fn retry(&self) {
+        self.0.retry.notify_one();
+    }
     /// Race the routes, attach, and return a channel that survives route moves.
     pub async fn connect(&self, cancel: CancellationToken) -> Result<Channel, RpcError> {
         zuse_sync::net_path::spawn_path_monitor();
@@ -186,6 +206,7 @@ impl PairedHost {
 
 enum DialError {
     Authentication,
+    NotFound,
     Transport,
 }
 
@@ -207,7 +228,16 @@ async fn dial(route: Route, invitation: Invitation) -> Result<Dialed, DialError>
         };
         let mut socket = zuse_sync::dial::connect_ws_with_config(target.socket_url(), Some(config))
             .await
-            .map_err(|_| DialError::Transport)?
+            .map_err(|error| match error {
+                tokio_tungstenite::tungstenite::Error::Http(response) => {
+                    match response.status().as_u16() {
+                        401 | 403 => DialError::Authentication,
+                        404 => DialError::NotFound,
+                        _ => DialError::Transport,
+                    }
+                }
+                _ => DialError::Transport,
+            })?
             .socket;
         let (handshake, first) = zuse_remote::initiate(&invitation.id, &invitation.secret)
             .map_err(|_| DialError::Transport)?;
@@ -241,18 +271,38 @@ async fn dial(route: Route, invitation: Invitation) -> Result<Dialed, DialError>
         .map_err(|_| DialError::Transport)?
 }
 
+enum RaceError {
+    Authentication,
+    NotFound,
+    Transport,
+}
+
+impl RaceError {
+    fn into_rpc(self) -> RpcError {
+        match self {
+            Self::Authentication => RpcError::Failed(
+                "Paired engine authentication failed. Open a new invitation.".into(),
+            ),
+            Self::NotFound | Self::Transport => {
+                RpcError::Transport("Could not reach paired engine".into())
+            }
+        }
+    }
+}
+
 /// First route through Noise wins. Sessions are opened only on the winner.
-async fn race(shared: &Arc<Shared>, routes: Vec<Route>) -> Result<Dialed, RpcError> {
+async fn race(shared: &Arc<Shared>, routes: Vec<Route>) -> Result<Dialed, RaceError> {
     let mut queue = VecDeque::from(routes);
     let mut pending = FuturesUnordered::new();
     let mut authentication_failed = false;
+    let mut not_found = false;
     let start = |route: Route, pending: &mut FuturesUnordered<_>| {
         let attempt_route = route.clone();
         let invitation = shared.invitation.clone();
         pending.push(async move { (attempt_route, dial(route, invitation).await) });
     };
     let Some(first) = queue.pop_front() else {
-        return Err(RpcError::Transport("No route to the paired engine".into()));
+        return Err(RaceError::Transport);
     };
     start(first, &mut pending);
     let stagger = tokio::time::sleep(RACE_STAGGER);
@@ -265,15 +315,18 @@ async fn race(shared: &Arc<Shared>, routes: Vec<Route>) -> Result<Dialed, RpcErr
                     Ok(dialed) => return Ok(dialed),
                     Err(error) => {
                         authentication_failed |= matches!(error, DialError::Authentication);
+                        not_found |= matches!(error, DialError::NotFound);
                         shared.table().record_failure(&route, shared.now());
                         if let Some(next) = queue.pop_front() {
                             start(next, &mut pending);
                             stagger.as_mut().reset(Instant::now() + RACE_STAGGER);
                         } else if pending.is_empty() {
                             return Err(if authentication_failed {
-                                RpcError::Failed("Paired engine authentication failed. Open a new invitation.".into())
+                                RaceError::Authentication
+                            } else if not_found {
+                                RaceError::NotFound
                             } else {
-                                RpcError::Transport("Could not reach paired engine".into())
+                                RaceError::Transport
                             });
                         }
                     }
@@ -409,7 +462,10 @@ fn parse_attach(payload: &[u8]) -> Result<Attachment, ()> {
 
 async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Channel, RpcError> {
     let order = shared.table().dial_order(false);
-    let dialed = race(&shared, order).await?;
+    if order.is_empty() {
+        return Err(RpcError::Transport("No route to the paired engine".into()));
+    }
+    let dialed = race(&shared, order).await.map_err(RaceError::into_rpc)?;
     let request = AttachRequest {
         session: None,
         received: 0,
@@ -452,6 +508,7 @@ async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Cha
         supervises,
         resume: Resume::default(),
         probes: JoinSet::new(),
+        last_host_contact: SystemTime::now(),
     };
     link.publish(&attached, LinkState::Connected);
     tokio::spawn(link.run(attached, closed.clone()));
@@ -483,6 +540,7 @@ struct Link {
     supervises: bool,
     resume: Resume,
     probes: JoinSet<(Route, ProbeResult)>,
+    last_host_contact: SystemTime,
 }
 impl Link {
     fn publish(&self, attached: &Attached, state: LinkState) {
@@ -507,9 +565,20 @@ impl Link {
             self.publish(&current, LinkState::Connected);
             match self.exchange(&mut current).await {
                 Exit::Stop => break,
-                Exit::Switch(next) => current = *next,
+                Exit::Switch(next) => {
+                    self.last_host_contact = SystemTime::now();
+                    current = *next;
+                }
                 Exit::Lost => {
                     current.channel.close();
+                    if self.session.is_some()
+                        && session_expired_by_wall_clock(self.last_host_contact, SystemTime::now())
+                    {
+                        tracing::info!(
+                            "paired link session expired during suspend; closing for fresh connect"
+                        );
+                        break;
+                    }
                     self.publish(&current, LinkState::Reattaching);
                     tracing::info!(route = ?current.route.kind, "paired link lost; reattaching");
                     let Some(next) = self.reattach().await else {
@@ -518,6 +587,7 @@ impl Link {
                         break;
                     };
                     tracing::info!(route = ?next.route.kind, "paired link reattached");
+                    self.last_host_contact = SystemTime::now();
                     current = next;
                 }
             }
@@ -635,7 +705,10 @@ impl Link {
             _ => return Some(Exit::Lost),
         };
         let payload = match attached.channel.open(&record) {
-            Ok(Some(payload)) => payload,
+            Ok(Some(payload)) => {
+                self.last_host_contact = SystemTime::now();
+                payload
+            }
             Ok(None) => return None,
             Err(_) => return Some(Exit::Lost),
         };
@@ -792,6 +865,10 @@ impl Link {
 
     /// Move the session to a new socket inside the host's holding window.
     async fn reattach(&mut self) -> Option<Attached> {
+        enum AttemptError {
+            Fatal,
+            Transient,
+        }
         self.session.as_ref()?;
         self.probes.abort_all();
         let deadline = Instant::now() + Duration::from_millis(session::CLIENT_RESUME_WINDOW_MS);
@@ -799,46 +876,98 @@ impl Link {
         let mut online = zuse_sync::wake::subscribe_online();
         let mut woke = zuse_sync::wake::subscribe();
         let mut network = zuse_sync::wake::subscribe_network_changed();
-        while Instant::now() < deadline {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            while woke.try_recv().is_ok() {}
+            while network.try_recv().is_ok() {}
             let order = self.shared.table().dial_order(false);
             let attempt = async {
-                let dialed = race(&self.shared, order).await.map_err(|_| ())?;
+                let dialed = match race(&self.shared, order).await {
+                    Ok(dialed) => dialed,
+                    Err(RaceError::Authentication | RaceError::NotFound) => {
+                        return Err(AttemptError::Fatal);
+                    }
+                    Err(RaceError::Transport) => return Err(AttemptError::Transient),
+                };
                 let route = dialed.route.clone();
-                let (dialed, heartbeat, _) = confirm(dialed).await?;
-                Ok::<_, ()>((route, dialed, heartbeat))
+                let (dialed, heartbeat, _) = confirm(dialed)
+                    .await
+                    .map_err(|()| AttemptError::Transient)?;
+                Ok((route, dialed, heartbeat))
             };
+            let attempt_limit = bounded_timeout(ATTACH_TIMEOUT + DIAL_TIMEOUT, remaining);
             let raced = tokio::select! {biased;
                 _ = self.cancel.cancelled() => return None,
                 _ = self.in_tx.closed() => return None,
-                raced = tokio::time::timeout(ATTACH_TIMEOUT + DIAL_TIMEOUT, attempt) => raced,
-            };
-            if let Ok(Ok((route, dialed, heartbeat))) = raced {
-                match tokio::time::timeout(ATTACH_TIMEOUT, self.attach(dialed, heartbeat)).await {
-                    Ok(Ok(Some(next))) => {
-                        self.shared
-                            .table()
-                            .record_connected(&route, self.shared.now());
-                        self.shared.persist();
-                        return Some(next);
-                    }
-                    Ok(Ok(None)) => return None,
-                    _ => {}
+                _ = self.shared.retry.notified() => {
+                    backoff = Duration::from_millis(50);
+                    continue;
                 }
+                _ = woke.recv() => {
+                    self.shared.refresh_network();
+                    backoff = Duration::from_millis(50);
+                    continue;
+                }
+                _ = network.recv() => {
+                    self.shared.refresh_network();
+                    backoff = Duration::from_millis(50);
+                    continue;
+                }
+                raced = tokio::time::timeout(attempt_limit, attempt) => raced,
+            };
+            match raced {
+                Ok(Ok((route, dialed, heartbeat))) => {
+                    let attach_remaining = deadline.saturating_duration_since(Instant::now());
+                    if attach_remaining.is_zero() {
+                        return None;
+                    }
+                    let attach_limit = bounded_timeout(ATTACH_TIMEOUT, attach_remaining);
+                    match tokio::time::timeout(attach_limit, self.attach(dialed, heartbeat)).await {
+                        Ok(Ok(Some(next))) => {
+                            self.shared
+                                .table()
+                                .record_connected(&route, self.shared.now());
+                            self.shared.persist();
+                            return Some(next);
+                        }
+                        Ok(Ok(None)) => return None,
+                        _ => {}
+                    }
+                }
+                Ok(Err(AttemptError::Fatal)) => return None,
+                Ok(Err(AttemptError::Transient)) | Err(_) => {}
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let wait = bounded_timeout(backoff, remaining);
             tokio::select! {biased;
                 _ = self.cancel.cancelled() => return None,
                 _ = self.in_tx.closed() => return None,
+                _ = self.shared.retry.notified() => { backoff = Duration::from_millis(50); }
                 _ = online.recv() => {},
                 // A wake or a new network re-reads the network and starts
                 // the backoff over: the old route may be gone for good.
                 _ = woke.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
                 _ = network.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
-                _ = tokio::time::sleep(backoff) => {},
+                _ = tokio::time::sleep(wait) => {},
             }
             backoff = (backoff * 2).min(MAX_REATTACH_BACKOFF);
         }
-        None
     }
+}
+
+fn session_expired_by_wall_clock(last_contact: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last_contact)
+        .is_ok_and(|elapsed| elapsed >= MAX_SESSION_SILENCE)
+}
+
+fn bounded_timeout(limit: Duration, remaining: Duration) -> Duration {
+    limit.min(remaining)
 }
 
 /// Finish proving a dialed route: one encrypted round trip through the host.
@@ -868,4 +997,43 @@ async fn confirm(mut dialed: Dialed) -> ProbeResult {
 async fn probe(route: Route, invitation: Invitation) -> ProbeResult {
     let dialed = dial(route, invitation).await.map_err(|_| ())?;
     confirm(dialed).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_expired_after_suspend_silence() {
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(!session_expired_by_wall_clock(
+            base,
+            base + MAX_SESSION_SILENCE - Duration::from_secs(1)
+        ));
+        assert!(session_expired_by_wall_clock(
+            base,
+            base + MAX_SESSION_SILENCE
+        ));
+        assert!(session_expired_by_wall_clock(
+            base,
+            base + Duration::from_secs(839)
+        ));
+        // Clock moving backwards must not falsely expire a live session.
+        assert!(!session_expired_by_wall_clock(
+            base + Duration::from_secs(60),
+            base
+        ));
+    }
+
+    #[test]
+    fn reattach_attempt_timeout_is_clamped_to_remaining_deadline() {
+        assert_eq!(
+            bounded_timeout(Duration::from_secs(20), Duration::from_secs(3)),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            bounded_timeout(Duration::from_secs(10), Duration::from_secs(40)),
+            Duration::from_secs(10)
+        );
+    }
 }
