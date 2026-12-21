@@ -448,12 +448,10 @@ impl Slack {
             if let Some(turn) = pending.as_ref().and_then(|p| p.turn.clone()) {
                 let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
                     .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
-                if !events.iter().any(|event| {
-                    turn == format!(
-                        "cloud-slack-{}-message",
-                        hash(&format!("{}:{event}", e.team))
-                    )
-                }) {
+                if !events
+                    .iter()
+                    .any(|event| super::worker::request_turn(&e.team, event, &turn))
+                {
                     pending = None;
                 }
             } else {
@@ -515,7 +513,7 @@ impl Slack {
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(&workspace).bind(&e.session).bind(&intern_id).execute(&self.pool).await?;
             return self.save(e, "enqueue", 0).await;
         }
-        let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+        let command = super::worker::request_command(e);
         let message = e
             .result_message
             .clone()
@@ -563,10 +561,14 @@ impl Slack {
         let status = runtime
             .task_command_status(&workspace, access, status_command)
             .await?;
-        if super::worker::task_failed(&status) {
-            e.result =
-                Some("The task could not finish. Open Zuse to inspect it before retrying.".into());
-            return self.save(e, "finish", 0).await;
+        let session = e.session.clone().ok_or_else(unavailable)?;
+        match self.task_end(e, &workspace, &session, &status).await? {
+            super::worker::TaskEnd::Going => {}
+            super::worker::TaskEnd::Requeue => return self.requeue(e, token).await,
+            super::worker::TaskEnd::Failed(text) => {
+                e.result = Some(text.into());
+                return self.save(e, "finish", 0).await;
+            }
         }
         self.poll_result(
             e,

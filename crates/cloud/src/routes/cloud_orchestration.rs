@@ -26,7 +26,19 @@ pub(super) async fn handle(
             &envelope.request,
             now,
         )
-        .await?;
+        .await
+        // An agent's hand-off that is refused must show in the logs, not
+        // only in the agent's transcript (2026-12-21 logged nothing).
+        .inspect_err(|error| {
+            tracing::warn!(
+                workspace = %id,
+                chat = %envelope.chat_id,
+                target = %envelope.request.workspace_id,
+                status = error.status.as_u16(),
+                code = error.code,
+                "Cloud orchestration refused"
+            )
+        })?;
     let target = &envelope.request.workspace_id;
     let mut result = match envelope.request.action {
         Action::CreateThread {

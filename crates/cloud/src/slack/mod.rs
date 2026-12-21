@@ -521,6 +521,10 @@ struct Event {
     /// size limit; the request says how many.
     #[serde(default, skip_serializing_if = "is_zero")]
     context_omitted: usize,
+    /// Which send of this request is running: 0 for the first, 1 once its
+    /// computer interrupted the first and it was sent again (at most once).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    attempt: usize,
     /// Slack shows this request as received with a reaction and a loading
     /// status, so no interim progress messages are posted in the thread.
     #[serde(default)]
