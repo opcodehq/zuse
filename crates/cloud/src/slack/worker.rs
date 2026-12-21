@@ -194,6 +194,66 @@ impl Slack {
             self.progress(e, token, text).await
         }
     }
+    /// Where this request's task command stands (see
+    /// [`crate::intern_chat::task_end`]). Only a request this worker sent can
+    /// be sent again; a worker report's turn is the computer's own.
+    pub(super) async fn task_end(
+        &self,
+        e: &Event,
+        workspace: &str,
+        session: &str,
+        status: &Value,
+    ) -> Result<TaskEnd, ApiError> {
+        let stopped = status["executionState"] == "cancelled"
+            && status["errorCode"] == "turn-interrupted"
+            && crate::intern_chat::stopped_by_person(
+                &self.pool,
+                workspace,
+                session,
+                status["createdAt"].as_i64().unwrap_or(0),
+            )
+            .await?;
+        let report = e.id.starts_with("zapper-update-");
+        let end = crate::intern_chat::task_end(status, stopped, e.attempt > 0);
+        if end != TaskEnd::Going {
+            tracing::info!(
+                team = %e.team,
+                event = %e.id,
+                workspace,
+                attempt = e.attempt,
+                execution = status["executionState"].as_str().unwrap_or(""),
+                delivery = status["deliveryState"].as_str().unwrap_or(""),
+                error_code = status["errorCode"].as_str().unwrap_or(""),
+                stopped,
+                outcome = ?end,
+                "Slack request's task ended without a result"
+            );
+        }
+        Ok(match end {
+            TaskEnd::Requeue if report => TaskEnd::Failed(REPORT_INTERRUPTED),
+            end => end,
+        })
+    }
+    /// Send a request its computer interrupted again, once, in the same
+    /// thread: a new, stable command id, the same text and source, and the
+    /// result still posted once by the regular poll.
+    pub(super) async fn requeue(&self, e: &mut Event, token: &str) -> Result<(), ApiError> {
+        e.attempt += 1;
+        let command = request_command(e);
+        // A launch's first turn is retried as a follow-up in its chat.
+        e.result_command = None;
+        e.result_message = Some(format!("{command}-message"));
+        e.asked = None;
+        e.succeeded = false;
+        self.note(
+            e,
+            token,
+            WORKING,
+            "Your cloud computer restarted while working on this, so I'm running it again.",
+        )
+        .await?;
+        self.save(e, "enqueue", 0).await
+    }
     /// Slack drops a loading status after a couple of minutes; long tasks
     /// set it again while they run.
     pub(super) async fn keep_status(&self, e: &mut Event, token: &str) {
@@ -610,11 +670,13 @@ impl Slack {
             let status = runtime
                 .task_command_status(&workspace, &access, command)
                 .await?;
-            if task_failed(&status) {
-                e.result = Some(
-                    "The task could not finish. Open Zuse to inspect it before retrying.".into(),
-                );
-                return self.save(e, "finish", 0).await;
+            match self.task_end(e, &workspace, &session, &status).await? {
+                TaskEnd::Going => {}
+                TaskEnd::Requeue => return self.requeue(e, token).await,
+                TaskEnd::Failed(text) => {
+                    e.result = Some(text.into());
+                    return self.save(e, "finish", 0).await;
+                }
             }
             return self
                 .poll_result(e, &access, token, &workspace, &session, &message)
@@ -666,7 +728,7 @@ impl Slack {
                 .await?;
                 return self.save(e, "poll", 3000).await;
             }
-            let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+            let command = request_command(e);
             let message = format!("{command}-message");
             // While the agent waits on a question, a reply in its thread is
             // the answer, not another request queued behind the blocked turn.
@@ -938,7 +1000,32 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-pub(super) use crate::intern_chat::{ACCESS_CHANGED, TRY_AGAIN, refusal_text, task_failed};
+pub(super) use crate::intern_chat::{ACCESS_CHANGED, TRY_AGAIN, TaskEnd, refusal_text};
+/// The task command a Slack request is sent as: its own id on the first
+/// send, and a distinct, stable one for the single retry, so a retried send
+/// is admitted once however often this pass runs.
+pub(super) fn request_command(e: &Event) -> String {
+    let base = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+    match e.attempt {
+        0 => base,
+        n => format!("{base}-retry{n}"),
+    }
+}
+/// Whether `turn` (a message id) is one of this request's sends.
+pub(super) fn request_turn(team: &str, event: &str, turn: &str) -> bool {
+    let base = format!("cloud-slack-{}", hash(&format!("{team}:{event}")));
+    turn.strip_suffix("-message").is_some_and(|command| {
+        command == base
+            || command
+                .strip_prefix(&base)
+                .and_then(|rest| rest.strip_prefix("-retry"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+/// Told when a worker report's turn (made by the computer, not by a Slack
+/// request) was cut off by a restart: there is no request to send again.
+const REPORT_INTERRUPTED: &str =
+    "Your cloud computer restarted while working on this. Open the chat in Zuse to continue.";
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("16 bytes"))

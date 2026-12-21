@@ -1151,6 +1151,31 @@ async fn a_team_intern_acts_as_its_owner_whoever_sent_the_message() {
     .await
     .unwrap();
     assert_eq!(sender().await.as_deref(), Some("alice"));
+    // Its scheduled check-in (2026-12-21) has no human sender and no active
+    // message: it still acts as its owner, so its first hand-off to a
+    // worker thread is admitted rather than refused as "source actor
+    // unavailable".
+    sqlx::query("DELETE FROM zuse_rust_task_command_execution WHERE workspace_id='team-w'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        crate::runtime::cloud_orchestration::orchestration_sender(&mut conn, "team-w", "chat")
+            .await
+            .unwrap(),
+        "alice"
+    );
+    drop(conn);
+    // An ordinary team chat with no message still acts as no one.
+    sqlx::raw_sql(
+        "UPDATE api_cloud_workspaces SET request_config='{}' WHERE workspace_id='team-w'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sender().await, None);
 }
 
 #[tokio::test]

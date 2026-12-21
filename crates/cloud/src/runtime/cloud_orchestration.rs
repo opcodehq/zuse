@@ -49,14 +49,21 @@ fn mutation_allowed(source: &ChatConfig, target: &ChatConfig) -> Result<(), ApiE
 
 /// The runtime credential identifies the computer. A team operation also
 /// needs the member from the current execution receipt.
-pub(super) async fn orchestration_sender(
+pub(crate) async fn orchestration_sender(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: &str,
 ) -> Result<String, ApiError> {
-    super::chat_sender(conn, workspace, session)
-        .await?
-        .ok_or_else(|| ApiError::forbidden("cloud_orchestration_source_actor_unavailable"))
+    let sender = super::chat_sender(conn, workspace, session).await?;
+    sender.ok_or_else(|| {
+        tracing::warn!(
+            workspace,
+            session,
+            code = "cloud_orchestration_source_actor_unavailable",
+            "Orchestration refused: no person this chat's turn acts as"
+        );
+        ApiError::forbidden("cloud_orchestration_source_actor_unavailable")
+    })
 }
 
 impl RuntimeControl {
