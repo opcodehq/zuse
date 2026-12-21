@@ -148,8 +148,10 @@ mod hosted_controller_tests {
         assert_eq!(observed.lock().unwrap().len(), before);
         assert!(observed.lock().unwrap().iter().all(|row| row.0 == "GET"
             && (row.1 == "/v1/cloud/context"
-                // Selecting a workspace confirms membership with a read of its team.
+                // Selecting a workspace confirms membership with a read of its
+                // team and finds it in the account's workspace list.
                 || row.1 == "/v1/workspace/team"
+                || row.1 == "/v1/workspaces"
                 || row.1.starts_with("/v1/cloud/workspaces/workspace"))));
         assert!(
             observed
