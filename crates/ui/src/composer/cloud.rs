@@ -321,10 +321,14 @@ impl Composer {
             }
             config["runtimeMode"] = json!("full-access");
         }
-        if let Some(chat_config) = state.selected_chat_row().and_then(|row| row.config.as_ref()) {
+        if let Some(chat_config) = state
+            .selected_chat_row()
+            .and_then(|row| row.config.as_ref())
+        {
             config["agent"] = serde_json::to_value(chat_config.harness).unwrap_or(Value::Null);
             config["model"] = json!(chat_config.model);
-            config["reasoning"] = serde_json::to_value(chat_config.reasoning).unwrap_or(Value::Null);
+            config["reasoning"] =
+                serde_json::to_value(chat_config.reasoning).unwrap_or(Value::Null);
             config["modelOptions"] = Value::Object(chat_config.model_options.clone());
             config["sandbox"] = serde_json::to_value(chat_config.sandbox).unwrap_or(Value::Null);
         }

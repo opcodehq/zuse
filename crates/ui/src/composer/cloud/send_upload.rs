@@ -729,7 +729,10 @@ mod tests {
                 Some(crate::queue::QueueRoute::Cloud(_))
             ));
             assert!(c.pickers.read(cx).cloud_task_choice().is_some());
-            assert!(c.cloud_command_target().is_some(), "answers go to the server");
+            assert!(
+                c.cloud_command_target().is_some(),
+                "answers go to the server"
+            );
         });
         let files = images();
         f.send("look at these", &files, cx);
@@ -738,7 +741,8 @@ mod tests {
         assert_eq!(admitted.len(), 1, "delivered once");
         assert_eq!(admitted[0]["sessionId"], "session");
         f.assert_intact(&files, true);
-        f.composer.read_with(cx, |c, _| assert!(c.failure.is_none()));
+        f.composer
+            .read_with(cx, |c, _| assert!(c.failure.is_none()));
     }
 
     #[gpui::test]

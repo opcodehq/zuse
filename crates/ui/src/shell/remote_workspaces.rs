@@ -2375,7 +2375,9 @@ mod tests {
             });
         }
         let activity = |state: &Entity<AppState>, cx: &mut gpui::VisualTestContext| {
-            state.read_with(cx, |state, _| TurnActivity::local(state, &coordinator, Utc::now()))
+            state.read_with(cx, |state, _| {
+                TurnActivity::local(state, &coordinator, Utc::now())
+            })
         };
         let sent = activity(&client, cx);
         assert_eq!(sent.line, landing, "never an empty pane after a send");

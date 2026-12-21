@@ -140,7 +140,13 @@ impl Composer {
     pub(crate) fn queue_route(&self, cx: &gpui::App) -> Option<QueueRoute> {
         self.cloud_command_target()
             .map(QueueRoute::Cloud)
-            .or_else(|| self.state.read(cx).engine().cloned().map(QueueRoute::Engine))
+            .or_else(|| {
+                self.state
+                    .read(cx)
+                    .engine()
+                    .cloned()
+                    .map(QueueRoute::Engine)
+            })
     }
 }
 
@@ -1543,7 +1549,11 @@ impl Composer {
         });
         cx.spawn(async move |this, cx| {
             let result = route
-                .call(cx.background_executor(), methods::REMOVE_QUEUED_MESSAGE, params)
+                .call(
+                    cx.background_executor(),
+                    methods::REMOVE_QUEUED_MESSAGE,
+                    params,
+                )
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);
@@ -2421,8 +2431,8 @@ impl Composer {
         // parking them in a single slot meant the next arrow tap dropped — and
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
-        cx.spawn(
-            async move |this, cx| match route.call(cx.background_executor(), method, params).await {
+        cx.spawn(async move |this, cx| {
+            match route.call(cx.background_executor(), method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.
@@ -2492,8 +2502,8 @@ impl Composer {
                     })
                     .ok();
                 }
-            },
-        )
+            }
+        })
         .detach();
     }
 }
@@ -2502,7 +2512,9 @@ impl Composer {
 mod tests {
     use zuse_rpc::methods;
 
-    use super::{queue_action_failure_message, queue_action_needs_host, queue_mutation_acknowledged};
+    use super::{
+        queue_action_failure_message, queue_action_needs_host, queue_mutation_acknowledged,
+    };
 
     /// ZAP-42. A queue failure reads as our sentence then the engine's,
     /// never one nested in the other's parentheses (2026-12-21).

@@ -4767,7 +4767,10 @@ impl AppState {
             return false;
         };
         // A host clock ahead of this one counts as just now.
-        let age = now.signed_duration_since(completed).num_milliseconds().max(0);
+        let age = now
+            .signed_duration_since(completed)
+            .num_milliseconds()
+            .max(0);
         age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
     }
 
