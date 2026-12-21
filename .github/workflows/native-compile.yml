@@ -79,7 +79,10 @@ jobs:
       - if: inputs.os == 'zuse-mac'
         name: Use the Mac's Go toolchain
         run: |
-          go_bin=$(command -v go || [ -x /opt/homebrew/bin/go ] && echo /opt/homebrew/bin/go || [ -x /usr/local/go/bin/go ] && echo /usr/local/go/bin/go || true)
+          go_bin=
+          for candidate in "$(command -v go || true)" /opt/homebrew/bin/go /usr/local/go/bin/go; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then go_bin=$candidate; break; fi
+          done
           if [ -z "$go_bin" ]; then
             echo "::error::Install Go 1.26+ on this Mac (for example: brew install go)"
             exit 1
