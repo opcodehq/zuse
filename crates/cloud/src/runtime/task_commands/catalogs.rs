@@ -70,7 +70,7 @@ impl Policy {
         for catalog in std::iter::once(&mut self.catalog).chain(self.catalogs.values_mut()) {
             if agents::agent(&catalog.id) == Some(provider) {
                 let harness = catalog.id;
-                changed |= catalog.merge_live(
+                changed |= catalog.merge_discovered(
                     models
                         .iter()
                         .filter(|m| support.allows(harness, &m.id))
@@ -90,6 +90,45 @@ impl Policy {
 }
 
 impl RuntimeControl {
+    /// `POST …/runtime/agent-models`: what the computer's signed-in agent
+    /// advertises, kept for the connection this computer runs it with. Only
+    /// the computer's own runtime may report, and only for a connection the
+    /// computer is bound to; the list feeds pickers through `live_models`.
+    pub(crate) async fn record_advertised_models(
+        &self,
+        id: &str,
+        credential: &str,
+        report: &zuse_protocol::cloud_catalog::AdvertisedModels,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        if !report.valid() {
+            return Err(ApiError::bad_request("invalid_advertised_models"));
+        }
+        let refusal = || ApiError::forbidden("advertised_models_binding_missing");
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(refusal)?;
+        super::super::mailbox::runtime_auth(&row, credential, now)?;
+        let config = &row["request_config"];
+        let agent = report.agent.as_str();
+        if config["agent"] != agent && config["agentConnectionBindings"].get(agent).is_none() {
+            return Err(refusal());
+        }
+        let binding =
+            super::super::grants::agents::selected(config, agent, required(&row, "account_id")?)?
+                .ok_or_else(refusal)?;
+        crate::connections::advertised::record(
+            &self.pool,
+            &binding.owner_id,
+            &binding.connection_id,
+            report,
+        )
+        .await
+    }
     pub(in crate::runtime) fn catalog_update(policy: &Policy, revision: i64) -> CatalogUpdate {
         CatalogUpdate {
             version: 1,
@@ -132,7 +171,7 @@ impl RuntimeControl {
                 } else {
                     policy.agent.as_str()
                 };
-                for provider in ["codex", "grok", "claude"] {
+                for provider in ["codex", "grok", "claude", "antigravity"] {
                     if provider != initial
                         && row["request_config"]["agentConnectionBindings"]
                             .get(provider)
@@ -241,6 +280,40 @@ mod tests {
         assert_eq!(after.providers[0].models[1].id, "future");
         assert_eq!(after.providers[0].models[0].label, "Certified");
         assert_eq!(policy.installed_catalogs().len(), 1);
+    }
+
+    /// Prod 2026-12-21: an Antigravity chat's computer could only run the
+    /// base's two curated models. What its agy advertises joins the policy
+    /// in the local order, computers accept the update, and a picked row
+    /// resolves (the computer maps row + level to agy's variant id).
+    #[test]
+    fn advertised_antigravity_models_join_the_policy_and_extend_the_computers_catalog() {
+        let support = CliSupport::default();
+        let curated: zuse_protocol::cloud_catalog::CloudAgentModels = serde_json::from_str(
+            include_str!("../../../../../infra/cloud/managed-base-antigravity-catalog.json"),
+        )
+        .unwrap();
+        let mut policy: Policy = serde_json::from_value(json!({"agent":"antigravity","connectionId":"g","connectionOwnerId":"owner","runtimeMode":"full-access","initialModel":"gemini-3.7-flash","reasoning":null,"modelOptions":{},"catalog":curated})).unwrap();
+        let before = RuntimeControl::catalog_update(&policy, 1);
+        let local = crate::connections::advertised::local_antigravity_list();
+        assert!(policy.extend_models("antigravity", local.clone(), &support));
+        assert!(!policy.extend_models("antigravity", local.clone(), &support));
+        let after = RuntimeControl::catalog_update(&policy, 2);
+        assert!(after.extends(&before), "computers accept it");
+        let catalog = &after.catalogs["antigravity"];
+        let ids: Vec<_> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        let local_ids: Vec<_> = local.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, local_ids);
+        let neon = catalog.resolve_model("gemini-4-neon").unwrap();
+        assert_eq!(neon.label, "Gemini 4 Neon");
+        assert!(neon.description.is_none(), "no New tag: local shows none");
+        let offered = policy.offer_catalog(&support);
+        assert!(
+            offered.providers[0]
+                .models
+                .iter()
+                .any(|m| m.id == "gemini-4-neon")
+        );
     }
 
     /// Prod 2026-12-18 06:12Z: discovering Codex models for an account with

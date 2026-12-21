@@ -173,6 +173,24 @@ pub(super) async fn resume_usage(
         .await?;
     Ok(Json(json!({"authorized":true})))
 }
+/// The models the computer's signed-in agent advertises (Antigravity).
+pub(super) async fn advertised_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<zuse_protocol::cloud_catalog::AdvertisedModels>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(report) = body.map_err(|_| ApiError::bad_request("invalid_advertised_models"))?;
+    let changed = runtime(&state)?
+        .record_advertised_models(
+            &id,
+            runtime_bearer(&headers)?,
+            &report,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    Ok(Json(json!({"recorded":true,"changed":changed})))
+}
 pub(super) async fn asset_chunk(
     State(state): State<AppState>,
     headers: HeaderMap,

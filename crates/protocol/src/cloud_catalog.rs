@@ -45,6 +45,30 @@ impl CloudAgentModels {
         }
         self.models.len() != before
     }
+    /// Add what discovery found for this agent. An agent that lists its own
+    /// models ([`advertises_own_models`]) gets exactly that list, in its order
+    /// and with its labels and levels, as the local picker shows it; models it
+    /// no longer advertises stay after it, unchanged, so a computer holding
+    /// them keeps accepting the catalog ([`CatalogUpdate::extends`]). Every
+    /// other agent goes through [`Self::merge_live`]. Whether anything changed.
+    pub fn merge_discovered(&mut self, models: Vec<Model>) -> bool {
+        if !advertises_own_models(self.id) {
+            return self.merge_live(models);
+        }
+        let before = self.models.clone();
+        let mut previous = std::mem::take(&mut self.models);
+        for model in models.into_iter().filter(|m| valid_model_id(&m.id)) {
+            if self.models.iter().any(|m| m.id == model.id) {
+                continue;
+            }
+            match previous.iter().position(|m| m.id == model.id) {
+                Some(index) => self.models.push(previous.remove(index)),
+                None => self.models.push(model),
+            }
+        }
+        self.models.append(&mut previous);
+        self.models != before
+    }
     pub fn has_models_and_valid_default(&self) -> bool {
         !self.models.is_empty()
             && (self.resolve_model(&self.default_model).is_some()
@@ -150,6 +174,51 @@ impl CatalogUpdate {
     }
 }
 
+/// Agents whose model list is what the agent itself advertises once signed
+/// in (Antigravity's ACP model options), not a provider endpoint. The cloud
+/// learns it from the computer that runs the agent, through
+/// [`AdvertisedModels`], and shows it as the local picker does.
+pub fn advertises_own_models(harness: HarnessId) -> bool {
+    matches!(harness, HarnessId::Antigravity)
+}
+
+/// The most models one advertised list may carry.
+pub const ADVERTISED_MODELS_LIMIT: usize = 64;
+
+/// `POST /v1/cloud/workspaces/{id}/runtime/agent-models`: the picker rows a
+/// computer's signed-in agent advertises, built by the same code the local
+/// engine uses (`AcpHarness::model_catalog`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvertisedModels {
+    pub agent: String,
+    pub models: Vec<Model>,
+}
+
+impl AdvertisedModels {
+    /// Bounded, printable, and only for an agent that advertises its own list.
+    pub fn valid(&self) -> bool {
+        let short = |s: &str| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control);
+        let harness = match self.agent.as_str() {
+            "antigravity" => HarnessId::Antigravity,
+            _ => return false,
+        };
+        advertises_own_models(harness)
+            && !self.models.is_empty()
+            && self.models.len() <= ADVERTISED_MODELS_LIMIT
+            && self.models.iter().enumerate().all(|(index, model)| {
+                valid_model_id(&model.id)
+                    && short(&model.label)
+                    && model.description.as_deref().is_none_or(|d| d.len() <= 400)
+                    && model.reasoning_levels.len() <= 8
+                    && model.options.len() <= 8
+                    && !model.unlimited
+                    && !self.models[..index].iter().any(|m| m.id == model.id)
+            })
+            && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 48 * 1024)
+    }
+}
+
 /// Model ids are passed as arguments/protocol strings, never shell text.
 pub fn valid_model_id(id: &str) -> bool {
     !id.is_empty()
@@ -176,6 +245,68 @@ mod tests {
         assert_eq!(base.default_model, "old");
         assert_eq!(base.models[0].label, "Certified");
         assert_eq!(base.models[1].description.as_deref(), Some("New"));
+    }
+    /// Prod 2026-12-21: cloud listed only the base's two curated Antigravity
+    /// models while the same account listed Gemini 4 Neon locally.
+    #[test]
+    fn an_advertised_list_is_shown_in_its_order_and_still_extends_the_old_catalog() {
+        let level = |levels: &[&str]| -> serde_json::Value { serde_json::json!(levels) };
+        let mut curated: CloudAgentModels = serde_json::from_value(serde_json::json!({
+            "id":"antigravity","name":"Antigravity","defaultModel":"gemini-3.7-flash","models":[
+                {"id":"gemini-3.7-flash","label":"Gemini 3.7 Flash","reasoningLevels":level(&["low","medium","high"])},
+                {"id":"gemini-3.1-pro","label":"Gemini 3.1 Pro","reasoningLevels":level(&["low","high"])},
+                {"id":"gemini-retired","label":"Gemini Retired"}]}))
+        .unwrap();
+        let advertised: Vec<Model> = serde_json::from_value(serde_json::json!([
+            {"id":"gemini-4-neon","label":"Gemini 4 Neon","reasoningLevels":level(&["low","high"])},
+            {"id":"gemini-3.7-flash","label":"Gemini 3.7 Flash","reasoningLevels":level(&["low","medium","high"])},
+            {"id":"gemini-3.1-pro","label":"Gemini 3.1 Pro","reasoningLevels":level(&["low","high"])}]))
+        .unwrap();
+        let before = CatalogUpdate {
+            version: 1,
+            policy_revision: 1,
+            catalogs: [("antigravity".into(), curated.clone())].into(),
+        };
+        assert!(curated.merge_discovered(advertised.clone()));
+        let ids: Vec<_> = curated.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini-4-neon",
+                "gemini-3.7-flash",
+                "gemini-3.1-pro",
+                "gemini-retired"
+            ]
+        );
+        assert_eq!(curated.models[..3], advertised[..], "no New tag, same rows");
+        assert_eq!(curated.default_model, "gemini-3.7-flash");
+        assert!(!curated.merge_discovered(advertised), "idempotent");
+        let after = CatalogUpdate {
+            version: 1,
+            policy_revision: 2,
+            catalogs: [("antigravity".into(), curated)].into(),
+        };
+        assert!(
+            after.extends(&before),
+            "computers accept the reordered list"
+        );
+        let report = AdvertisedModels {
+            agent: "antigravity".into(),
+            models: after.catalogs["antigravity"].models.clone(),
+        };
+        assert!(report.valid());
+        let mut wrong_agent = report.clone();
+        wrong_agent.agent = "codex".into();
+        assert!(
+            !wrong_agent.valid(),
+            "only agents that advertise their own list"
+        );
+        let mut duplicate = report.clone();
+        duplicate.models.push(duplicate.models[0].clone());
+        assert!(!duplicate.valid());
+        let mut unlimited = report;
+        unlimited.models[0].unlimited = true;
+        assert!(!unlimited.valid(), "a computer never grants Unlimited");
     }
     #[test]
     fn updates_only_extend_the_same_installed_catalog() {
