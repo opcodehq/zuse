@@ -2446,6 +2446,63 @@ mod tests {
         );
     }
 
+    /// The Interns icon with a teammate's cloud Intern known but not read
+    /// yet shows the Interns list, never New Intern, and opens that Intern
+    /// on its own computer once its record arrives. (ZAP-40)
+    #[gpui::test]
+    fn the_interns_icon_never_opens_new_intern_while_interns_load(cx: &mut TestAppContext) {
+        use crate::shell::navigation_rail::ListSection;
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller.clone());
+        let _entered = runtime.enter();
+        state.update(cx, |state, _| {
+            state.set_test_engine(
+                crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(controller))
+                    .with_test_capabilities(&[zuse_protocol::interns::CAPABILITY]),
+            );
+            state.set_cloud_interns_listed(true);
+            // A team Intern: its computer is listed, its record not read yet.
+            state.cloud_intern_computers.insert(
+                "seo".into(),
+                serde_json::json!({"workspaceId": "seo-computer", "owned": false}),
+            );
+        });
+        root.update(cx, |shell, cx| {
+            shell.settings.experimental_navigation_rail = true;
+            assert!(
+                !shell.intern_computer_choices(cx).is_empty(),
+                "New Intern could open here"
+            );
+            assert!(!shell.state.read(cx).intern_list_settled());
+            shell.open_interns(cx);
+            assert_ne!(shell.route, Route::Intern, "never New Intern while loading");
+            assert_eq!(shell.list_section(cx), ListSection::Interns);
+            assert!(shell.awaiting_intern(cx));
+        });
+        pump_cloud(&runtime, cx);
+        root.read_with(cx, |shell, _| assert_ne!(shell.route, Route::Intern));
+
+        // Its record arrives: the Intern opens, on its own computer.
+        list_seo_intern(&state, cx);
+        pump_cloud(&runtime, cx);
+        let key = crate::computers::cloud_key("seo-computer");
+        root.read_with(cx, |shell, cx| {
+            assert_ne!(shell.route, Route::Intern);
+            assert_eq!(shell.front_key(cx), key, "the Intern opened");
+        });
+
+        // Clicked again from Threads, with it listed: the Intern again.
+        root.update(cx, |shell, cx| {
+            shell.open_threads(cx);
+            shell.open_interns(cx);
+        });
+        pump_cloud(&runtime, cx);
+        root.read_with(cx, |shell, cx| {
+            assert_ne!(shell.route, Route::Intern);
+            assert_eq!(shell.front_key(cx), key);
+        });
+    }
+
     /// A cloud Intern's panels read its computer's own engine, as a local
     /// Intern's read this computer's: a background agent's live transcript
     /// (never the saved snapshot) and the Intern's usage (never $0.00 from

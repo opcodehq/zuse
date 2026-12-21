@@ -56,6 +56,54 @@ pub(super) struct LastConversations {
     thread: Option<LastThread>,
     /// The computer's key and the chat on it.
     intern: Option<(String, String)>,
+    /// The Interns icon was clicked while the Intern lists were still
+    /// loading: the list shows (with nothing in front changed) until what
+    /// was in front changes, and the first Intern to arrive opens.
+    awaiting_intern: Option<FrontMark>,
+}
+
+/// What is in front: the page, and the conversation on it.
+type FrontMark = (Route, Option<crate::computers::ChatRef>, Option<String>);
+
+/// Where a click on the Interns icon goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InternsTab {
+    /// An Intern's chat: the computer's key and the chat on it.
+    Open(String, String),
+    /// The list alone: Interns may exist that have not loaded yet.
+    List,
+    /// The New Intern page: every list is in and none has an Intern.
+    New,
+}
+
+/// The one decision behind the Interns icon. `listed` is every listed
+/// Intern with its computer's key, in list order; `settled` says every list
+/// is complete. The last opened Intern wins if still listed, else the first;
+/// with none listed, New Intern only once the lists are settled, never
+/// while one is loading or a cloud or team Intern is known but not read
+/// yet (ZAP-40).
+pub(super) fn interns_tab_target(
+    last: Option<&(String, String)>,
+    listed: &[(String, &zuse_protocol::interns::Intern)],
+    settled: bool,
+) -> InternsTab {
+    let is_last = |intern: &zuse_protocol::interns::Intern| {
+        last.is_some_and(|(_, last)| {
+            intern.coordinator_chat_id == *last
+                || intern.previous_coordinator_chats.contains(last)
+                || intern.workers.iter().any(|worker| worker.chat_id == *last)
+        })
+    };
+    if let Some((computer, chat)) = last.filter(|_| listed.iter().any(|(_, z)| is_last(z))) {
+        return InternsTab::Open(computer.clone(), chat.clone());
+    }
+    match listed.first() {
+        Some((computer, intern)) => {
+            InternsTab::Open(computer.clone(), intern.coordinator_chat_id.clone())
+        }
+        None if settled => InternsTab::New,
+        None => InternsTab::List,
+    }
 }
 
 impl Route {
@@ -125,7 +173,81 @@ impl Shell {
         if !self.rail_enabled() || !self.state.read(cx).interns_enabled(cx) {
             return ListSection::Threads;
         }
+        if self.awaiting_intern(cx) {
+            return ListSection::Interns;
+        }
         self.front_section(cx)
+    }
+
+    fn front_mark(&self, cx: &App) -> FrontMark {
+        let cloud = self
+            .chat(cx)
+            .front
+            .cloud()
+            .map(|view| view.read(cx).target.initial_session.clone());
+        (self.route, self.front_chat(cx), cloud)
+    }
+
+    /// Whether the Interns list shows for a click still waiting on its lists.
+    pub(super) fn awaiting_intern(&self, cx: &App) -> bool {
+        self.last_conversations
+            .awaiting_intern
+            .as_ref()
+            .is_some_and(|mark| *mark == self.front_mark(cx))
+    }
+
+    /// Every listed Intern's computer key and coordinator chat, and whether
+    /// every computer's Intern list is complete.
+    fn interns_tab_lists(&self, cx: &App) -> (Vec<(String, zuse_protocol::interns::Intern)>, bool) {
+        let mut listed = Vec::new();
+        let mut settled = true;
+        for on in self.row_computers(cx) {
+            let state = on.source.client(cx);
+            let state = state.read(cx);
+            settled &= state.intern_list_settled();
+            for intern in self.listed_interns(state) {
+                listed.push((on.key.clone(), intern.clone()));
+            }
+        }
+        (listed, settled)
+    }
+
+    /// After a state change: if the Interns icon waits on its lists, check
+    /// them once this update is done.
+    pub(super) fn recheck_awaited_intern(&mut self, cx: &mut Context<Self>) {
+        if self.last_conversations.awaiting_intern.is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |shell, cx| shell.open_awaited_intern(cx));
+        });
+    }
+
+    /// Once the Interns icon's list arrives, open the Intern it would have.
+    pub(super) fn open_awaited_intern(&mut self, cx: &mut Context<Self>) {
+        if !self.awaiting_intern(cx) {
+            self.last_conversations.awaiting_intern = None;
+            return;
+        }
+        let (listed, settled) = self.interns_tab_lists(cx);
+        if listed.is_empty() && !settled {
+            return;
+        }
+        // Settled with none: the list stays, its New Intern button there.
+        self.last_conversations.awaiting_intern = None;
+        if let InternsTab::Open(computer, chat) = interns_tab_target(
+            self.last_conversations.intern.as_ref(),
+            &listed
+                .iter()
+                .map(|(k, z)| (k.clone(), z))
+                .collect::<Vec<_>>(),
+            settled,
+        ) {
+            self.open_intern_chat_on(&computer, chat, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Note the conversation in front, so its section's icon returns to it.
@@ -237,25 +359,24 @@ impl Shell {
             }
             return;
         }
-        let last = self.last_conversations.intern.clone();
-        let mut first = None;
-        let mut last_listed = false;
-        for on in self.row_computers(cx) {
-            let state = on.source.client(cx);
-            let state = state.read(cx);
-            for intern in self.listed_interns(state) {
-                let chat = &intern.coordinator_chat_id;
-                first.get_or_insert_with(|| (on.key.clone(), chat.clone()));
-                last_listed |= last.as_ref().is_some_and(|(_, last)| {
-                    last == chat
-                        || intern.previous_coordinator_chats.contains(last)
-                        || intern.workers.iter().any(|worker| worker.chat_id == *last)
-                });
+        let (listed, settled) = self.interns_tab_lists(cx);
+        let listed: Vec<_> = listed.iter().map(|(k, z)| (k.clone(), z)).collect();
+        match interns_tab_target(self.last_conversations.intern.as_ref(), &listed, settled) {
+            InternsTab::Open(computer, chat) => {
+                self.last_conversations.awaiting_intern = None;
+                self.open_intern_chat_on(&computer, chat, cx)
             }
-        }
-        match last.filter(|_| last_listed).or(first) {
-            Some((computer, chat)) => self.open_intern_chat_on(&computer, chat, cx),
-            None => self.pick_new_intern_computer(cx),
+            // Interns may still arrive: show their list, never New Intern.
+            InternsTab::List => {
+                if !self.route.shows_list() {
+                    self.return_to_front(cx);
+                } else if self.settings.sidebar_collapsed {
+                    self.toggle_sidebar(cx);
+                }
+                self.last_conversations.awaiting_intern = Some(self.front_mark(cx));
+                cx.notify();
+            }
+            InternsTab::New => self.pick_new_intern_computer(cx),
         }
     }
 
@@ -466,6 +587,19 @@ impl Shell {
         for on in self.row_computers(cx) {
             rows.push(self.render_intern_sidebar_rows(&on, theme, cx));
         }
+        // Clicked before any list arrived: say so rather than look empty.
+        if self.awaiting_intern(cx) {
+            rows.push(
+                div()
+                    .debug_selector(|| "interns-loading".into())
+                    .px(px(16.0))
+                    .py(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child("Loading Interns…")
+                    .into_any_element(),
+            );
+        }
         let list = div()
             .id("interns-list")
             .debug_selector(|| "interns-list".into())
@@ -565,4 +699,57 @@ fn rail_button(
                     }),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InternsTab, interns_tab_target};
+
+    fn intern(id: &str) -> zuse_protocol::interns::Intern {
+        let mut intern = zuse_protocol::interns::launch_placeholder(&serde_json::json!({
+            "internId": id, "commandId": format!("intern-launch-{id}"),
+            "action": {"type": "create", "config": {"name": id, "purpose": "",
+                "homeDeviceId": "d", "workerDeviceId": "d", "repositories": [],
+                "coordinatorModel": {"harness": "mock", "model": "mock"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}
+        }))
+        .unwrap();
+        intern.coordinator_chat_id = format!("intern-{id}");
+        intern
+    }
+
+    /// The Interns icon opens the last opened Intern, else the first; New
+    /// Intern only when every list is in and empty. A list still loading,
+    /// or a cloud or team Intern not read yet, shows the list. (ZAP-40)
+    #[test]
+    fn the_interns_icon_opens_new_intern_only_for_a_loaded_empty_list() {
+        let (a, b) = (intern("a"), intern("b"));
+        let listed = vec![("local".to_owned(), &a), ("cloud:w".to_owned(), &b)];
+        let open = |key: &str, chat: &str| InternsTab::Open(key.into(), chat.into());
+        for settled in [true, false] {
+            assert_eq!(
+                interns_tab_target(None, &listed, settled),
+                open("local", "intern-a")
+            );
+            let last = ("cloud:w".to_owned(), "intern-b".to_owned());
+            assert_eq!(
+                interns_tab_target(Some(&last), &listed, settled),
+                open("cloud:w", "intern-b")
+            );
+            // One no longer listed: the first instead.
+            let gone = ("local".to_owned(), "intern-gone".to_owned());
+            assert_eq!(
+                interns_tab_target(Some(&gone), &listed, settled),
+                open("local", "intern-a")
+            );
+        }
+        let last = ("local".to_owned(), "intern-a".to_owned());
+        assert_eq!(
+            interns_tab_target(Some(&last), &[], false),
+            InternsTab::List
+        );
+        assert_eq!(interns_tab_target(None, &[], false), InternsTab::List);
+        assert_eq!(interns_tab_target(Some(&last), &[], true), InternsTab::New);
+        assert_eq!(interns_tab_target(None, &[], true), InternsTab::New);
+    }
 }

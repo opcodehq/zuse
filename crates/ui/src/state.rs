@@ -1271,6 +1271,10 @@ pub struct AppState {
     pub(crate) cloud_intern_computers: HashMap<String, serde_json::Value>,
     cloud_intern_watch: Option<Task<()>>,
     cloud_intern_scope: Option<(String, Option<String>)>,
+    /// The account's cloud Intern computers have been listed for the current
+    /// scope at least once; until then the account may have cloud Interns
+    /// this app has not seen yet.
+    cloud_interns_listed: bool,
     /// The cloud conversations and Interns this app learned are gone (see
     /// [`Self::conversation_gone`]).
     ended: conversation_end::EndedConversations,
@@ -1640,6 +1644,7 @@ impl AppState {
             cloud_intern_computers: HashMap::new(),
             cloud_intern_watch: None,
             cloud_intern_scope: None,
+            cloud_interns_listed: false,
             ended: Default::default(),
             interns_loaded: HashSet::new(),
             interns_watching_since: None,
@@ -2634,6 +2639,7 @@ impl AppState {
         mut snapshots: HashMap<String, Vec<zuse_protocol::interns::InternSnapshot>>,
     ) {
         use zuse_protocol::interns::{ComputerStatus, launch_placeholder};
+        self.cloud_interns_listed = true;
         let computers: Vec<(String, &serde_json::Value, &serde_json::Value, bool)> =
             listed["internComputers"]
                 .as_array()
@@ -2887,6 +2893,38 @@ impl AppState {
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
+    /// Whether this state's Intern list is complete, so an empty list means
+    /// the account truly has no Interns here: every watched computer's list
+    /// arrived (or its grace ran out), the account's cloud Intern computers
+    /// were listed, and each listed cloud Intern's own record was read. A
+    /// list still loading, or a cloud or team Intern known but not read yet,
+    /// is never "no Interns" (ZAP-40).
+    pub(crate) fn intern_list_settled(&self) -> bool {
+        let watches_due = !self.sidebar_only
+            && !self.single_chat_only
+            && self.interns_watching_since.is_none()
+            && self.engine.as_ref().is_some_and(|engine| {
+                engine
+                    .engine_info()
+                    .supports(zuse_protocol::interns::CAPABILITY)
+            });
+        let cloud_pending = self.cloud_intern_watch.is_some()
+            && self.cloud_user_id().is_some()
+            && !self.cloud_interns_listed;
+        let cloud_unread = self
+            .cloud_intern_computers
+            .keys()
+            .any(|id| !self.interns.iter().any(|intern| &intern.id == id));
+        !watches_due && !self.intern_lists_loading() && !cloud_pending && !cloud_unread
+    }
+
+    /// Test seam: the account's cloud Intern computers were (or were not)
+    /// listed yet.
+    #[cfg(test)]
+    pub(crate) fn set_cloud_interns_listed(&mut self, listed: bool) {
+        self.cloud_interns_listed = listed;
+    }
+
     /// Whether the user may delete Intern `id`: every Intern except a team
     /// cloud Intern someone else owns, which teammates may only talk to.
     pub(crate) fn owns_intern(&self, id: &str) -> bool {
@@ -2912,6 +2950,7 @@ impl AppState {
             self.interns
                 .retain(|z| !self.cloud_intern_workspaces.contains_key(&z.id));
             self.cloud_intern_workspaces.clear();
+            self.cloud_interns_listed = false;
             self.cloud_intern_snapshots.clear();
             self.cloud_intern_computers.clear();
             self.cloud_intern_computers.clear();
@@ -2949,6 +2988,7 @@ impl AppState {
                                 .interns
                                 .retain(|z| !state.cloud_intern_workspaces.contains_key(&z.id));
                             state.cloud_intern_workspaces.clear();
+                            state.cloud_interns_listed = false;
                             state.cloud_intern_snapshots.clear();
                             state.cloud_intern_computers.clear();
                             cx.notify();
@@ -5268,6 +5308,7 @@ impl AppState {
                 self.intern_watches.clear();
                 self.cloud_intern_watch = None;
                 self.cloud_intern_workspaces.clear();
+                self.cloud_interns_listed = false;
                 self.cloud_intern_snapshots.clear();
                 self.cloud_intern_computers.clear();
                 self.cloud_intern_computers.clear();
@@ -5297,6 +5338,7 @@ impl AppState {
         self.intern_watches.clear();
         self.cloud_intern_watch = None;
         self.cloud_intern_workspaces.clear();
+        self.cloud_interns_listed = false;
         self.cloud_intern_snapshots.clear();
         self.cloud_intern_computers.clear();
         self.interns_loaded.clear();
