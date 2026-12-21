@@ -1152,6 +1152,11 @@ pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
 /// that never comes back reads as "Not delivered" with Retry, never
 /// "Sending" forever; once it is back, the message gets its full grace.
 pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
+/// How long a turn that completed keeps its working line while its reply
+/// is still on its way here. A computer read through a relay (another
+/// computer, a cloud Intern's) reports the turn settled before its
+/// transcript frame lands; the line bridges that, never longer than this.
+pub const REPLY_LANDING_MS: i64 = 15_000;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
 #[derive(Default)]
@@ -4286,6 +4291,17 @@ impl AppState {
         self.rebuild_queue();
     }
 
+    /// The revision the server gave a row this app just queued in `chat`,
+    /// before any queue read lists it. One place for a cloud chat's and a
+    /// cloud computer's (an Intern's) sends.
+    pub(crate) fn remember_queued_revision(&mut self, chat: &str, id: &str, revision: i64) {
+        if revision > 0 {
+            self.cloud_queue_revisions
+                .entry((chat.to_owned(), id.to_owned()))
+                .or_insert(revision);
+        }
+    }
+
     /// [`Self::queue`]: the host's rows, minus rows just removed here, then
     /// this app's queued cloud messages the host doesn't list yet, in the
     /// order they were sent. A message leaves the optimistic list once the
@@ -4876,6 +4892,30 @@ impl AppState {
         self.sessions.iter().find(|s| s.chat_id == chat_id)
     }
 
+    /// The turn in `chat` completed (`last_completed_turn_at`, set only for
+    /// a turn that finished, never for Stop or a failure) under
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
+    /// newest message yet. Its working line stays until the reply is drawn
+    /// (ZAP-43): a relayed computer's session row settles before its
+    /// transcript frame lands, and the line used to vanish for seconds.
+    pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return false;
+        }
+        let Some(session) = self.session_for(chat) else {
+            return false;
+        };
+        if session.status != zuse_protocol::SessionStatus::Idle {
+            return false;
+        }
+        let Some(completed) = session.last_completed_turn_at else {
+            return false;
+        };
+        // A host clock ahead of this one counts as just now.
+        let age = now.signed_duration_since(completed).num_milliseconds().max(0);
+        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+    }
+
     /// Staleness-checked status dot for a chat row. A send in flight reads as
     /// Working (see [`Self::display_status_for`]).
     pub fn indicator_for(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
@@ -4956,7 +4996,13 @@ impl AppState {
                 ]
                 .map(|(from, grace)| from + chrono::TimeDelta::milliseconds(grace + 1))
             });
-        stale.chain(offline).chain(grace)
+        // A completed turn's line bridging its reply goes at its deadline.
+        let landing = self.sessions.iter().filter_map(|session| {
+            session
+                .last_completed_turn_at
+                .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
+        });
+        stale.chain(offline).chain(grace).chain(landing)
     }
 
     /// Notify this entity at every clock-driven transition, so each state
@@ -7782,6 +7828,24 @@ fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
     zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
 }
 
+/// Whether the transcript shows a reply to its newest user message: an
+/// assistant entry after it with text to read. A transcript with no user
+/// message has nothing waiting.
+pub(crate) fn reply_drawn(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
+    let Some(asked) = transcript
+        .iter()
+        .rposition(|entry| entry.role == zuse_model::MessageRole::User)
+    else {
+        return true;
+    };
+    transcript[asked + 1..].iter().any(|entry| {
+        entry.role == zuse_model::MessageRole::Assistant
+            && entry.parts.iter().any(|part| {
+                matches!(part, zuse_model::MessagePart::Text { text, .. } if !text.trim().is_empty())
+            })
+    })
+}
+
 /// The selected chat's pending-message queue, straight off its doc. Whole-list
 /// frames (the queue is a handful of rows at most), retried like the transcript
 /// watch — a queue that silently stopped updating would show messages the host
@@ -8939,6 +9003,56 @@ mod tests {
             remote_repository: None,
             created_at: base + TimeDelta::minutes(created_min),
         }
+    }
+
+    /// ZAP-43. The bridge between a completed turn and its reply has a
+    /// deadline, and only a completed turn opens it: Stop or a failure
+    /// (which never stamp `last_completed_turn_at`) shows no line.
+    #[test]
+    fn a_completed_turn_bridges_its_reply_only_until_the_deadline() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        state.transcript = vec![user_entry("asked")];
+        let session = |completed: Option<DateTime<Utc>>| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: completed,
+            last_urgent_at: None,
+            last_completed_turn: completed.map(|_| "turn".into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session(Some(now))];
+        assert!(state.reply_landing("c", now));
+        assert!(!state.reply_landing("other", now));
+        assert!(
+            !state.reply_landing("c", now + TimeDelta::milliseconds(REPLY_LANDING_MS)),
+            "never past its deadline"
+        );
+        assert_eq!(
+            state.next_clock_transition(now),
+            Some(now + TimeDelta::milliseconds(REPLY_LANDING_MS)),
+            "the line goes at its deadline without a frame"
+        );
+        state.sessions = vec![session(None)];
+        assert!(!state.reply_landing("c", now), "Stop or a failure");
+        state.sessions = vec![session(Some(now))];
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript.push(answer);
+        assert!(!state.reply_landing("c", now), "drawn");
     }
 
     fn user_entry(id: &str) -> SessionMessageEntry {
