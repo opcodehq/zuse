@@ -2117,8 +2117,8 @@ async fn entitlements(
         let access = state.access(&headers, AccessKind::Membership).await?;
         let now = chrono::Utc::now().timestamp_millis();
         let mut conn = state.store.pool.acquire().await?;
-        let ent = crate::billing::workspace_plan::entitlement(&mut conn, &access.owner_id, now)
-            .await?;
+        let ent =
+            crate::billing::workspace_plan::entitlement(&mut conn, &access.owner_id, now).await?;
         return Ok(Json(json!({
             "subscribed": ent.subscription_visible,
             "canRunCloud": ent.can_run_cloud,
