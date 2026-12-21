@@ -66,6 +66,52 @@
     },
     {
       "description": "Best for everyday, complex tasks",
+      "id": "claude-opus-5-6",
+      "label": "Opus 5.6",
+      "options": [
+        {
+          "choices": [
+            {
+              "id": "200k",
+              "label": "200K"
+            },
+            {
+              "id": "1m",
+              "label": "1M"
+            }
+          ],
+          "defaultChoice": "200k",
+          "id": "contextWindow",
+          "label": "Context Window"
+        },
+        {
+          "choices": [
+            {
+              "id": "off",
+              "label": "Off"
+            },
+            {
+              "id": "on",
+              "label": "On"
+            }
+          ],
+          "defaultChoice": "off",
+          "id": "fastMode",
+          "label": "Fast Mode"
+        }
+      ],
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+        "ultrathink"
+      ]
+    },
+    {
+      "description": "Previous generation Opus",
       "id": "claude-opus-5-5",
       "label": "Opus 5.5",
       "options": [
@@ -111,7 +157,7 @@
       ]
     },
     {
-      "description": "Previous generation Opus",
+      "description": "Older generation Opus",
       "id": "claude-opus-4-8",
       "label": "Opus 4.8",
       "options": [
