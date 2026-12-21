@@ -32,9 +32,12 @@ test("seat prices show only when seats are billed", () => {
   );
 });
 test("deleting needs the workspace's name", () => {
-  const change = deletion("org", "Acme", 1, "key");
+  const change = deletion("org", "Acme", { retainedResources: 1, nativeChats: 2, teammates: 3, pendingInvitations: 1, activeSubscription: true }, "key");
   assert.deepEqual([confirmed(change, "acme"), confirmed(change, " Acme ")], [false, true]);
-  assert.match(change.message, /1 kept cloud computer will be cleaned up\.$/);
+  assert.match(change.message, /1 cloud computer and 2 workspace chats/);
+  assert.match(change.message, /removes 3 teammates and cancels 1 pending invite/);
+  assert.match(change.message, /personal AI subscriptions aren't affected/);
+  assert.match(change.message, /cancels the active workspace subscription/);
   assert.equal(change.body.confirmWorkspaceId, "org");
 });
 test("transport failures become something to act on", () => {

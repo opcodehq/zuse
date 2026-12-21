@@ -62,7 +62,10 @@ fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div
 
 fn footer() -> Div {
     div()
-        .pt(px(4.))
+        .mt(px(4.))
+        .pt(px(14.))
+        .border_t_1()
+        .border_color(look::hairline())
         .flex()
         .items_center()
         .justify_end()
@@ -156,12 +159,13 @@ impl TeamCard {
         let Some(confirmation) = self.confirmation.clone() else {
             return div().into_any_element();
         };
-        let busy = matches!(self.pending, Some((_, Kind::Mutation | Kind::Admin(_))));
+        let loading = confirmation.loading;
+        let busy = !loading && matches!(self.pending, Some((_, Kind::Mutation | Kind::Admin(_))));
         let typed_ok = confirmation
             .type_to_confirm
             .as_ref()
             .is_none_or(|expected| self.confirm_input.read(cx).value(cx).trim() == expected.trim());
-        let enabled = typed_ok && !busy;
+        let enabled = !loading && typed_ok && !busy;
         let mut card = look::dialog_card(460.)
             .id("workspace-confirm-dialog")
             .role(Role::AlertDialog)
@@ -185,7 +189,7 @@ impl TeamCard {
             let mut lines = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(6.))
                 .px(px(14.))
                 .py(px(12.))
                 .rounded(px(look::RADIUS))
@@ -195,13 +199,23 @@ impl TeamCard {
             for line in &confirmation.details {
                 lines = lines.child(
                     div()
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(look::text())
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(look::muted())
                         .child(line.clone()),
                 );
             }
             card = card.child(lines);
+        }
+        if loading {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(look::spinner("workspace-delete-preview-loading", 13.))
+                    .child(look::note("Checking workspace resources…")),
+            );
         }
         if let Some(expected) = &confirmation.type_to_confirm {
             card = card.child(
@@ -211,9 +225,20 @@ impl TeamCard {
                     .gap(px(6.))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .flex_wrap()
                             .text_size(px(13.))
                             .text_color(look::muted())
-                            .child(format!("Type {expected} to confirm.")),
+                            .child("Type")
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(look::text())
+                                    .child(expected.clone()),
+                            )
+                            .child("to confirm"),
                     )
                     .child(
                         look::field()

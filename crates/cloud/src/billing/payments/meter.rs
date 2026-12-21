@@ -60,7 +60,7 @@ impl<'a> StripeCommand<'a> {
     }
 }
 impl StripePortal {
-    async fn pages(
+    pub(super) async fn pages(
         &self,
         path: &[&str],
         query: &[(String, String)],

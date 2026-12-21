@@ -2,7 +2,7 @@
 import { M } from "@/core/methods";
 import { newId, owner, ownerKey } from "@/features/plugins-cloud/account";
 import { createEffect, createRoot, createStore } from "solid-js";
-import { billingDetails, deletion, type Confirmation, type SeatPreview } from "./changes";
+import { billingDetails, deletion, type Confirmation, type DeletionPreview, type SeatPreview } from "./changes";
 import type { NewChatSharing, WorkspaceDefaults } from "./model";
 import { begin, call, changeTeam, currentWorkspaceName, leftWorkspace, loadTeam, loadWorkspaceList, setTeam, settle, team } from "./state";
 
@@ -12,13 +12,15 @@ export { manage };
 /** Kept until the server accepts, so retrying a change whose answer was lost never asks for a second one. */
 let renameKey: { intent: string; key: string } | null = null;
 let deleteKey: string | null = null;
+/** Binds each deletion preview reply to the exact dialog opening that requested it. */
+let previewToken = 0;
 
 createRoot(() => {
-  createEffect(() => ownerKey(owner()), () => { renameKey = null; deleteKey = null; setManage(draft => { Object.assign(draft, initial()); }); });
+  createEffect(() => ownerKey(owner()), () => { renameKey = null; deleteKey = null; previewToken++; setManage(draft => { Object.assign(draft, initial()); }); });
 });
 
 const open = (confirm: Confirmation | null) => setManage(draft => { draft.confirm = confirm; });
-export const cancelChange = () => { if (!team.busy) { open(null); setTeam(draft => { draft.error = null; }); } };
+export const cancelChange = () => { if (!team.busy) { previewToken++; open(null); setTeam(draft => { draft.error = null; }); } };
 
 export async function renameWorkspace(name: string): Promise<boolean> {
   const who = owner();
@@ -55,24 +57,43 @@ export async function previewChange(change: Confirmation): Promise<void> {
   open({ ...change, details: billingDetails(preview), body: fingerprint ? { ...body, expectedPreview: fingerprint } : body });
 }
 
-/** Asks what deleting the workspace would take with it, then opens its confirmation. */
+/** Opens the deletion confirmation dialog immediately and loads the workspace impact summary. */
 export async function previewDeletion(): Promise<void> {
   const who = owner();
   if (!who?.organizationId || team.busy) return;
-  begin("delete");
-  const result = await call<{ preview?: { retainedResources?: number } }>(M.CLOUD_WORKSPACE_DELETION_REQUEST, { previewOnly: true, idempotencyKey: `workspace-delete-preview:${newId()}`, reason: "Review deletion from workspace settings" }, who);
-  if (!result) return;
-  if ("error" in result) return void settle({ error: result.error });
-  if (!result.value?.preview) return void settle({ error: "Couldn't check what deleting this workspace removes. Refresh and try again." });
-  settle();
+  const workspace = currentWorkspaceName();
   deleteKey ??= `workspace-delete:${newId()}`;
-  open(deletion(who.organizationId, currentWorkspaceName(), result.value.preview.retainedResources ?? 0, deleteKey));
+  const key = deleteKey;
+  const token = ++previewToken;
+  setTeam(draft => { draft.error = null; });
+  // Open immediately so clicking Delete always gives instant feedback.
+  open(deletion(who.organizationId, workspace, null, key, true));
+  const result = await call<{ preview?: DeletionPreview }>(
+    M.CLOUD_WORKSPACE_DELETION_REQUEST,
+    { previewOnly: true, idempotencyKey: `workspace-delete-preview:${newId()}`, reason: "Review deletion from workspace settings" },
+    who,
+  );
+  // Ignore if the user closed/reopened the dialog or switched workspace while preview loaded.
+  if (!result || token !== previewToken || manage.confirm?.kind !== "delete") return;
+  if ("error" in result) {
+    open(deletion(who.organizationId, workspace, null, key, false));
+    setTeam(draft => { draft.error = result.error; });
+    return;
+  }
+  const preview = result.value?.preview ?? null;
+  if (preview?.alreadyRequested) {
+    open(null);
+    deleteKey = null;
+    await leftWorkspace(who.organizationId, `${workspace} is already being deleted.`);
+    return;
+  }
+  open(deletion(who.organizationId, workspace, preview, key, false));
 }
 
 export async function confirmChange(): Promise<void> {
   const who = owner();
   const change = manage.confirm && { ...manage.confirm, body: { ...manage.confirm.body } };
-  if (!who?.organizationId || !change || team.busy) return;
+  if (!who?.organizationId || !change || team.busy || change.loading) return;
   begin(change.kind === "delete" ? "delete" : "member");
   const result = await call<unknown>(change.kind === "delete" ? M.CLOUD_WORKSPACE_DELETION_REQUEST : M.CLOUD_WORKSPACE_MEMBER_UPDATE, change.body, who);
   // The connection dropped: whether it landed is unknown, so the dialog closes and the roster reloads.
@@ -86,10 +107,13 @@ export async function confirmChange(): Promise<void> {
     return;
   }
   open(null);
+  if (change.kind === "delete") {
+    deleteKey = null;
+    return leftWorkspace(who.organizationId, change.success);
+  }
   if (change.leaving) return leftWorkspace(who.organizationId, change.success);
   settle({ notice: change.success });
-  if (change.kind === "delete") { deleteKey = null; void loadDeletion(); }
-  else void loadTeam();
+  void loadTeam();
 }
 
 /** Where a requested deletion stands. Reading it is optional, so a failure says nothing. */

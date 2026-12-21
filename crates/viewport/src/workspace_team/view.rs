@@ -130,6 +130,7 @@ impl TeamCard {
                 success: format!("{name} was removed from {workspace}."),
                 method: methods::CLOUD_WORKSPACE_MEMBER_UPDATE,
                 body: json!({"membershipId": id, "role": null}),
+                loading: false,
             },
             cx,
         );
@@ -154,6 +155,7 @@ impl TeamCard {
                 success: format!("{name} is now {article} {label}."),
                 method: methods::CLOUD_WORKSPACE_MEMBER_UPDATE,
                 body: json!({"membershipId": id, "role": role}),
+                loading: false,
             },
             cx,
         );
@@ -175,15 +177,47 @@ impl TeamCard {
                 success: format!("You left {workspace}."),
                 method: methods::CLOUD_WORKSPACE_MEMBER_UPDATE,
                 body: json!({"membershipId": id, "role": null}),
+                loading: false,
             },
             cx,
         );
     }
 
     pub(super) fn ask_delete(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(org) = self.owner.as_ref().and_then(|(_, org)| org.clone()) else {
+            return;
+        };
+        let name = self.current_name();
+        self.error = None;
+        self.confirm_input
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
+        self.confirmation = Some(Confirmation {
+            title: format!("Delete {name}?"),
+            message: deletion_message(None),
+            details: vec![],
+            action: "Delete workspace".into(),
+            destructive: true,
+            type_to_confirm: Some(name.clone()),
+            success: format!("{name} is being deleted."),
+            method: methods::CLOUD_WORKSPACE_DELETION_REQUEST,
+            body: json!({
+                "idempotencyKey": format!("workspace-delete:{}", uuid::Uuid::new_v4()),
+                "reason": "Requested from workspace settings",
+                "confirmWorkspaceId": org,
+            }),
+            loading: true,
+        });
+        cx.notify();
         self.admin_request(
             methods::CLOUD_WORKSPACE_DELETION_REQUEST,
-            json!({"previewOnly":true,"idempotencyKey":format!("workspace-delete-preview:{}",uuid::Uuid::new_v4()),"reason":"Review deletion from workspace settings"}),
+            json!({
+                "previewOnly": true,
+                "idempotencyKey": format!("workspace-delete-preview:{}", uuid::Uuid::new_v4()),
+                "reason": "Review deletion from workspace settings",
+            }),
             cx,
         );
     }
@@ -498,6 +532,7 @@ impl TeamCard {
                 success: format!("{label} requested."),
                 method: methods::CLOUD_WORKSPACE_CLEANUP,
                 body,
+                loading: false,
             });
         }
     }
@@ -929,6 +964,7 @@ impl TeamCard {
                 .get(methods::CLOUD_WORKSPACE_DELETION)
                 .and_then(|status| status["deletion"]["state"].as_str())
                 .map(|state| state.replace('_', " "));
+            let disabled = status.is_some() || self.pending.is_some();
             rows.push(
                 list_row(
                     rows.is_empty(),
@@ -937,15 +973,18 @@ impl TeamCard {
                     status
                         .map(|status| format!("Deletion {status}."))
                         .unwrap_or_else(|| {
-                            "Cancels billing, stops cloud computers and removes workspace data for everyone."
+                            "Permanently deletes this workspace, its chats and cloud computers, removes teammates, and cancels its subscription."
                                 .into()
                         }),
                     Some(
                         danger("workspace-delete-preview", "Delete…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dialog_surface = Surface::Page;
-                                this.ask_delete(cx)
-                            }))
+                            .when(disabled, |button| button.opacity(0.45).cursor_default())
+                            .when(!disabled, |button| {
+                                button.on_click(cx.listener(|this, _, _, cx| {
+                                    this.dialog_surface = Surface::Page;
+                                    this.ask_delete(cx)
+                                }))
+                            })
                             .into_any_element(),
                     ),
                 )

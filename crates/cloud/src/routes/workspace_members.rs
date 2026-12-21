@@ -394,6 +394,9 @@ async fn list_workspaces(
     if state.organizations_enabled {
         for mut workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
             let id = workspace["id"].as_str().unwrap_or("");
+            if super::workspace_administration::is_closing(&state.store.pool, id).await? {
+                continue;
+            }
             if state.organization_ids.iter().any(|p| p == id)
                 || state.store.registered_workspace_organization(id).await?
             {

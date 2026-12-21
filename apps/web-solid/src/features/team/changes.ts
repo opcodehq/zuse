@@ -29,7 +29,7 @@ export interface Confirmation {
   kind: "member" | "delete";
   title: string;
   message: string;
-  /** What the change costs, from the server's billing preview. */
+  /** What the change costs or affects, from the server's preview. */
   details: string[];
   action: string;
   destructive: boolean;
@@ -39,6 +39,18 @@ export interface Confirmation {
   body: Record<string, unknown>;
   /** The person is removing themselves. */
   leaving: boolean;
+  /** Preview is still loading while the dialog is already open. */
+  loading?: boolean;
+}
+
+export interface DeletionPreview {
+  retainedResources?: number;
+  hostedMachines?: number;
+  nativeChats?: number;
+  teammates?: number;
+  pendingInvitations?: number;
+  activeSubscription?: boolean;
+  alreadyRequested?: boolean;
 }
 
 export const removal = (member: Member, name: string, workspace: string): Confirmation => ({
@@ -59,13 +71,51 @@ export const departure = (membershipId: string, workspace: string): Confirmation
   details: [], action: "Leave workspace", destructive: true, typeToConfirm: null, success: `You left ${workspace}.`,
   body: { membershipId, role: null }, leaving: true,
 });
-export function deletion(organizationId: string, workspace: string, retained: number, idempotencyKey: string): Confirmation {
-  const kept = retained > 0 ? ` ${retained} kept cloud ${retained === 1 ? "computer" : "computers"} will be cleaned up.` : "";
+export function deletionMessage(preview: DeletionPreview | null): string {
+  if (!preview) {
+    return "Permanently deletes all workspace chats, cloud computers, and automations, removes teammates, and cancels the workspace subscription. Personal accounts and personal AI subscriptions aren't affected; billing history remains.";
+  }
+  const computers = preview.retainedResources ?? 0;
+  const nativeChats = preview.nativeChats ?? 0;
+  const teammates = preview.teammates ?? 0;
+  const invites = preview.pendingInvitations ?? 0;
+  const items = [
+    computers > 0 ? plural(computers, "cloud computer", "cloud computers") : null,
+    nativeChats > 0 ? plural(nativeChats, "workspace chat", "workspace chats") : null,
+  ].filter(Boolean);
+  const removed = [
+    teammates > 0 ? `removes ${plural(teammates, "teammate", "teammates")}` : null,
+    invites > 0 ? `cancels ${plural(invites, "pending invite", "pending invites")}` : null,
+  ].filter(Boolean);
+  const first = items.length
+    ? `Deletes ${items.join(" and ")}`
+    : "Deletes all workspace chats and cloud computers";
+  const middle = removed.length ? `, ${removed.join(" and ")}` : "";
+  const billing = preview.activeSubscription
+    ? ", and cancels the active workspace subscription immediately."
+    : ", and cancels the workspace subscription.";
+  return `${first}${middle}${billing} Personal accounts and personal AI subscriptions aren't affected; billing history remains.`;
+}
+
+export function deletion(
+  organizationId: string,
+  workspace: string,
+  preview: DeletionPreview | null,
+  idempotencyKey: string,
+  loading = false,
+): Confirmation {
   return {
-    kind: "delete", title: `Delete ${workspace}?`,
-    message: `This cancels the subscription, stops its cloud computers and removes workspace data for everyone. Billing history and any outstanding balance remain.${kept}`,
-    details: [], action: "Delete workspace", destructive: true, typeToConfirm: workspace, success: "Deletion started. This can take a few minutes.",
-    body: { idempotencyKey, reason: "Requested from workspace settings", confirmWorkspaceId: organizationId }, leaving: false,
+    kind: "delete",
+    title: `Delete ${workspace}?`,
+    message: deletionMessage(preview),
+    details: [],
+    action: "Delete workspace",
+    destructive: true,
+    typeToConfirm: workspace,
+    success: `${workspace} is being deleted.`,
+    body: { idempotencyKey, reason: "Requested from workspace settings", confirmWorkspaceId: organizationId },
+    leaving: false,
+    loading,
   };
 }
 export const confirmed = (change: Confirmation, typed: string) => change.typeToConfirm === null || typed.trim() === change.typeToConfirm.trim();

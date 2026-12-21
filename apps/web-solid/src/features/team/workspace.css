@@ -59,9 +59,18 @@
 .ws-sharing .pc-segment { flex: 1 0 auto; }
 .ws-save { display: flex; justify-content: flex-end; gap: 6px; }
 .ws-routing { padding: 8px 0 4px; }
-.ws-details { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--wash); list-style: none; font-size: var(--text-sm); color: var(--text); font-variant-numeric: tabular-nums; }
+.ws-details { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--wash); list-style: none; font-size: var(--text-xs); line-height: 17px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ws-confirm-name { font-weight: 500; color: var(--text-strong); user-select: all; }
 .ws-composer { display: flex; flex-direction: column; gap: 8px; }
+.dialog:has(.ws-dialog-body) .dialog-footer {
+  margin: 20px -20px -20px; padding: 12px 20px; border-top: 1px solid var(--hairline);
+  background: var(--wash); border-radius: 0 0 var(--radius-lg) var(--radius-lg); gap: 8px;
+}
+.dialog:has(.ws-dialog-body) .dialog-footer .pc-action { height: 32px; padding: 0 14px; border-radius: 8px; font-size: var(--text-xs); }
+.pc-action.ws-dialog-cancel { border-color: var(--card-border); background: var(--bg); color: var(--text); }
+.pc-action.ws-dialog-cancel:hover:not(:disabled) { background: var(--hover); }
 .pc-action.ws-danger[data-primary="true"], .pc-action.ws-danger[data-primary="true"]:hover:not(:disabled) { border-color: var(--pc-destructive); background: var(--pc-destructive); color: #fff; }
+.pc-action.ws-danger[data-primary="true"]:disabled { opacity: 0.4; }
 
 .ws-minutes { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; width: 150px; height: 28px; padding: 0 9px; border: 1px solid var(--card-border); border-radius: 7px; background: var(--bg); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .ws-minutes:focus-within { border-color: var(--text-faint); }
