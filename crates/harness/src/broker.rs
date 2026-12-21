@@ -105,7 +105,7 @@ impl AccountBroker {
                 self.host
                     .switched(&input.root_id, previous.as_deref(), &connection.id);
             }
-            for retry in 0..3 {
+            for retry in 0..=TRANSPORT_RETRIES {
                 if physical > 0 {
                     input.budget.reserve().await?;
                 }
@@ -139,22 +139,7 @@ impl AccountBroker {
                 // Replaying an attempt after visible text/thinking would append a
                 // second answer to the same segment. Only retry before output.
                 let emitted = Arc::new(AtomicBool::new(false));
-                let text = portable.text.clone();
-                let seen = emitted.clone();
-                portable.text = Arc::new(move |delta| {
-                    if !delta.is_empty() {
-                        seen.store(true, Ordering::Release);
-                    }
-                    text(delta);
-                });
-                let thinking = portable.thinking.clone();
-                let seen = emitted.clone();
-                portable.thinking = Arc::new(move |delta| {
-                    if !delta.is_empty() {
-                        seen.store(true, Ordering::Release);
-                    }
-                    thinking(delta);
-                });
+                observe_emission(&mut portable, &emitted);
                 let result = tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),result=self.host.request(&connection.id,portable)=>result};
                 match result {
                     Ok(result) => return Ok(result),
@@ -177,29 +162,63 @@ impl AccountBroker {
                     }
                     Err(Error::Model { ref code, status })
                         if !emitted.load(Ordering::Acquire)
-                            && (matches!(status, Some(500 | 502 | 503 | 504))
-                                || matches!(
-                                    code.as_str(),
-                                    "subscription_sharing_unavailable"
-                                        | "model_connection_failed"
-                                        | "model_headers_timeout"
-                                        | "model_stream_timeout"
-                                        | "stream_interrupted"
-                                )) =>
+                            && (transport_failure(code, status)
+                                || status == Some(500)
+                                || code == "subscription_sharing_unavailable") =>
                     {
-                        if retry == 2 {
+                        if retry == TRANSPORT_RETRIES {
                             return Err(Error::Model {
                                 code: code.clone(),
                                 status,
                             });
                         }
-                        tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),_=tokio::time::sleep(Duration::from_millis(250*(1<<retry)))=>{}}
+                        tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),_=tokio::time::sleep(retry_backoff(retry))=>{}}
                     }
                     Err(error) => return Err(error),
                 }
             }
         }
     }
+}
+/// Retries after a transport failure, per account. Each one is a new request.
+pub const TRANSPORT_RETRIES: u32 = 2;
+/// The wait before transport retry `retry` (0-based): 250 ms, then 500 ms.
+pub fn retry_backoff(retry: u32) -> Duration {
+    Duration::from_millis(250 * (1 << retry))
+}
+/// The connection or stream to the model failed, not the model or the
+/// account: replaying the request is safe as long as nothing was shown yet.
+/// Refusals (payment, caps, limits, sign-in) never match.
+pub fn transport_failure(code: &str, status: Option<u16>) -> bool {
+    matches!(status, Some(502 | 503 | 504))
+        || matches!(
+            code,
+            "model_connection_failed"
+                | "model_headers_timeout"
+                | "model_stream_timeout"
+                | "stream_interrupted"
+        )
+}
+/// Wraps `input`'s text and thinking callbacks so `emitted` turns true once
+/// anything visible reached the user. A retry after that would append a
+/// second answer to the same segment.
+pub fn observe_emission(input: &mut ModelInput, emitted: &Arc<AtomicBool>) {
+    let text = input.text.clone();
+    let seen = emitted.clone();
+    input.text = Arc::new(move |delta| {
+        if !delta.is_empty() {
+            seen.store(true, Ordering::Release);
+        }
+        text(delta);
+    });
+    let thinking = input.thinking.clone();
+    let seen = emitted.clone();
+    input.thinking = Arc::new(move |delta| {
+        if !delta.is_empty() {
+            seen.store(true, Ordering::Release);
+        }
+        thinking(delta);
+    });
 }
 /// Never send account-bound encrypted reasoning or provider item ids to another
 /// account. Tool outcomes and user intent remain portable.
