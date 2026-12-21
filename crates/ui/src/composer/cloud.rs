@@ -969,7 +969,7 @@ impl Composer {
     }
     /// Where a cloud conversation's commands go: `None` for a chat on a
     /// computer this app reaches directly.
-    pub(super) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
+    pub(crate) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| task.target.clone())
     }
 
