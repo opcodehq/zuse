@@ -104,3 +104,54 @@ test('a single downloadable file retains its filename at the root link',async()=
  assert.equal(response.headers.get('content-disposition'),'attachment; filename="release.zip"');
  assert.equal(await response.text(),'hello');
 });
+
+// 2026-12-21: every production publication answered "Not found". The Worker
+// fetches with redirect:'error', which throws on Cloudflare unless the
+// fetch_redirect_error compatibility flag is on, and the catch turned the
+// throw into a 404.
+test('the deployed config enables the compatibility flag the fetches need',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('./worker.mjs',import.meta.url),'utf8');
+ const text=await readFile(new URL('./wrangler.jsonc',import.meta.url),'utf8');
+ const config=JSON.parse(text.replace(/^\s*\/\/.*$/gm,''));
+ if(/redirect:\s*['"]error['"]/.test(source)) {
+  assert.ok(config.compatibility_flags?.includes('fetch_redirect_error'),'wrangler.jsonc must enable fetch_redirect_error');
+  for(const [name,env] of Object.entries(config.env??{})) {
+   if(env.compatibility_flags)assert.ok(env.compatibility_flags.includes('fetch_redirect_error'),`env ${name} overrides compatibility_flags without fetch_redirect_error`);
+  }
+ }
+});
+
+test('a failed control call is an outage that is logged, never a silent Not found',async()=>{
+ const f=fixture({visibility:'public'}),logged=[],previous=console.error;
+ console.error=(...args)=>logged.push(args.join(' '));
+ try {
+  const throwing=async(url,options)=>{if(url.endsWith('/resolve'))throw TypeError('Invalid redirect value, must be one of "follow" or "manual"');return f.fetcher(url,options);};
+  const broken=await serve(request(),f.env,throwing);
+  assert.equal(broken.status,503);assert.equal(await broken.text(),'Publication unavailable');
+  assert.ok(logged.some(line=>line.includes('resolve failed') && line.includes('Invalid redirect value')));
+  assert.ok(!logged.some(line=>line.includes('edge-secret')));
+  const failing=async(url,options)=>url.endsWith('/resolve')?new Response(null,{status:503}):f.fetcher(url,options);
+  assert.equal((await serve(request(),f.env,failing)).status,503);
+  const missing=fixture({active:false});
+  assert.equal((await serve(request(),missing.env,missing.fetcher)).status,404);
+  const denied=fixture();logged.length=0;
+  assert.equal((await serve(request(),denied.env,denied.fetcher)).status,403);
+  assert.ok(logged.some(line=>line.includes('access failed')));
+ } finally {console.error=previous;}
+});
+
+test('a version without index.html shows its images as a gallery and other files as links',async()=>{
+ const f=fixture({visibility:'public'});
+ const listing=[{path:'sheet-new.jpg',size:240999,contentType:'image/jpeg'},{path:'summary <x>.png',size:9,contentType:'image/png'},{path:'notes.txt',size:3,contentType:'text/plain'}];
+ const fetcher=async(url,options)=>url.endsWith('/resolve')?Response.json({publicationId:id,versionId:version,revision:++revisions,visibility:'public',name:'Sheets',listing}):f.fetcher(url,options);
+ const response=await serve(request('/',{headers:{accept:'text/html'}}),f.env,fetcher);
+ assert.equal(response.status,200);
+ const body=await response.text();
+ assert.ok(body.includes('<img src="/sheet-new.jpg"'));
+ assert.ok(body.includes('<img src="/summary%20%3Cx%3E.png" alt="summary &lt;x&gt;.png"'));
+ assert.ok(body.includes('<a href="/notes.txt">notes.txt</a>'));
+ assert.ok(!body.includes('<img src="/notes.txt"'));
+ assert.ok(response.headers.get('content-security-policy').includes("img-src 'self'"));
+ assert.equal(f.reads.length,0);
+});
