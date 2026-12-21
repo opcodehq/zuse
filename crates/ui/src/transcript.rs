@@ -10259,6 +10259,7 @@ impl Transcript {
         let engine = self.state.read(cx).engine().cloned();
         self.state.update(cx, |s, cx| {
             s.retry_pending_send(&chat_id, chrono::Utc::now());
+            s.watch_pending_send(&chat_id, cx);
             cx.notify();
         });
         if engine.is_none() {
@@ -10415,24 +10416,38 @@ impl Transcript {
             Line::None => return None,
             Line::NotSent => return Some(self.render_not_sent_line(cx)),
             Line::Refused => return Some(self.render_refused_note(cx)),
-            // Past the grace window the trailer IS the retry affordance.
-            Line::NotDelivered => {
+            // Past the grace window or rejected by the host: show the reason
+            // (when known) and the retry affordance.
+            Line::NotDelivered { reason } => {
                 let theme = Theme::of(cx).clone();
-                return Some(
-                    div()
-                        .id("undelivered-retry")
+                let retry = div()
+                    .id("undelivered-retry")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(Theme::SPACE_SM))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.danger)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
+                    .child(SharedString::from("Not delivered — click to retry"));
+                return Some(match reason {
+                    Some(reason) => div()
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Theme::SPACE_SM))
+                        .flex_col()
+                        .gap(px(Theme::SPACE_XS))
                         .pt(px(Theme::SPACE_LG))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.danger)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
-                        .child(SharedString::from("Not delivered — click to retry"))
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.danger)
+                                .child(reason),
+                        )
+                        .child(retry)
                         .into_any_element(),
-                );
+                    None => retry.pt(px(Theme::SPACE_LG)).into_any_element(),
+                });
             }
             Line::Stage(label) => {
                 return Some(self.render_activity_line(label, None, None, false, cx));

@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             context_usage: doc.context_usage(),
             thread_goal: doc.thread_goal(),
             replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&tail)),
+            rejected_sends: Vec::new(),
         };
         let tail_wire = serde_json::to_vec(&serde_json::to_value(preview)?)?;
         let _: zuse_doc::TranscriptUpdate =
@@ -56,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             context_usage: doc.context_usage(),
             thread_goal: doc.thread_goal(),
             replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
+            rejected_sends: Vec::new(),
         };
         let value = serde_json::to_value(update)?;
         let wire = serde_json::to_vec(&value)?;

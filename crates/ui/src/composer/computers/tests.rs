@@ -573,7 +573,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
         assert!(s.send_undelivered("session", hung));
         assert_eq!(
             TurnActivity::local(s, "session", hung).line,
-            Line::NotDelivered
+            Line::NotDelivered { reason: None }
         );
     });
 
@@ -585,7 +585,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
         assert!(s.send_undelivered("session", chrono::Utc::now()));
         assert_eq!(
             TurnActivity::local(s, "session", chrono::Utc::now()).line,
-            Line::NotDelivered
+            Line::NotDelivered { reason: None }
         );
     });
     composer.read_with(cx, |c, cx| {
@@ -626,6 +626,6 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
     !matches!(
         line,
-        crate::turn_activity::Line::Queued { .. } | crate::turn_activity::Line::NotDelivered
+        crate::turn_activity::Line::Queued { .. } | crate::turn_activity::Line::NotDelivered { .. }
     )
 }

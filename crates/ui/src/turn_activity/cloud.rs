@@ -70,7 +70,7 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
     };
     let line = match local.line {
         _ if facts.refused => Line::Refused,
-        Line::NotDelivered => Line::NotDelivered,
+        Line::NotDelivered { reason } => Line::NotDelivered { reason },
         // The live session's own turn: its word and timer.
         line if facts.local.indicator == Indicator::Working => line,
         line => {

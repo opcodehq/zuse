@@ -435,6 +435,7 @@ mod cache_tests {
                 context_usage: None,
                 thread_goal: None,
                 replay_baseline: None,
+                rejected_sends: Vec::new(),
             },
             queue: json!([]),
             queue_paused: true,
