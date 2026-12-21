@@ -757,11 +757,15 @@ impl Pickers {
         if !crate::cloud_beta() || !zuse_viewport::cloud_gate::enabled() {
             return;
         }
+        let on_cloud_computer = self.on_cloud_computer(cx);
         let state = self.cloud_account(cx);
         // New cloud destinations are for Cloud subscribers. An open cloud
-        // chat keeps its own binding. Losing the subscription clears the
-        // loaded destinations (the owner below becomes `None`).
-        let offered = self.cloud.task_binding.is_some() || state.cloud_access().offers_cloud();
+        // chat keeps its own binding, and a computer already in Cloud lists
+        // what it may run. Losing the subscription clears the loaded
+        // destinations (the owner below becomes `None`).
+        let offered = self.cloud.task_binding.is_some()
+            || on_cloud_computer
+            || state.cloud_access().offers_cloud();
         let owner = self
             .cloud
             .task_binding
@@ -803,10 +807,22 @@ impl Pickers {
         if self.cloud.loaded || self.cloud.task.is_some() {
             return;
         }
-        let Some(owner) = owner else {
-            return;
+        // Nothing can be read: a computer in Cloud says so, with Retry,
+        // instead of "Checking available agents…" forever.
+        let unreadable = match (&owner, &engine) {
+            (None, _) => Some("Sign in to Cloud to list this computer's models. Retry."),
+            (_, None) => Some("Cloud models are unavailable. Retry."),
+            _ => None,
         };
-        let Some(engine) = engine else {
+        if let Some(message) = unreadable {
+            if on_cloud_computer && !matches!(self.cloud.harnesses, Loadable::Error(_)) {
+                self.cloud.model_error = Some(message.to_owned());
+                self.cloud.harnesses = Loadable::Error(message.to_owned());
+                self.catalog_rev += 1;
+            }
+            return;
+        }
+        let (Some(owner), Some(engine)) = (owner, engine) else {
             return;
         };
         self.cloud.loaded = true;

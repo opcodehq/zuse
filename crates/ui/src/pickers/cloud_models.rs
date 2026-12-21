@@ -67,7 +67,24 @@ impl Pickers {
         !self.is_settings_model()
             && !self.is_automation()
             && (self.cloud.task_binding.is_some()
+                || self.on_cloud_computer(cx)
                 || (state.selected_chat.is_none() && state.cloud_project.is_some()))
+    }
+
+    /// This composer belongs to a computer in Cloud that is opened like
+    /// another computer (a cloud Intern's, its threads'), not a cloud chat
+    /// bound through [`Self::bind_cloud_task`]. Its models are the
+    /// workspace's Cloud offers, read through this computer's controller,
+    /// exactly as a cloud chat's: never the computer's own engine lists.
+    /// Those need a direct connection to the computer, which a team
+    /// computer never answers, and they leave out every credit model a
+    /// chat in Cloud may run (2026-12-21, "Checking available agents…"
+    /// forever on a team cloud Intern).
+    pub(super) fn on_cloud_computer(&self, cx: &App) -> bool {
+        !self.is_settings_model()
+            && !self.is_automation()
+            && self.cloud.task_binding.is_none()
+            && self.state.read(cx).hosted_on_cloud_computer
     }
 
     pub(super) fn receive_cloud_models(&mut self, value: Value, cx: &mut Context<Self>) {
@@ -189,7 +206,10 @@ impl Pickers {
     /// a canvas started from the sidebar's project list holds a row without
     /// it, so the flag is read from the matching context row too.
     pub(super) fn model_configuration_available(&self, cx: &App) -> bool {
-        if !self.cloud_models_active(cx) || self.cloud.task_binding.is_some() {
+        if !self.cloud_models_active(cx)
+            || self.cloud.task_binding.is_some()
+            || self.on_cloud_computer(cx)
+        {
             return true;
         }
         let state = self.state.read(cx);
@@ -201,7 +221,10 @@ impl Pickers {
     }
 
     pub(crate) fn cloud_model_notice(&self, cx: &App) -> Option<(String, bool)> {
-        if !self.cloud_models_active(cx) || self.cloud_model_ready(cx) {
+        // A chat on a cloud computer already runs on its own saved choice;
+        // what the picker could not list shows inside the picker, with Retry.
+        if !self.cloud_models_active(cx) || self.cloud_model_ready(cx) || self.on_cloud_computer(cx)
+        {
             return None;
         }
         // Existing tasks carry an explicit saved choice independently of a
@@ -364,5 +387,137 @@ mod model_name_tests {
             super::super::model_name("chatgpt/gpt-7.7-unseen-chip"),
             "GPT-7.7 Unseen Chip"
         );
+    }
+
+    /// A cloud Intern's composer: its computer's state, opened like another
+    /// computer, with the coordinator chat listed and running on a credit
+    /// model.
+    fn cloud_intern_picker(cx: &mut gpui::TestAppContext, model: &str) -> Entity<Pickers> {
+        let config = json!({
+            "harness":"zuse", "model":model, "reasoning":null,
+            "modelOptions":{}, "sandbox":"workspace-write", "plan":false
+        });
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.hosted_on_cloud_computer = true;
+            state.computer_label = Some("Wiz 2.0".into());
+            state.chats = vec![
+                serde_json::from_value(json!({
+                    "id":"coordinator", "deviceId":"intern-computer",
+                    "createdAt":"2026-12-21T08:11:00Z", "archived":false, "config":config
+                }))
+                .unwrap(),
+            ];
+            state.selected_chat = Some("coordinator".into());
+            state
+        });
+        cx.new(|cx| Pickers::new(state, cx))
+    }
+
+    fn zuse_ids(picker: &Entity<Pickers>, cx: &mut gpui::TestAppContext) -> Vec<String> {
+        picker.update(cx, |picker, cx| {
+            picker
+                .catalog(cx)
+                .models
+                .get(&HarnessId::Zuse)
+                .and_then(Loadable::ready)
+                .map(|rows| rows.iter().map(|row| row.id.clone()).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// 2026-12-21, prod 0.29.0: a cloud Intern's model picker showed
+    /// "Checking available agents…" forever. Its composer listed models from
+    /// the computer's own engine (which a team computer never answers, and
+    /// which leaves out credit models), not the workspace's Cloud offers a
+    /// cloud chat lists. Same offers in, same models out (ZAP-31).
+    #[gpui::test]
+    fn a_cloud_intern_lists_the_same_models_as_a_cloud_chat(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let sonnet = "managed/claude-sonnet-5";
+        let offers = json!({"providers":[
+            {"id":"zuse","name":"Zuse","defaultModel":"","models":[
+                {"id":sonnet,"label":"Sonnet 5"},
+                {"id":"managed/kimi-k3","label":"Kimi K3"}]},
+            {"id":"codex","name":"Codex","defaultModel":"gpt","models":[
+                {"id":"gpt","label":"GPT"}]}
+        ]});
+        let chat = bound_picker(cx, sonnet);
+        // The cloud chat's computer was sealed with both credit models.
+        chat.update(cx, |picker, _| {
+            picker.cloud.task_binding.as_mut().unwrap().managed_models =
+                [sonnet.to_owned(), "managed/kimi-k3".to_owned()].into();
+        });
+        let intern = cloud_intern_picker(cx, sonnet);
+        for picker in [&chat, &intern] {
+            picker.update(cx, |picker, cx| {
+                assert!(picker.cloud_models_active(cx), "both read Cloud offers");
+                picker.receive_cloud_models(offers.clone(), cx);
+            });
+        }
+        assert_eq!(zuse_ids(&intern, cx), zuse_ids(&chat, cx));
+        assert_eq!(zuse_ids(&intern, cx), vec![sonnet, "managed/kimi-k3"]);
+        intern.update(cx, |picker, cx| {
+            assert!(picker.on_cloud_computer(cx));
+            let selection = picker.selection(cx);
+            assert_eq!(selection.harness, Some(HarnessId::Zuse));
+            assert_eq!(selection.model.map(|m| m.id.as_str()), Some(sonnet));
+            // Reasoning and model options stay editable, and the composer
+            // shows no launch notice for a chat that already runs.
+            assert!(picker.model_configuration_available(cx));
+            assert_eq!(picker.cloud_model_notice(cx), None);
+            // The engine's own lists are never asked for.
+            assert!(matches!(picker.harnesses, Loadable::Idle));
+        });
+    }
+
+    /// A failed or impossible read ends in an error the picker shows with
+    /// Retry, never an endless "Checking available agents…" (ZAP-32).
+    #[gpui::test]
+    fn a_cloud_intern_catalog_that_cannot_load_ends_in_an_error(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let intern = cloud_intern_picker(cx, "managed/claude-sonnet-5");
+        intern.update(cx, |picker, cx| {
+            // A failed context read.
+            picker.receive_cloud_model_error(zuse_rpc::RpcError::Closed, cx);
+            assert!(matches!(picker.catalog(cx).harnesses, Loadable::Error(_)));
+            assert!(picker.cloud.model_error.is_some());
+            // An empty catalogue.
+            picker.cloud.harnesses = Loadable::Idle;
+            picker.receive_cloud_models(json!({"providers":[]}), cx);
+            assert!(matches!(picker.catalog(cx).harnesses, Loadable::Error(_)));
+        });
+        // Nothing to read with (no signed-in Cloud account here).
+        let signed_out = cloud_intern_picker(cx, "managed/claude-sonnet-5");
+        signed_out.update(cx, |picker, cx| {
+            picker.ensure_cloud(cx);
+            if crate::cloud_beta() && zuse_viewport::cloud_gate::enabled() {
+                assert!(matches!(picker.catalog(cx).harnesses, Loadable::Error(_)));
+            }
+        });
+    }
+
+    /// Another computer's engine lists the models; while that computer is
+    /// not connected nothing is on its way, so the picker says so with
+    /// Retry instead of spinning (ZAP-32).
+    #[gpui::test]
+    fn an_offline_computer_says_why_its_models_are_missing(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.computer_label = Some("Studio".into());
+            state
+        });
+        let picker = cx.new(|cx| Pickers::new(state.clone(), cx));
+        picker.update(cx, |picker, cx| {
+            assert_eq!(picker.catalog_unreachable(cx), None);
+        });
+        state.update(cx, |state, _| state.remote_reconnecting = true);
+        picker.update(cx, |picker, cx| {
+            let message = picker.catalog_unreachable(cx).expect("a terminal state");
+            assert!(message.starts_with("Studio isn't connected"), "{message}");
+            assert!(message.ends_with("Retry."));
+        });
     }
 }
