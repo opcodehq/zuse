@@ -21,6 +21,9 @@ import uuid
 
 PROVIDERS = ('boxd', 'boat', 'e2b', 'daytona')
 AGENTS = ('claude', 'codex', 'grok')
+# Agents a base can offer: the three pinned harness-release executables, plus
+# Antigravity, whose `agy` managed-base-install.sh installs and pins itself.
+BASE_AGENTS = AGENTS + ('antigravity',)
 CASES = ('prepared-create', 'cache-miss-create', 'stream-tools-edit-test',
          'stop-followup', 'closed-app', 'reconnect-no-duplicate', 'sleep-resume',
          'process-loss-renewal', 'terminal-files-preview', 'git-push-pr', 'recreate-delete')
@@ -30,6 +33,10 @@ DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 # this file equal to it). Claude Code cannot list models without an account, so a base
 # never discovers its own; every base carries this catalogue instead.
 CLAUDE_CATALOG = Path(__file__).with_name('managed-base-claude-catalog.json')
+# The models a base offers for Antigravity (the ones `AcpHarness::antigravity`
+# lists; agy lists the account's own models once it is signed in).
+ANTIGRAVITY_CATALOG = Path(__file__).with_name('managed-base-antigravity-catalog.json')
+AGY_PIN = re.compile(r'^agy_(version|sha256)=([0-9A-Za-z.]+)$', re.M)
 SCHEMA = re.compile(r'[a-z_][a-z0-9_]{0,62}\Z')
 
 
@@ -194,7 +201,7 @@ def validate_release(release):
     manifest = release['manifest']
     if not manifest.get('managedBase') or manifest.get('credentialsRemoved') is not True or manifest.get('repositories') != []:
         raise ValueError('clean_guest_managed_manifest_required')
-    if {h.get('agent') for h in release['harnesses']} != set(AGENTS):
+    if not set(AGENTS) <= {h.get('agent') for h in release['harnesses']} <= set(BASE_AGENTS):
         raise ValueError('all_three_pinned_harnesses_required')
     if any(not DIGEST.fullmatch(h.get('sha256', '')) for h in release['harnesses']):
         raise ValueError('invalid_harness_digest')
@@ -474,6 +481,32 @@ def claude_catalog():
     return catalog
 
 
+def antigravity_pin(installer):
+    """The antigravity harness entry for a base whose installer pins agy, else None.
+
+    The version and executable digest come from the bundle's own (digest-checked)
+    managed-base-install.sh, which refuses to build unless the installed `agy`
+    has exactly that digest and reports exactly that version. Without this entry
+    admission refuses every Antigravity chat on the base
+    (`managed_base_unavailable_for_agent`) even though agy is installed.
+    """
+    pins = {}
+    for key, value in AGY_PIN.findall(installer):
+        if key in pins:
+            raise ValueError('antigravity_pin_ambiguous')
+        pins[key] = value
+    if not pins:
+        return None
+    if set(pins) != {'version', 'sha256'} or not DIGEST.fullmatch(pins['sha256']) \
+            or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', pins['version']):
+        raise ValueError('antigravity_pin_invalid')
+    catalog = load(ANTIGRAVITY_CATALOG)
+    if catalog.get('id') != 'antigravity' or not catalog.get('models') \
+            or not any(m['id'] == catalog.get('defaultModel') for m in catalog['models']):
+        raise ValueError('curated_antigravity_catalog_required')
+    return dict(agent='antigravity', version=pins['version'], sha256=pins['sha256'], catalog=catalog)
+
+
 def with_curated_claude(catalogs):
     """Claude rows always use the curated catalogue; reviewed Codex/Grok rows pass through."""
     if 'claude' not in catalogs:
@@ -574,7 +607,7 @@ def candidate(args):
         raise ValueError('container_memory_preservation_unverified')
     if provider not in PROVIDERS or capabilities.get('id')!=provider:
         raise ValueError('provider_capability_binding_required')
-    if not catalogs or not set(catalogs).issubset(AGENTS):
+    if not catalogs or not set(catalogs).issubset(BASE_AGENTS):
         raise ValueError('reviewed_candidate_catalog_subset_required')
     pins=[]
     for agent in AGENTS:
@@ -588,6 +621,8 @@ def candidate(args):
         if catalog['id']!=('claude-code' if agent=='claude' else agent) or not catalog.get('models'):
             raise ValueError('reviewed_candidate_catalog_required')
         pins.append(dict(agent=agent,version=pin['version'],sha256=pin['sha256'],catalog=catalog))
+    antigravity=antigravity_pin((args.bundle/'managed-base-install.sh').read_text())
+    if antigravity:pins.append(antigravity)
     platform=bundle['platform']
     architecture=platform.removeprefix('linux-')
     if platform not in ('linux-x86_64','linux-aarch64'):

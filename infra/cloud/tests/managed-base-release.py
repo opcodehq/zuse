@@ -78,6 +78,38 @@ print(json.dumps(dict(runId=r['runId'],provider=r['provider'],releaseSha256=r['r
         with self.assertRaisesRegex(ValueError, 'immutable_runtime'): tool.context(args)
 
 
+    def test_a_base_that_installs_agy_offers_antigravity(self):
+        # 2026-12-20 staging: base 0c29160f installed agy 1.6.1, but its release
+        # listed only claude, codex and grok, so every Antigravity chat was
+        # refused managed_base_unavailable_for_agent.
+        installer = (SCRIPT.parent / 'managed-base-install.sh').read_text()
+        pin = tool.antigravity_pin(installer)
+        self.assertEqual((pin['agent'], pin['version']), ('antigravity', '1.6.1'))
+        self.assertRegex(pin['sha256'], '^[0-9a-f]{64}$')
+        self.assertIn(f'agy_sha256={pin["sha256"]}', installer)
+        catalog = pin['catalog']
+        self.assertEqual(catalog['id'], 'antigravity')
+        self.assertIn(catalog['defaultModel'], [m['id'] for m in catalog['models']])
+        # An installer without agy offers no Antigravity; a half or doubled pin is refused.
+        self.assertIsNone(tool.antigravity_pin('#!/bin/sh\nnode_version=24.22.3\n'))
+        with self.assertRaisesRegex(ValueError, 'antigravity_pin_invalid'):
+            tool.antigravity_pin('agy_version=1.6.1\n')
+        with self.assertRaisesRegex(ValueError, 'antigravity_pin_ambiguous'):
+            tool.antigravity_pin('agy_version=1.6.1\nagy_version=1.6.2\nagy_sha256=' + 'a' * 64 + '\n')
+
+    def test_a_release_lists_the_three_pinned_harnesses_and_may_add_antigravity(self):
+        harness = lambda agent: dict(agent=agent, sha256='a' * 64)
+        release = dict(provider='boxd', releaseId='r', artifactId='a', architecture='x86_64',
+                       manifest=dict(managedBase=True, credentialsRemoved=True, repositories=[]),
+                       capabilities=dict(id='boxd'), harnesses=[harness(a) for a in tool.AGENTS])
+        tool.validate_release(release)
+        release['harnesses'].append(harness('antigravity'))
+        tool.validate_release(release)
+        for harnesses in ([harness('claude'), harness('codex'), harness('antigravity')],
+                          [harness(a) for a in tool.AGENTS] + [harness('unknown')]):
+            with self.assertRaisesRegex(ValueError, 'all_three_pinned_harnesses_required'):
+                tool.validate_release(dict(release, harnesses=harnesses))
+
     def test_claude_catalog_sql_is_idempotent_and_backs_up_first(self):
         sql=tool.claude_catalog_sql(SimpleNamespace(schema='zuse_staging',backup_table='zz_backup_claude_catalog'))
         statements=sql.splitlines()

@@ -252,11 +252,16 @@ node_user_check="$(sudo -n -u zuse /usr/bin/env -i HOME=/home/zuse PATH=/home/zu
 agy_version=1.6.1
 agy_url=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
 agy_sha512=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0
+# SHA-256 of the extracted executable: the pin the base release lists for the
+# antigravity harness (managed-base-release.py reads both agy_ values from here).
+agy_sha256=93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57
 agy_work="$(mktemp -d /var/tmp/zuse-agy.XXXXXX)"
 curl -fsSL --retry 3 --proto '=https' -o "$agy_work/agy.tar.gz" "$agy_url"
 printf '%s  %s\n' "$agy_sha512" "$agy_work/agy.tar.gz" | sha512sum -c --quiet - \
   || { printf '%s\n' agy_checksum_mismatch >&2; exit 1; }
 tar -xzf "$agy_work/agy.tar.gz" -C "$agy_work" --no-same-owner antigravity
+printf '%s  %s\n' "$agy_sha256" "$agy_work/antigravity" | sha256sum -c --quiet - \
+  || { printf '%s\n' agy_executable_mismatch >&2; exit 1; }
 rm -f -- /home/zuse/.local/bin/agy
 install -o zuse -g zuse -m 755 "$agy_work/antigravity" /home/zuse/.local/bin/agy
 rm -rf -- "$agy_work"
