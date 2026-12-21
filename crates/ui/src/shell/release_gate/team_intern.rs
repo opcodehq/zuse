@@ -288,14 +288,43 @@ fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
     gate.clean("switching to the team workspace")
 }
 
+/// Every step runs even when an earlier one fails, so one run reports each
+/// step; the flow fails with the first failure.
 fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
-    // Starts on its own, reads as thinking, asks, takes the answer, replies.
-    everyday::kickoff(gate, id)?;
-    gate.clean("the kickoff and the answered question")?;
-    queue_and_send_next(gate)?;
-    image_message(gate)?;
-    change_model(gate)?;
-    interns_icon(gate, id)
+    type Step = fn(&mut Gate, &str) -> Result<(), String>;
+    let steps: [(&str, Step); 5] = [
+        ("kickoff", |gate, id| {
+            // Starts on its own, reads as thinking, asks, takes the answer, replies.
+            everyday::kickoff(gate, id)?;
+            gate.clean("the kickoff and the answered question")
+        }),
+        ("queue and Send next", |gate, _| queue_and_send_next(gate)),
+        ("image message", |gate, _| image_message(gate)),
+        ("model change", |gate, _| change_model(gate)),
+        ("Interns icon", interns_icon),
+    ];
+    let mut first = None;
+    let mut results = Vec::new();
+    for (name, step) in steps {
+        match step(gate, id) {
+            Ok(()) => results.push(format!("{name}: passed")),
+            Err(failure) => {
+                let expected = failure
+                    .lines()
+                    .find_map(|line| line.strip_prefix("expected: "))
+                    .unwrap_or("see the log")
+                    .to_owned();
+                gate.note(format!("STEP FAILED: {name}: {expected}"));
+                results.push(format!("{name}: FAILED ({expected})"));
+                first.get_or_insert(failure);
+            }
+        }
+    }
+    gate.note(format!("steps: {}", results.join("; ")));
+    match first {
+        None => Ok(()),
+        Some(failure) => Err(format!("{failure}\nsteps: {}", results.join("; "))),
+    }
 }
 
 fn nonce() -> String {
