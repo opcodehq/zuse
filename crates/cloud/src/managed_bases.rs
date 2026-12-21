@@ -347,7 +347,9 @@ impl crate::store::Store {
             let mut seen = std::collections::HashSet::new();
             for connection in selected {
                 let agent = connection.agent.as_str();
-                if !matches!(agent, "codex" | "grok" | "claude") || !seen.insert(agent) {
+                if !matches!(agent, "codex" | "grok" | "claude" | "antigravity")
+                    || !seen.insert(agent)
+                {
                     continue;
                 }
                 if let Ok(Ok(models)) = tokio::time::timeout(
@@ -364,8 +366,9 @@ impl crate::store::Store {
                                 (zuse_protocol::HarnessId::Codex, "codex")
                                     | (zuse_protocol::HarnessId::Grok, "grok")
                                     | (zuse_protocol::HarnessId::ClaudeCode, "claude")
+                                    | (zuse_protocol::HarnessId::Antigravity, "antigravity")
                             ) {
-                                provider.merge_live(models.clone());
+                                provider.merge_discovered(models.clone());
                             }
                         }
                     }
