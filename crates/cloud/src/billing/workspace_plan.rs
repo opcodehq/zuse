@@ -169,15 +169,23 @@ pub(crate) async fn entitlement(
     now: i64,
 ) -> Result<WorkspaceEntitlement, ApiError> {
     let blocked = billing_required(connection, owner, now).await?;
-    let can_use_credits = credit_eligible(connection, owner, now).await?;
+    // Credit eligibility reads plan periods; a deployment without the billing
+    // tables has no plan, so it never grants credits (and never errors).
+    let billing_installed: bool = sqlx::query_scalar(
+        "SELECT to_regclass('api_entitlements') IS NOT NULL AND to_regclass('api_cloud_billing_periods') IS NOT NULL",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    let can_use_credits =
+        billing_installed && credit_eligible(&mut *connection, owner, now).await?;
+    // Same rule the subscription badge always used: a settling checkout shows
+    // as subscribed, an ended plan only until its paid period runs out.
     let subscription_visible: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM api_entitlements
-            WHERE account_id = $1
-              AND kind = 'cloud-workspace'
-              AND status IN ('pending', 'active', 'grace', 'ended')
-              AND (paid_through IS NULL OR paid_through > $2)
-        )",
+        "SELECT EXISTS(SELECT 1 FROM api_entitlements
+         WHERE account_id=$1 AND kind='cloud-workspace'
+           AND (status='pending'
+                OR (status IN ('active','grace') AND (paid_through IS NULL OR paid_through>$2))
+                OR (status='ended' AND paid_through>$2)))",
     )
     .bind(owner)
     .bind(now)
