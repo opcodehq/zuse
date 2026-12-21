@@ -327,14 +327,7 @@ impl Slack {
         Ok(())
     }
     async fn access(&self, headers: &axum::http::HeaderMap) -> Result<Access, ApiError> {
-        crate::access::authorize(
-            self.app.identity.as_ref(),
-            headers,
-            AccessKind::Content,
-            self.app.organizations_enabled,
-            &self.app.organization_ids,
-        )
-        .await
+        self.app.access(headers, AccessKind::Content).await
     }
     async fn member_access(&self, member: &Member) -> Result<Access, ApiError> {
         crate::access::for_member(

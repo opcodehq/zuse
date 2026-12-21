@@ -9,7 +9,7 @@ import { view } from "@/core/view";
 import { uuid } from "@/core/util";
 import { createEffect, createRoot, createStore } from "solid-js";
 import { cloudParams, openCloud } from "./cloudCatalog";
-import { queueParams, readSendError, runParams, steerParams, type Identity, type RunSelection, type SendKind } from "./cloudSend";
+import { queueParams, readSendError, runParams, steerParams, taskCommandRequest, type Identity, type RunSelection, type SendKind } from "./cloudSend";
 import { assetRef, readAdmissions, responseStarted, type Lost } from "./deliveryState";
 
 export interface CloudMessage { text: string; prompt: string; attachments: string[]; selection: RunSelection; kind: SendKind }
@@ -49,6 +49,16 @@ function settle(chatId: string, message: CloudMessage, next: Request, error?: un
 }
 function request(chatId: string, message: CloudMessage): Request {
   const id: Identity = { chatId, commandId: uuid(), messageId: uuid() };
+  if (openCloud) {
+    return {
+      method: M.CLOUD_TASK_COMMAND,
+      command: id.commandId,
+      params: {
+        ...cloudParams(openCloud),
+        request: taskCommandRequest(id, message.kind, message.text, message.prompt, message.selection, message.attachments),
+      },
+    };
+  }
   if (message.kind === "queue") return { method: M.QUEUE_MESSAGE, command: id.commandId, params: queueParams(id, message.text, message.selection, message.attachments) };
   return { method: M.QUEUE_COMMAND, command: id.commandId, params: message.kind === "steer" ? steerParams(id, message.prompt) : runParams(id, message.prompt, message.selection, message.attachments) };
 }
@@ -87,7 +97,7 @@ export async function sendCloudMessage(chatId: string, message: CloudMessage): P
       await review(chatId, lost);
       patch(chatId, { unknown: null, superseded: lost.text !== null && lost.message && !responseStarted(state.transcript?.messages ?? [], lost.message) ? lost : null });
     }
-    await rpc.call(next.method, chatRequest(chatId, next.params));
+    await rpc.call(next.method, next.method === M.CLOUD_TASK_COMMAND ? next.params : chatRequest(chatId, next.params));
   };
   try {
     try { await deliver(); } catch (error) {

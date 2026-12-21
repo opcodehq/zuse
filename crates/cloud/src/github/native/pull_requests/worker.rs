@@ -34,6 +34,7 @@ pub fn wake() {
 #[derive(Clone)]
 pub struct PullRequestWorker {
     github: Arc<NativeGithub>,
+    store: Option<Arc<crate::store::Store>>,
     runtime: Option<Arc<crate::runtime::RuntimeControl>>,
     identity: Arc<dyn crate::auth::Identity>,
     organizations_enabled: bool,
@@ -44,6 +45,7 @@ impl PullRequestWorker {
     pub fn new(app: &crate::routes::AppState) -> Option<Self> {
         Some(Self {
             github: app.store.github_native.clone()?,
+            store: Some(Arc::new(app.store.clone())),
             runtime: app.runtime.clone(),
             identity: app.identity.clone(),
             organizations_enabled: app.organizations_enabled,
@@ -59,6 +61,7 @@ impl PullRequestWorker {
     ) -> Self {
         Self {
             github,
+            store: None,
             runtime: Some(runtime),
             identity,
             organizations_enabled: false,
@@ -384,10 +387,16 @@ impl PullRequestWorker {
         }
         let organization = account
             .strip_prefix("organization:")
-            .filter(|id| {
-                self.organizations_enabled && self.organization_ids.iter().any(|o| o == id)
-            })
+            .filter(|_| self.organizations_enabled)
             .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
+        let allowed = self.organization_ids.iter().any(|o| o == organization)
+            || match &self.store {
+                Some(store) => store.registered_workspace_organization(organization).await?,
+                None => false,
+            };
+        if !allowed {
+            return Err(ApiError::forbidden("workspace_access_denied"));
+        }
         let membership = self.identity.membership(actor, organization).await?;
         if membership.status != "active"
             || membership.user_id != actor

@@ -10,6 +10,7 @@ pub(super) fn from_run(run: &zuse_protocol::RunRequest) -> Option<wire::RunSelec
         reasoning: run.reasoning,
         model_options: run.model_options.clone(),
         sandbox: run.sandbox,
+        payer: None,
     })
 }
 impl RuntimeControl {

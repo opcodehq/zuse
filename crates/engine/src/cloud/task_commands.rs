@@ -825,6 +825,12 @@ pub(super) async fn maybe_forward(
         };
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
+            tracing::info!(
+                legacy_path = "mailbox-v1",
+                workspace = %workspace,
+                method = name,
+                "cloud legacy path telemetry"
+            );
             return Ok::<_,anyhow::Error>(None);
         }
         if name==methods::WATCH_QUEUE {
@@ -832,11 +838,19 @@ pub(super) async fn maybe_forward(
             // Subscribe first; invalidations committed during the initial read remain queued.
             let (feed,receiver)=api.account_events.subscribe(api.clone(),auth.clone())?;
             let first=queue(&api,&auth,&account,organization.as_deref(),&workspace,&session).await?;
-            // The interval read's deadline lives outside the event loop, so
-            // events for other computers never postpone it; any read resets it.
-            let next_read=tokio::time::Instant::now()+QUEUE_REVALIDATE;
-            let stream=futures::stream::unfold((api,auth,account,organization,workspace,session,feed,receiver,Some(first.clone()),first,next_read),move|(api,auth,account,organization,workspace,session,feed,mut receiver,initial,mut previous,mut next_read)|async move{
-                if let Some(page)=initial{return Some((json!({"id":id,"item":page}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));}
+            // Poll fast (QUEUE_REVALIDATE) only when the account-events WS is
+            // down; when live, rely on push hints with a 120s safety-net tick.
+            let live_rx = feed.live();
+            let revalidate_interval = |live: &tokio::sync::watch::Receiver<bool>| {
+                if *live.borrow() {
+                    std::time::Duration::from_secs(120)
+                } else {
+                    QUEUE_REVALIDATE
+                }
+            };
+            let next_read=tokio::time::Instant::now()+revalidate_interval(&live_rx);
+            let stream=futures::stream::unfold((api,auth,account,organization,workspace,session,feed,live_rx,receiver,Some(first.clone()),first,next_read),move|(api,auth,account,organization,workspace,session,feed,live_rx,mut receiver,initial,mut previous,mut next_read)|async move{
+                if let Some(page)=initial{return Some((json!({"id":id,"item":page}),(api,auth,account,organization,workspace,session,feed,live_rx,receiver,None,previous,next_read)));}
                 loop{
                     // A missed or late account event must not leave the panel
                     // showing a stale queue: read it again at an interval too.
@@ -850,7 +864,7 @@ pub(super) async fn maybe_forward(
                             Ok(frame)=>{
                                 if frame["accountId"]!=account||frame["organizationId"].as_str()!=organization.as_deref(){continue;}
                                 if frame["data"]["cacheRevoked"]==true||frame["data"]["revokedWorkspaceIds"].as_array().is_some_and(|ids|ids.iter().any(|v|v==&workspace)){
-                                    return Some((json!({"id":id,"err":"Cloud access changed. Reopen this computer."}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));
+                                    return Some((json!({"id":id,"err":"Cloud access changed. Reopen this computer."}),(api,auth,account,organization,workspace,session,feed,live_rx,receiver,None,previous,next_read)));
                                 }
                                 queue_hint(&frame,&workspace)
                             },
@@ -859,12 +873,17 @@ pub(super) async fn maybe_forward(
                         };
                         if !dirty{continue;}
                     }
-                    next_read=tokio::time::Instant::now()+QUEUE_REVALIDATE;
+                    let interval = if *live_rx.borrow() {
+                        std::time::Duration::from_secs(120)
+                    } else {
+                        QUEUE_REVALIDATE
+                    };
+                    next_read=tokio::time::Instant::now()+interval;
                     match queue(&api,&auth,&account,organization.as_deref(),&workspace,&session).await{
                         Ok(page)=>{
                             if !deliver_queue_page(&page,&previous,periodic){continue;}
                             previous=page.clone();
-                            return Some((json!({"id":id,"item":page}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));
+                            return Some((json!({"id":id,"item":page}),(api,auth,account,organization,workspace,session,feed,live_rx,receiver,None,previous,next_read)));
                         }
                         Err(error) if periodic=>{
                             if let Some(repeats)=super::failure_log::admit(&format!("queue {workspace} {session}")){
@@ -874,7 +893,7 @@ pub(super) async fn maybe_forward(
                         },
                         Err(error)=>{
                             tracing::warn!(workspace=%workspace,chat=%session,reason=%super::failure_log::reason(&error),error=%format!("{error:#}"),"cloud queue could not be revalidated");
-                            return Some((json!({"id":id,"err":format!("Cloud queue could not be revalidated. Reopen this computer. ({})",super::failure_log::reason(&error))}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));
+                            return Some((json!({"id":id,"err":format!("Cloud queue could not be revalidated. Reopen this computer. ({})",super::failure_log::reason(&error))}),(api,auth,account,organization,workspace,session,feed,live_rx,receiver,None,previous,next_read)));
                         }
                     }
                 }
@@ -895,7 +914,15 @@ pub(super) async fn maybe_forward(
             let row=queue_row(before.as_ref(),&p).ok_or_else(||anyhow::anyhow!("The queue changed. Review its current row before editing."))?;
             if name!=methods::BEGIN_QUEUED_MESSAGE_EDIT {for key in["attachments","fileRefs","skillRefs","annotations","asGoal","runSelection"]{if p.get(key).is_none(){if let Some(value)=row.get(key).or_else(||row["input"].get(key)){p[key]=value.clone();}}}}
         }
-        let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{normalize(name,&p).inspect_err(|error|tracing::warn!(workspace=%workspace,chat=?chat,method=name,error=%format!("{error:#}"),"cloud task command refused before sending"))?};
+        let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{
+            tracing::info!(
+                legacy_path = "task_commands::normalize",
+                workspace = %workspace,
+                method = name,
+                "cloud legacy path telemetry"
+            );
+            normalize(name,&p).inspect_err(|error|tracing::warn!(workspace=%workspace,chat=?chat,method=name,error=%format!("{error:#}"),"cloud task command refused before sending"))?
+        };
         let selected_queue = match &request.action {wire::Action::Queue{input,..}|wire::Action::Edit{input,..}=>input.run_selection.is_some(),_=>false};
         ensure!(!selected_queue || queue_selection_version==wire::QUEUE_RUN_SELECTION_VERSION,"This server cannot save the selected agent with queued messages yet. Your draft is preserved; wait for the current turn to finish, then Send.");
         // A server older than this app takes fewer files per message (eight)

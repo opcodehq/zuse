@@ -11600,7 +11600,8 @@ impl Composer {
         // Appshot XML attributes require escaped final paths. The engine's plain
         // string replacement of pending refs cannot safely rewrite those, so
         // rich captures use the existing upload-before-send path.
-        let queued_flow = !queue && staged_appshots.is_empty() && !staged.is_empty() && {
+        let is_cloud_target = engine.cloud_target().is_some();
+        let queued_flow = !is_cloud_target && !queue && staged_appshots.is_empty() && !staged.is_empty() && {
             let state = self.state.read(cx);
             let local_ok = local_device_id
                 .as_deref()
@@ -12042,12 +12043,34 @@ impl Composer {
                     } else {
                         queue_body.as_str()
                     };
-                    let params = serde_json::json!({
+                    let mut params = serde_json::json!({
                         "chatId": chat_id,
                         "text": queue_text,
                         "attachments": attachment_paths,
                         "holdForTurnEnd": true,
                     });
+                    // Preserve the selected harness/model/reasoning/options on
+                    // queued cloud messages so Intern and Cloud Computer turns
+                    // never drift to a later-changed chat config when promoted.
+                    if engine.cloud_target().is_some()
+                        && let (Some(harness), Some(model)) =
+                            (resolved.harness, resolved.model.as_ref())
+                    {
+                        let mut model_options = resolved.model_options.clone();
+                        if prompt_suggestions {
+                            model_options.insert(
+                                zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
+                                serde_json::Value::Bool(true),
+                            );
+                        }
+                        params["runSelection"] = serde_json::json!({
+                            "harness": harness,
+                            "model": model,
+                            "reasoning": resolved.reasoning,
+                            "modelOptions": model_options,
+                            "sandbox": resolved.sandbox,
+                        });
+                    }
                     // A cloud computer's queue is the server's: the message
                     // goes again under its own id while the computer's
                     // runtime restarts or the server deploys.
