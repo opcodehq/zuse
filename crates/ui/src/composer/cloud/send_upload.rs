@@ -594,6 +594,58 @@ mod tests {
                 composer,
             }
         }
+        /// A cloud Intern's chat: its computer opened like another computer
+        /// (`Shell::cloud_intern_computer`), its composer never bound by
+        /// hand. It binds itself to the chat in front (ZAP-44).
+        fn intern(link: Link, cx: &mut gpui::TestAppContext) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let world = World::new(link);
+            let (controller, engine) = {
+                let _entered = runtime.enter();
+                (
+                    crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                        Arc::new(Server(world.clone())),
+                    )),
+                    crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                        Arc::new(Computer(world.clone())),
+                    )),
+                )
+            };
+            let target = crate::state::CloudTarget {
+                controller,
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "intern-coordinator".into(),
+            };
+            let state = cx.new(|_| {
+                let mut state = crate::state::AppState::new();
+                state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+                state.hosted_on_cloud_computer = true;
+                state.cloud_writes = Some((
+                    target,
+                    json!({"agent":"zuse","model":"test-model","runtimeMode":"full-access","queueRunSelectionVersion":1}),
+                ));
+                state.connection = crate::state::ConnectionStatus::Ready;
+                state.set_test_engine(engine);
+                state
+            });
+            let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+            state.update(cx, |state, cx| {
+                state.selected_chat = Some("session".into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            Self {
+                runtime,
+                world,
+                state,
+                composer,
+            }
+        }
         fn settle(&self, cx: &mut gpui::TestAppContext) {
             let _entered = self.runtime.enter();
             for _ in 0..12 {
@@ -650,6 +702,43 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// ZAP-44. An image sent in a team cloud Intern's chat failed with "Send
+    /// failed: The cloud action was not confirmed" (2026-12-21): its composer
+    /// queued a `QueueCommand` through the computer's engine naming a file
+    /// never uploaded, and the engine refused it ("Upload this attachment to
+    /// the selected cloud computer first"). The Intern's composer binds to
+    /// its chat like a cloud chat's: files go up the same way (straight to
+    /// the computer while it answers, server storage when it doesn't), then
+    /// the message is admitted once, under the chat in front.
+    #[gpui::test]
+    fn an_image_sent_in_a_cloud_intern_uploads_then_is_admitted(cx: &mut gpui::TestAppContext) {
+        let f = Fixture::intern(Link::Dead, cx);
+        f.composer.read_with(cx, |c, cx| {
+            assert_eq!(
+                c.native_cloud_target().map(|t| t.initial_session.clone()),
+                Some("session".to_owned()),
+                "bound to the chat in front"
+            );
+            // Send next, Steer, Move and Remove go to the server too, and
+            // model changes are the bound chat's Cloud choice, so nothing
+            // needs the computer's engine, here a half-open connection.
+            assert!(matches!(
+                c.queue_route(cx),
+                Some(crate::queue::QueueRoute::Cloud(_))
+            ));
+            assert!(c.pickers.read(cx).cloud_task_choice().is_some());
+            assert!(c.cloud_command_target().is_some(), "answers go to the server");
+        });
+        let files = images();
+        f.send("look at these", &files, cx);
+        f.wait(STALL + Duration::from_secs(1), cx);
+        let admitted = f.world.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1, "delivered once");
+        assert_eq!(admitted[0]["sessionId"], "session");
+        f.assert_intact(&files, true);
+        f.composer.read_with(cx, |c, _| assert!(c.failure.is_none()));
     }
 
     #[gpui::test]

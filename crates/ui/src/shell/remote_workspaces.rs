@@ -2340,6 +2340,30 @@ mod tests {
         }
         assert_eq!(line(&client, cx), Line::None, "drawn: the line goes");
         assert_eq!(line(&local, cx), line(&client, cx));
+
+        // The owner sends again: from the moment the message shows until
+        // the computer says anything, the line and Stop show (the session
+        // still reads the last turn), the same on both. (ZAP-43)
+        let mut again = hey.clone();
+        again.id = "again".into();
+        again.created_at = Utc::now().timestamp_millis() + 1_000;
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![
+                    hello.clone(),
+                    hey.clone(),
+                    answer.clone(),
+                    again.clone(),
+                ])
+            });
+        }
+        let activity = |state: &Entity<AppState>, cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| TurnActivity::local(state, &coordinator, Utc::now()))
+        };
+        let sent = activity(&client, cx);
+        assert_eq!(sent.line, landing, "never an empty pane after a send");
+        assert!(sent.running(), "Stop shows at once");
+        assert_eq!(activity(&local, cx), sent);
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| {
             shell.open_cloud_intern_chat(&coordinator, cx)

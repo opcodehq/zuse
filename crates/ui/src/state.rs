@@ -1130,6 +1130,10 @@ pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
 /// computer, a cloud Intern's) reports the turn settled before its
 /// transcript frame lands; the line bridges that, never longer than this.
 pub const REPLY_LANDING_MS: i64 = 15_000;
+/// How long a message the computer has not answered yet keeps the working
+/// line before its session says anything: the time a turn takes to start
+/// (wake, admission, the agent starting). Past it, the session decides.
+pub const REPLY_AWAIT_MS: i64 = 30_000;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
 #[derive(Default)]
@@ -1399,6 +1403,11 @@ pub struct AppState {
     /// computer, so the paths it names are never on this desktop's disk even
     /// though they match the engine's own device id.
     pub(crate) hosted_on_cloud_computer: bool,
+    /// The computer in Cloud this state reads (a cloud Intern's, its
+    /// threads'), and its listed row. Every write from its composer goes
+    /// through it, to the server, exactly as a cloud chat's does; the
+    /// computer's own engine is only read (ZAP-44).
+    pub(crate) cloud_writes: Option<(CloudTarget, serde_json::Value)>,
     /// This state talks to another paired/remote computer's engine: the paths
     /// it names live on that computer, never on this desktop's disk, even
     /// though `local_device_id` matches that engine's own device id.
@@ -1693,6 +1702,7 @@ impl AppState {
             cloud_project: None,
             missing_repository: None,
             hosted_on_cloud_computer: false,
+            cloud_writes: None,
             hosted_on_remote_computer: false,
             cloud_wake_requests: 0,
             cloud_retry_requests: 0,
@@ -4761,6 +4771,37 @@ impl AppState {
         age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
     }
 
+    /// The newest message in `chat` (the chat in front) was sent under
+    /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
+    /// no turn yet, none completed, no Stop, no failure. A turn is about to
+    /// run for it, so the working line and Stop show from the moment it is
+    /// sent until the session takes over, never an empty pane (ZAP-43,
+    /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
+    pub(crate) fn reply_awaited(&self, chat: &str, now: DateTime<Utc>) -> bool {
+        if self.selected_chat.as_deref() != Some(chat) || reply_drawn(&self.transcript) {
+            return false;
+        }
+        let Some(asked) = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|entry| entry.role == zuse_model::MessageRole::User)
+        else {
+            return false;
+        };
+        let age = now.timestamp_millis() - asked.created_at;
+        if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked.created_at <= 0 {
+            return false;
+        }
+        self.session_for(chat).is_none_or(|session| {
+            session.status == zuse_protocol::SessionStatus::Idle
+                && session.updated_at.timestamp_millis() <= asked.created_at
+                && session
+                    .last_completed_turn_at
+                    .is_none_or(|at| at.timestamp_millis() <= asked.created_at)
+        })
+    }
+
     /// Staleness-checked status dot for a chat row. A send in flight reads as
     /// Working (see [`Self::display_status_for`]).
     pub fn indicator_for(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
@@ -4837,7 +4878,19 @@ impl AppState {
                 .last_completed_turn_at
                 .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
         });
-        stale.chain(offline).chain(grace).chain(landing)
+        let awaited = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|entry| entry.role == zuse_model::MessageRole::User)
+            .and_then(|entry| {
+                DateTime::<Utc>::from_timestamp_millis(entry.created_at + REPLY_AWAIT_MS)
+            });
+        stale
+            .chain(offline)
+            .chain(grace)
+            .chain(landing)
+            .chain(awaited)
     }
 
     /// Notify this entity at every clock-driven transition, so each state

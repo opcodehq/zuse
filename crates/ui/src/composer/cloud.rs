@@ -281,6 +281,47 @@ impl Composer {
         self.reconcile_pre_uploads(cx);
         cx.notify();
     }
+    /// A composer on a computer in Cloud that is opened like another
+    /// computer (a cloud Intern's, its threads') is bound to its chat in
+    /// front exactly as a cloud chat's composer is ([`Self::set_cloud_task`]):
+    /// send, queue, Send next, Steer, edits, answers, Stop and model changes
+    /// go to the server through this computer's controller. The computer's
+    /// own engine is only read (transcript, sessions), so a direct
+    /// connection that is down, or that a team computer never answers,
+    /// breaks no write. One write path for cloud chats and cloud Interns
+    /// (ZAP-44, 2026-12-21).
+    pub(crate) fn follow_cloud_computer(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some((target, row)) = state.cloud_writes.as_ref() else {
+            return;
+        };
+        let Some(chat) = state.selected_chat.clone() else {
+            return;
+        };
+        if self.cloud.native.as_ref().is_some_and(|task| {
+            task.target.workspace == target.workspace && task.target.initial_session == chat
+        }) {
+            return;
+        }
+        let mut config = row.clone();
+        if !config.is_object() {
+            config = json!({});
+        }
+        if let Some(chat_config) = state.selected_chat_row().and_then(|row| row.config.as_ref()) {
+            config["agent"] = serde_json::to_value(chat_config.harness).unwrap_or(Value::Null);
+            config["model"] = json!(chat_config.model);
+            config["reasoning"] = serde_json::to_value(chat_config.reasoning).unwrap_or(Value::Null);
+            config["modelOptions"] = Value::Object(chat_config.model_options.clone());
+            config["sandbox"] = serde_json::to_value(chat_config.sandbox).unwrap_or(Value::Null);
+        }
+        let mut target = target.clone();
+        target.initial_session = chat;
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        self.set_cloud_task(target, config, cx);
+    }
+
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
         self.cloud.task = None;
         self.cloud.unknown = Default::default();
@@ -964,7 +1005,7 @@ impl Composer {
     }
     /// Where a cloud conversation's commands go: `None` for a chat on a
     /// computer this app reaches directly.
-    pub(super) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
+    pub(crate) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| task.target.clone())
     }
 

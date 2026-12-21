@@ -144,6 +144,9 @@ pub(crate) struct Local {
     /// The turn completed but its reply isn't drawn here yet
     /// ([`AppState::reply_landing`]).
     pub reply_landing: bool,
+    /// The newest message was just sent and its host hasn't answered yet
+    /// ([`AppState::reply_awaited`]).
+    pub reply_awaited: bool,
 }
 
 impl Default for Local {
@@ -157,6 +160,7 @@ impl Default for Local {
             subagents: 0,
             notice: None,
             reply_landing: false,
+            reply_awaited: false,
         }
     }
 }
@@ -174,6 +178,7 @@ impl Local {
             subagents: crate::state::running_subagents(session, now),
             notice: session.and_then(|session| session.notice.clone()),
             reply_landing: state.reply_landing(chat, now),
+            reply_awaited: state.reply_awaited(chat, now),
         }
     }
 
@@ -181,6 +186,9 @@ impl Local {
         let turn = match self.indicator {
             Indicator::Working => Turn::Running,
             Indicator::AwaitingInput => Turn::AwaitingInput,
+            // A message just sent that nothing has answered yet: its turn
+            // is about to run, so Stop shows and the next message queues.
+            Indicator::None if self.reply_awaited => Turn::Running,
             _ => Turn::Idle,
         };
         let line = if self.undelivered {
@@ -191,7 +199,9 @@ impl Local {
                     count: self.subagents,
                     since: self.turn_started,
                 }
-            } else if self.reply_landing && self.indicator == Indicator::None {
+            } else if (self.reply_landing || self.reply_awaited)
+                && self.indicator == Indicator::None
+            {
                 // The turn completed; its reply is still on its way here.
                 // The line stays until it is drawn, never a blank gap.
                 Line::Working {
@@ -336,6 +346,18 @@ mod tests {
         chat.indicator = Indicator::None;
         chat.reply_landing = false;
         assert_eq!(chat.activity().line, Line::None);
+        // Just sent, nothing answered yet: the line and Stop, at once.
+        chat.reply_awaited = true;
+        assert_eq!(
+            chat.activity(),
+            TurnActivity {
+                line: Line::Working {
+                    since: None,
+                    notice: None,
+                },
+                turn: Turn::Running,
+            }
+        );
     }
 
     /// A settled turn whose subagents still run waits for them instead of

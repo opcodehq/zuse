@@ -7768,6 +7768,7 @@ impl Composer {
         )
         .detach();
         let observe = cx.observe(&state, |this: &mut Self, _, cx| {
+            this.follow_cloud_computer(cx);
             this.release_waiting_send(cx);
             this.release_held_send(cx);
             this.on_state_changed(cx);
@@ -12048,38 +12049,19 @@ impl Composer {
                         "attachments": attachment_paths,
                         "holdForTurnEnd": true,
                     });
-                    // A cloud computer's queue is the server's: the message
-                    // goes again under its own id while the computer's
-                    // runtime restarts or the server deploys.
-                    let reply = match engine.cloud_target() {
-                        Some(target) => {
-                            crate::cloud_delivery::send(
-                                &target,
-                                cx.background_executor(),
-                                methods::QUEUE_MESSAGE,
-                                params,
-                            )
-                            .await
-                        }
-                        None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
-                    }
-                    .map_err(|e| format!("Send failed: {e}"))?;
+                    // A computer in Cloud never gets here: its composer is
+                    // bound to its chat and writes through the server
+                    // (`Composer::follow_cloud_computer`, ZAP-44).
+                    let reply = engine
+                        .client()
+                        .call(methods::QUEUE_MESSAGE, params)
+                        .await
+                        .map_err(|e| format!("Send failed: {e}"))?;
                     let queue_id = reply
                         .get("id")
                         .and_then(serde_json::Value::as_str)
                         .filter(|id| !id.is_empty())
                         .ok_or_else(|| "Send failed: queue did not return an id".to_string())?;
-                    // A cloud computer's server names the row's revision:
-                    // Send next and Steer act on it before any queue read
-                    // lists the row (ZAP-41), as a cloud chat's do.
-                    if let Some(revision) = reply.get("revision").and_then(serde_json::Value::as_i64) {
-                        let (chat, id) = (chat_id.clone(), queue_id.to_owned());
-                        let _ = this.update(cx, |composer, cx| {
-                            composer.state.update(cx, |state, _| {
-                                state.remember_queued_revision(&chat, &id, revision)
-                            })
-                        });
-                    }
                     return Ok(Some(queue_id.to_string()));
                 }
 
@@ -12119,30 +12101,18 @@ impl Composer {
                     params["transfers"] = serde_json::Value::Array(transfers);
                 }
                 // Deadline-bounded: QueueCommand is a local write (in-process
-                // or IPC), but a deferred engine handle can park forever. On a
-                // cloud computer the server admits it, and it goes again under
-                // its own id while the computer's runtime restarts or the
-                // server deploys (see `cloud_delivery`).
-                let queued = match engine.cloud_target() {
-                    Some(target) => crate::cloud_delivery::send(
-                        &target,
-                        cx.background_executor(),
-                        methods::QUEUE_COMMAND,
-                        params,
-                    )
-                    .await
-                    .map_err(|e| e.to_string()),
-                    None => {
-                        attachments::call_with_timeout(
-                            &engine,
-                            cx.background_executor(),
-                            methods::QUEUE_COMMAND,
-                            params,
-                            std::time::Duration::from_secs(30),
-                        )
-                        .await
-                    }
-                }
+                // or IPC), but a deferred engine handle can park forever. A
+                // computer in Cloud never sends here: its composer writes
+                // through the server, files uploaded first, like a cloud
+                // chat's (`Composer::follow_cloud_computer`, ZAP-44).
+                let queued = attachments::call_with_timeout(
+                    &engine,
+                    cx.background_executor(),
+                    methods::QUEUE_COMMAND,
+                    params,
+                    std::time::Duration::from_secs(30),
+                )
+                .await
                 .map_err(|e| format!("Send failed: {e}"))?;
                 if expects_setup_handoff
                     && let Some(command_id) = queued

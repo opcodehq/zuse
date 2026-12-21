@@ -104,6 +104,46 @@ impl Composer {
     }
 }
 
+/// Where a queue verb goes: a conversation on a computer in Cloud (a cloud
+/// chat, a cloud Intern) sends it to the server through this computer's
+/// controller (`CloudTarget::command`, repeated by `cloud_delivery`), the one
+/// write path both share, whether or not the computer's own engine is
+/// attached; any other chat's goes to its host's engine (ZAP-44).
+#[derive(Clone)]
+pub(crate) enum QueueRoute {
+    Cloud(crate::state::CloudTarget),
+    Engine(crate::state::EngineHandle),
+}
+
+impl QueueRoute {
+    pub(crate) fn is_cloud(&self) -> bool {
+        matches!(self, Self::Cloud(_))
+    }
+
+    pub(crate) async fn call(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+        match self {
+            Self::Cloud(target) => {
+                crate::cloud_delivery::send(target, executor, method, params).await
+            }
+            Self::Engine(engine) => engine.client().call(method, params).await,
+        }
+    }
+}
+
+impl Composer {
+    /// The route of this composer's queue verbs ([`QueueRoute`]).
+    pub(crate) fn queue_route(&self, cx: &gpui::App) -> Option<QueueRoute> {
+        self.cloud_command_target()
+            .map(QueueRoute::Cloud)
+            .or_else(|| self.state.read(cx).engine().cloned().map(QueueRoute::Engine))
+    }
+}
+
 fn queue_action_failure_message(error: &str, fallback: &str) -> String {
     if error.contains("This queued message uses different agent settings") {
         "This message is still queued. Stop the current turn and use Send now to change its agent or model, or let it run afterward.".into()
@@ -390,10 +430,11 @@ impl Composer {
         let (items, chat_id, host_supports_actions) = {
             let state = self.state.read(cx);
             let chat_id = state.selected_chat.clone()?;
-            let host_supports_actions = state.chat_host_supports(
-                &chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            );
+            let host_supports_actions = self.native_cloud_task()
+                || state.chat_host_supports(
+                    &chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                );
             (state.queue.clone(), chat_id, host_supports_actions)
         };
         self.prepare_queue_previews(&items, window, cx);
@@ -1462,7 +1503,7 @@ impl Composer {
         if self.queue_removing.contains(&id) {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.queue_route(cx) else {
             return;
         };
         let (chat_id, host_device_id, supported) = {
@@ -1470,15 +1511,17 @@ impl Composer {
             let Some(chat_id) = state.selected_chat.clone() else {
                 return;
             };
-            let Some(host_device_id) = state.selected_chat_row().map(|chat| chat.device_id.clone())
-            else {
+            let host_device_id = state.selected_chat_row().map(|chat| chat.device_id.clone());
+            if host_device_id.is_none() && !route.is_cloud() {
                 return;
-            };
-            let supported = state.chat_host_supports(
-                &chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            );
-            (chat_id, host_device_id, supported)
+            }
+            // The server takes a cloud queue's verbs, whatever its computer runs.
+            let supported = route.is_cloud()
+                || state.chat_host_supports(
+                    &chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                );
+            (chat_id, host_device_id.unwrap_or_default(), supported)
         };
         if !supported {
             self.failure = Some("The chat host does not support safe queue removal".into());
@@ -1499,9 +1542,8 @@ impl Composer {
             "targetDeviceId": host_device_id,
         });
         cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(methods::REMOVE_QUEUED_MESSAGE, params)
+            let result = route
+                .call(cx.background_executor(), methods::REMOVE_QUEUED_MESSAGE, params)
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);
@@ -1597,10 +1639,11 @@ impl Composer {
             if state.selected_chat.as_deref() != Some(chat_id) {
                 return;
             }
-            state.chat_host_supports(
-                chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            )
+            self.native_cloud_task()
+                || state.chat_host_supports(
+                    chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                )
         };
         let action = available_queue_primary_action(
             false,
@@ -1633,10 +1676,11 @@ impl Composer {
             (
                 item.id.clone(),
                 item.delivery_gate.is_some(),
-                state.chat_host_supports(
-                    chat_id,
-                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-                ),
+                self.native_cloud_task()
+                    || state.chat_host_supports(
+                        chat_id,
+                        zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                    ),
                 !item.attachments.is_empty(),
             )
         };
@@ -2314,7 +2358,7 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.queue_route(cx) else {
             return;
         };
         let (chat_id, host_device_id, host_supports_action) = {
@@ -2326,6 +2370,7 @@ impl Composer {
                 .then(|| state.selected_chat_row().map(|chat| chat.device_id.clone()))
                 .flatten();
             let supported = !queue_action_needs_host(method)
+                || route.is_cloud()
                 || state.chat_host_supports(
                     &chat_id,
                     zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
@@ -2377,7 +2422,7 @@ impl Composer {
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
         cx.spawn(
-            async move |this, cx| match engine.client().call(method, params).await {
+            async move |this, cx| match route.call(cx.background_executor(), method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.
