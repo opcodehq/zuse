@@ -3,7 +3,7 @@ use crate::mailbox::{reject, require};
 use anyhow::Result;
 use zuse_protocol::{HarnessId, RunRequest, cloud::CloudRuntimeBootstrap};
 
-fn agent_key(harness: HarnessId) -> Option<&'static str> {
+pub(super) fn agent_key(harness: HarnessId) -> Option<&'static str> {
     match harness {
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
