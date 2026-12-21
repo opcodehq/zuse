@@ -70,7 +70,7 @@ fn assemble(text: &mut Vec<u8>, page: zuse_protocol::intern_relay::Page) -> Resu
 const CALLS: &str = "zapper-calls";
 
 async fn once(
-    api: &CloudApi,
+    api: &Arc<CloudApi>,
     auth: &Auth,
     workspace: &str,
     method: &str,
@@ -88,6 +88,13 @@ async fn once(
         params,
     };
     let token = auth.access_token().await.map_err(session_error)?;
+    // Subscribe before POST so a fast completion hint arrives without waiting
+    // out the backoff timer.
+    let mut events = api
+        .account_events
+        .subscribe(api.clone(), auth.clone())
+        .ok()
+        .map(|(_feed, rx)| rx);
     api.request_unmapped(
         &token,
         &["v1", "cloud", "workspaces", workspace, CALLS],
@@ -97,11 +104,30 @@ async fn once(
     )
     .await
     .map_err(refusal)?;
-    // A running computer answers within tens of milliseconds: look soon,
-    // then back off for one that is waking.
+    // A running computer answers within tens of milliseconds: wake immediately
+    // on an account-event hint, or back off while a sleeping computer boots.
     let mut wait = Duration::from_millis(50);
     loop {
-        tokio::time::sleep(wait).await;
+        if let Some(rx) = events.as_mut() {
+            let sleep = tokio::time::sleep(wait);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    _ = &mut sleep => break,
+                    event = rx.recv() => match event {
+                        Ok(frame) if frame["data"]["workspaceId"].as_str() == Some(workspace) => break,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(_) => {
+                            events = None;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            tokio::time::sleep(wait).await;
+        }
         wait = (wait * 2).min(Duration::from_secs(2));
         let token = auth.access_token().await.map_err(session_error)?;
         let status = match api

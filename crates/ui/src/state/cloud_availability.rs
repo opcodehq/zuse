@@ -142,6 +142,47 @@ impl CloudAvailability {
     pub(crate) fn can_wake(&self) -> bool {
         self.controls == Controls::Free
     }
+
+    /// Single canonical notice for the whole screen, derived from three
+    /// orthogonal dimensions: Access (terminal revocation), Computer Lifecycle
+    /// (sleeping / waking / ended), and Link Health (hysteresis + gave up).
+    pub(crate) fn notice(
+        &self,
+        link: Option<&crate::state::connection_health::Notice>,
+    ) -> Option<AvailabilityNotice> {
+        use crate::state::connection_health::Notice;
+        if self.access == Access::Revoked {
+            return Some(AvailabilityNotice::Revoked);
+        }
+        if let Some(Notice::Ended(ended)) = link {
+            return Some(AvailabilityNotice::Ended(*ended));
+        }
+        if self.waking {
+            return Some(AvailabilityNotice::Waking);
+        }
+        if self.sleeping() {
+            return Some(AvailabilityNotice::Sleeping);
+        }
+        match link {
+            Some(Notice::GaveUp(reason)) => {
+                Some(AvailabilityNotice::ReconnectNeeded(reason.clone()))
+            }
+            Some(Notice::Retrying(fault)) => Some(AvailabilityNotice::CatchingUp(*fault)),
+            _ => None,
+        }
+    }
+}
+
+/// One derived user-facing availability state for a cloud conversation.
+/// Terminal states (`Revoked`, `Ended`) always outrank transient `CatchingUp`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AvailabilityNotice {
+    Revoked,
+    Ended(crate::state::conversation_end::Ended),
+    Waking,
+    Sleeping,
+    CatchingUp(crate::state::connection_health::Fault),
+    ReconnectNeeded(SharedString),
 }
 
 #[cfg(test)]
@@ -222,5 +263,47 @@ mod tests {
         assert!(value.online() && value.ready());
         value.access = Access::Revoked;
         assert!(!value.online() && !value.ready());
+    }
+
+    #[test]
+    fn notice_ranks_terminal_revocation_and_ended_above_catching_up() {
+        use crate::state::{
+            connection_health::{Fault, Notice},
+            conversation_end::Ended,
+        };
+        let mut avail = CloudAvailability {
+            access: Access::Owner,
+            lifecycle: Lifecycle::Running,
+            tools: Tools::Connected,
+            ..CloudAvailability::default()
+        };
+        assert_eq!(avail.notice(None), None);
+        assert_eq!(
+            avail.notice(Some(&Notice::Retrying(Fault::Cloud))),
+            Some(AvailabilityNotice::CatchingUp(Fault::Cloud))
+        );
+        assert_eq!(
+            avail.notice(Some(&Notice::GaveUp("retry".into()))),
+            Some(AvailabilityNotice::ReconnectNeeded("retry".into()))
+        );
+        assert_eq!(
+            avail.notice(Some(&Notice::Ended(Ended::Deleted))),
+            Some(AvailabilityNotice::Ended(Ended::Deleted))
+        );
+        avail.lifecycle = Lifecycle::Asleep;
+        assert_eq!(
+            avail.notice(Some(&Notice::Retrying(Fault::Computer))),
+            Some(AvailabilityNotice::Sleeping)
+        );
+        avail.waking = true;
+        assert_eq!(
+            avail.notice(Some(&Notice::Retrying(Fault::Computer))),
+            Some(AvailabilityNotice::Waking)
+        );
+        avail.access = Access::Revoked;
+        assert_eq!(
+            avail.notice(Some(&Notice::Retrying(Fault::Cloud))),
+            Some(AvailabilityNotice::Revoked)
+        );
     }
 }

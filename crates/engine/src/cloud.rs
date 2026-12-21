@@ -2767,27 +2767,38 @@ impl CloudApi {
                 json!({"accountId":account,"organizationId":org,"data":value})
             }
             zuse_protocol::methods::CLOUD_CONTEXT => {
-                let value = self
-                    .request_conditional_json(
-                        &token,
-                        &account,
-                        organization.as_deref(),
-                        "context",
-                        &["v1", "cloud", "context"],
-                    )
-                    .await?;
-                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"providerOffers":value["providerOffers"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
-                if let Some(workspace) = params["workspaceId"].as_str() {
-                    let task = match self
-                        .request_unmapped(
-                            &token,
-                            &["v1", "cloud", "workspaces", workspace, "model-catalog"],
-                            None,
-                            organization.as_deref(),
-                            reqwest::Method::GET,
+                // Fetch account context and per-workspace model catalog in
+                // parallel so opening a cloud chat or Intern pays one RTT
+                // instead of two sequential round trips.
+                let workspace = params["workspaceId"].as_str();
+                let context_fut = self.request_conditional_json(
+                    &token,
+                    &account,
+                    organization.as_deref(),
+                    "context",
+                    &["v1", "cloud", "context"],
+                );
+                let catalog_fut = async {
+                    if let Some(workspace) = workspace {
+                        Some(
+                            self.request_unmapped(
+                                &token,
+                                &["v1", "cloud", "workspaces", workspace, "model-catalog"],
+                                None,
+                                organization.as_deref(),
+                                reqwest::Method::GET,
+                            )
+                            .await,
                         )
-                        .await
-                    {
+                    } else {
+                        None
+                    }
+                };
+                let (value_res, catalog_res) = tokio::join!(context_fut, catalog_fut);
+                let value = value_res?;
+                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"providerOffers":value["providerOffers"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
+                if let (Some(workspace), Some(task_res)) = (workspace, catalog_res) {
+                    let task = match task_res {
                         Ok(task) => task,
                         Err(error) => {
                             tracing::warn!(workspace, %error, "cloud task model catalog unavailable; using legacy account catalog");

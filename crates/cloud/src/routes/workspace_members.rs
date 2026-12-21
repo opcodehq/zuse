@@ -698,6 +698,22 @@ impl crate::store::Store {
         .await
         .map_err(Into::into)
     }
+
+    pub async fn registered_workspace_organizations(&self) -> Result<Vec<String>, ApiError> {
+        let installed: bool =
+            sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        if !installed {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            "SELECT organization_id FROM zuse_workspace_provisioning ORDER BY organization_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
 }
 
 async fn agreement(

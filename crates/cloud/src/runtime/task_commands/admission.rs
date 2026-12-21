@@ -659,6 +659,7 @@ impl RuntimeControl {
                 reasoning: run.reasoning,
                 model_options: run.model_options.clone(),
                 sandbox: run.sandbox,
+                payer: None,
             }),
             text: run.prompt.clone(),
             attachments: attachments.clone(),

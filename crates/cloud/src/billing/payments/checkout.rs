@@ -297,7 +297,9 @@ impl BillingControl {
         if !cloud && !boundless && offer != "persistent-standard-v1" {
             return Err(ApiError::bad_request("invalid_machine_offer"));
         }
-        if owner.starts_with("organization:") && !cloud && !boundless {
+        if owner.starts_with("organization:")
+            && ((!cloud || offer == plans::CLOUD_TRIAL_OFFER) && !boundless)
+        {
             return Err(ApiError::forbidden("workspace_scope_not_supported"));
         }
         if let Some(url) = self.native_checkout(owner, offer, now, key).await? {

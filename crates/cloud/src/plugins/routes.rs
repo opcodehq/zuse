@@ -68,25 +68,22 @@ async fn organizations(
     );
     let access = state.access(&personal, AccessKind::Content).await?;
     let mut organizations = Vec::new();
-    if state.organizations_enabled {
-        for id in state.organization_ids.iter() {
-            let member = match state
-                .identity
-                .membership(&access.actor.account_id, id)
-                .await
-            {
-                Ok(member) => member,
-                Err(error) if error.status == StatusCode::FORBIDDEN => continue,
-                Err(error) => return Err(error),
-            };
-            // Every role with content access uses workspace plugins.
-            if member.status == "active"
-                && WorkspaceRole::parse(&member.role.slug).is_some_and(WorkspaceRole::can_run)
-            {
-                let name = state.identity.organization_name(id).await?;
-                organizations
-                    .push(serde_json::json!({"id":id,"name":name,"role":member.role.slug}));
-            }
+    for id in state.enabled_organization_ids().await? {
+        let member = match state
+            .identity
+            .membership(&access.actor.account_id, &id)
+            .await
+        {
+            Ok(member) => member,
+            Err(error) if error.status == StatusCode::FORBIDDEN => continue,
+            Err(error) => return Err(error),
+        };
+        // Every role with content access uses workspace plugins.
+        if member.status == "active"
+            && WorkspaceRole::parse(&member.role.slug).is_some_and(WorkspaceRole::can_run)
+        {
+            let name = state.identity.organization_name(&id).await?;
+            organizations.push(serde_json::json!({"id":id,"name":name,"role":member.role.slug}));
         }
     }
     Ok(Json(Value::Array(organizations)))

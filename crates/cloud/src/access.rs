@@ -163,10 +163,12 @@ pub(crate) async fn for_member(
 ) -> Result<Access, ApiError> {
     let (scope, membership) = match organization_id {
         None if account_id == actor_id => (Scope::Personal, None),
-        Some(id)
-            if app.organizations_enabled
-                && app.organization_ids.iter().any(|known| known == id) =>
-        {
+        Some(id) if app.organizations_enabled => {
+            let allowed = app.organization_ids.iter().any(|known| known == id)
+                || app.store.registered_workspace_organization(id).await?;
+            if !allowed {
+                return Err(ApiError::forbidden(denied));
+            }
             let member = app.identity.membership(actor_id, id).await?;
             if member.status != "active"
                 || member.user_id != actor_id
