@@ -636,13 +636,99 @@ impl Account {
                 Ok((user.id, None))
             }
             WorkspaceId::Organization(organization) => {
+                // A workspace this account has opened before switches from its
+                // saved membership receipt, as startup does. The server check
+                // runs in the background; the profile's content-access watch
+                // revokes the view within seconds when the membership changed.
+                if let Some((user, membership)) = self.cached_membership(organization) {
+                    tracing::info!(
+                        organization,
+                        "workspace switch: using saved membership, revalidating in background"
+                    );
+                    self.revalidate_membership_in_background(
+                        user.clone(),
+                        organization,
+                        &membership,
+                    );
+                    return Ok((user, Some(membership)));
+                }
+                let started = std::time::Instant::now();
                 let credential = self.credential().await?;
                 let membership = self
                     .workspace_membership(&credential, organization, false)
                     .await?;
+                tracing::info!(
+                    organization,
+                    ms = started.elapsed().as_millis() as u64,
+                    "workspace switch: membership verified with the server"
+                );
                 Ok((credential.subject, Some(membership)))
             }
         }
+    }
+    /// The signed-in user and the membership receipt saved for `organization`.
+    fn cached_membership(&self, organization: &str) -> Option<(String, String)> {
+        let user = self.status().user?.id;
+        let membership = lock(&self.0.memberships)
+            .get(&user)?
+            .get(organization)?
+            .clone();
+        Some((user, membership))
+    }
+    /// Check a saved membership with the server without holding up the
+    /// switch. A changed membership replaces the saved receipt; a denied one
+    /// is forgotten, so the next selection verifies with the server first.
+    fn revalidate_membership_in_background(&self, user: String, organization: &str, saved: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let account = self.clone();
+        let organization = organization.to_owned();
+        let saved = saved.to_owned();
+        runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            let current = match account.credential().await {
+                Ok(credential) if credential.subject == user => {
+                    account
+                        .workspace_membership(&credential, &organization, false)
+                        .await
+                }
+                Ok(_) => return,
+                Err(error) => Err(error),
+            };
+            let replacement = match current {
+                Ok(current) if current == saved => None,
+                Ok(current) => Some(Some(current)),
+                Err(AccountError::Denied) => Some(None),
+                // Offline or a server error: keep the receipt.
+                Err(_) => None,
+            };
+            tracing::info!(
+                organization,
+                ms = started.elapsed().as_millis() as u64,
+                changed = replacement.is_some(),
+                "workspace switch: background membership check finished"
+            );
+            if let Some(replacement) = replacement {
+                account.replace_saved_membership(&user, &organization, replacement);
+            }
+        });
+    }
+    fn replace_saved_membership(&self, user: &str, organization: &str, membership: Option<String>) {
+        let mut memberships = lock(&self.0.memberships);
+        let mut next = memberships.clone();
+        let entry = next.entry(user.to_owned()).or_default();
+        match membership {
+            Some(membership) => entry.insert(organization.to_owned(), membership),
+            None => entry.remove(organization),
+        };
+        if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent())
+            && let Err(error) = persist(&path.join("workspace-memberships.json"), &next)
+        {
+            tracing::warn!(?error, "could not save the checked workspace membership");
+            return;
+        }
+        *memberships = next;
     }
     /// Validate fresh membership before publishing or persisting native
     /// selection. `workspace` is `personal` or an organization id.
@@ -1748,6 +1834,55 @@ mod tests {
             Some(WorkspaceId::LegacyPersonal)
         );
         assert!(account.select_workspace("not a workspace").await.is_err());
+    }
+
+    /// Switching back to a workspace opened before must not wait on the
+    /// network: a server that never answers cannot hold up the switch.
+    #[tokio::test]
+    async fn known_workspace_switch_does_not_await_the_network() {
+        // Accepts connections and never answers: a fake slow cloud.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", silent.local_addr().unwrap());
+        let _held = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = silent.accept().await {
+                open.push(socket);
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let account =
+            Account::configured(root.path(), origin.clone(), "fixture-client".into(), origin)
+                .unwrap();
+        account.fixture_install("alice");
+        account
+            .publish_workspace_membership("alice", "org-legion", "member-legion")
+            .unwrap();
+        account.select_workspace("personal").await.unwrap();
+
+        let started = std::time::Instant::now();
+        let (user, membership) = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            account.prepare_workspace_selection(&WorkspaceId::Organization("org-legion".into())),
+        )
+        .await
+        .expect("a known workspace switches without waiting on the server")
+        .unwrap();
+        let ms = started.elapsed().as_millis();
+        assert_eq!(user, "alice");
+        assert_eq!(membership.as_deref(), Some("member-legion"));
+        assert!(ms < 500, "switch took {ms} ms");
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            account.select_workspace("org-legion"),
+        )
+        .await
+        .expect("selection is published without the network")
+        .unwrap();
+        assert_eq!(account.selected_workspace().as_deref(), Some("org-legion"));
+        assert_eq!(
+            account.selected_membership().as_deref(),
+            Some("member-legion")
+        );
     }
 
     #[test]

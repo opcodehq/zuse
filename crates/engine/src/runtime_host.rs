@@ -421,18 +421,21 @@ impl NativeRuntimeHost {
         // like any other (docs/adr/0001).
         let workspace = WorkspaceId::parse(requested)
             .ok_or_else(|| RpcError::BadParams("Choose a workspace.".into()))?;
+        let started = std::time::Instant::now();
         let (user, membership) = self
             .account
             .prepare_workspace_selection(&workspace)
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let membership_ms = started.elapsed().as_millis() as u64;
         let profile =
             Engine::workspace_profile(&self.config, &workspace, &user, membership.clone())
                 .map_err(|e| RpcError::Failed(format!("Could not open workspace: {e}")))?;
         let selection = profile.selection();
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
-        if !self.profiles.lock().await.contains_key(&key) {
+        let assembled = !self.profiles.lock().await.contains_key(&key);
+        if assembled {
             let runtime = Engine::assemble_runtime_shared(
                 &self.config,
                 self.auth.clone(),
@@ -467,6 +470,12 @@ impl NativeRuntimeHost {
         let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":workspace.organization_id(),"workspaceId":workspace.header_value(),"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
         drop(foreground);
         self.remember_binding().await;
+        tracing::info!(
+            membership_ms,
+            assembled,
+            total_ms = started.elapsed().as_millis() as u64,
+            "workspace switch: selection ready"
+        );
         RpcReply::value(&reply)
     }
     async fn reconcile_actor(&self) -> Result<(), RpcError> {
