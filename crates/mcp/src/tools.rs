@@ -1566,18 +1566,20 @@ impl Tools {
         });
         all.push(ToolDef {
             name: "team_memory",
-            description: "Shared team memory across all Interns in this workspace. Use this (not intern_files) when a fact, architecture detail, convention, deploy rule, customer context, or decision should be known by the whole team rather than just your own area. Keep TEAM.md as a short index (auto-loaded into every Intern's turns), detailed topics under knowledge/<topic>.md, and team decisions under decisions/<key>.md. Never store secrets or private personal preferences here. Pass expectedVersion (0 for new files, or the current version from read/list) on write; re-read and merge on version conflict.",
+            description: "Shared team memory across all Interns in this workspace. Use this (not intern_files) when a fact, architecture detail, convention, deploy rule, customer context, or decision should be known by the whole team rather than just your own area. Keep TEAM.md as a short index (auto-loaded into every Intern's turns), detailed topics under knowledge/<topic>.md, and team decisions under decisions/<key>.md. Never store secrets or private personal preferences here. Pass expectedVersion (0 for new files, or the current version from read/list) on write; re-read and merge on version conflict. Use action=seed to idempotently seed TEAM.md from repository guidance files (AGENTS.md, CLAUDE.md, .cursorrules, README.md).",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["action"],
                 "properties":{
-                    "action":{"type":"string","enum":["list","read","search","write","history"]},
+                    "action":{"type":"string","enum":["list","read","search","write","history","seed"]},
                     "path":{"type":"string","description":"Relative path such as TEAM.md, knowledge/deploy.md, or decisions/use-pnpm.md."},
                     "query":{"type":"string","description":"Search terms for action=search."},
                     "content":{"type":"string","description":"Full file text for action=write."},
                     "expectedVersion":{"type":"integer","minimum":0,"description":"0 for a new file, or the current version from list/read."},
                     "version":{"type":"integer","minimum":1,"description":"Optional historical version for action=read."},
-                    "commandId":{"type":"string","description":"Optional idempotency id for action=write."}
+                    "commandId":{"type":"string","description":"Optional idempotency id for action=write or action=seed."},
+                    "spaceId":{"type":"string","description":"Optional registered repository spaceId for action=seed (defaults to the first registered repository on this device)."},
+                    "overwrite":{"type":"boolean","description":"For action=seed: replace existing TEAM.md instead of appending only unseeded sections (default false)."}
                 }
             }),
         });
