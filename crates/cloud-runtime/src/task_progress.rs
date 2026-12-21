@@ -75,16 +75,37 @@ impl Publisher {
         // An admission ACK is not proof of execution. A cold process may have
         // died with an admitted local queue entry, so retire that entry before
         // recording uncertainty; opening the preparation gate must never replay it.
-        let stale: Vec<(String, String, String)> = {
-            let mut rows = db.prepare("SELECT command_id,session_id,fingerprint FROM zuse_task_execution_progress WHERE workspace_id=?1 AND generation=?2 AND disk=?3 AND process_nonce<>?4 AND state IN ('starting','running','waiting-input')")?;
+        let lost: Vec<(String, String, String, Option<String>, String)> = {
+            let mut rows = db.prepare("SELECT command_id,session_id,fingerprint,message_id,state FROM zuse_task_execution_progress WHERE workspace_id=?1 AND generation=?2 AND disk=?3 AND process_nonce<>?4 AND state IN ('starting','running','waiting-input')")?;
             let collected = rows
                 .query_map(
                     params![out.workspace, out.generation, out.disk, PROCESS.as_str()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )?
                 .collect::<rusqlite::Result<_>>()?;
             collected
         };
+        // A turn waiting for the answer to a question the runtime update
+        // carried is not lost: it still waits, and its answer resumes it
+        // under the same message. This process owns it now.
+        let (carried, stale): (Vec<_>, Vec<_>) =
+            lost.into_iter()
+                .partition(|(_, session, _, message, state)| {
+                    state == "waiting-input"
+                        && message.is_some()
+                        && core.chat_runtime.carried_question_message(session).as_ref()
+                            == message.as_ref()
+                });
+        for (command, ..) in &carried {
+            db.execute(
+                "UPDATE zuse_task_execution_progress SET process_nonce=?2 WHERE command_id=?1",
+                params![command, PROCESS.as_str()],
+            )?;
+        }
+        let stale: Vec<(String, String, String)> = stale
+            .into_iter()
+            .map(|(command, session, fingerprint, ..)| (command, session, fingerprint))
+            .collect();
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
                 core.chat_runtime

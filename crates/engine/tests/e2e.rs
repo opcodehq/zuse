@@ -1144,8 +1144,10 @@ async fn respond_input_resolves_pending_question() {
 /// INVARIANT (2026-12-16: an unanswered Intern question kept a cloud computer
 /// awake and every update blocked for 15 hours): a turn waiting for the
 /// user's answer is not work. Nothing that waits for work (idle sleep, update
-/// downloads, CLI installs) waits for it; only the in-place runtime swap,
-/// which would lose it, does. A memory sleep keeps the question: the answer
+/// downloads, CLI installs) waits for it; only an idle boundary, which would
+/// lose it, does (the runtime update carries it instead: chat_runtime.rs
+/// `update_carries_a_question_and_its_answer_resumes_the_turn_once`). A
+/// memory sleep keeps the question: the answer
 /// that arrives while the computer sleeps applies on wake and the same turn
 /// continues.
 #[tokio::test(flavor = "multi_thread")]
@@ -1254,12 +1256,12 @@ async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sle
         .try_park_for_cli(&[HarnessId::Mock])
         .expect("a waiting turn holds no CLI adoption, not even its own agent's");
     runtime.resume(adopt).unwrap();
-    // Still a turn in flight: the in-place swap would lose it.
+    // Still a turn in flight: an idle boundary would lose it.
     assert!(runtime.turn_in_flight(CHAT));
     assert!(runtime.any_active());
     assert!(
         runtime.try_park_idle().is_none(),
-        "the in-place runtime swap waits for the answer"
+        "an idle boundary waits for the answer"
     );
 
     // Memory sleep: the question and its resolver sleep with the computer.

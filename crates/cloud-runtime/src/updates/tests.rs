@@ -714,7 +714,11 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
     server.abort();
 }
 
-/// A fixed answer for every question the update gates ask.
+/// A fixed answer for every question the update gates ask. `waiting`: a
+/// turn waits for the user's answer in a way the swap cannot carry (a
+/// question it can carry is not reported at all; the engine's
+/// `update_carries_a_question_and_its_answer_resumes_the_turn_once` covers
+/// that).
 struct Turns {
     working: bool,
     waiting: bool,
@@ -723,7 +727,7 @@ impl Activity for Turns {
     fn working(&self) -> bool {
         self.working
     }
-    fn turn_in_flight(&self) -> bool {
+    fn swap_would_interrupt(&self) -> bool {
         self.working || self.waiting
     }
     fn mailbox_quiescent(&self) -> bool {
@@ -761,7 +765,7 @@ async fn a_waiting_turn_never_holds_a_download_and_a_working_turn_holds_the_swap
     );
     assert!(
         !waiting.swappable(),
-        "a waiting turn holds the in-place swap"
+        "a wait the swap cannot carry holds it"
     );
     assert!(waiting.try_swap().is_none());
     assert!(
