@@ -570,6 +570,9 @@ impl Slack {
                 .ok()
                 .and_then(|v| links::display_name(&v["user"]))
                 .unwrap_or_else(|| user.to_owned());
+            if name != user {
+                super::mentions::remember_user(&place.team, user, &name);
+            }
             names.insert(user.to_owned(), name);
         }
         let messages = rows
@@ -670,7 +673,12 @@ impl Slack {
                 "This was already posted."
             });
         }
-        let mut body = super::formatting::reply(json!({"channel":place.channel}), &text);
+        let resolved = self.resolve_mentions(token, &place.team, &text).await;
+        let mut body = super::formatting::reply_with_mentions(
+            json!({"channel":place.channel}),
+            &text,
+            &resolved,
+        );
         if let Some(thread) = &thread {
             body["thread_ts"] = json!(thread);
         }
