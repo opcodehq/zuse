@@ -12132,6 +12132,21 @@ impl Composer {
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| !id.is_empty())
                             .unwrap_or(&command_id);
+                        // The server names the row's revision: Send next and
+                        // Steer act on it before any queue read lists the row
+                        // (ZAP-41), as a cloud chat's do.
+                        if let Some(revision) = reply
+                            .get("revision")
+                            .or_else(|| reply.pointer("/data/revision"))
+                            .and_then(serde_json::Value::as_i64)
+                        {
+                            let (chat, id) = (chat_id.clone(), queue_id.to_owned());
+                            let _ = this.update(cx, |composer, cx| {
+                                composer.state.update(cx, |state, _| {
+                                    state.remember_queued_revision(&chat, &id, revision)
+                                })
+                            });
+                        }
                         return Ok(Some(queue_id.to_string()));
                     }
                     let params = serde_json::json!({
