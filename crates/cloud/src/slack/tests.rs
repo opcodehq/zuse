@@ -2779,3 +2779,279 @@ fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
             .is_none()
     );
 }
+
+/// A Slack that records every call, GET query, JSON body or form alike, and
+/// answers the file upload methods; `scope` off answers them `missing_scope`.
+async fn file_slack(
+    slack: Slack,
+) -> (
+    Slack,
+    Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let scope = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (observed, granted) = (calls.clone(), scope.clone());
+    let mock = Router::new().route(
+        "/{method}",
+        axum::routing::any(
+            move |axum::extract::Path(method): axum::extract::Path<String>,
+                  uri: axum::http::Uri,
+                  bytes: axum::body::Bytes| {
+                let (calls, granted) = (observed.clone(), granted.clone());
+                async move {
+                    let form = |raw: &[u8]| {
+                        Value::Object(
+                            url::form_urlencoded::parse(raw)
+                                .map(|(k, v)| (k.into_owned(), json!(v.into_owned())))
+                                .collect(),
+                        )
+                    };
+                    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                        if bytes.is_empty() {
+                            form(uri.query().unwrap_or("").as_bytes())
+                        } else {
+                            form(&bytes)
+                        }
+                    });
+                    calls.lock().unwrap().push((method.clone(), body));
+                    let scoped = granted.load(std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(match method.as_str() {
+                        "files.getUploadURLExternal" | "files.completeUploadExternal"
+                            if !scoped =>
+                        {
+                            json!({"ok":false,"error":"missing_scope"})
+                        }
+                        "files.getUploadURLExternal" => {
+                            json!({"ok":true,"upload_url":"https://files.slack.com/upload/v1/F_CARD","file_id":"F_CARD"})
+                        }
+                        "conversations.info" => {
+                            json!({"ok":true,"channel":{"name":"tasks","is_member":true,"is_private":false}})
+                        }
+                        "chat.postMessage" => json!({"ok":true,"ts":"1793296801.000001"}),
+                        _ => json!({"ok":true}),
+                    })
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+    (
+        Slack {
+            api_origin: origin,
+            ..slack
+        },
+        calls,
+        scope,
+    )
+}
+
+/// A cloud Intern linked to #tasks whose computer presents its own credential.
+async fn linked_cloud_intern(slack: &Slack) {
+    link(slack).await;
+    grant_all_scopes(slack).await;
+    publish_intern(slack).await;
+    sqlx::query("UPDATE api_cloud_workspaces SET runtime_credential_hash=$1,request_config=request_config||$2 WHERE workspace_id='ws-bob'")
+        .bind(hash("bob"))
+        .bind(json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeBootstrapReceipt":{"workspaceId":"ws-bob","generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now()+600_000,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+}
+
+const RUNTIME_SLACK: &str = "/v1/cloud/workspaces/ws-bob/runtime/slack";
+
+fn intern_request(request: Value, id: &str) -> Value {
+    json!({"zapperId":"team-bot","request":request,"messageId":id})
+}
+
+fn called(calls: &std::sync::Mutex<Vec<(String, Value)>>, method: &str) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == method)
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+/// An Intern's image reaches its thread through Slack's external upload: the
+/// service hands out Slack's upload URL (the computer sends the bytes there
+/// itself), then shares the file in the same thread as the text.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_intern_posts_an_image_in_a_thread_through_slacks_upload_url() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, _) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let prepared = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"prepareFiles","files":[{"name":"card.png","size":1024}]}),
+            "",
+        ),
+    )
+    .await;
+    let upload = &prepared["uploads"][0];
+    assert_eq!(
+        upload["uploadUrl"],
+        "https://files.slack.com/upload/v1/F_CARD"
+    );
+    assert_eq!(
+        called(&calls, "files.getUploadURLExternal"),
+        [json!({"filename":"card.png","length":"1024"})]
+    );
+    let ticket = upload["ticket"].as_str().unwrap().to_owned();
+
+    // A ticket that wasn't handed out for this channel shares nothing.
+    let (status, _) = request(
+        &app,
+        RUNTIME_SLACK,
+        Some(intern_request(
+            json!({"action":"post","text":"forged","uploads":["not-a-ticket"]}),
+            "forged",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(called(&calls, "chat.postMessage").is_empty());
+
+    let posted = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"post","text":"Today's card","thread":"1793296900.000001","uploads":[ticket]}),
+            "asked-1",
+        ),
+    )
+    .await;
+    assert_eq!(posted["posted"], true);
+    assert_eq!(posted["files"], "posted");
+    let text = called(&calls, "chat.postMessage");
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0]["thread_ts"], "1793296900.000001");
+    let complete = called(&calls, "files.completeUploadExternal");
+    assert_eq!(complete.len(), 1);
+    assert_eq!(complete[0]["channel_id"], "C_TASKS");
+    assert_eq!(complete[0]["thread_ts"], "1793296900.000001");
+    let files: Value = serde_json::from_str(complete[0]["files"].as_str().unwrap()).unwrap();
+    assert_eq!(files, json!([{"id":"F_CARD","title":"card.png"}]));
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// An install from before `files:write` still posts the text: the upload is
+/// answered with a note to reinstall, and Slack refusing a share posts that
+/// note in the conversation.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_install_without_files_write_still_posts_the_text_with_a_reinstall_note() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, scope) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let prepare = intern_request(
+        json!({"action":"prepareFiles","files":[{"name":"card.png","size":1024}]}),
+        "",
+    );
+    let need_reinstall = |reply: &Value| {
+        assert_eq!(reply["files"], "needsReinstall", "{reply}");
+        assert_eq!(
+            reply["note"],
+            zuse_protocol::slack::SLACK_FILES_NEED_REINSTALL
+        );
+        assert_eq!(reply["uploads"], json!([]));
+    };
+
+    // Recorded scopes lack it: Slack isn't asked at all.
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=replace(granted_scopes,',files:write','')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    need_reinstall(&request_json(&app, RUNTIME_SLACK, prepare.clone()).await);
+    assert!(called(&calls, "files.getUploadURLExternal").is_empty());
+
+    // Recorded scopes are stale: Slack's `missing_scope` decides.
+    grant_all_scopes(&slack).await;
+    scope.store(false, std::sync::atomic::Ordering::SeqCst);
+    need_reinstall(&request_json(&app, RUNTIME_SLACK, prepare.clone()).await);
+    assert_eq!(called(&calls, "files.getUploadURLExternal").len(), 1);
+
+    // The scope goes away between upload and share: the text is out, and the
+    // note follows it in its conversation.
+    scope.store(true, std::sync::atomic::Ordering::SeqCst);
+    let ticket = request_json(&app, RUNTIME_SLACK, prepare).await["uploads"][0]["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    scope.store(false, std::sync::atomic::Ordering::SeqCst);
+    let posted = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"post","text":"Today's card","uploads":[ticket]}),
+            "asked-1",
+        ),
+    )
+    .await;
+    assert_eq!(posted["posted"], true);
+    assert_eq!(posted["files"], "needsReinstall");
+    let posts = called(&calls, "chat.postMessage");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["text"], "Today's card");
+    assert_eq!(
+        posts[1]["text"],
+        zuse_protocol::slack::SLACK_FILES_NEED_REINSTALL
+    );
+    assert_eq!(posts[1]["thread_ts"], "1793296801.000001");
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Only images and common documents up to the cap, ten at most, get an
+/// upload URL.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn files_outside_the_type_and_size_limits_get_no_upload_url() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, _) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let too_many: Vec<Value> = (0..=zuse_protocol::slack::SLACK_FILES_PER_POST)
+        .map(|i| json!({"name":format!("card-{i}.png"),"size":1}))
+        .collect();
+    for files in [
+        json!([{"name":"card.png","size":zuse_protocol::slack::SLACK_FILE_BYTES + 1}]),
+        json!([{"name":"tool.exe","size":10}]),
+        json!([{"name":"../card.png","size":10}]),
+        json!([]),
+        Value::Array(too_many),
+    ] {
+        let (status, reply) = request(
+            &app,
+            RUNTIME_SLACK,
+            Some(intern_request(
+                json!({"action":"prepareFiles","files":files}),
+                "",
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{files} {reply}");
+    }
+    assert!(called(&calls, "files.getUploadURLExternal").is_empty());
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
