@@ -6,7 +6,7 @@
 
 <h1 align="center">Zuse</h1>
 
-<p align="center">Open-source AI interns and parallel coding-agent workspace for your engineering team.</p>
+<p align="center">Open-source AI interns and parallel coding-agent workspace — isolated Git worktrees, centralized diff review, and shared team memory.</p>
 
 <p align="center">
   <a href="https://www.zuse.sh/download"><strong>Download</strong></a> ·
@@ -33,7 +33,7 @@
   </a>
 </p>
 
-Zuse gives your engineering team open-source **AI Interns** — persistent coordinators you can brief in Slack, Linear, GitHub, or the Zuse app — alongside a parallel workspace for the coding agents you already use, such as Claude Code, Codex, Cursor, and OpenCode. Interns delegate work to coding-agent threads in isolated Git worktrees or hosted cloud computers, share workspace-wide **team memory** (`TEAM.md`, `knowledge/`, `decisions/`), and return pull requests for you to review before anything ships.
+Zuse gives your engineering team open-source **AI Interns** — persistent coordinators you can brief in Slack, Linear, GitHub, or the Zuse app — alongside a parallel coding-agent workspace for Claude Code, Codex, Cursor, OpenCode, and Gemini CLI. Run multiple coding agents side by side in isolated **Git worktrees** (or hosted cloud computers), carry shared context across providers when an agent hits a usage limit, share workspace-wide **team memory** (`TEAM.md`, `knowledge/`, `decisions/`), and inspect every change in one **centralized diff review** before opening a pull request.
 
 ## What you get
 

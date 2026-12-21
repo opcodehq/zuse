@@ -3,7 +3,7 @@ title: "Switch from Claude Code to Codex mid-task without losing context"
 seoTitle: "Switch Coding Agents Without Losing Context"
 description: "Hit a usage limit halfway through a change? How to hand an unfinished task from Claude Code to Codex, Cursor or another agent without re-explaining everything: what carries over, what doesn't, and which tools help."
 date: "2026-12-03"
-updated: "2026-12-11"
+updated: "2026-12-21"
 category: "Guide"
 related: ["run-six-agents-side-by-side", "git-worktrees-for-every-chat", "review-the-evidence"]
 timeToRead: "9 min read"
@@ -22,7 +22,7 @@ faq:
     a: "Yes, several community projects do. cross_agent_session_resumer (casr) converts Codex, Claude, Gemini and other session formats through a common format; continues (MIT) resumes a session from Claude Code, Copilot, Gemini, Codex or Cursor in another tool; showagent (MIT) finds local sessions from several agents in one terminal picker. They are young projects, so test on a throwaway session first."
 ---
 
-**Short answer:** you can switch from Claude Code to Codex (or Cursor, Grok, OpenCode and others) halfway through a task without starting over, as long as three things survive the switch: **the working tree** (same branch or worktree, including uncommitted changes), **the evidence** (diff and latest test output), and **the conversation** (what was asked, tried and left unfinished). Git keeps the first two. For the third, write a short handoff note, use a community session converter such as casr, continues or showagent, or use a workspace that keeps one transcript across agents. [Zuse](/) does the last one: the next agent in the same chat gets the prior conversation and the same checkout.
+**Short answer:** you can switch from Claude Code to Codex (or Gemini CLI via ACP, Cursor, Grok, OpenCode and others) after a rate or usage limit without losing context, as long as three things survive the handoff: **the working tree** (same branch or isolated Git worktree, including uncommitted changes), **the evidence** (centralized diff and latest test output), and **the shared conversation context** (what was asked, tried and left unfinished). Git keeps the first two. For the third, write a short handoff note, use a community session converter such as casr, continues or showagent, or use a workspace that keeps one transcript across providers and cleans up worktrees automatically when you archive a merged chat. [Zuse](/) does the last one: the next agent in the same chat gets the prior conversation, the same checkout, and centralized diff review.
 
 We build Zuse, so this guide covers our approach in detail. It also covers the plain-Git method and other tools, which work without us.
 
@@ -68,7 +68,7 @@ Desktop workspaces that drive several agents can keep the task in one place acro
 
 ## How a handoff works in Zuse
 
-Zuse is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs Claude Code, Codex, Cursor, Grok, OpenCode, Kiro, Pi, Devin, Antigravity and other agents on your own logins ([providers](https://docs.zuse.sh/providers)). It is free locally during the beta.
+Zuse is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs Claude Code, Codex, Cursor, Grok, OpenCode, Kiro, Pi, Devin, Antigravity, and ACP agents such as Gemini CLI on your own logins ([providers](https://docs.zuse.sh/providers)). It is free locally during the beta.
 
 **The chat owns the checkout.** A Zuse chat is one unit of work with one checkout: a fresh **Worktree**, your **Local** folder, or a **Cloud** computer. Every conversation tab in that chat works against the same files ([projects, chats and sessions](https://docs.zuse.sh/concepts/project-chat-session)). Switching agents never moves you to a different branch.
 
