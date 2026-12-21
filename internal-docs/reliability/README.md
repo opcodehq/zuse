@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 33 | 13 | 17 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 34 | 13 | 18 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |

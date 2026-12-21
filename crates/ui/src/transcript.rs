@@ -5281,6 +5281,18 @@ impl Transcript {
             _text_changes: text_changes,
         };
         this.sync(cx);
+        // gpui activates the observer above at the end of this effect
+        // cycle, after any notify of `state` already queued in it: a
+        // transcript made while its state changes (another computer's
+        // conversation opened as its state is made and its chat selected)
+        // would miss that change, and a quiet state (a cloud computer still
+        // starting) sends no other. Read it once more once the observer is
+        // live, so a new Intern's chat shows its thinking row at once.
+        // (ZAP-30)
+        let this_view = cx.weak_entity();
+        cx.defer(move |cx| {
+            this_view.update(cx, |this, cx| this.sync(cx)).ok();
+        });
         this
     }
 
@@ -10343,18 +10355,23 @@ impl Transcript {
     }
 
     /// The day and time an Intern's chat started, centred over its first
-    /// message ("Today 12:37 PM"): from its chat row, else its first message.
+    /// message ("Today 12:37 PM"): from its chat row, else its first message,
+    /// else now (a new Intern before its computer lists its chat or says
+    /// anything heads its thinking row with it, so the first reply lands
+    /// under a label already there).
     fn intern_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         self.coordinator_face(cx)?;
         let id = self.chat_id.as_deref()?;
         let state = self.state.read(cx);
+        let now = chrono::Utc::now();
         let started = state
             .chats
             .iter()
             .find(|chat| chat.id == id)
             .map(|chat| chat.created_at.timestamp_millis())
-            .or_else(|| state.transcript.first().map(|entry| entry.created_at))?;
-        let label = day_time_label(started, chrono::Utc::now(), &chrono::Local)?;
+            .or_else(|| state.transcript.first().map(|entry| entry.created_at))
+            .unwrap_or_else(|| now.timestamp_millis());
+        let label = day_time_label(started, now, &chrono::Local)?;
         let theme = Theme::of(cx);
         Some(
             div()

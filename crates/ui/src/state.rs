@@ -4834,6 +4834,17 @@ impl AppState {
         self.chats.iter().find(|c| c.id == id)
     }
 
+    /// Whether the selected chat is a conversation the window shows as one
+    /// (its header, transcript and chrome), not the new-chat canvas: a chat
+    /// this state lists, or an Intern's coordinator from the moment the
+    /// Intern exists. A new Intern's coordinator has no chat row until its
+    /// computer creates and lists it (a cloud computer still starting, or a
+    /// local engine that has not reported it yet), and it is already the
+    /// Intern's conversation, thinking: never a blank pane. (ZAP-30)
+    pub(crate) fn selected_conversation_exists(&self) -> bool {
+        self.selected_chat_row().is_some() || self.selected_chat_is_intern_coordinator()
+    }
+
     /// The chat the Archive session shortcut acts on: the selected one, unless
     /// it is already archived. The shortcut archives and never unarchives, so
     /// an archived chat is left alone. Pure.
@@ -8352,6 +8363,28 @@ mod tests {
         paired.connection = ConnectionStatus::Failed("connection closed".into());
         assert!(!paired.computer_starting());
         assert_eq!(Health::of(&paired), Health::Offline);
+    }
+
+    /// A new Intern's coordinator is an open conversation before any chat
+    /// row exists for it, wherever it runs; any other chat needs its row,
+    /// and nothing selected is the canvas. (ZAP-30)
+    #[test]
+    fn a_new_interns_coordinator_is_an_open_conversation() {
+        let launch = serde_json::json!({"internId": "seo", "commandId": "intern-launch-seo",
+            "action": {"type": "create", "config": {"name": "seo agent", "purpose": "",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let intern = zuse_protocol::interns::launch_placeholder(&launch).unwrap();
+        let mut state = AppState::new();
+        assert!(!state.selected_conversation_exists(), "the canvas");
+        state.selected_chat = Some(intern.coordinator_chat_id.clone());
+        assert!(!state.selected_conversation_exists(), "no Intern, no row");
+        state.interns = vec![intern];
+        assert!(state.selected_chat_row().is_none());
+        assert!(state.selected_conversation_exists(), "its Intern exists");
+        state.selected_chat = Some("chat".into());
+        assert!(!state.selected_conversation_exists(), "an unlisted chat");
     }
 
     /// A new cloud Intern on a computer still starting (or enrolling: its

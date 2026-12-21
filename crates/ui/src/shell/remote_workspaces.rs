@@ -2317,6 +2317,135 @@ mod tests {
         });
     }
 
+    /// A desktop-sized window on this computer, with a project, motion off.
+    fn new_intern_window(
+        root: &Entity<Shell>,
+        state: &Entity<AppState>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        cx.update(|_, cx| seed_state(state, "local", "Laptop", cx));
+        root.update(cx, |shell, _| shell.reduced_motion = true);
+    }
+
+    /// What a new Intern's pane shows before its computer has said anything
+    /// (no chat row, no transcript, nothing connected): never a blank pane.
+    /// `(name pill, thinking row, opening label, first reply)` on screen.
+    fn new_intern_pane(cx: &mut gpui::VisualTestContext) -> (bool, bool, bool, bool) {
+        settings_redraw(cx);
+        (
+            cx.debug_bounds("intern-identity").is_some(),
+            cx.debug_bounds("intern-working-row").is_some(),
+            cx.debug_bounds("intern-opening-label").is_some(),
+            cx.debug_bounds("intern-reply-0").is_some(),
+        )
+    }
+
+    /// A new cloud Intern opened on its computer still starting (no chat
+    /// row, no transcript yet) shows its name pill and the Intern thinking
+    /// row at once, never a blank pane or a starting banner; its first reply
+    /// takes the thinking row's place under the same opening label. (ZAP-30)
+    #[gpui::test]
+    fn a_new_cloud_intern_shows_its_name_and_thinking_before_its_computer_answers(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        let coordinator = seo_intern().coordinator_chat_id;
+        list_seo_intern(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_intern_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let client = root.read_with(cx, |shell, cx| {
+            shell
+                .computers
+                .client_of(&crate::computers::cloud_key("seo-computer"))
+                .unwrap()
+        });
+        client.read_with(cx, |client, _| {
+            assert!(client.selected_chat_row().is_none(), "no chat row yet");
+            assert!(client.transcript.is_empty(), "nothing said yet");
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, true, true, false),
+            "its name and the thinking row, never a blank pane"
+        );
+        assert!(
+            cx.debug_bounds("composer-tray").is_none(),
+            "no starting or connecting row"
+        );
+
+        let mut hello = reply("hello");
+        hello.created_at = Utc::now().timestamp_millis();
+        hello.parts = vec![zuse_model::MessagePart::Text {
+            id: "hello-text".into(),
+            text: "Hi, I'm your seo agent.".into(),
+        }];
+        client.update(cx, |client, cx| {
+            client.apply_transcript(vec![hello]);
+            cx.notify();
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, false, true, true),
+            "the first reply replaces the thinking row"
+        );
+    }
+
+    /// A new local Intern opened before this computer's engine lists its
+    /// coordinator's chat reads exactly as a cloud one does: its name pill
+    /// and the thinking row, never the new-chat canvas or a blank pane, and
+    /// its first reply takes the thinking row's place. (ZAP-30)
+    #[gpui::test]
+    fn a_new_local_intern_shows_its_name_and_thinking_before_its_chat_is_listed(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        new_intern_window(&root, &state, cx);
+        let mut intern = seo_intern();
+        intern.workers.clear();
+        let coordinator = intern.coordinator_chat_id.clone();
+        state.update(cx, |state, cx| {
+            state.interns = vec![intern];
+            cx.notify();
+        });
+        root.update(cx, |shell, cx| {
+            shell.open_intern_chat_on(crate::computers::LOCAL, coordinator.clone(), cx)
+        });
+        pump_cloud(&runtime, cx);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some(coordinator.as_str()));
+            assert!(state.selected_chat_row().is_none(), "no chat row yet");
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, true, true, false),
+            "its name and the thinking row, never a blank pane"
+        );
+
+        let mut hello = reply("hello");
+        hello.created_at = Utc::now().timestamp_millis();
+        hello.parts = vec![zuse_model::MessagePart::Text {
+            id: "hello-text".into(),
+            text: "Hi, I'm your seo agent.".into(),
+        }];
+        state.update(cx, |state, cx| {
+            state.apply_transcript(vec![hello]);
+            cx.notify();
+        });
+        assert_eq!(
+            new_intern_pane(cx),
+            (true, false, true, true),
+            "the first reply replaces the thinking row"
+        );
+    }
+
     /// A cloud Intern's panels read its computer's own engine, as a local
     /// Intern's read this computer's: a background agent's live transcript
     /// (never the saved snapshot) and the Intern's usage (never $0.00 from
