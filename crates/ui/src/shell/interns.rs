@@ -3843,6 +3843,78 @@ impl Shell {
         true
     }
 
+    /// The Intern whose thread `chat` is, read from computer `key`, the
+    /// conversation in front or this app's list (a cloud Intern's), as its
+    /// coordinator chat and the thread's name: the name its lists give it,
+    /// never the prompt's delegation header.
+    pub(super) fn intern_thread_named(
+        &self,
+        key: &str,
+        chat: &str,
+        cx: &App,
+    ) -> Option<(String, String)> {
+        let states = [
+            self.computers.client_of(key),
+            Some(self.conversation_state(cx)),
+            Some(self.state.clone()),
+        ];
+        states.into_iter().flatten().find_map(|state| {
+            let state = state.read(cx);
+            let intern = state
+                .interns
+                .iter()
+                .find(|z| z.workers.iter().any(|worker| worker.chat_id == chat))?;
+            let title = state
+                .chats
+                .iter()
+                .find(|c| c.id == chat)
+                .and_then(|c| c.title.as_deref());
+            Some((
+                intern.coordinator_chat_id.clone(),
+                thread_label(intern, chat, title),
+            ))
+        })
+    }
+
+    /// An Intern's thread asked to open from anywhere (the Intern's Threads
+    /// list or Overview, an issue, a thread's report in the chat, the
+    /// sidebar, a link): the Intern's chat comes to the front, if it is not
+    /// already, and the thread opens beside it
+    /// ([`Shell::open_intern_thread_beside`]), never as a page in its place.
+    /// The same for a local and a cloud Intern. `false` when `chat` is no
+    /// Intern's thread.
+    pub(super) fn open_intern_thread(
+        &mut self,
+        key: &str,
+        chat: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((coordinator, title)) = self.intern_thread_named(key, chat, cx) else {
+            return false;
+        };
+        let in_front = matches!(self.route, Route::Chat)
+            && self
+                .conversation_state(cx)
+                .read(cx)
+                .selected_chat
+                .as_deref()
+                == Some(coordinator.as_str());
+        if !in_front {
+            self.open_intern_chat_on(key, coordinator, cx);
+        }
+        // Once the Intern's chat is the one in front.
+        let chat = chat.to_owned();
+        let shell = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    shell.open_intern_thread_beside(&chat, title, cx)
+                })
+                .ok();
+        });
+        true
+    }
+
     /// An Intern's working thread, opened beside its coordinator's chat the
     /// way a subagent opens (`ChatSurface::add_subagent_surface_in`), never
     /// as a page of its own. A local Intern's thread is a chat on its
@@ -4103,14 +4175,18 @@ impl Shell {
         }
     }
 
-    /// Open an Intern's chat (its coordinator or a thread) on its computer,
-    /// bringing that computer to the front.
+    /// Open an Intern's chat on its computer, bringing that computer to the
+    /// front. A thread opens beside its Intern's chat
+    /// ([`Shell::open_intern_thread`]).
     pub(super) fn open_intern_chat_on(
         &mut self,
         key: &str,
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
+        if self.open_intern_thread(key, &chat_id, cx) {
+            return;
+        }
         if self.open_cloud_intern_chat(&chat_id, cx) {
             return;
         }
