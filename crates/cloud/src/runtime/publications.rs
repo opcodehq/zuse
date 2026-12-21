@@ -178,6 +178,17 @@ impl Row {
             version_id: self.active_version_id.clone(),
             source_workspace_id: self.workspace_id.clone(),
             recipients: self.recipients.clone(),
+            can_change_visibility: false,
+        }
+    }
+    /// The publication as `access` reads it, saying whether they may switch
+    /// it between private and public (the visibility route's own rule:
+    /// administration access and edit permission on its source).
+    fn publication_for(&self, access: &Access) -> Publication {
+        Publication {
+            can_change_visibility: may_change_visibility(access)
+                && self.authorize(access, true).is_ok(),
+            ..self.publication()
         }
     }
     fn authorize(&self, access: &Access, edit: bool) -> Result<(), ApiError> {
@@ -464,7 +475,7 @@ impl RuntimeControl {
         ensure_active(&mut db, &access.owner_id).await?;
         let rows = rows(&mut db, &access.owner_id, workspace).await?;
         Ok(
-            json!({"publications":rows.iter().filter(|r|r.authorize(access,false).is_ok()).map(Row::publication).collect::<Vec<_>>()}),
+            json!({"publications":rows.iter().filter(|r|r.authorize(access,false).is_ok()).map(|r|r.publication_for(access)).collect::<Vec<_>>()}),
         )
     }
     pub async fn publication_runtime_list(
@@ -487,7 +498,7 @@ impl RuntimeControl {
         self.publication_config()?;
         let row = lock(&mut *self.pool.acquire().await?, id).await?;
         row.authorize(access, false)?;
-        Ok(row.publication())
+        Ok(row.publication_for(access))
     }
     pub async fn publication_versions(&self, access: &Access, id: &str) -> Result<Value, ApiError> {
         self.publication_get(access, id).await?;
@@ -647,6 +658,20 @@ impl RuntimeControl {
         Ok(result)
     }
 }
+/// Whether `access` holds what the visibility route requires
+/// (`AccessKind::Administration`): a personal account's owner, or an admin
+/// of the team. Agents reach publications only through their computer's
+/// credential, which has no visibility route at all.
+fn may_change_visibility(access: &Access) -> bool {
+    match access.scope {
+        crate::access::Scope::Personal => {
+            access.membership.is_none() && access.actor.account_id == access.owner_id
+        }
+        crate::access::Scope::Organization { .. } => access
+            .workspace_role()
+            .is_some_and(zuse_protocol::workspace_account::WorkspaceRole::can_manage),
+    }
+}
 /// The manifest entry that answers a request path, or `None` for the listing
 /// of a multi-file publication without an index. Single-page applications get
 /// their index for extensionless routes.
@@ -728,6 +753,57 @@ mod tests {
         r.files[0].size = 1;
         r.request_id = r.request_id.to_uppercase();
         assert!(validate(&r).is_err());
+    }
+    /// Only a person with administration access (a personal account's owner,
+    /// a team's owner or admin) is offered the private/public switch, the
+    /// same rule the visibility route enforces. A team member who can run
+    /// but not manage, and a member of another team, are not.
+    #[test]
+    fn only_owners_and_team_admins_may_switch_a_publication_public() {
+        use crate::{
+            access::Scope,
+            auth::{Membership, MembershipRole, Principal},
+        };
+        let personal = |actor: &str| Access {
+            actor: Principal {
+                account_id: actor.into(),
+            },
+            scope: Scope::Personal,
+            owner_id: "user-owner".into(),
+            membership: None,
+        };
+        assert!(may_change_visibility(&personal("user-owner")));
+        assert!(!may_change_visibility(&personal("user-other")));
+        let team = |role: &str, org: &str| Access {
+            actor: Principal {
+                account_id: "user-member".into(),
+            },
+            scope: Scope::Organization {
+                organization_id: "org-a".into(),
+            },
+            owner_id: "organization:org-a".into(),
+            membership: Some(Membership {
+                id: "member-1".into(),
+                user_id: "user-member".into(),
+                organization_id: org.into(),
+                status: "active".into(),
+                role: MembershipRole { slug: role.into() },
+            }),
+        };
+        assert!(may_change_visibility(&team("owner", "org-a")));
+        assert!(may_change_visibility(&team("admin", "org-a")));
+        assert!(!may_change_visibility(&team("member", "org-a")));
+        assert!(!may_change_visibility(&team("developer", "org-a")));
+        assert!(!may_change_visibility(&team("admin", "org-b")));
+        // The flag is additive: older apps read a publication without it.
+        let row: Publication = serde_json::from_value(json!({"id":"p","name":"n","url":"u","visibility":"private","state":"active","revision":1,"versionId":null,"sourceWorkspaceId":"w"})).unwrap();
+        assert!(!row.can_change_visibility);
+        assert!(
+            serde_json::to_value(&row)
+                .unwrap()
+                .get("canChangeVisibility")
+                .is_none()
+        );
     }
     #[test]
     fn requests_resolve_to_files_listings_and_application_routes() {

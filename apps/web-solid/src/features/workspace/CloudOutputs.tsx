@@ -3,6 +3,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { bound, errorText, newId, owner, ownerKey } from "@/features/plugins-cloud/account";
+import { ConfirmDialog } from "@/features/plugins-cloud/ui";
 import { Button, Spinner } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
@@ -179,6 +180,7 @@ export function Publications(props: { target?: Target }) {
   const [name, setName] = createSignal("");
   const [rows, setRows] = createSignal<Publication[]>([]);
   const [versions, setVersions] = createSignal<Record<string, PublicationVersion[]>>({});
+  const [confirmPublic, setConfirmPublic] = createSignal<Publication | null>(null);
   const [versionFocus, setVersionFocus] = createSignal<string | null>(null);
   const refresh = async () => {
     const target = readCloudTarget();
@@ -259,11 +261,19 @@ export function Publications(props: { target?: Target }) {
         </>}>
           <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => toggleVersions(row)}>Versions</Button>
           <Show when={props.target}><Button size="sm" variant="ghost" disabled={!!panel.busy() || !path().trim() || props.target?.archived || isPublic} title={isPublic ? "Make this publication private before publishing another version." : "Publish the selected output path as a new version at this link."} onClick={() => void publish(row)}>Publish new version</Button></Show>
-          <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => void change(row, M.CLOUD_SET_PUBLICATION_VISIBILITY, { visibility: isPublic ? "private" : "public" }, isPublic ? "The publication is private." : "The publication is public. Anyone with the link can open it.")}>{isPublic ? "Make private" : "Make public"}</Button>
+          {/* Only an owner or team admin switches visibility, and going public is confirmed. Agents have no way to do it. */}
+          <Show when={row.canChangeVisibility}>
+            <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => isPublic ? void change(row, M.CLOUD_SET_PUBLICATION_VISIBILITY, { visibility: "private" }, "The publication is private.") : setConfirmPublic(row)}>{isPublic ? "Make private" : "Make public"}</Button>
+          </Show>
           <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => void change(row, M.CLOUD_UNPUBLISH_OUTPUT, {}, "Publication removed. Its link no longer serves this output.")}>Unpublish</Button>
         </Row>;
       }}</For>
       <Show when={panel.busy() !== "refresh" && !rows().length && !panel.error()}><div class="ws-small ws-faint">No published outputs yet.</div></Show>
+      <Show when={confirmPublic()}>
+        {row => <ConfirmDialog title={`Make ${row().name} public?`} description="Anyone with the link can open this, without signing in." confirmLabel="Make public" busy={!!panel.busy()}
+          onCancel={() => setConfirmPublic(null)}
+          onConfirm={() => { const target = row(); setConfirmPublic(null); void change(target, M.CLOUD_SET_PUBLICATION_VISIBILITY, { visibility: "public" }, "The publication is public. Anyone with the link can open it."); }} />}
+      </Show>
     </Show>
   </Section>;
 }
