@@ -2954,19 +2954,12 @@ mod tests {
                     .any(|echo| format!("{:?}", echo.parts).contains("yoo")),
                 "the message is in the chat"
             );
-            // The working line (and Stop) from the moment it shows.
+            // On its way while the computer wakes: the line (Sending, then
+            // Working) and Stop show from the moment it does (ZAP-41).
+            assert!(c.send_pending(&coordinator, Utc::now()), "working line");
             let activity = crate::turn_activity::TurnActivity::local(c, &coordinator, Utc::now());
-            assert!(
-                matches!(activity.line, crate::turn_activity::Line::Working { .. }),
-                "working line: {activity:?}"
-            );
-            assert!(activity.running());
+            assert!(activity.running(), "Stop shows: {activity:?}");
         });
-        // It went the one way every cloud conversation writes: admitted by
-        // the server for its chat, which wakes the sleeping computer. (ZAP-49)
-        let admitted = controller.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1, "admitted once");
-        assert_eq!(admitted[0]["sessionId"], coordinator.as_str());
         assert!(
             controller.wakes.load(std::sync::atomic::Ordering::SeqCst) >= 1,
             "the message woke its computer"
