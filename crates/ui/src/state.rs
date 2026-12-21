@@ -4334,9 +4334,12 @@ impl AppState {
         let removed = &self.removed_queued;
         let dispatched = &self.dispatched_queued;
         let hidden = |id: &str| removed.contains_key(id) || dispatched.contains_key(id);
+        // An Intern's own deliveries (worker reports, wakes, schedules) wait
+        // in the same queue behind the running turn, but nobody typed them:
+        // they are delivered as usual and never listed as the user's.
         let mut queue: Vec<_> = host
             .iter()
-            .filter(|row| !hidden(&row.id))
+            .filter(|row| !hidden(&row.id) && !is_internal_queued(row))
             .cloned()
             .collect();
         if let Some(chat) = self.selected_chat.as_deref()
@@ -4362,6 +4365,17 @@ impl AppState {
         if self.queue != queue {
             self.queue = queue;
         }
+    }
+
+    /// Where the host's queue holds the row shown at `index` in
+    /// [`Self::queue`], which leaves out rows the host still lists (an
+    /// Intern's own deliveries, rows just sent or removed). A move names the
+    /// host's position; `index` itself when the host doesn't list the row.
+    pub(crate) fn host_queue_index(&self, index: usize) -> usize {
+        self.queue
+            .get(index)
+            .and_then(|shown| self.host_queue.iter().position(|row| row.id == shown.id))
+            .unwrap_or(index)
     }
 
     /// Show a message the user just queued in a cloud chat at once.
@@ -7762,6 +7776,12 @@ fn spawn_transcript_watch(
     })
 }
 
+/// A queued row an Intern delivers by itself, such as a worker thread's report
+/// or a coordinator wake, rather than one a person typed.
+fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
+    zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
+}
+
 /// The selected chat's pending-message queue, straight off its doc. Whole-list
 /// frames (the queue is a handful of rows at most), retried like the transcript
 /// watch — a queue that silently stopped updating would show messages the host
@@ -9424,6 +9444,58 @@ mod tests {
         ids.iter()
             .map(|id| ((*id).to_owned(), format!("message-{id}")))
             .collect()
+    }
+
+    /// Worker reports, coordinator wakes and schedule deliveries wait in an
+    /// Intern's queue like anything else, but the user never typed them: the
+    /// queue above the composer (its rows, count and Send next) leaves them
+    /// out, local or cloud, while a person's messages stay.
+    #[test]
+    fn an_interns_internal_delivery_never_shows_in_the_users_queue() {
+        use zuse_protocol::presentation::intern_message::{
+            InternSender, SenderPerson, from_sender,
+        };
+        let sender = |person: Option<SenderPerson>| InternSender {
+            intern_id: "ded8f0df".into(),
+            chat_id: "zapper-worker-1".into(),
+            name: "Audit titles".into(),
+            avatar: None,
+            activity: person.is_none(),
+            person,
+        };
+        let report = from_sender(&sender(None), "Status: done\nTurn: t1");
+        let teammate = from_sender(
+            &sender(Some(SenderPerson {
+                subject: "user-bruno".into(),
+                email: None,
+                image_url: None,
+            })),
+            "Can you also check the footer?",
+        );
+        let rows = || {
+            vec![
+                queued_row("mine", "Then open a pull request"),
+                queued_row("wake", &report),
+                queued_row("zapper-report-4f2a", "Status: done"),
+                queued_row("teammate", &teammate),
+            ]
+        };
+        // A local Intern's queue.
+        let mut state = AppState::new();
+        state.selected_chat = Some("zapper-ded8f0df-0".into());
+        state.apply_queue(rows());
+        assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
+        // A cloud Intern's queue, read from the server.
+        let mut state = AppState::new();
+        state.selected_chat = Some("zapper-ded8f0df-0".into());
+        state.apply_cloud_queue_read(
+            rows(),
+            message_ids(&["mine", "wake", "zapper-report-4f2a", "teammate"]),
+            Some(0),
+        );
+        assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
+        // A move names the host's position, past the hidden rows.
+        assert_eq!(state.host_queue_index(1), 3);
     }
 
     /// The server's queue read can land before or after the message reaches

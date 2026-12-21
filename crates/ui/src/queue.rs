@@ -1428,14 +1428,13 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(id) = self
-            .state
-            .read(cx)
-            .queue
-            .get(from)
-            .map(|item| item.id.clone())
-        else {
-            return;
+        let (id, to_index) = {
+            let state = self.state.read(cx);
+            let Some(id) = state.queue.get(from).map(|item| item.id.clone()) else {
+                return;
+            };
+            // The host's queue may hold rows this one doesn't show.
+            (id, state.host_queue_index(to))
         };
         self.state.update(cx, |state, cx| {
             if from < state.queue.len() {
@@ -1446,7 +1445,7 @@ impl Composer {
         });
         self.queue_rpc(
             methods::MOVE_QUEUED_MESSAGE,
-            serde_json::json!({ "id": id, "toIndex": to }),
+            serde_json::json!({ "id": id, "toIndex": to_index }),
             "Couldn't reorder the queue",
             cx,
         );

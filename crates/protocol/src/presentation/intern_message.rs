@@ -71,6 +71,36 @@ pub fn is_introduction(message_id: &str) -> bool {
         .any(|prefix| message_id.starts_with(prefix))
 }
 
+/// Queue and message ids the server gives a worker thread's report when it
+/// queues the report into its coordinator. Stored, so the pre-rename prefix
+/// is still written.
+const REPORT_IDS: [&str; 2] = ["zapper-report-", "intern-report-"];
+
+/// Whether a message is an Intern's own delivery rather than something a
+/// person wrote: a worker thread's report, a coordinator wake, a schedule or
+/// check-in, an introduction, or the coordinator's message to a worker. Such a
+/// message is still delivered to the agent unchanged; it just never belongs
+/// in a person's queue of messages they typed. A teammate's message (one that
+/// names a workspace member) and anything without an Intern header is not.
+pub fn is_internal_delivery(message_id: &str, text: &str) -> bool {
+    if is_introduction(message_id) || REPORT_IDS.iter().any(|p| message_id.starts_with(p)) {
+        return true;
+    }
+    let Some(rest) = PREFIXES.iter().find_map(|prefix| text.strip_prefix(prefix)) else {
+        return false;
+    };
+    let Some((json, _)) = rest.split_once("]\n\n") else {
+        return false;
+    };
+    // Read the header as written, before `parse` drops any member it names.
+    serde_json::from_str::<InternSender>(json).is_ok_and(|sender| {
+        sender.person.is_none()
+            && !sender.intern_id.is_empty()
+            && !sender.chat_id.is_empty()
+            && !sender.intern_id.starts_with("member:")
+    })
+}
+
 pub fn envelope(intern: &Intern, body: &str) -> String {
     attributed(intern, &intern.config.name, body, false)
 }
@@ -206,5 +236,49 @@ mod workspace_tests {
         assert!(
             is_introduction("intern-introduction-c") && is_introduction("zapper-introduction-c")
         );
+    }
+
+    #[test]
+    fn an_interns_internal_delivery_is_told_apart_from_what_people_write() {
+        let worker = InternSender {
+            intern_id: "z".into(),
+            chat_id: "zapper-worker-1".into(),
+            name: "Audit titles".into(),
+            avatar: None,
+            activity: true,
+            person: None,
+        };
+        let report = from_sender(&worker, "Status: done");
+        assert!(is_internal_delivery("q-1", &report), "a worker's report");
+        let wake = from_sender(
+            &InternSender {
+                activity: false,
+                ..worker.clone()
+            },
+            "Check in",
+        );
+        assert!(is_internal_delivery("q-2", &wake), "a coordinator message");
+        assert!(is_internal_delivery("zapper-report-abc", "Status: done"));
+        assert!(is_internal_delivery("zapper-introduction-c", "hello"));
+        let teammate = from_sender(
+            &InternSender {
+                intern_id: "member:m-1".into(),
+                chat_id: "zapper-z-0".into(),
+                name: "Bruno".into(),
+                avatar: None,
+                activity: false,
+                person: Some(SenderPerson {
+                    subject: "user-bruno".into(),
+                    email: None,
+                    image_url: None,
+                }),
+            },
+            "Can you also check the footer?",
+        );
+        assert!(
+            !is_internal_delivery("q-3", &teammate),
+            "a teammate's message"
+        );
+        assert!(!is_internal_delivery("q-4", "Then open a pull request"));
     }
 }
