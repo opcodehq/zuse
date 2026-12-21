@@ -7,7 +7,7 @@ import { ConfirmDialog } from "@/features/plugins-cloud/ui";
 import { Button, Spinner } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { accountReply, outputPath, previewSleeping, recipientIds, safeLink } from "./cloud-outputs";
+import { accountReply, outputPath, previewSleeping, recipientIds, safeLink, visibilityChangedBy } from "./cloud-outputs";
 import { files } from "./files/model";
 import { Banner } from "./parts";
 import { hostParams, type Target } from "./store";
@@ -246,7 +246,8 @@ export function Publications(props: { target?: Target }) {
       <Show when={panel.busy() === "refresh"}><Spinner label="Loading published outputs" /></Show>
       <For each={rows()}>{row => {
         const isPublic = row.visibility === "public";
-        return <Row name={row.name} badge={isPublic ? "Public" : "Private"} detail={`Revision ${row.revision}${row.versions ? ` · ${row.versions.length} versions` : ""}`} panel={panel} url={row.url} details={<>
+        const changedBy = visibilityChangedBy(row);
+        return <Row name={row.name} badge={isPublic ? "Public" : "Private"} detail={`Revision ${row.revision}${row.versions ? ` · ${row.versions.length} versions` : ""}${changedBy ? ` · ${changedBy}` : ""}`} panel={panel} url={row.url} details={<>
           <Recipients summary="Private sharing" label={`Recipient account IDs for ${row.name}`} initial={row.recipients ?? []} submit={isPublic ? "Make private and save access" : "Save private access"} note="this private publication" panel={panel}
             onSave={recipients => void change(row, M.CLOUD_SET_PUBLICATION_VISIBILITY, { visibility: "private", recipients }, "Private publication access saved.")} />
           <Show when={versionFocus() === row.id}>
@@ -261,7 +262,7 @@ export function Publications(props: { target?: Target }) {
         </>}>
           <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => toggleVersions(row)}>Versions</Button>
           <Show when={props.target}><Button size="sm" variant="ghost" disabled={!!panel.busy() || !path().trim() || props.target?.archived || isPublic} title={isPublic ? "Make this publication private before publishing another version." : "Publish the selected output path as a new version at this link."} onClick={() => void publish(row)}>Publish new version</Button></Show>
-          {/* Only an owner or team admin switches visibility, and going public is confirmed. Agents have no way to do it. */}
+          {/* Only an owner or team admin switches visibility here, and going public is confirmed. The agent on the publishing computer switches its own through its tool. */}
           <Show when={row.canChangeVisibility}>
             <Button size="sm" variant="ghost" disabled={!!panel.busy()} onClick={() => isPublic ? void change(row, M.CLOUD_SET_PUBLICATION_VISIBILITY, { visibility: "private" }, "The publication is private.") : setConfirmPublic(row)}>{isPublic ? "Make private" : "Make public"}</Button>
           </Show>
