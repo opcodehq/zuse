@@ -325,7 +325,7 @@ mod tests {
         );
     }
 
-    /// ZAP-43. A turn that completed while its reply is still on its way
+    /// ZAP-48. A turn that completed while its reply is still on its way
     /// keeps the working line (a relayed computer settles its session before
     /// the transcript frame lands); the composer is free at once, and
     /// subagents still running keep their own line.

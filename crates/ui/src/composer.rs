@@ -12134,7 +12134,7 @@ impl Composer {
                             .unwrap_or(&command_id);
                         // The server names the row's revision: Send next and
                         // Steer act on it before any queue read lists the row
-                        // (ZAP-41), as a cloud chat's do.
+                        // (ZAP-46), as a cloud chat's do.
                         if let Some(revision) = reply
                             .get("revision")
                             .or_else(|| reply.pointer("/data/revision"))

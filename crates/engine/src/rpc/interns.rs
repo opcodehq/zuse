@@ -1846,19 +1846,40 @@ pub(crate) fn account_scope(
 mod account_scope_tests {
     use super::*;
 
-    /// ZAP-45. A team Intern's Automations said "Your account changed.
+    /// ZAP-50. A team Intern's Automations said "Your account changed.
     /// Choose where this Intern runs again." while nothing changed: the
     /// engine's organization was not loaded yet (2026-12-21). Only another
     /// user or another named organization is a change.
     #[test]
     fn only_another_user_or_named_organization_is_an_account_change() {
         let owner = Some("owner".to_owned());
-        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), Some("team")), AccountScope::Same);
-        assert_eq!(account_scope(&owner, None, Some("owner"), None), AccountScope::Same);
-        assert_eq!(account_scope(&owner, Some("team"), None, None), AccountScope::NotReady);
-        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), None), AccountScope::NotReady);
-        assert_eq!(account_scope(&owner, Some("team"), Some("other"), Some("team")), AccountScope::Changed);
-        assert_eq!(account_scope(&owner, Some("team"), Some("owner"), Some("elsewhere")), AccountScope::Changed);
-        assert_eq!(account_scope(&owner, None, Some("owner"), Some("team")), AccountScope::Changed);
+        assert_eq!(
+            account_scope(&owner, Some("team"), Some("owner"), Some("team")),
+            AccountScope::Same
+        );
+        assert_eq!(
+            account_scope(&owner, None, Some("owner"), None),
+            AccountScope::Same
+        );
+        assert_eq!(
+            account_scope(&owner, Some("team"), None, None),
+            AccountScope::NotReady
+        );
+        assert_eq!(
+            account_scope(&owner, Some("team"), Some("owner"), None),
+            AccountScope::NotReady
+        );
+        assert_eq!(
+            account_scope(&owner, Some("team"), Some("other"), Some("team")),
+            AccountScope::Changed
+        );
+        assert_eq!(
+            account_scope(&owner, Some("team"), Some("owner"), Some("elsewhere")),
+            AccountScope::Changed
+        );
+        assert_eq!(
+            account_scope(&owner, None, Some("owner"), Some("team")),
+            AccountScope::Changed
+        );
     }
 }

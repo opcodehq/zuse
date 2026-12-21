@@ -416,7 +416,7 @@ async fn a_command_the_server_never_answered_is_reported_as_not_admitted() {
     ));
 }
 
-/// ZAP-41. "Send next" on a cloud Intern's queued row reached the server
+/// ZAP-46. "Send next" on a cloud Intern's queued row reached the server
 /// with no revision (the app held none for a row queued a moment earlier)
 /// and the owner saw "The queue changed. Refresh its current revision"
 /// (2026-12-21). A queue verb that acts on the row as it is now reads the
@@ -516,7 +516,7 @@ async fn send_next_uses_the_rows_current_revision_and_never_surfaces_a_stale_one
     assert!(posted.is_empty());
 }
 
-/// ZAP-42. A failure whose cause is already a sentence shows that sentence
+/// ZAP-47. A failure whose cause is already a sentence shows that sentence
 /// alone, never wrapped in a generic one with nested parentheses (the owner
 /// saw "Couldn't send … (The cloud action was not confirmed. … (The queue
 /// changed. …))" on 2026-12-21).

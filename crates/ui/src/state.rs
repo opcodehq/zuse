@@ -4900,7 +4900,7 @@ impl AppState {
     /// a turn that finished, never for Stop or a failure) under
     /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
     /// newest message yet. Its working line stays until the reply is drawn
-    /// (ZAP-43): a relayed computer's session row settles before its
+    /// (ZAP-48): a relayed computer's session row settles before its
     /// transcript frame lands, and the line used to vanish for seconds.
     pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
@@ -4916,7 +4916,10 @@ impl AppState {
             return false;
         };
         // A host clock ahead of this one counts as just now.
-        let age = now.signed_duration_since(completed).num_milliseconds().max(0);
+        let age = now
+            .signed_duration_since(completed)
+            .num_milliseconds()
+            .max(0);
         age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
     }
 
@@ -4924,7 +4927,7 @@ impl AppState {
     /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
     /// no turn yet, none completed, no Stop, no failure. A turn is about to
     /// run for it, so the working line and Stop show from the moment it is
-    /// sent until the session takes over, never an empty pane (ZAP-43,
+    /// sent until the session takes over, never an empty pane (ZAP-48,
     /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
     pub(crate) fn reply_awaited(&self, chat: &str, now: DateTime<Utc>) -> bool {
         if self.selected_chat.as_deref() != Some(chat) {
@@ -9064,7 +9067,7 @@ mod tests {
         }
     }
 
-    /// ZAP-43. The bridge between a completed turn and its reply has a
+    /// ZAP-48. The bridge between a completed turn and its reply has a
     /// deadline, and only a completed turn opens it: Stop or a failure
     /// (which never stamp `last_completed_turn_at`) shows no line.
     #[test]
