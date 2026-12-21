@@ -1400,6 +1400,34 @@ mod tests {
         assert!(both.iter().all(Row::is_reply_text));
     }
 
+    /// A "Delegated to a thread" row names the thread it started, so it
+    /// opens that thread beside the Intern's chat.
+    #[test]
+    fn a_delegated_row_names_the_thread_it_started() {
+        let mut part = tool_part("thread", "pwd");
+        if let MessagePart::Tool { call, .. } = &mut part {
+            *call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "intern_command".into(),
+                input: Some(serde_json::json!({"action":{"type":"delegate",
+                    "worker":{"chatId":"zapper-worker-7","objective":"Audit"}}})),
+            };
+        }
+        let entry = assistant("thread", MessageStatus::Complete, vec![part]);
+        let mut rows = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
+        coordinator_rows(&mut rows);
+        match &rows[..] {
+            [row] => match &row.kind {
+                RowKind::InternOutcome { label, thread } => {
+                    assert_eq!(label.to_string(), "Delegated to a thread");
+                    assert_eq!(thread.as_deref(), Some("zapper-worker-7"));
+                }
+                _ => panic!("unexpected row"),
+            },
+            _ => panic!("one row"),
+        }
+    }
+
     #[test]
     fn intern_chat_hides_routine_work_and_keeps_successful_handoffs() {
         let mut rows = vec![];
