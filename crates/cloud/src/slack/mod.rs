@@ -1,6 +1,7 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
 mod channel;
+mod context;
 mod formatting;
 mod http;
 mod interns;
@@ -516,6 +517,10 @@ struct Event {
     context: Vec<String>,
     #[serde(default)]
     context_cursor: Option<String>,
+    /// Earlier thread messages left out of `context` to keep it within its
+    /// size limit; the request says how many.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    context_omitted: usize,
     /// Slack shows this request as received with a reaction and a loading
     /// status, so no interim progress messages are posted in the thread.
     #[serde(default)]
@@ -535,6 +540,9 @@ struct Event {
     /// every pass, never stored.
     #[serde(skip)]
     customize: bool,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()

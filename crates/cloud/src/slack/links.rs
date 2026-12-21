@@ -123,11 +123,12 @@ pub(super) fn linked_reply(body: &Value, bot: &str) -> Option<LinkedReply> {
     let user = string(&ev["user"]).filter(|user| user != bot)?;
     let raw = ev["text"].as_str().unwrap_or("");
     let between_people = super::mentions::addressed_to_others(raw, bot);
-    let mut text = if raw.len() > 40_000 {
-        String::new()
-    } else {
-        raw.replace(&format!("<@{bot}>"), "").trim().to_owned()
-    };
+    // Whole up to Slack's own limit; anything longer is cut with a note,
+    // never dropped silently.
+    let mut text = super::context::whole_or_marked(
+        raw.replace(&format!("<@{bot}>"), "").trim(),
+        super::context::MESSAGE_CHARS,
+    );
     if !text.is_empty() && ev["files"].as_array().is_some_and(|f| !f.is_empty()) {
         text.push_str("\n\n(Slack attachments are not included.)");
     }
