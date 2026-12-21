@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: opcodehq/zkit
-          ref: 173ec72ca2278de523b9653159fa36c4c8ee5509
+          ref: 690cab095fadde6acc426b32b685975b0a96f688
           path: vendor/zkit
       - uses: actions/setup-node@v4
         with:
