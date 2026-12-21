@@ -1,4 +1,26 @@
 {
+	"0.29.1": {
+		"summary": "Interns for your whole team",
+		"scene": "cloud-interns",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "bot",
+				"title": "Team Interns that answer",
+				"body": "Interns in team workspaces take your answers and messages, just like personal ones."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Starter templates",
+				"body": "Start a new Intern from a ready-made template in one click."
+			},
+			{
+				"icon": "star",
+				"title": "Steadier cloud chats",
+				"body": "Cloud computers stay connected, and switching workspaces is quicker."
+			}
+		]
+	},
 	"0.29.0": {
 		"summary": "Meet your Interns",
 		"scene": "cloud-interns",
