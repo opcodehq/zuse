@@ -1,0 +1,181 @@
+---
+title: "Built-in issues for humans and AI interns"
+seoTitle: "Built-in issues for humans and AI interns in Zuse"
+description: "Why chat threads break down with multiple coding agents, and how Zuse's built-in Issues queue connects humans, AI Interns, worker threads, pull requests, and handoff digests."
+date: "2026-12-22"
+updated: "2026-12-22"
+category: "Feature"
+related: ["ai-interns-with-shared-team-memory", "review-diffs-from-multiple-agents", "parallel-agents-without-collisions"]
+timeToRead: "8 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Agents", hex: "#38BDF8" },
+    { name: "Workflow", hex: "#84CC16" },
+  ]
+faq:
+  - q: "Why do AI Interns have a built-in issue queue instead of just chat?"
+    a: "When one Intern runs several worker threads in parallel, status updates, blockers, and pull requests get buried in scrollback. Built-in issues give every task a single owner, an explicit status, done criteria, and a place to answer questions without losing track of other work."
+  - q: "Can a worker thread close an issue on its own?"
+    a: "No. Worker threads can only comment on and link GitHub pull requests to issues linked to their own thread. They cannot reassign, close, or create unrelated issues, and a finished thread never marks an issue done by itself."
+  - q: "What happens when I answer a Needs you issue?"
+    a: "Your comment hands ownership back automatically. If the question came from a live worker thread, Zuse routes your reply straight to that thread and tracks delivery state; otherwise ownership returns to the Intern."
+  - q: "Does Zuse Issues replace Jira or Linear?"
+    a: "No. Zuse Issues are local records inside an Intern's home profile for coordinating agent work and human decisions. They do not sync two-way with Jira or Linear and are not meant to replace a company-wide roadmap or sprint tracker."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+Chat threads work fine when you run one coding agent on one task. Once you run several background agents at the same time, chat scrollback stops telling you what is blocked, what has a pull request, and what is waiting on your answer.
+
+**Built-in Issues** in Zuse give each AI Intern a structured backlog where every task has one owner, clear completion criteria, linked worker threads, linked GitHub pull requests, and a dedicated **Needs you** queue for decisions. We make Zuse, and Interns are currently an experimental feature (off by default under **Settings -> Experimental -> Interns**). This guide explains how the issue queue works, what the engine enforces, and where Zuse Issues stops.
+
+<AnswerTiles
+	label="Where each kind of work belongs"
+	tiles={[
+		{ icon: "chat", when: "One quick fix you watch live", pick: "Regular chat" },
+		{ icon: "list", when: "Ongoing work across worker threads", pick: "Zuse Issues" },
+		{ icon: "branch", when: "Code diffs, CI checks, and merges", pick: "GitHub PRs" },
+		{ icon: "team", when: "Company roadmaps and sprint planning", pick: "Linear or Jira" },
+	]}
+/>
+
+## Why chat threads break down with multiple AI interns
+
+A single coding session is easy to follow because only one thing is happening. You ask for a change, read the reply, and inspect the diff.
+
+Now imagine an **AI Intern** (a persistent coordinator in Zuse that keeps a standing goal, notes, and its own worker threads) managing four tasks at once. One worker is fixing a flaky test, another is updating docs, a third opened a pull request with a failing check, and a fourth hit an ambiguous product question.
+
+In a plain chat log, those four threads collide in one chronological stream:
+
+- You have to scroll through routine progress messages to find the one question that actually needs a human decision.
+- It is hard to tell whether a task is actively running, queued behind another worker, waiting on review, or silently stalled.
+- A worker finishing its turn looks like "done," even when no pull request was opened or no tests passed.
+
+Moving task state out of chat scrollback and into a lightweight issue record solves all three problems. Chat stays for conversation, while the issue board holds the truth about what is open and who owns the next step.
+
+## How Zuse connects humans, interns, and worker threads
+
+Every Intern owns a backlog of issues in its home profile (`ZAP-1`, `ZAP-2`, and so on). Each issue stores a title, description, status, priority (`Urgent`, `High`, `Normal`, `Low`), labels, an optional due date, relations to other issues, an optional parent issue for multi-step requests, **Done when** criteria, and **Out of scope** notes.
+
+The most important rule is **single ownership**. At any moment, an open issue has at most one owner:
+
+- **The Intern** owns it while planning, triaging, or deciding what to delegate next.
+- **A worker thread** owns it while editing code in its own Git **worktree** (a separate checkout and branch of your repository).
+- **You** own it when a real decision is needed, which moves the issue into **Needs you**.
+
+<StepFlow
+	label="How an issue moves from backlog to closed"
+	steps={[
+		{ icon: "list", title: "Scoped", text: "Todo with done criteria" },
+		{ icon: "branch", title: "Delegated", text: "Worker thread takes it" },
+		{ icon: "chat", title: "Needs you", text: "Answer hands it back", lit: true },
+		{ icon: "review", title: "In review", text: "Linked GitHub PR" },
+		{ icon: "spark", title: "Closed", text: "Merged, done, or dropped" },
+	]}
+/>
+
+When an Intern delegates an issue, it starts a worker thread in an isolated worktree (or links an existing thread already working in that area) and moves the issue to **In progress**. If you have a limit on parallel threads (`maxConcurrentWorkers`), extra delegated threads queue automatically and the issue shows **Queued** until a slot opens up, so the board never claims a thread is running when it is still waiting.
+
+Worker threads created or adopted by an Intern appear in the Intern's **Threads** list instead of cluttering your project's regular chat list. When a worker reports back, asks a question, or fails, Zuse wakes the idle Intern automatically so it can update the issue without polling.
+
+## Issue statuses and engine-enforced guardrails
+
+An issue board only stays useful if agents cannot fudge the status. In Zuse, the engine itself checks every status transition against real evidence before accepting it.
+
+| Status | Typical owner | What moves it here |
+| --- | --- | --- |
+| Needs you | You | Intern asks a decision question (`askUser`) |
+| In progress | Worker thread or Intern | Thread delegated or linked (shows `Queued` if waiting for a slot) |
+| In review | Intern or You | At least one GitHub PR URL is linked |
+| Blocked | Intern | External blocker or failed check stopped progress |
+| Todo | Intern | Ready to pick up next |
+| Backlog | Intern | Scoped for later |
+| Done | Closed | Explicitly closed as `completed` or `merged` with a note |
+| Canceled | Closed | Explicitly closed as `dropped` with a reason |
+
+On the Intern's overview, issues are grouped in that exact order: **Needs you** first, then live work (**In progress**, **In review**, **Blocked**), then queued work (**Todo**, **Backlog**), then finished work (**Done**, **Canceled**).
+
+Four engine rules keep the board honest:
+
+1. **No fake "In review."** The engine rejects moving an issue to **In review** unless a canonical HTTPS GitHub pull request link (`https://github.com/owner/repo/pull/N`) is attached to the issue.
+2. **No silent closes.** A finished worker thread never marks an issue done on its own. Closing requires an explicit `closeIssue` action with a closing note and one of three outcomes: `completed` (with evidence), `merged` (which requires a linked pull request), or `dropped` (with a reason).
+3. **Done criteria stay intact.** Once an issue has **Done when** criteria, the coordinator cannot clear that field out; it can only edit it.
+4. **Strict worker scoping.** Worker threads run with narrow issue permissions so a coding agent working on one bug cannot rewrite the rest of your backlog.
+
+<TickGrid
+	label="Who can do what on an Intern issue"
+	columns={["Worker thread", "Intern", "You"]}
+	rows={[
+		{ name: "Create or edit issues", cells: ["no", "yes", "yes"] },
+		{ name: "Comment on linked issue", cells: ["yes", "yes", "yes"] },
+		{ name: "Link a GitHub pull request", cells: [{ state: "part", note: "Own thread only" }, "yes", "yes"] },
+		{ name: "Hand issue to Needs you", cells: ["no", "yes", "no"] },
+		{ name: "Reassign or close an issue", cells: ["no", "yes", "yes"] },
+		{ name: "Resume a thread you stopped", cells: ["no", { state: "part", note: "Must ask first" }, "yes"] },
+	]}
+/>
+
+<Callout title="A finished thread never closes an issue">
+When a worker thread finishes its turn, Zuse wakes the Intern to inspect the result against the issue's **Done when** criteria. If a check failed or something is missing, the Intern can follow up in the same thread (within its automatic follow-up limit) instead of prematurely marking the task done.
+</Callout>
+
+## Needs you: answering decisions without context-switching
+
+Most of the time, you do not want to read every tool call an Intern makes. You want to know when a human call is actually required.
+
+When an Intern hits a trade-off, an ambiguous spec, or a stopped thread that needs explicit permission to continue, it calls `askUser` on the issue with a concise question and an optional recommendation. That flips ownership to you and moves the issue into **Needs you**.
+
+In the Intern's overview, **Needs you** shows only real questions and decisions waiting on you. You can reply right on the issue without hunting through worker threads.
+
+Once you post your answer, Zuse hands ownership back automatically:
+
+- If the question was asked for a live worker thread, Zuse routes your reply straight to that thread and tracks its delivery state (`Queued`, `Retrying`, `Sent`, `Answered`, `Cancelled`, or `Held`) on the activity entry.
+- If no live worker thread owns it (or the thread was stopped), ownership goes back to the Intern so it can decide the next step.
+- If you manually stopped a thread earlier, the Intern is blocked from silently restarting it. It has to ask you on the issue first.
+
+Pull requests linked to an issue also open as tabs right inside the Intern panel, alongside diffs and subagents, so you can inspect the diff and merge or open the PR on GitHub without leaving the board.
+
+## Handoff digests: catching up in ten seconds
+
+When an Intern runs on a schedule or handles several issues while you are away, reading every activity item is still slow. Zuse includes a built-in **handoff digest** (`intern_digest`) and a versioned `DIGEST.md` document for quick catch-ups.
+
+A digest summarizes five things in one compact view (defaulting to 5 items per section, configurable up to 25):
+
+- **Shipped:** recently completed (`Done`) issues, newest first, with linked pull requests and closing notes.
+- **In review:** open issues in **In review** or with linked pull requests waiting on you.
+- **Recent runs:** completed automations, periodic check-ins, and settled worker thread reports.
+- **Shared team memory:** `TEAM.md` and the most actively updated shared notes, so you can see what conventions changed across Interns.
+- **Attention counts:** exact counts of **Needs you** issues, **Blocked** issues, open decisions, active workers, and queued workers.
+
+If you run an Intern on Zuse Cloud and link it to a Slack channel, it can post updates under its own name and avatar while keeping its full issue board and digest back in Zuse.
+
+## Where Zuse Issues stops
+
+Built-in Issues are designed specifically for coordinating AI Interns and human review loops. Being clear about what they are not will save you time:
+
+- **Not a Jira or Linear replacement.** Zuse Issues are local Zuse records stored in an Intern's home profile. There are no sprints, story points, roadmaps, or two-way sync with external issue trackers today. Keep your company-wide planning in Linear, Jira, or GitHub Issues, and use Zuse Issues for the tactical backlog an Intern is actively executing.
+- **Experimental flag.** Interns are off by default under **Settings -> Experimental -> Interns** on desktop and in the browser.
+- **GitHub pull requests only.** Pull request links on issues validate canonical HTTPS GitHub PR URLs (`https://github.com/owner/repo/pull/N`). Cloud Intern repositories also require GitHub.
+- **One creator per cloud Intern.** While [shared team memory](/blog/ai-interns-with-shared-team-memory) is shared across an organization workspace, an individual cloud Intern and its issue board belong to its creator today.
+- **No Plan mode in coordinator chats.** Worker threads use standard Zuse worktrees and permissions, while the coordinator chat itself focuses on planning through issues and delegating edits.
+
+<Callout title="When to keep it simple">
+If you are only running one coding agent at a time on a single branch, you do not need Interns or an issue board. A regular chat with a Git worktree is faster and has zero setup overhead.
+</Callout>
+
+## Try it on one repository
+
+You can test built-in Issues locally on the free desktop app ($0 during beta, bringing your own agent keys or subscriptions) before connecting Zuse Cloud.
+
+1. Turn on **Settings -> Experimental -> Interns**.
+2. Click **+** beside **Interns** in the sidebar, pick one repository, and give the Intern a narrow job (for example, "Triage failing CI checks and open fix PRs").
+3. Create two small issues with **New issue**, filling in **Done when** and **Out of scope** for each.
+4. Watch the Intern delegate worker threads, move issues to **In progress**, link pull requests for **In review**, and surface any real question under **Needs you**.
+
+For full setup details, read the [Interns documentation](https://docs.zuse.sh/composer/interns). If you want multiple Interns to share deploy rules and architecture decisions across those backlogs, read [AI interns with shared team memory](/blog/ai-interns-with-shared-team-memory).

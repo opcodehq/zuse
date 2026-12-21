@@ -1,0 +1,157 @@
+---
+title: "Autonomous scheduling and hosted automations for AI interns"
+seoTitle: "Autonomous scheduling for AI interns in Zuse"
+description: "Run scheduled check-ins and Slack, GitHub, or webhook automations for Zuse AI Interns on hosted cloud computers, even when your laptop is closed."
+date: "2026-12-22"
+updated: "2026-12-22"
+category: "Feature"
+related: ["ai-interns-with-shared-team-memory", "slack-bug-report-to-pull-request", "an-idle-agent-should-cost-nothing"]
+timeToRead: "8 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Agents", hex: "#38BDF8" },
+    { name: "Automation", hex: "#84CC16" },
+  ]
+faq:
+  - q: "Do Zuse automations keep running when my laptop is closed?"
+    a: "Yes, when your Intern runs on Zuse Cloud. The hosted scheduler wakes the cloud computer on your cron schedule or when a Slack, GitHub, or webhook event arrives. Local desktop schedules only run while your computer is awake and Zuse is open."
+  - q: "Do hourly check-ins burn tokens when nothing happened?"
+    a: "No. Check-ins use the onlyWhenNew option. Before waking the Intern, Zuse checks linked Slack or Discord channels for new messages and open issues for changes. If nothing changed, the run is skipped at zero model cost."
+  - q: "What stops an unattended Intern from doing something destructive?"
+    a: "The engine stops and asks for your approval before destructive commands like force-pushing protected branches, deleting a repository, wiping directories outside /tmp, or dropping a database. An Intern also cannot re-enable an automation you turned off, and external Slack or GitHub payloads are treated as untrusted data."
+  - q: "How much does hosted scheduling cost?"
+    a: "Zuse Cloud starts at $1 for the first week (8 vCPU-hours), then $20 a month for 160 vCPU-hours, with Cloud Max plans from $50 to $200 a month for heavier parallel workloads. You bring your own model account; vCPU-hours cover the cloud computer only."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+Zuse AI Interns can now run on hosted schedules and event triggers, so recurring engineering work keeps moving even when your laptop is closed. Instead of remembering to kick off a morning PR review or watching a bug channel yourself, you attach a cron schedule, Slack channel, GitHub event, or webhook to an Intern and let it wake up only when there is work to do.
+
+We make Zuse, and Interns are currently an experimental feature (off by default under **Settings -> Experimental -> Interns**). This post covers how hosted scheduling works, what the four built-in starter templates do out of the box, how guardrails keep unattended runs safe, and where the limits are today.
+
+<AnswerTiles
+	label="Pick the trigger that fits the job"
+	tiles={[
+		{ icon: "clock", when: "Recurring reviews or audits", pick: "Cron schedule" },
+		{ brand: "slack", when: "Bug reports and team requests", pick: "Slack trigger" },
+		{ brand: "github", when: "New PRs, reviews, or CI checks", pick: "GitHub event" },
+		{ icon: "bolt", when: "Custom alerts from your stack", pick: "Webhook" },
+	]}
+/>
+
+## Why local cron isn't enough for coding agents
+
+Most coding agents only run while you sit in front of a terminal. Even if you wire up a local cron job on your laptop, it stops the moment you close the lid, switch Wi-Fi, or go offline.
+
+That's fine for a one-off refactor, but it breaks down for maintenance jobs that need steady coverage: triaging a Slack bug report that arrives at 8:00 AM, checking why CI turned red before a release cut, or auditing docs every Friday after a week of merged pull requests.
+
+An **AI Intern** in Zuse is a persistent coordinator with its own instructions, backlog of issues, and worker threads. Pairing an Intern with hosted automations turns it from a chat you poke manually into a background teammate that wakes on time, delegates code changes into isolated Git worktrees, and pings you only when a real decision is waiting.
+
+## How hosted scheduling and check-ins work
+
+When an Intern runs on Zuse Cloud, its automations register with Zuse's hosted scheduler. Schedules use standard five-field cron expressions (`minute hour day month weekday`) in any IANA timezone with daylight saving support, or a one-shot ISO timestamp when you want a single future run.
+
+<StepFlow
+	label="How a hosted automation runs"
+	steps={[
+		{ icon: "clock", title: "Trigger", text: "Cron, Slack, or GitHub" },
+		{ icon: "layers", title: "Filter", text: "Skip if nothing changed" },
+		{ icon: "branch", title: "Delegate", text: "Worker in a worktree" },
+		{ icon: "review", title: "Report", text: "PR or Needs you ping", lit: true },
+	]}
+/>
+
+Three engine rules keep scheduled runs from turning into runaway loops or noisy spam:
+
+- **Smart check-ins (`onlyWhenNew`).** A check-in schedule (hourly at `0 * * * *` by default) checks your linked Slack or Discord channels for new messages and your Intern's open issues for changes before waking the agent. If nothing changed, the run finishes as **Skipped (Nothing new)** without spending model tokens.
+- **No overlapping pile-ups.** If a scheduled tick arrives while the previous run is still in progress, Zuse skips the new tick instead of stacking duplicate turns behind it.
+- **Automatic circuit breaker.** Three failed scheduled runs in a row turn the schedule off automatically so a broken prompt or credential error doesn't keep retrying forever.
+
+Plain replies during a check-in stay private in the Intern's own conversation. The Intern only posts to Slack or Discord when it explicitly calls its channel post tool to share a concrete status, unblock someone, or ask for a decision. On an unprompted turn (one no person asked for), the engine also caps channel posts to one per turn.
+
+<Callout title="Paused Interns stay quiet">
+Any scheduled or event run that reaches a paused, stopped, or archived Intern is skipped automatically. When you are ready to continue, resume the Intern and click **Run now** if you want an immediate pass.
+</Callout>
+
+## Four one-click starter templates
+
+Writing a clear brief for an autonomous agent from scratch takes trial and error. The **New Intern** dialog now includes four built-in starter templates that pre-fill the name, avatar, standing rules, and suggested schedule in one click, while keeping your chosen computer, repository, and model intact. You can edit any field before creating the Intern.
+
+| Template | Suggested schedule | What it handles | What it won't do |
+| --- | --- | --- | --- |
+| **Slack Bug Triager** | Slack mentions, daily 9:00 AM | Asks for missing repro steps, searches commits, deduplicates and tags severity | Never deploys fixes or closes customer threads without confirmation |
+| **PR Reviewer** | Open or updated PRs, every 2h | Flags correctness bugs, races, security issues, and missing tests with file/line notes | Never merges or approves PRs on behalf of the team |
+| **CI & Release Watcher** | Every 30m in work hours, pre-release | Separates regressions from flakes, cites failing job and commit, tracks blockers | Asks before reverting commits or triggering production deploys |
+| **Docs Keeper** | Weekly Fridays, post-merge | Compares merged PRs against READMEs and guides, opens small doc PRs | Flags breaking changes for review instead of rewriting unrelated sections |
+
+Each template encodes concrete rules into the Intern's purpose so it behaves predictably on unattended runs. For example, the **CI & Release Watcher** groups related failures into a single incident note instead of sending duplicate alerts, and the **Docs Keeper** verifies commands, flags, and file paths before proposing a documentation pull request.
+
+## Local desktop vs. hosted cloud automations
+
+You can run Interns and schedules on your own computer with the free desktop app, or move them to Zuse Cloud when you need closed-laptop runs and external event triggers.
+
+<TickGrid
+	label="Local desktop vs. Zuse Cloud automations"
+	columns={["Desktop (local)", "Zuse Cloud"]}
+	rows={[
+		{ name: "Five-field cron schedules", cells: [{ state: "part", note: "While awake" }, "yes"] },
+		{ name: "Runs with laptop closed", cells: ["no", "yes"] },
+		{ name: "Slack mentions, messages, and reactions", cells: ["no", "yes"] },
+		{ name: "GitHub PR, issue, push, and check events", cells: ["no", "yes"] },
+		{ name: "Incoming webhooks", cells: ["no", "yes"] },
+		{ name: "Private and shared team memory", cells: ["yes", "yes"] },
+	]}
+/>
+
+One Intern can own up to 20 automations, and each automation can combine up to 20 triggers. You can also attach a project-level automation from the **Automations** editor using **Action -> Send to Intern**, and starting a fresh conversation with that Intern keeps its automations connected.
+
+## Guardrails and decision pings for unattended runs
+
+Running an agent on a schedule only works if you don't have to babysit every shell command, and if you trust it not to wreck production while you're away. Zuse splits that problem into four layers:
+
+1. **Isolated worker threads.** The Intern coordinator works in its own private folder and delegates code changes to ordinary worker threads, each in its own Git worktree and branch. A finished worker thread never closes an issue by itself; the Intern has to verify and close it explicitly.
+2. **Automatic routine work, hard stops on destructive commands.** Interns and their threads automatically approve routine commands like `git status`, builds, test runs, feature-branch pushes, and opening pull requests. The engine still stops and asks you before high-impact actions: force-pushing protected branches (`main`, `master`, `production`, `prod`), deleting a GitHub repository (`gh repo delete`), recursive `rm` targeting root, home, or parent paths, formatting disks, shutting down the machine, writing raw devices with `dd`, or running `DROP DATABASE` / `DROP SCHEMA`.
+3. **Owner-only lifecycle control.** An Intern can pause or delete automations it created, but it can never turn an automation back on once you switch it off. It also needs your approval to change its own configuration, delete or archive itself, or message a worker past your configured follow-up limit.
+4. **External events are untrusted data.** Slack messages, GitHub payloads, and check-in digests are labeled as untrusted evidence when delivered to a turn. Nothing inside a Slack message or issue comment can rewrite your Intern's rules or approve a tool call.
+
+When an Intern hits a real judgment call, it moves the issue to **Needs you** and waits for your answer in Zuse. Permission requests show their own dedicated buttons, so typing a normal chat reply or adding an emoji reaction never accidentally approves an action.
+
+<Callout title="Command checks are a safety net, not a sandbox">
+Inspecting shell commands catches obvious mistakes, but a script can always hide what it runs. Treat GitHub branch protection, scoped credentials, and cloud container isolation as your real security boundary.
+</Callout>
+
+## Pricing and honest limits
+
+The open-source desktop app is **$0 during beta** on macOS, Windows, and Linux. You can turn on Interns, pick any starter template, and run local schedules for free using your own agent subscriptions or API keys.
+
+Hosted scheduling and event triggers run on **Zuse Cloud**:
+
+- **Cloud:** $1 for the first week (8 vCPU-hours), then **$20 per month** in USD with 160 vCPU-hours (40 hours on Standard 4 vCPU / 16 GB, or 20 hours on Large 8 vCPU / 32 GB). Extra time is $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap you control.
+- **Cloud Max:** **$50, $100, or $200 per month** for 400, 800, or 1,600 vCPU-hours a month.
+
+vCPU-hours cover the cloud computer only; Zuse never marks up or bills for model tokens. See [Zuse pricing](/pricing) for the full plan table.
+
+Where Zuse stops today:
+
+- **Experimental switch.** Interns are off by default while we polish the workflow; turn them on under **Settings -> Experimental -> Interns**.
+- **Approvals stay in Zuse.** Even when an Intern posts updates in a linked Slack channel or starts work from an `@Zuse` mention, permission requests and owner decisions still have to be answered in Zuse.
+- **Cloud automation availability.** Hosted schedules and triggers require a Zuse Cloud deployment with automations enabled. If automations are disabled on a server, new schedules save in the off state and tell you why.
+- **Not a replacement for CI.** Use GitHub Actions or your existing CI runner for deterministic build and test pipelines. Use an Intern when a job needs judgment, investigation, or a follow-up pull request.
+
+## Set up your first scheduled Intern in five minutes
+
+You can test the whole flow on a single repository before connecting Slack or GitHub events:
+
+1. Open Zuse and turn on **Settings -> Experimental -> Interns**.
+2. Click **+** next to **Interns** in the sidebar and choose one of the four starter templates, such as **PR Reviewer** or **Docs Keeper**.
+3. Pick your computer (local desktop for a quick test, or a Zuse Cloud machine for closed-laptop runs), select a repository, and adjust the rules if needed.
+4. Click **Create Intern**, then open the Intern's page or **Automations** to review its schedule and confirm it is enabled.
+5. For team visibility on Zuse Cloud, right-click the Intern to link it to a Slack channel, or connect Slack under **Settings -> Cloud** so teammates can mention `@Zuse` with the Intern's name.
+
+If you already run multiple Interns in the same workspace, pair their schedules with [shared team memory](/blog/ai-interns-with-shared-team-memory) so what one Intern learns during a Friday audit or morning triage sticks for the rest of the team.

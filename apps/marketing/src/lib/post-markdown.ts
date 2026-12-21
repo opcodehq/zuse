@@ -70,8 +70,8 @@ function plainProse(prose: string, pageUrl: string): string {
 const day = (date: Date) => date.toISOString().slice(0, 10);
 
 /** A post as Markdown, for readers that want the text without the page. */
-export function postMarkdown({ id, body = "", data }: MarkdownPost): string {
-	const pageUrl = `${siteConfig.url}/blog/${id}`;
+export function postMarkdown({ id, body = "", data }: MarkdownPost, basePath: "/blog" | "/features" = "/blog"): string {
+	const pageUrl = `${siteConfig.url}${basePath}/${id}`;
 	const text = body
 		// Odd parts are fenced code, which stays exactly as written.
 		.split(/(^(?:```|~~~)[\s\S]*?^(?:```|~~~)[ \t]*$)/m)

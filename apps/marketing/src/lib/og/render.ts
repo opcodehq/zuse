@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import satori, { init as initSatori } from "satori/standalone";
 import yogaWasm from "satori/yoga.wasm?module";
 import { getPosts } from "@/lib/blog";
+import { getFeatures } from "@/lib/features";
 import icon from "./app-icon.png?inline";
 import geistMedium from "./fonts/Geist-Medium.ttf?inline";
 import geistRegular from "./fonts/Geist-Regular.ttf?inline";
@@ -56,6 +57,17 @@ async function toPng(element: ReactNode, { width, height }: { width: number; hei
 /** Every English post (translations reuse the English images), as template input. */
 export async function ogPosts(): Promise<OgPost[]> {
 	return (await getPosts()).map((post) => ({
+		id: post.id,
+		title: post.data.title,
+		category: post.data.category,
+		date: post.data.date,
+		labels: post.data.labels,
+	}));
+}
+
+/** Every feature or release post, as share-card template input. */
+export async function ogFeatures(): Promise<OgPost[]> {
+	return (await getFeatures()).map((post) => ({
 		id: post.id,
 		title: post.data.title,
 		category: post.data.category,
