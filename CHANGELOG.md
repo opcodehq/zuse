@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.29.0 - 2026-12-20
+## 0.29.0 - 2026-12-21
 
 ### Added
 
@@ -13,6 +13,10 @@
 - On iPhone and iPad, change reasoning with a slider next to the model, in new and open chats.
 - On iPhone and iPad, swipe a model to favorite it; favorites from every agent are listed first.
 - On iPhone and iPad, a Tailscale screen in Settings shows your tailnet status.
+- Buy the Unlimited add-on in Billing on desktop and the web: open models like DeepSeek, Kimi, Qwen and GLM run without using credits.
+- With Unlimited, those open models also work in chats on your own computers. Local chats never use credit models.
+- Kimi K3.1 Pro and Inkling 2 Mini are available to Unlimited subscribers.
+- Antigravity is installed on cloud computers.
 
 ### Changed
 
@@ -32,6 +36,7 @@
 - A cloud computer that is starting is never shown as refused, and messages sent to it are not held.
 - Antigravity question options show their labels, and you can steer Antigravity mid-turn.
 - Typing ? in an empty message box no longer opens keyboard shortcuts.
+- Unlimited turns no longer fail when the model's streamed text and final text differ slightly.
 - Prompt suggestions survive syncing a chat to another device.
 - On iPhone and iPad, models on your own computers offer their reasoning levels, a level picked in an open chat is used by the next message, and computers show their own names instead of "Computer".
 
