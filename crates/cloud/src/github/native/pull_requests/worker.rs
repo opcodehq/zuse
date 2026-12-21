@@ -391,7 +391,11 @@ impl PullRequestWorker {
             .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
         let allowed = self.organization_ids.iter().any(|o| o == organization)
             || match &self.store {
-                Some(store) => store.registered_workspace_organization(organization).await?,
+                Some(store) => {
+                    store
+                        .registered_workspace_organization(organization)
+                        .await?
+                }
                 None => false,
             };
         if !allowed {

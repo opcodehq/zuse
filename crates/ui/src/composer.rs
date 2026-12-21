@@ -11601,17 +11601,18 @@ impl Composer {
         // string replacement of pending refs cannot safely rewrite those, so
         // rich captures use the existing upload-before-send path.
         let is_cloud_target = engine.cloud_target().is_some();
-        let queued_flow = !is_cloud_target && !queue && staged_appshots.is_empty() && !staged.is_empty() && {
-            let state = self.state.read(cx);
-            let local_ok = local_device_id
-                .as_deref()
-                .is_some_and(|id| state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN));
-            let host_ok = !host_is_remote
-                || host_device_id
+        let queued_flow =
+            !is_cloud_target && !queue && staged_appshots.is_empty() && !staged.is_empty() && {
+                let state = self.state.read(cx);
+                let local_ok = local_device_id
                     .as_deref()
                     .is_some_and(|id| state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN));
-            local_ok && host_ok
-        };
+                let host_ok = !host_is_remote
+                    || host_device_id.as_deref().is_some_and(|id| {
+                        state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN)
+                    });
+                local_ok && host_ok
+            };
         // Upload identities minted NOW: in the queued flow the `pending://`
         // ref IS the persisted transport until the host rewrites it, so the
         // id must exist before any bytes move.
