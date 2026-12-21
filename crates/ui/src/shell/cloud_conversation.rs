@@ -1877,6 +1877,14 @@ impl CloudConversation {
     pub(super) fn gate_live(&self, cx: &App) -> bool {
         self.live_connected(cx)
     }
+    /// The chat reads its computer as asleep.
+    pub(super) fn gate_asleep(&self, cx: &App) -> bool {
+        self.availability(cx).sleeping()
+    }
+    /// The computer menu's Sleep, as a person chooses it.
+    pub(super) fn gate_request_sleep(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CloudConversationEvent::Sleep);
+    }
     pub(super) fn gate_availability(&self, cx: &App) -> String {
         let availability = self.availability(cx);
         format!(

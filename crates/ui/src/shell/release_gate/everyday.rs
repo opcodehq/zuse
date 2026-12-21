@@ -66,7 +66,7 @@ impl Screen {
         )
     }
     /// The line reads as working: the rolling word, a notice or subagents.
-    fn working(&self) -> bool {
+    pub(super) fn working(&self) -> bool {
         self.line.starts_with("working") || self.line.starts_with("subagents")
     }
 }
@@ -272,6 +272,15 @@ pub(super) fn intern_kickoff(gate: &mut Gate) -> Result<(), String> {
 }
 
 pub(super) fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
+    let asked = ask(gate)?;
+    answer(gate, &asked, Duration::from_secs(60))?;
+    Ok(())
+}
+
+/// A new Intern's conversation is in front, reads as starting at once, and
+/// says hello and asks its first question with nothing sent. Returns the
+/// screen showing the question card.
+pub(super) fn ask(gate: &mut Gate) -> Result<Screen, String> {
     // At once: the Intern's conversation in front, reading as starting.
     let starting = gate.wait(
         "the new Intern's conversation is in front and reads as starting at once",
@@ -323,6 +332,14 @@ pub(super) fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
             .first()
             .map(|t| t.chars().take(120).collect::<String>())
     ));
+    Ok(asked)
+}
+
+/// Answer the question card in front as a person does, every page of it;
+/// the card goes away and the Intern replies. `asked` is the screen that
+/// showed the card; the card must go away within `accepted`. Returns the
+/// reply.
+pub(super) fn answer(gate: &mut Gate, asked: &Screen, accepted: Duration) -> Result<String, String> {
     // Answer the card as a person does.
     // A reply after an answered question continues the same agent message
     // (the question is a tool call inside the turn), so the reply is new
@@ -338,7 +355,7 @@ pub(super) fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     let mut pages = 1;
     gate.wait(
         "the answer is accepted: the question card goes away",
-        Duration::from_secs(60),
+        accepted,
         |gate| {
             let screen = gate.screen();
             let page = gate.question_page();
@@ -381,7 +398,7 @@ pub(super) fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
         "reply to the answer: {:?}",
         reply.chars().take(120).collect::<String>()
     ));
-    Ok(())
+    Ok(reply)
 }
 
 const WORKER_PURPOSE: &str = "Release gate check for worker threads. Do exactly what the owner asks \
