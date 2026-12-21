@@ -1534,7 +1534,7 @@ impl Tools {
         });
         all.push(ToolDef {
             name: "intern_slack",
-            description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
+            description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). To attach images or documents (for example a rendered card image) pass their absolute paths in files: up to 10 png, jpg, gif, webp, pdf, txt, md, csv, json, log, docx, xlsx or pptx files of at most 25 MB each, uploaded from this computer straight to Slack. If Slack can't take the files the text still posts and says so. Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["internId","action"],
@@ -1544,7 +1544,8 @@ impl Tools {
                     "channel":{"type":"string","description":"Channel id (or name). Required for post when linked to multiple channels; optional for read/thread."},
                     "since":{"type":"integer"},
                     "thread":{"type":"string","description":"A message's ts."},
-                    "text":{"type":"string","maxLength":12000}
+                    "text":{"type":"string","maxLength":12000},
+                    "files":{"type":"array","maxItems":10,"items":{"type":"string"},"description":"Absolute paths of files to attach to a post."}
                 }
             }),
         });
@@ -3207,6 +3208,7 @@ mod tests {
             serde_json::json!({"internId":"z","action":"read","since":1}),
             serde_json::json!({"internId":"z","action":"thread","thread":"1.2"}),
             serde_json::json!({"internId":"z","action":"post","text":"hi"}),
+            serde_json::json!({"internId":"z","action":"post","text":"hi","files":["/tmp/card.png"]}),
         ] {
             serde_json::from_value::<InternSlackAction>(args).unwrap();
         }
