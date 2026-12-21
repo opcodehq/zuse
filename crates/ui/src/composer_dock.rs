@@ -683,11 +683,3 @@ impl Element for DockedComposer {
         self.child.paint(window, cx);
     }
 }
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for DockedComposer {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}

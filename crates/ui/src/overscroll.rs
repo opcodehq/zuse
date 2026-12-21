@@ -478,12 +478,3 @@ impl Element for Overscroll {
         }
     }
 }
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for Overscroll {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}

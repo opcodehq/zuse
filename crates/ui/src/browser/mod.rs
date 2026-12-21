@@ -1,6 +1,4 @@
 //! Device-local browser tabs. GPUI owns chrome; the native host owns pages.
-#[cfg(feature = "gpui-fast")]
-use crate::gpui_compat::ImageSourceExt;
 use crate::settings::keybindings::{key_binding, parse_keystroke};
 #[cfg(target_os = "linux")]
 mod linux;

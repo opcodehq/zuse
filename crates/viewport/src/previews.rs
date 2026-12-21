@@ -11,14 +11,9 @@ use zuse_protocol::message_attachments::AttachmentBytes;
 const MAX_PREVIEWS: usize = 8;
 const MAX_PARALLEL: usize = 2;
 
-#[cfg(feature = "gpui-fast")]
 type PreviewImage = gpui::RenderImage;
-#[cfg(not(feature = "gpui-fast"))]
-type PreviewImage = Image;
 
 fn evict_preview(image: Arc<PreviewImage>, cx: &mut gpui::App) {
-    #[cfg(feature = "gpui-fast")]
-    use crate::assets::ImageSourceExt;
     ImageSource::from(image).evict(None, cx);
 }
 
@@ -69,34 +64,17 @@ fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<PreviewImage>, u32, u32), String> {
     decoded.apply_orientation(orientation);
     let image = decoded.thumbnail(1024, 768);
     let (width, height) = (image.width(), image.height());
-    #[cfg(feature = "gpui-fast")]
-    {
-        // Keep the exact atlas handle for eviction instead of round-tripping
-        // through PNG and Fast's private decoder. RenderImage expects BGRA.
-        let mut pixels = image.into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        let render = gpui::RenderImage::new([image::Frame::new(pixels)]);
-        Ok((Arc::new(render), width, height))
+    let mut pixels = image.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
     }
-    #[cfg(not(feature = "gpui-fast"))]
-    {
-        let mut png = Cursor::new(Vec::new());
-        image
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(|_| "Could not prepare image preview.")?;
-        Ok((
-            Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
-            width,
-            height,
-        ))
-    }
+    let render = gpui::RenderImage::new([image::Frame::new(pixels)]);
+    Ok((Arc::new(render), width, height))
 }
 
-#[cfg(all(test, feature = "gpui-fast"))]
+#[cfg(test)]
 #[::core::prelude::v1::test]
-fn fast_preview_preserves_bgra_and_atlas_identity() {
+fn fast_preview_preserves_bgra() {
     let pixel = image::Rgba([17u8, 42, 91, 128]);
     let mut png = Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(1024, 1, pixel)
@@ -105,10 +83,6 @@ fn fast_preview_preserves_bgra_and_atlas_identity() {
     let (image, width, height) = thumbnail(png.into_inner()).unwrap();
     assert_eq!((width, height), (1024, 1));
     assert_eq!(&image.as_bytes(0).unwrap()[..4], &[91, 42, 17, 128]);
-    let ImageSource::Render(handle) = ImageSource::from(image.clone()) else {
-        panic!("eviction must not go through the encoded asset cache");
-    };
-    assert!(Arc::ptr_eq(&image, &handle));
 }
 
 impl WorkspaceView {

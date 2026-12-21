@@ -1889,12 +1889,7 @@ pub fn init_with_keymap(
         let key = binding
             .keystrokes()
             .first()
-            .map(|key| {
-                key.unparse(
-                    #[cfg(feature = "gpui-fast")]
-                    cx.platform_info().os,
-                )
-            })
+            .map(|key| key.unparse(cx.platform_info().os))
             .unwrap_or_default();
         !((key == "shift-enter" && overridden(Desktop::ComposerNewline)) || key == "shift-tab")
     });
@@ -2008,12 +2003,7 @@ pub fn init_with_keymap(
         let key = binding
             .keystrokes()
             .first()
-            .map(|key| {
-                key.unparse(
-                    #[cfg(feature = "gpui-fast")]
-                    cx.platform_info().os,
-                )
-            })
+            .map(|key| key.unparse(cx.platform_info().os))
             .unwrap_or_default();
         !matches!(
             key.as_str(),
@@ -5470,14 +5460,6 @@ struct ComposerTextPrepaint {
     ghost: Option<(Point<Pixels>, SharedString)>,
 }
 
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for ComposerTextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for ComposerTextElement {
     type RequestLayoutState = ();
     type PrepaintState = ComposerTextPrepaint;
@@ -6032,10 +6014,7 @@ impl Render for ComposerInput {
                 // Capture runs before the clicked control handles the press, so
                 // another input can take focus normally during bubbling.
                 if event.button == MouseButton::Left && this.focus_handle.is_focused(window) {
-                    window.blur(
-                        #[cfg(feature = "gpui-fast")]
-                        _cx,
-                    );
+                    window.blur(_cx);
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

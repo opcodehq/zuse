@@ -25,8 +25,6 @@
 //! Wheel/touch releases that anchor immediately, including when background
 //! streaming has advanced beyond the last measured frame.
 
-#[cfg(feature = "gpui-fast")]
-use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
@@ -271,41 +269,6 @@ const OWN_SEND_GLIDE_SNAP_PX: f32 = 1.0;
 fn own_turn_glide_crossed(offset: ListOffset, anchor_ix: usize, inset: f32) -> bool {
     offset.item_ix > anchor_ix
         || (offset.item_ix == anchor_ix && f32::from(offset.offset_in_item) > -inset)
-}
-
-/// Fast hides all item bounds while glued to the end. Collect natural row
-/// heights during prepaint instead. A partial viewport is a lower bound on
-/// content: it can consume space but must never create more blank space.
-#[cfg(any(feature = "gpui-fast", test))]
-#[derive(Default)]
-struct FastRunway {
-    #[cfg(feature = "gpui-fast")]
-    prompt: Option<SharedString>,
-    reservation: Option<(usize, Pixels)>,
-    padding: Pixels,
-    heights: Rc<RefCell<HashMap<usize, Pixels>>>,
-}
-
-#[cfg(any(feature = "gpui-fast", test))]
-impl FastRunway {
-    fn measurement(&self, viewport: Pixels, count: usize) -> Option<Pixels> {
-        let (start, inset) = self.reservation?;
-        let heights = self.heights.borrow();
-        if viewport <= px(0.) || start >= count || heights.is_empty() {
-            return None;
-        }
-        let mut remaining = viewport - inset;
-        let mut measured = 0;
-        for (&ix, &height) in heights.iter() {
-            if (start..count).contains(&ix) {
-                remaining -= height;
-                measured += 1;
-            }
-        }
-        let padding = remaining.max(px(0.));
-        (measured == count - start || padding < self.padding || padding == px(0.))
-            .then_some(padding)
-    }
 }
 
 /// Pure stick-to-bottom spring stepper — the mugen `tick()` integration:
@@ -2437,10 +2400,9 @@ pub fn rows_for_entry(
                         answers,
                     } => {
                         // Tool approvals have their own permission surface in the composer.
-                        if questions
-                            .iter()
-                            .any(|question| question.approval_prompt.is_some())
-                        {
+                        if questions.iter().any(|question| {
+                            question.approval_prompt.is_some() || question.approval.is_some()
+                        }) {
                             continue;
                         }
                         // Model-generated header onto the one-line chip.
@@ -4595,8 +4557,6 @@ pub struct Transcript {
     own_turn_scheduled: bool,
     /// Wall-clock of the previous entry-glide tick (`None` = not gliding).
     own_turn_last_tick: Option<Instant>,
-    #[cfg(feature = "gpui-fast")]
-    runway: FastRunway,
     spring: StickSpring,
     /// Wall-clock of the previous spring tick (`None` = parked).
     spring_last_tick: Option<Instant>,
@@ -5256,8 +5216,6 @@ impl Transcript {
             own_turn_kick: false,
             own_turn_scheduled: false,
             own_turn_last_tick: None,
-            #[cfg(feature = "gpui-fast")]
-            runway: FastRunway::default(),
             spring: StickSpring::new(),
             spring_last_tick: None,
             spring_settled_at: None,
@@ -5322,6 +5280,18 @@ impl Transcript {
             _text_changes: text_changes,
         };
         this.sync(cx);
+        // gpui activates the observer above at the end of this effect
+        // cycle, after any notify of `state` already queued in it: a
+        // transcript made while its state changes (another computer's
+        // conversation opened as its state is made and its chat selected)
+        // would miss that change, and a quiet state (a cloud computer still
+        // starting) sends no other. Read it once more once the observer is
+        // live, so a new Intern's chat shows its thinking row at once.
+        // (ZAP-30)
+        let this_view = cx.weak_entity();
+        cx.defer(move |cx| {
+            this_view.update(cx, |this, cx| this.sync(cx)).ok();
+        });
         this
     }
 
@@ -6233,44 +6203,12 @@ impl Transcript {
                             _ => target,
                         }
                     });
-            self.set_runway(Some((
+            self.list.set_tail_reservation(Some((
                 ix,
                 px(self.own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
-            self.set_runway(self.resting_reservation());
-        } else {
-            // An optimistic send can precede its echo. Never use the previous
-            // prompt's measurement to retire a newly materialized turn.
-            #[cfg(feature = "gpui-fast")]
-            self.runway.heights.borrow_mut().clear();
-        }
-    }
-
-    fn set_runway(&mut self, reservation: Option<(usize, Pixels)>) {
-        #[cfg(not(feature = "gpui-fast"))]
-        self.list.set_tail_reservation(reservation);
-        #[cfg(feature = "gpui-fast")]
-        {
-            let prompt = reservation
-                .and_then(|(ix, _)| self.row_model.rows().get(ix))
-                .map(|row| row.id.clone());
-            if self.runway.prompt != prompt {
-                self.runway.prompt = prompt;
-                self.set_runway_padding(px(0.));
-            }
-            self.runway.reservation = reservation;
-            self.runway.heights.borrow_mut().clear();
-        }
-    }
-
-    // Fast's scrollbar ignores list padding, and list padding >= viewport
-    // disables painting. Put the spacer inside the last measured row instead.
-    #[cfg(feature = "gpui-fast")]
-    fn set_runway_padding(&mut self, padding: Pixels) {
-        if self.runway.padding != padding {
-            self.runway.padding = padding;
-            self.remeasure_last_row();
+            self.list.set_tail_reservation(self.resting_reservation());
         }
     }
 
@@ -6304,26 +6242,12 @@ impl Transcript {
     }
 
     /// Advance the prompt glide or hand a filled reservation to tail-follow.
-    /// Fast also refines the resting reservation after layout.
+    /// Reservation sizing happens in the list layout, never in this callback.
     fn step_own_turn(&mut self, cx: &mut Context<Self>) {
         if self.route_exit_pending(cx) {
             return;
         }
         self.own_turn_kick = false;
-        #[cfg(feature = "gpui-fast")]
-        let filled = {
-            let padding = self.runway.measurement(
-                self.list.viewport_bounds().size.height,
-                self.list.item_count(),
-            );
-            if let Some(padding) = padding
-                && (padding - self.runway.padding).abs() > px(0.5)
-            {
-                self.set_runway_padding(padding);
-                cx.notify();
-            }
-            padding == Some(px(0.))
-        };
         // Layout moves the bottom too (pad refinement, streaming growth):
         // refresh the wheel handler's escape baseline every frame so only a
         // WHEEL's own delta registers as user intent. Without this, the pad
@@ -6341,9 +6265,8 @@ impl Transcript {
         let viewport = self.list.viewport_bounds();
         let viewport_height = f32::from(viewport.size.height);
         if viewport_height <= 0.0 {
-            // A resize schedules another layout. Do not drive a repaint loop
-            // while the pane is hidden or squeezed down to zero height.
             self.own_turn_kick = true;
+            cx.notify();
             return;
         }
         let inset = self.own_send_inset(anchor_ix);
@@ -6359,15 +6282,10 @@ impl Transcript {
         // The list consumes the reservation in the same layout that measures
         // new rows. The height tree remains available when the prompt or tail
         // is outside the viewport, so neither can block the handoff.
-        #[cfg(not(feature = "gpui-fast"))]
-        let filled = self.list.tail_reservation_filled();
-        #[cfg(feature = "gpui-fast")]
-        let filled =
-            filled && self.runway.prompt.as_ref() == Some(&self.row_model.rows()[anchor_ix].id);
-        if filled {
+        if self.list.tail_reservation_filled() {
             let held = self.own_turn.take().is_some_and(|a| a.held);
             self.own_turn_last_tick = None;
-            self.set_runway(None);
+            self.list.set_tail_reservation(None);
             if held
                 || self.pinned
                 || (self.selection_drag_position.is_none()
@@ -6486,11 +6404,6 @@ impl Transcript {
                 -f32::from(self.list.logical_scroll_top().offset_in_item) - inset,
                 true,
             ),
-            // Fast doesn't expose offscreen item offsets. Land by row identity
-            // rather than estimating a pixel offset from unmeasured rows.
-            #[cfg(feature = "gpui-fast")]
-            None => (0.0, false),
-            #[cfg(not(feature = "gpui-fast"))]
             None => {
                 // Remeasurement retains preceding row heights as hints. Read
                 // the prompt's coordinate from that same height tree rather
@@ -10346,6 +10259,7 @@ impl Transcript {
         let engine = self.state.read(cx).engine().cloned();
         self.state.update(cx, |s, cx| {
             s.retry_pending_send(&chat_id, chrono::Utc::now());
+            s.watch_pending_send(&chat_id, cx);
             cx.notify();
         });
         if engine.is_none() {
@@ -10441,18 +10355,23 @@ impl Transcript {
     }
 
     /// The day and time an Intern's chat started, centred over its first
-    /// message ("Today 12:37 PM"): from its chat row, else its first message.
+    /// message ("Today 12:37 PM"): from its chat row, else its first message,
+    /// else now (a new Intern before its computer lists its chat or says
+    /// anything heads its thinking row with it, so the first reply lands
+    /// under a label already there).
     fn intern_opening_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         self.coordinator_face(cx)?;
         let id = self.chat_id.as_deref()?;
         let state = self.state.read(cx);
+        let now = chrono::Utc::now();
         let started = state
             .chats
             .iter()
             .find(|chat| chat.id == id)
             .map(|chat| chat.created_at.timestamp_millis())
-            .or_else(|| state.transcript.first().map(|entry| entry.created_at))?;
-        let label = day_time_label(started, chrono::Utc::now(), &chrono::Local)?;
+            .or_else(|| state.transcript.first().map(|entry| entry.created_at))
+            .unwrap_or_else(|| now.timestamp_millis());
+        let label = day_time_label(started, now, &chrono::Local)?;
         let theme = Theme::of(cx);
         Some(
             div()
@@ -10497,24 +10416,38 @@ impl Transcript {
             Line::None => return None,
             Line::NotSent => return Some(self.render_not_sent_line(cx)),
             Line::Refused => return Some(self.render_refused_note(cx)),
-            // Past the grace window the trailer IS the retry affordance.
-            Line::NotDelivered => {
+            // Past the grace window or rejected by the host: show the reason
+            // (when known) and the retry affordance.
+            Line::NotDelivered { reason } => {
                 let theme = Theme::of(cx).clone();
-                return Some(
-                    div()
-                        .id("undelivered-retry")
+                let retry = div()
+                    .id("undelivered-retry")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(Theme::SPACE_SM))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.danger)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
+                    .child(SharedString::from("Not delivered — click to retry"));
+                return Some(match reason {
+                    Some(reason) => div()
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Theme::SPACE_SM))
+                        .flex_col()
+                        .gap(px(Theme::SPACE_XS))
                         .pt(px(Theme::SPACE_LG))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.danger)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
-                        .child(SharedString::from("Not delivered — click to retry"))
+                        .child(
+                            div()
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.danger)
+                                .child(reason),
+                        )
+                        .child(retry)
                         .into_any_element(),
-                );
+                    None => retry.pt(px(Theme::SPACE_LG)).into_any_element(),
+                });
             }
             Line::Stage(label) => {
                 return Some(self.render_activity_line(label, None, None, false, cx));
@@ -12466,7 +12399,10 @@ impl Transcript {
             .and_then(|id| self.state.read(cx).chats.iter().find(|chat| chat.id == id))
             .and_then(|chat| chat.config.as_ref())
             .map(|config| {
-                crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+                crate::pickers::agent_brand_icon(
+                    crate::pickers::chat_provider(config),
+                    config.model.as_deref(),
+                )
             });
         let toggle_id = row_id.clone();
         // A quiet summary sits above the activity rail. No disclosure arrow:
@@ -13168,14 +13104,6 @@ struct ChipOverlays {
     overlays: Vec<ChipOverlay>,
     open: Rc<dyn Fn(&SharedString, &mut Window, &mut gpui::App)>,
     well: gpui::Hsla,
-}
-
-#[cfg(not(feature = "gpui-fast"))]
-impl IntoElement for ChipOverlays {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl gpui::Element for ChipOverlays {
@@ -15503,17 +15431,16 @@ impl Render for Transcript {
         if !released_diagrams.is_empty() {
             crate::image_media::release_media(released_diagrams, cx);
         }
-        self.update_runway_minimum(cx);
-        let measure_turn = self.own_turn.is_some() || self.own_turn_kick;
-        #[cfg(feature = "gpui-fast")]
-        let measure_turn = measure_turn || self.runway.reservation.is_some();
         // Own-turn driver: measurements are only authoritative after layout,
         // so reservation sizing, the send glide, and the outgrown-handoff
         // each advance at most once per requested frame. Scheduled on every
         // frame while an anchor is live (not just on kicks) so viewport
         // resizes and streaming growth re-derive the reservation; the step
         // only notifies on change, so a settled hold schedules no next frame.
-        if !self.route_exit_pending(cx) && measure_turn && !self.own_turn_scheduled {
+        if !self.route_exit_pending(cx)
+            && (self.own_turn.is_some() || self.own_turn_kick)
+            && !self.own_turn_scheduled
+        {
             self.own_turn_scheduled = true;
             let entity = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
@@ -15596,36 +15523,13 @@ impl Render for Transcript {
         }
         let rail = self.render_rail(cx);
         // The shell positions the scroll-to-bottom pill above the composer.
-        let render = cx.processor(Self::render_row);
-        #[cfg(feature = "gpui-fast")]
-        let render = {
-            let reservation = self.runway.reservation;
-            let heights = self.runway.heights.clone();
-            let padding = self.runway.padding;
-            let count = self.list.item_count();
-            move |ix: usize, window: &mut Window, cx: &mut gpui::App| {
-                let row = render(ix, window, cx);
-                if !reservation.is_some_and(|(start, _)| ix >= start) {
-                    return row;
-                }
-                let heights = heights.clone();
-                div()
-                    .w_full()
-                    .when(ix + 1 == count, |d| d.pb(padding))
-                    .child(row)
-                    .on_children_prepainted(move |bounds, _, _| {
-                        if let Some(child) = bounds.first() {
-                            heights.borrow_mut().insert(ix, child.size.height);
-                        }
-                    })
-                    .into_any_element()
-            }
-        };
-        let rows = list(self.list.clone(), render).size_full();
+        self.update_runway_minimum(cx);
         let list_el = crate::overscroll::overscroll(
             "transcript-overscroll",
             crate::overscroll::OverscrollSource::List(self.list.clone()),
-            rows.with_sizing_behavior(gpui::ListSizingBehavior::Auto),
+            list(self.list.clone(), cx.processor(Self::render_row))
+                .size_full()
+                .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
         );
         let content: AnyElement = if self.doc_override.is_some() {
             // An override instance fades its list's top edge only (nothing
@@ -15830,94 +15734,6 @@ mod tests {
     use super::*;
 
     use zuse_doc::MessagePart;
-
-    #[test]
-    fn fast_runway_tracks_growth_resize_and_exact_handoff() {
-        let runway = FastRunway {
-            reservation: Some((3, px(40.))),
-            ..Default::default()
-        };
-        runway
-            .heights
-            .borrow_mut()
-            .extend([(3, px(80.)), (4, px(180.))]);
-        assert_eq!(runway.measurement(px(600.), 5), Some(px(300.)));
-        assert_eq!(runway.measurement(px(400.), 5), Some(px(100.)));
-        runway.heights.borrow_mut().insert(4, px(280.));
-        assert_eq!(runway.measurement(px(400.), 5), Some(px(0.)));
-        assert_eq!(runway.measurement(px(350.), 5), Some(px(0.)));
-    }
-
-    #[test]
-    fn fast_runway_partial_layout_can_consume_but_not_inflate_space() {
-        let runway = FastRunway {
-            reservation: Some((1, px(0.))),
-            padding: px(200.),
-            ..Default::default()
-        };
-        assert_eq!(runway.measurement(px(500.), 4), None);
-        runway.heights.borrow_mut().insert(2, px(120.));
-        assert_eq!(runway.measurement(px(500.), 4), None);
-        runway.heights.borrow_mut().insert(2, px(400.));
-        assert_eq!(runway.measurement(px(500.), 4), Some(px(100.)));
-        // Even without either endpoint a tall visible block proves overflow.
-        runway.heights.borrow_mut().insert(2, px(510.));
-        assert_eq!(runway.measurement(px(500.), 4), Some(px(0.)));
-        assert_eq!(runway.measurement(px(0.), 4), None);
-        assert_eq!(runway.measurement(px(500.), 1), None);
-    }
-
-    #[test]
-    fn fast_runway_first_prompt_counts_slack_once_and_ignores_spliced_rows() {
-        let runway = FastRunway {
-            reservation: Some((0, px(-OWN_SEND_SCROLL_SLACK_PX))),
-            ..Default::default()
-        };
-        runway
-            .heights
-            .borrow_mut()
-            .extend([(0, px(100.)), (1, px(900.))]);
-        assert_eq!(runway.measurement(px(600.), 1), Some(px(502.)));
-    }
-
-    #[cfg(feature = "gpui-fast")]
-    #[test]
-    fn fast_runway_glued_list_lands_on_unmeasured_prompt_by_identity() {
-        let list = ListState::new(4, ListAlignment::Bottom, px(OVERDRAW_PX))
-            .with_uniform_item_height(px(100.));
-        assert_eq!(list.logical_scroll_top().item_ix, 4);
-        assert!(list.bounds_for_item(3).is_none());
-        list.scroll_to(ListOffset {
-            item_ix: 3,
-            offset_in_item: px(-40.),
-        });
-        assert_eq!(list.scroll_px_offset_for_scrollbar().y, px(-260.));
-        list.splice(4..4, 1);
-        assert_eq!(list.logical_scroll_top().item_ix, 3);
-        assert_eq!(list.logical_scroll_top().offset_in_item, px(-40.));
-        list.scroll_by(px(41.));
-        assert!(own_turn_glide_crossed(list.logical_scroll_top(), 3, 40.));
-    }
-
-    #[test]
-    fn fast_runway_scroll_respects_negative_prompt_inset_and_direction() {
-        let crossed = |item_ix, offset| {
-            own_turn_glide_crossed(
-                ListOffset {
-                    item_ix,
-                    offset_in_item: px(offset),
-                },
-                3,
-                40.,
-            )
-        };
-        assert!(!crossed(2, 200.));
-        assert!(!crossed(3, -40.));
-        assert!(crossed(3, -39.));
-        assert!(crossed(4, 0.));
-        assert!(!Transcript::should_restick(20., 10.));
-        assert!(Transcript::should_restick(10., 20.));
-    }
 
     #[test]
     fn intern_reply_keeps_one_quote_and_the_user_message() {

@@ -5,40 +5,29 @@ pub use zuse_protocol::keybindings::{Command, Rule, evaluate_when, normalize_key
 pub(crate) fn parse_keystroke(
     source: &str,
 ) -> Result<gpui::Keystroke, gpui::InvalidKeystrokeError> {
-    #[cfg(feature = "gpui-fast")]
-    {
-        use gpui::OperatingSystem;
-        let os = if cfg!(target_os = "macos") {
-            OperatingSystem::Mac
-        } else if cfg!(windows) {
-            OperatingSystem::Windows
-        } else if cfg!(target_os = "freebsd") {
-            OperatingSystem::FreeBsd
-        } else {
-            OperatingSystem::Linux
-        };
-        gpui::Keystroke::parse_with_os(source, os)
-    }
-    #[cfg(not(feature = "gpui-fast"))]
-    gpui::Keystroke::parse(source)
+    use gpui::OperatingSystem;
+    let os = if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else if cfg!(windows) {
+        OperatingSystem::Windows
+    } else if cfg!(target_os = "freebsd") {
+        OperatingSystem::FreeBsd
+    } else {
+        OperatingSystem::Linux
+    };
+    gpui::Keystroke::parse_with_os(source, os)
 }
 
-/// Fast reserves `new` for literals. Load validated runtime chords without
-/// keeping their strings alive across keymap reloads.
+/// Load validated runtime chords without keeping their strings alive across keymap reloads.
 pub(crate) fn key_binding(
-    _cx: &gpui::App,
+    cx: &gpui::App,
     chord: &str,
     action: impl gpui::Action,
     context: Option<&str>,
 ) -> gpui::KeyBinding {
-    #[cfg(feature = "gpui-fast")]
-    {
-        let predicate = context.map(|s| gpui::KeyBindingContextPredicate::parse(s).unwrap().into());
-        gpui::KeyBinding::load(chord, Box::new(action), predicate, false, None, _cx)
-            .expect("validated shortcut")
-    }
-    #[cfg(not(feature = "gpui-fast"))]
-    gpui::KeyBinding::new(chord, action, context)
+    let predicate = context.map(|s| gpui::KeyBindingContextPredicate::parse(s).unwrap().into());
+    gpui::KeyBinding::load(chord, Box::new(action), predicate, false, None, cx)
+        .expect("validated shortcut")
 }
 
 pub fn import(value: &serde_json::Value) -> Result<Vec<Rule>, String> {

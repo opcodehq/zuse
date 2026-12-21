@@ -165,12 +165,6 @@ impl AccountCard {
     }
     fn email(&self, email: String, cx: &mut Context<Self>) -> AnyElement {
         let revealed = self.email_revealed;
-        #[cfg(feature = "gpui-fast")]
-        let email = if revealed {
-            email
-        } else {
-            "••••••••••••".to_owned()
-        };
         div()
             .id("general-account-email")
             .role(Role::Button)
@@ -194,13 +188,6 @@ impl AccountCard {
             .text_color(self.properties.colors.text)
             .child(div().truncate().child(email))
             .when(!revealed, |view| {
-                #[cfg(feature = "gpui-fast")]
-                {
-                    let mut background = s::frame_bg();
-                    background.a = 1.;
-                    view.bg(background)
-                }
-                #[cfg(not(feature = "gpui-fast"))]
                 view.child(
                     canvas(
                         |_, _, _| (),

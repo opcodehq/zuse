@@ -1,7 +1,5 @@
 use super::*;
 use crate::composer::ComposerInputEvent;
-#[cfg(feature = "gpui-fast")]
-use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use gpui::Focusable;
 use zuse_i18n::messages as msg;

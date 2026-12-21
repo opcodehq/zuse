@@ -369,12 +369,7 @@ pub(crate) fn paint_chip(
                     + point((well - fitted.width) / 2.0, (well - fitted.height) / 2.0),
                 fitted,
             );
-            #[cfg(feature = "gpui-fast")]
-            let paint = Window::paint_image;
-            #[cfg(not(feature = "gpui-fast"))]
-            let paint = Window::paint_image_fitted;
-            let _ = paint(
-                window,
+            let _ = window.paint_image_fitted(
                 well_bounds,
                 fitted,
                 gpui::Corners::all(px(4.0)),
@@ -412,8 +407,7 @@ pub(crate) fn paint_chip(
         }
         ChipIcon::FileTheme(path) => {
             if let Some(image) = crate::file_icons::raster(path, cx) {
-                let _ =
-                    zuse_viewport::assets::paint_image(window, bounds, Default::default(), image);
+                let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
             }
         }
         ChipIcon::Favicon(url) => {
@@ -421,12 +415,7 @@ pub(crate) fn paint_chip(
         }
         ChipIcon::PluginLogo(logo) => match logo.clone().use_render_image(window, cx) {
             Some(render) => {
-                let _ = zuse_viewport::assets::paint_image(
-                    window,
-                    bounds,
-                    gpui::Corners::all(px(3.0)),
-                    render,
-                );
+                let _ = window.paint_image(bounds, bounds, gpui::Corners::all(px(3.0)), render, 0, false);
             }
             // Still decoding: the plug holds the well meanwhile.
             None => {

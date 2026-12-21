@@ -6,8 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["gpui-fast"]
-gpui-fast = []
+default = []
 
 [dependencies]
 zuse-i18n.workspace = true

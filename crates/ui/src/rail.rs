@@ -771,10 +771,7 @@ impl Transcript {
                         }
                         "escape" => {
                             this.close_outline(cx);
-                            window.blur(
-                                #[cfg(feature = "gpui-fast")]
-                                cx,
-                            );
+                            window.blur(cx);
                         }
                         _ => return,
                     }
