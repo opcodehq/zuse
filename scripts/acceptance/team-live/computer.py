@@ -10,6 +10,7 @@ The supervisor and the launcher are the ones installed on real computers
 memory is woken and a cold one is started from its disk by the same code.
 Linux only: they read /proc.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,16 +19,45 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 INFRA = Path(__file__).resolve().parents[3] / "infra/cloud"
 SUPERVISOR = INFRA / "runtime-supervisor.py"
 
 
+# The supervisor and the runtime listen on Unix sockets under the data folder,
+# and a socket's path holds 107 bytes: a computer's own folder, named by its
+# long id, is too deep for them. The data lives here, linked from that folder.
+SHORT = Path(f"/tmp/zuse-computers-{os.getuid()}")
+
+
+def data_folder(root):
+    return SHORT / hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16] / "data"
+
+
 def paths(root):
-    return {name: root / name for name in ("data", "checkout", "home", "status", "recovery", "updates")}
+    return {"data": data_folder(root),
+            **{name: root / name for name in ("checkout", "home", "status", "recovery", "updates")}}
+
+
+def link_data(root):
+    """Make the short folder and its link, and drop those of deleted computers."""
+    SHORT.mkdir(mode=0o700, exist_ok=True)
+    if SHORT.is_symlink() or SHORT.stat().st_uid != os.getuid():
+        raise SystemExit(f"{SHORT} is not this user's folder")
+    for old in SHORT.iterdir():
+        # A folder this young may be another computer's, still without its link.
+        if not (old / "computer").exists() and time.time() - old.lstat().st_mtime > 60:
+            shutil.rmtree(old, ignore_errors=True)
+    folder = data_folder(root).parent
+    folder.mkdir(mode=0o700, exist_ok=True)
+    for link, target in ((folder / "computer", root.resolve()), (root / "data", folder / "data")):
+        if not link.is_symlink():
+            link.symlink_to(target)
 
 
 def boot(root):
+    link_data(root)
     place = paths(root)
     for path in place.values():
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -68,7 +98,7 @@ def launch(root, words):
 
 def ping(root):
     return json.loads(subprocess.check_output(
-        [sys.executable, str(SUPERVISOR), "--data-dir", str(root / "data"), "ping"], timeout=15))
+        [sys.executable, str(SUPERVISOR), "--data-dir", str(data_folder(root)), "ping"], timeout=15))
 
 
 def kill_runtime(root):
