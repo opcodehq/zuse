@@ -11080,7 +11080,15 @@ impl Composer {
         // connection drops the chat's confirmed configuration, and it is read
         // again before the held message goes (see `release_held_send`).
         let held_offline = state.computer_offline() && !self.native_cloud_task();
+        // A cloud Intern's sends go to the server with their run selection
+        // (model, reasoning, access) read from the picks shown, so a pick
+        // still being written to its computer never holds the message back.
+        let intern_on_server = !self.native_cloud_task()
+            && state
+                .engine()
+                .is_some_and(|engine| engine.cloud_target().is_some());
         if !held_offline
+            && !intern_on_server
             && state.configuration_blocked()
             && (!self.native_cloud_task() || state.configuration_write_unsettled())
         {
@@ -13898,7 +13906,16 @@ impl Composer {
         // through the server's command queue like its every other command
         // (it reaches the computer attached or not); any other chat's goes to
         // the engine running it.
-        let delivery = if let Some(target) = self.cloud_command_target() {
+        // A cloud Intern (and its threads) reads its computer through a relayed
+        // engine; its answer still goes to the server, which wakes a sleeping
+        // computer and hands it over (the relay is down while it sleeps).
+        let cloud_target = self.cloud_command_target().or_else(|| {
+            self.state
+                .read(cx)
+                .engine()
+                .and_then(|engine| engine.cloud_target())
+        });
+        let delivery = if let Some(target) = cloud_target {
             InputAnswerDelivery::Cloud(target, input_answer_cloud_request(&chat_id, command))
         } else if let Some(engine) = self.state.read(cx).engine().cloned() {
             InputAnswerDelivery::Engine(
@@ -17368,7 +17385,9 @@ impl InputAnswerDelivery {
     fn grace(&self) -> Duration {
         match self {
             Self::Engine(..) => Duration::from_secs(2),
-            Self::Cloud(..) => Duration::from_secs(45),
+            // Long enough for a sleeping computer to wake (about two minutes
+            // on Boxd) and take the answer.
+            Self::Cloud(..) => Duration::from_secs(300),
         }
     }
 

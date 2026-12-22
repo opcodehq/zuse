@@ -339,6 +339,21 @@ pub(super) fn nonce() -> String {
 
 /// A message sent while the Intern works waits in the queue; its row's
 /// primary action (Send next) delivers it and the Intern answers.
+/// Allow a tool permission card ("Allow once"), as a person does when a
+/// chat that asks before running commands wants to run one. Notes it.
+pub(super) fn allow_permission(gate: &mut Gate) -> bool {
+    let shell = gate.shell.clone();
+    let composer = gate
+        .cx
+        .update(|_, cx| shell.read(cx).conversation_composer(cx));
+    let allowed = composer.update(gate.cx, |composer, cx| composer.gate_allow_permission(cx));
+    if allowed {
+        gate.note("allowed the command on its permission card (Allow once)");
+        gate.tick();
+    }
+    allowed
+}
+
 pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
     let how = gate.send(
         "Run the shell command `sleep 90` and then reply with the single word: slept. Do nothing else.",
@@ -350,6 +365,7 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
         |gate| {
             // The working line shows as soon as a message is sent; only a
             // turn that is really running makes the next message queue.
+            allow_permission(gate);
             let screen = gate.screen();
             let working =
                 screen.line.starts_with("working") || screen.line.starts_with("subagents");
@@ -499,6 +515,12 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
             .pickers()
             .clone()
     });
+    // A person opens the picker first; opening it loads the computer's
+    // models (and wakes a sleeping computer).
+    gate.cx
+        .update(|window, cx| pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx)));
+    gate.note("opened the model picker");
+    gate.tick();
     let rows = gate.wait_clean(
         "the model picker lists the Intern's models",
         Duration::from_secs(60),
