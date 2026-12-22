@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Run the desktop gate's flows against the loopback stack (scripts/fast-flows.sh).
+
+Starts the stack, gives the fixture owner what the flows expect (a plan, a
+connected agent and a Cloud project, personally and in the fixture team),
+writes the gate's local target, runs each flow as its own test and reports a
+result and a wall time per flow. A pass here is a script-level check on a
+scripted model and a local process standing in for a cloud computer; it is
+never "verified" in the sense of AGENTS.md.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import checks  # noqa: E402
+from launch import API, DIRECTORY, ROOT, STATE, TARGET, wait_http  # noqa: E402
+from services import WORKSPACE  # noqa: E402
+
+OWNER = "alice"
+FLOWS = {
+    1: "flow_1_new_intern_on_cloud",
+    2: "flow_2_new_cloud_chat",
+    3: "flow_3_cloud_chat_reconnects",
+    4: "flow_4_slack_settings",
+    5: "flow_5_agent_accounts",
+    6: "flow_6_intern_kickoff_and_question",
+    7: "flow_7_intern_worker_thread",
+    8: "flow_8_team_chat_stays_connected",
+    9: "flow_9_deploy_shows_no_reconnect",
+    10: "flow_10_slack_started_chat",
+    11: "flow_11_team_intern",
+    12: "flow_12_cloud_chat_model_change",
+    13: "flow_13_intern_model_change",
+    14: "flow_14_steer_running_turn",
+    15: "flow_15_intern_answer_while_asleep",
+    16: "flow_16_models_while_asleep",
+    17: "flow_17_queue_send_next_once",
+}
+# What every pull request runs. The rest need pieces the local stack does
+# not have yet; scripts/fast-flows.sh <n> still runs any one of them.
+DEFAULT = (2,)
+PASSED = "DESKTOP RELEASE GATE PASSED"
+SKIPPED = "DESKTOP RELEASE GATE SKIPPED"
+INFRA = "DESKTOP RELEASE GATE INFRA FAILURE"
+
+
+def must(name, response, wanted=(200, 201, 202)):
+    status, body = response
+    if status not in wanted:
+        raise RuntimeError(f"seeding the local stack: {name} answered {status}: {str(body)[:300]}")
+    return body
+
+
+def seed_scope(scope, key):
+    """A plan, a connected agent and a Cloud project for the owner in `scope`
+    (None: the personal account). Every call is idempotent."""
+    owner = scope or f"user_{OWNER}"
+    summary = checks.as_person(OWNER, "/v1/cloud/billing/summary", scope=scope)
+    if summary[0] != 200:
+        must("checkout", checks.as_person(OWNER, "/v1/billing/checkout", "POST",
+                                          {"offerId": "cloud-starter-trial-v1"}, scope=scope))
+        for invoice in (False, True):
+            must("subscription", checks.payment("active", owner=owner, invoice=invoice))
+        must("plan", checks.as_person(OWNER, "/v1/cloud/billing/summary", scope=scope))
+    agents = must("agents", checks.as_person(OWNER, "/v1/cloud/agents", scope=scope))
+    if not any(row["state"] == "connected" for row in agents["connections"]):
+        must("agent connection", checks.as_person(OWNER, "/v1/cloud/agents/configure", "POST", {
+            "agent": "claude", "method": "api-key", "secret": f"team-live-{OWNER}",
+            "idempotencyKey": f"fast-flows-agent-{key}"}, scope=scope))
+        for _ in range(100):
+            agents = must("agents", checks.as_person(OWNER, "/v1/cloud/agents", scope=scope))
+            if any(row["state"] == "connected" for row in agents["connections"]):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(f"seeding the local stack: the agent never connected: {agents}")
+    projects = must("projects", checks.as_person(OWNER, "/v1/cloud/projects", scope=scope))["projects"]
+    if not projects:
+        projects = [must("project", checks.as_person(OWNER, "/v1/cloud/projects", "POST", {
+            "repositoryUrl": "https://github.com/team-live/test", "defaultBranch": "main",
+            "visibility": "public", "displayName": "Fast flows",
+            "idempotencyKey": f"fast-flows-project-{key}"}, scope=scope))]
+    return projects[0]["projectId"]
+
+
+def write_target():
+    personal = seed_scope(None, "personal")
+    team = seed_scope(WORKSPACE, "team")
+    python = shlex.quote(sys.executable)
+    script = shlex.quote(str(Path(__file__).resolve()))
+    target = {
+        "name": "local",
+        "api": API,
+        "owner": f"user_{OWNER}",
+        "project": personal,
+        "teamOrg": WORKSPACE,
+        "teamProject": team,
+        "creditModels": False,
+        "tokenCommand": f"{python} {script} token",
+        "restartApiCommand": f"{python} {script} restart-api",
+        "faultCommand": f"{python} {script} fault",
+    }
+    path = STATE / "gate-target.json"
+    path.write_text(json.dumps(target, indent=2) + "\n")
+    return path
+
+
+def token():
+    print(checks.json_http(f"{DIRECTORY}/fixture/sign-in/{OWNER}")["access_token"])
+
+
+def launcher_pid():
+    return int((STATE / "launcher.pid").read_text())
+
+
+def restart_api():
+    """Ask the stack's supervisor to restart the API, and wait for it."""
+    before = (STATE / "api.restarts").read_text() if (STATE / "api.restarts").exists() else "0"
+    os.kill(launcher_pid(), signal.SIGUSR1)
+    for _ in range(300):
+        now = (STATE / "api.restarts").read_text() if (STATE / "api.restarts").exists() else "0"
+        if now != before:
+            break
+        time.sleep(0.1)
+    else:
+        raise SystemExit("the stack never restarted its API")
+    wait_http(f"{API}/readyz")
+    print("restarted")
+
+
+def start_stack():
+    log = (STATE / "launch.out").open("w")
+    process = subprocess.Popen([sys.executable, str(HERE / "launch.py"), "--no-build", "--api-only"],
+                               cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    (STATE / "launcher.pid").write_text(str(process.pid))
+    deadline = time.time() + 180
+    while "Loopback API ready" not in (STATE / "launch.out").read_text():
+        if process.poll() is not None or time.time() > deadline:
+            raise SystemExit("the local stack did not start:\n" + (STATE / "launch.out").read_text()[-3000:])
+        time.sleep(0.2)
+    return process
+
+
+def stop_stack(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+
+
+def cargo(*extra):
+    return ["cargo", "test", "--locked", "-p", "zuse-ui",
+            "--features", "release-gate,zuse-engine/local-acceptance", "--lib", *extra]
+
+
+def gate_environment(target):
+    harness = STATE / "harness"
+    return {
+        **os.environ,
+        "ZUSE_GATE_TARGET": "local",
+        "ZUSE_GATE_LOCAL_TARGET": str(target),
+        "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1",
+        "ZUSE_LOCAL_DIRECTORY_ORIGIN": DIRECTORY,
+        "ZUSE_WORKOS_CLIENT_ID": "client_team_live",
+        "PATH": f"{harness}:{os.environ['PATH']}",
+        "NO_PROXY": "127.0.0.1", "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
+        "DO_NOT_TRACK": "1",
+    }
+
+
+def run_flow(number, env, attempts):
+    name = FLOWS[number]
+    result, seconds, log = "failed", 0.0, None
+    for attempt in range(1, attempts + 1):
+        log = STATE / f"flow-{number}-{attempt}.log"
+        print(f"── Flow {number} ({name}), attempt {attempt} of {attempts}", flush=True)
+        started = time.time()
+        with log.open("w") as out:
+            process = subprocess.Popen(
+                cargo(f"shell::release_gate::{name}", "--", "--exact", "--test-threads=1", "--nocapture"),
+                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)
+            for line in process.stdout:
+                sys.stdout.write(line)
+                out.write(line)
+            process.wait()
+        seconds = time.time() - started
+        text = log.read_text()
+        if PASSED in text:
+            result = "passed"
+        elif SKIPPED in text:
+            result = "skipped"
+        elif INFRA in text:
+            result = "infra"
+        else:
+            result = "failed"
+        if result in ("passed", "skipped"):
+            break
+    return result, seconds, log
+
+
+def detail(result, log):
+    text = log.read_text()
+    if result == "skipped":
+        return next((line.split(": ", 2)[-1] for line in text.splitlines() if line.startswith(SKIPPED)), "")
+    if result in ("failed", "infra"):
+        expected = next((line[10:] for line in text.splitlines() if line.startswith("expected: ")), "see log")
+        seen = next((line[15:] for line in text.splitlines() if line.startswith("UI state seen: ")), "see log")
+        return f"expected {expected}; seen: {seen}"[:400]
+    return ""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("flows", nargs="*", type=int, metavar="FLOW")
+    parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
+    parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
+    parser.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
+    args = parser.parse_args()
+    flows = args.flows or list(DEFAULT)
+    for flow in flows:
+        if flow not in FLOWS:
+            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)})")
+    STATE.mkdir(parents=True, exist_ok=True)
+    for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
+        if not (TARGET / "debug" / binary).is_file():
+            raise SystemExit(f"{TARGET / 'debug' / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
+    timings = {}
+    started = time.time()
+    stack = start_stack()
+    timings["stack start"] = time.time() - started
+    rows, failed = [], False
+    try:
+        mark = time.time()
+        target = write_target()
+        timings["seed"] = time.time() - mark
+        env = gate_environment(target)
+        if not args.no_build:
+            mark = time.time()
+            subprocess.run(cargo("--no-run"), cwd=ROOT, env=env, check=True)
+            timings["test build"] = time.time() - mark
+        for flow in flows:
+            result, seconds, log = run_flow(flow, env, args.attempts)
+            rows.append((flow, FLOWS[flow], result, seconds, detail(result, log)))
+            failed = failed or result in ("failed", "infra")
+    finally:
+        if args.keep:
+            print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
+        else:
+            stop_stack(stack)
+    total = time.time() - started
+    lines = ["### Fast flows (local stack, scripted model: a script-level check, not verification)", "",
+             "| Flow | Test | Result | Seconds |", "| --- | --- | --- | --- |"]
+    for flow, name, result, seconds, why in rows:
+        shown = result if result == "passed" else f"**{result}**: {why}" if result != "skipped" else f"skipped: {why}"
+        lines.append(f"| {flow} | {name} | {shown} | {seconds:.0f} |")
+    lines += ["", "| Step | Seconds |", "| --- | --- |",
+              *[f"| {step} | {seconds:.0f} |" for step, seconds in timings.items()],
+              f"| flows | {sum(row[3] for row in rows):.0f} |", f"| total | {total:.0f} |"]
+    report = "\n".join(lines)
+    print(report, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as out:
+            out.write(report + "\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) > 1 and sys.argv[1] == "token":
+        token()
+    elif len(sys.argv) > 1 and sys.argv[1] == "restart-api":
+        restart_api()
+    elif len(sys.argv) > 1 and sys.argv[1] == "fault":
+        import faults
+        raise SystemExit(faults.main(sys.argv[2:]))
+    else:
+        raise SystemExit(main())

@@ -235,7 +235,29 @@ def stack(run_clients, closure_workspaces=()):
     def stop(*_):
         raise KeyboardInterrupt
 
+    restarts = []
+
+    def restart_api():
+        """SIGUSR1 (flows.py restart-api): the API goes down and comes back,
+        as it does in a deploy, under whatever is connected to it."""
+        api = processes["api"]
+        os.killpg(api.pid, signal.SIGTERM)
+        try:
+            api.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(api.pid, signal.SIGKILL)
+            api.wait()
+        with (STATE / "api.log").open("a") as log:
+            processes["api"] = subprocess.Popen([CLOUD, "serve"], cwd=ROOT, env=env,
+                                                stdin=subprocess.DEVNULL, stdout=log,
+                                                stderr=subprocess.STDOUT, start_new_session=True)
+        wait_http(f"{API}/readyz")
+        count = int((STATE / "api.restarts").read_text()) + 1 if (STATE / "api.restarts").exists() else 1
+        (STATE / "api.restarts").write_text(str(count))
+
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGUSR1, lambda *_: restarts.append(1))
+    (STATE / "api.restarts").unlink(missing_ok=True)
     try:
         start("services", sys.executable, HERE / "services.py", str(PORT + 1), STATE)
         wait_http(f"{DIRECTORY}/health")
@@ -288,10 +310,13 @@ def stack(run_clients, closure_workspaces=()):
         (STATE / "clients.json").write_text(json.dumps(clients))
         print(f"Loopback API ready at {API}. Logs and browser profiles are in {STATE}.", flush=True)
         while True:
+            if restarts:
+                restarts.clear()
+                restart_api()
             for label, process in processes.items():
                 if process.poll() is not None:
                     raise RuntimeError(f"{label} exited with status {process.returncode}, see {STATE / (label + '.log')}")
-            time.sleep(0.5)
+            time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:

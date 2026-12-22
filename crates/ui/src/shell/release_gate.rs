@@ -60,39 +60,102 @@ mod team_intern;
 
 const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
 /// The staging account the gate signs in as, and its Cloud project.
-pub(super) const OWNER: &str = "user_01M0HA239JJ7P73AA1X5M8KDHF";
-pub(super) const PROJECT: &str = "project_a21b91bf578a4cc79a3ae607bfb706ef";
+const STAGING_OWNER: &str = "user_01M0HA239JJ7P73AA1X5M8KDHF";
+const STAGING_PROJECT: &str = "project_a21b91bf578a4cc79a3ae607bfb706ef";
+/// The staging team workspace and its Cloud project (flows 8 and 11).
+const STAGING_TEAM_ORG: &str = "org_01MABWNGXADT1Z4CR1A5HKSG5H";
+const STAGING_TEAM_PROJECT: &str = "project_e47d6706262b4959befe6dd4940c284e";
 /// One UI tick: real time passes, and the UI clock moves with it.
 const TICK: Duration = Duration::from_millis(100);
 /// How often the signed-in token is replaced; tokens handed out have at
 /// least three minutes left.
 const TOKEN_EVERY: Duration = Duration::from_secs(60);
 
-/// The commands that reach staging.
-#[derive(Clone)]
-struct Access {
-    token: String,
-    restart_api: Option<String>,
-    slack: Option<String>,
+/// Where the gate runs, and everything a flow needs from its surroundings:
+/// staging (the default), or the loopback stack `scripts/fast-flows.sh`
+/// starts (`ZUSE_GATE_TARGET=local`, described by the JSON file named in
+/// `ZUSE_GATE_LOCAL_TARGET`). The flows are one set of code for both: they
+/// reach their surroundings only through this.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Target {
+    /// `staging` or `local`, for the report.
+    pub(super) name: String,
+    api: String,
+    /// The account the gate signs in as, and its Cloud project.
+    pub(super) owner: String,
+    pub(super) project: String,
+    /// The team workspace that account belongs to, and its Cloud project.
+    pub(super) team_org: String,
+    pub(super) team_project: String,
+    /// Whether the model list has credit models. The local stack has only
+    /// its scripted agent, so checks about credit models say so and move on.
+    pub(super) credit_models: bool,
+    /// Prints a fresh access token for the owner (never logged).
+    token_command: String,
+    /// Restarts the API (and the gateway in it).
+    #[serde(default)]
+    restart_api_command: Option<String>,
+    /// `<command> <nonce> [thread_ts]` delivers a signed chat-app @mention.
+    #[serde(default)]
+    chat_event_command: Option<String>,
+    /// `<command> <switch> [args…]` pulls a fault switch on the stack (see
+    /// [`Gate::fault`]). Staging has none.
+    #[serde(default)]
+    fault_command: Option<String>,
 }
 
-impl Access {
+static TARGET: std::sync::OnceLock<Target> = std::sync::OnceLock::new();
+
+/// The gate's target. Set once by [`run`], before any flow code.
+pub(super) fn target() -> &'static Target {
+    TARGET.get().expect("the gate target is read by run()")
+}
+
+impl Target {
     fn from_env() -> Result<Self, String> {
-        let token = std::env::var("ZUSE_GATE_TOKEN_COMMAND")
-            .ok()
-            .filter(|command| !command.trim().is_empty())
-            .ok_or("ZUSE_GATE_TOKEN_COMMAND is not set; run scripts/desktop-release-gate.sh")?;
-        let restart_api = std::env::var("ZUSE_GATE_RESTART_API_COMMAND")
-            .ok()
-            .filter(|command| !command.trim().is_empty());
-        let slack = std::env::var("ZUSE_GATE_SLACK_COMMAND")
-            .ok()
-            .filter(|command| !command.trim().is_empty());
-        Ok(Self {
-            token,
-            restart_api,
-            slack,
-        })
+        let command = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|command| !command.trim().is_empty())
+        };
+        match std::env::var("ZUSE_GATE_TARGET").as_deref() {
+            Ok("local") => {
+                let path = std::env::var("ZUSE_GATE_LOCAL_TARGET").map_err(|_| {
+                    "ZUSE_GATE_LOCAL_TARGET is not set; run scripts/fast-flows.sh".to_owned()
+                })?;
+                let raw = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("reading the local target {path}: {error}"))?;
+                let target: Self = serde_json::from_str(&raw)
+                    .map_err(|error| format!("the local target {path} is not valid: {error}"))?;
+                // The local target is loopback only: it can never be pointed
+                // at a hosted server by mistake.
+                if !target.api.starts_with("http://127.0.0.1:") {
+                    return Err(format!("the local target's API {} is not loopback", target.api));
+                }
+                Ok(target)
+            }
+            Ok("staging") | Err(_) => Ok(Self {
+                name: "staging".into(),
+                api: STAGING_API.into(),
+                owner: STAGING_OWNER.into(),
+                project: STAGING_PROJECT.into(),
+                team_org: STAGING_TEAM_ORG.into(),
+                team_project: STAGING_TEAM_PROJECT.into(),
+                credit_models: true,
+                token_command: command("ZUSE_GATE_TOKEN_COMMAND").ok_or(
+                    "ZUSE_GATE_TOKEN_COMMAND is not set; run scripts/desktop-release-gate.sh",
+                )?,
+                restart_api_command: command("ZUSE_GATE_RESTART_API_COMMAND"),
+                chat_event_command: command("ZUSE_GATE_SLACK_COMMAND"),
+                fault_command: None,
+            }),
+            Ok(other) => Err(format!("unknown ZUSE_GATE_TARGET {other:?} (staging or local)")),
+        }
+    }
+
+    pub(super) fn local(&self) -> bool {
+        self.name == "local"
     }
 
     fn run(command: &str) -> Result<String, String> {
@@ -100,11 +163,11 @@ impl Access {
             .args(["-c", command])
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|error| format!("could not run a staging access command: {error}"))?;
+            .map_err(|error| format!("could not run a gate access command: {error}"))?;
         if !output.status.success() {
             // stderr may name the host, never a token: tokens only go to stdout.
             return Err(format!(
-                "a staging access command failed ({}): {}",
+                "a gate access command failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
@@ -113,7 +176,7 @@ impl Access {
     }
 
     fn token(&self) -> Result<String, String> {
-        let token = Self::run(&self.token)?;
+        let token = Self::run(&self.token_command)?;
         if token.split('.').count() != 3 {
             return Err("the token command did not print an access token".into());
         }
@@ -128,7 +191,6 @@ pub(super) struct Gate<'a> {
     pub(super) shell: Entity<Shell>,
     pub(super) state: Entity<AppState>,
     runtime: tokio::runtime::Handle,
-    access: Access,
     started: Instant,
     /// Every toast that appeared, in order: they fade, failures still name them.
     toasts: Vec<String>,
@@ -142,7 +204,9 @@ pub(super) fn run(
     cx: &mut TestAppContext,
     body: impl FnOnce(&mut Gate) -> Result<(), String>,
 ) {
-    let access = Access::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error)));
+    let access = TARGET
+        .get_or_init(|| Target::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error))))
+        .clone();
     // `ZUSE_GATE_LOG=zuse_ui=info,zuse_engine=info` shows the app's own log.
     if let Ok(filter) = std::env::var("ZUSE_GATE_LOG") {
         let _ = tracing_subscriber::fmt()
@@ -154,8 +218,8 @@ pub(super) fn run(
     // SAFETY: the gate runs one test at a time (`--test-threads=1`), before
     // any engine thread starts.
     unsafe {
-        std::env::set_var("ZUSE_API_URL", STAGING_API);
-        std::env::set_var("ZUSE_CLOUD_API_URL", STAGING_API);
+        std::env::set_var("ZUSE_API_URL", &access.api);
+        std::env::set_var("ZUSE_CLOUD_API_URL", &access.api);
         std::env::set_var("ZUSE_CLOUD", "1");
         std::env::remove_var("ZUSE_CLOUD_BETA");
     }
@@ -236,7 +300,6 @@ pub(super) fn run(
         shell,
         state: state.clone(),
         runtime: runtime.handle().clone(),
-        access,
         started: Instant::now(),
         toasts: vec![],
         timeline: vec![],
@@ -277,8 +340,9 @@ fn infra(flow: &str, cause: &str) -> String {
 
 /// Whether the staging API answers its health check right now.
 fn staging_up() -> bool {
-    Access::run(&format!(
-        "curl -sf -m 10 -o /dev/null {STAGING_API}/healthz"
+    Target::run(&format!(
+        "curl -sf -m 10 -o /dev/null {}/healthz",
+        target().api
     ))
     .is_ok()
 }
@@ -421,7 +485,11 @@ impl Gate<'_> {
                 gate.cx.update(|_, cx| {
                     let state = state.read(cx);
                     match (state.cloud_user_id(), state.cloud_access()) {
-                        (Some(OWNER), access) if access.subscribed() => Ok(()),
+                        (Some(user), access)
+                            if user == target().owner && access.subscribed() =>
+                        {
+                            Ok(())
+                        }
                         (user, access) => Err(format!("account {user:?}, Cloud {access:?}")),
                     }
                 })
@@ -492,12 +560,11 @@ impl Gate<'_> {
         &mut self,
         mut watch: impl FnMut(&mut Self),
     ) -> Result<(), String> {
-        let command = self
-            .access
-            .restart_api
+        let command = target()
+            .restart_api_command
             .clone()
-            .ok_or("ZUSE_GATE_RESTART_API_COMMAND is not set")?;
-        let task = self.runtime.spawn_blocking(move || Access::run(&command));
+            .ok_or("the gate target has no command that restarts the API")?;
+        let task = self.runtime.spawn_blocking(move || Target::run(&command));
         while !task.is_finished() {
             watch(self);
             self.tick();
@@ -526,7 +593,7 @@ impl Gate<'_> {
         thread: Option<&str>,
     ) -> Result<Value, everyday::SlackAccess> {
         use everyday::SlackAccess;
-        let Some(command) = self.access.slack.clone() else {
+        let Some(command) = target().chat_event_command.clone() else {
             return Err(SlackAccess::Missing(
                 "no Slack replay command (ZUSE_GATE_SLACK_COMMAND); needs the owner".into(),
             ));
@@ -541,7 +608,7 @@ impl Gate<'_> {
             return Err(SlackAccess::Failed("unsafe Slack replay arguments".into()));
         }
         let command = format!("{command} {nonce} {}", thread.unwrap_or_default());
-        let task = self.runtime.spawn_blocking(move || Access::run(&command));
+        let task = self.runtime.spawn_blocking(move || Target::run(&command));
         while !task.is_finished() {
             self.tick();
         }
@@ -562,6 +629,43 @@ impl Gate<'_> {
                 )))
             }
             Err(error) => Err(SlackAccess::Failed(error)),
+        }
+    }
+
+    /// Pull a fault switch on the stack under the app, e.g.
+    /// `fault("restart-runtime", &[workspace])`. Only a target with switches
+    /// (the local stack) can: elsewhere the flow is skipped, saying so.
+    /// Returns what the switch printed.
+    pub(super) fn fault(&mut self, switch: &str, args: &[&str]) -> Result<String, String> {
+        let Some(command) = target().fault_command.clone() else {
+            return Err(self.skipped(&format!(
+                "the {} target has no fault switches (needs the local stack: scripts/fast-flows.sh)",
+                target().name
+            )));
+        };
+        let safe = |word: &str| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+        };
+        if !safe(switch) || args.iter().any(|arg| !safe(arg)) {
+            return Err(self.failure("fault switch arguments are plain words", switch));
+        }
+        let line = format!("{command} {switch} {}", args.join(" "));
+        let task = self.runtime.spawn_blocking(move || Target::run(&line));
+        while !task.is_finished() {
+            self.tick();
+        }
+        match self.runtime.block_on(task).map_err(|error| error.to_string()) {
+            Ok(Ok(printed)) => {
+                self.note(format!("fault switch {switch} {args:?}: {printed}"));
+                Ok(printed)
+            }
+            Ok(Err(error)) | Err(error) => Err(infra(
+                self.flow,
+                &format!("the fault switch {switch} failed: {error}"),
+            )),
         }
     }
 

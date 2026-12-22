@@ -41,7 +41,7 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
                 && picker
                     .projects
                     .iter()
-                    .any(|row| row["projectId"] == PROJECT)
+                    .any(|row| row["projectId"] == target().project.as_str())
             {
                 Ok(())
             } else {
@@ -50,7 +50,7 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
         },
     )?;
     let picked = pickers.update(gate.cx, |pickers, cx| {
-        pickers.gate_run_on_cloud(PROJECT, cx)
+        pickers.gate_run_on_cloud(&target().project, cx)
     });
     if let Err(seen) = picked {
         return Err(gate.failure("Run on → Cloud takes the staging project", &seen));
@@ -95,16 +95,24 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
                 .is_some_and(|(_, model)| zuse_protocol::cloud_launch::is_credit_model(model))
         })
         .collect();
-    gate.expect(
-        "the Cloud model list includes credit models",
-        !credits.is_empty(),
-        picker.brief(),
-    )?;
-    gate.note(format!(
-        "{} credit models listed, e.g. {:?}",
-        credits.len(),
-        credits.iter().take(3).collect::<Vec<_>>()
-    ));
+    if target().credit_models {
+        gate.expect(
+            "the Cloud model list includes credit models",
+            !credits.is_empty(),
+            picker.brief(),
+        )?;
+        gate.note(format!(
+            "{} credit models listed, e.g. {:?}",
+            credits.len(),
+            credits.iter().take(3).collect::<Vec<_>>()
+        ));
+    } else {
+        gate.note(format!(
+            "not checked on the {} target: it has no credit models ({} listed)",
+            target().name,
+            credits.len()
+        ));
+    }
     gate.expect(
         "the draft shows no Cloud model notice",
         picker.notice.is_none(),
