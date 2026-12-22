@@ -23,3 +23,7 @@ node scripts/prepare-icons.mjs --output crates/icons/assets/free
 Run this without a license key in the environment. The generator verifies the package's SHA-512 integrity, imports only mapped icon data, and writes the compact SVG subset. It does not install a JavaScript renderer or run npm lifecycle scripts.
 
 License activation and package details: https://hugeicons.com/docs/license/activate-license.
+
+## Android
+
+`apps/android/scripts/build-icons.py` turns the same SVGs into `ZuseIcons` vectors during the Gradle build, preferring `crates/icons/assets/zuse`, then `crates/ui/assets/icons`. The few glyphs only the phone needs live in `apps/android/icons`. Add an icon to the shared set first; do not add Material icons.

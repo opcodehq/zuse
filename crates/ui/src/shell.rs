@@ -7640,7 +7640,7 @@ impl Shell {
     /// Generic entry points (⌘, / Ctrl+,, the footer gear, the palette,
     /// `/settings`) reopen the section last viewed. Links that name a
     /// section go through [`Self::open_settings`] instead.
-    fn open_last_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_last_settings(&mut self, cx: &mut Context<Self>) {
         let section = self
             .settings
             .settings_section
@@ -17220,6 +17220,84 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Keep the macOS menu bar extra in sync with listed Interns, recent
+    /// Threads, the Appshot shortcut, and mascot style. `status_bar::sync` is a
+    /// no-op when unchanged.
+    fn sync_status_bar(&self, cx: &App) {
+        let now = Utc::now();
+        let (listed, _) = self.interns_tab_lists(cx);
+        let interns = listed
+            .into_iter()
+            .map(|(computer_key, intern)| {
+                let state = self
+                    .computers
+                    .client_of(&computer_key)
+                    .map(|client| client.read(cx))
+                    .unwrap_or_else(|| self.state.read(cx));
+                let face = intern_avatar::intern_face_in(state, &intern);
+                crate::status_bar::StatusIntern {
+                    avatar: face.avatar,
+                    avatar_image: intern.config.avatar_image.clone(),
+                    mood: face.mood,
+                    id: intern.id,
+                    computer_key,
+                    chat_id: intern.coordinator_chat_id,
+                    name: intern.config.name,
+                }
+            })
+            .collect();
+
+        // Collect recent & active non-intern top-level threads across computers.
+        let mut threads: Vec<(u8, usize, crate::status_bar::StatusThread)> = Vec::new();
+        for on in self.row_computers(cx) {
+            let state = on.source.client(cx);
+            let state = state.read(cx);
+            for (status, chat) in self.computer_sidebar_chats(&on, state, now, None, cx) {
+                if state.is_intern_row(chat) {
+                    continue;
+                }
+                let priority = match status {
+                    zuse_protocol::ChatIndicator::AwaitingInput => 0,
+                    zuse_protocol::ChatIndicator::Working => 1,
+                    zuse_protocol::ChatIndicator::Errored => 2,
+                    zuse_protocol::ChatIndicator::Completed => 3,
+                    zuse_protocol::ChatIndicator::Idle => 4,
+                };
+                let order = threads.len();
+                threads.push((
+                    priority,
+                    order,
+                    crate::status_bar::StatusThread {
+                        computer_key: on.key.clone(),
+                        chat_id: chat.id.clone(),
+                        title: crate::status_bar::format_thread_title(chat.title.as_deref()),
+                        status,
+                    },
+                ));
+            }
+        }
+        threads.sort_by_key(|(priority, order, _)| (*priority, *order));
+        let threads = threads
+            .into_iter()
+            .take(crate::status_bar::MAX_STATUS_THREADS)
+            .map(|(_, _, thread)| thread)
+            .collect();
+
+        let combo = self
+            .settings
+            .keymap
+            .get(crate::settings::ShortcutId::CaptureAppshot);
+        crate::status_bar::sync(crate::status_bar::StatusBarSnapshot {
+            interns,
+            threads,
+            appshot_shortcut: (!combo.is_empty()).then(|| combo.to_owned()),
+            appshots_enabled: self.settings.appshots_enabled,
+            mascot_style: zuse_viewport::intern_avatar::mascot_style(cx),
+        });
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
@@ -17233,6 +17311,7 @@ impl Render for Shell {
         self.reconcile_intern_experiment(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
+        self.sync_status_bar(cx);
         #[cfg(debug_assertions)]
         one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);

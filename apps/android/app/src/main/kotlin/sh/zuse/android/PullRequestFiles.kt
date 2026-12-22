@@ -6,8 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,10 +35,10 @@ internal fun PullRequestFilesList(model: PullRequestDetailModel, bottomPadding: 
     val scope = rememberCoroutineScope()
     when {
         files != null && files.isEmpty() ->
-            PullRequestUnavailable("No file changes", "This pull request doesn’t change any files.", Icons.Outlined.Description)
+            PullRequestUnavailable("No file changes", "This pull request doesn’t change any files.", ZuseIcons.Document)
         files != null -> FilesList(files, bottomPadding)
         error != null ->
-            PullRequestUnavailable("Couldn’t load the diff", error, Icons.Outlined.ErrorOutline) {
+            PullRequestUnavailable("Couldn’t load the diff", error, ZuseIcons.AlertCircle) {
                 scope.launch { model.loadFiles(force = true) }
             }
         else ->
@@ -88,13 +86,13 @@ private fun FilesList(files: List<PullRequestDiffFile>, bottomPadding: Dp) {
             }
             if (file.path !in collapsed) {
                 when {
-                    file.binary -> item("note:${file.path}") { FileNote("Binary file not shown", Icons.Outlined.Description) }
+                    file.binary -> item("note:${file.path}") { FileNote("Binary file not shown", ZuseIcons.Document) }
                     file.hunks.isEmpty() ->
                         item("note:${file.path}") {
                             val old = file.oldPath
                             if (file.change == PullRequestDiffFile.Change.Renamed && old != null)
-                                FileNote("Renamed from $old without changes", Icons.Outlined.DriveFileRenameOutline)
-                            else FileNote("No text changes", Icons.Outlined.Description)
+                                FileNote("Renamed from $old without changes", ZuseIcons.Pen)
+                            else FileNote("No text changes", ZuseIcons.Document)
                         }
                     else -> {
                         val (shown, remaining) = visibleHunks(file, file.path in revealed)
@@ -174,7 +172,7 @@ private fun FileHeader(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    if (collapsed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+                    if (collapsed) ZuseIcons.AltArrowRight else ZuseIcons.AltArrowDown,
                     null,
                     Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -196,7 +194,7 @@ private fun FileHeader(
             }
             IconButton(onClick = onViewed, modifier = Modifier.size(36.dp)) {
                 Icon(
-                    if (viewed) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                    if (viewed) ZuseIcons.CheckCircle else ZuseIcons.Loading,
                     if (viewed) "Viewed" else "Mark as viewed",
                     Modifier.size(20.dp),
                     tint = if (viewed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
@@ -204,7 +202,7 @@ private fun FileHeader(
             }
         }
         ZuseMenu(menu, { menu = false }, alignEnd = false) {
-            MenuItem("Copy path", Icons.Outlined.ContentCopy) {
+            MenuItem("Copy path", ZuseIcons.Copy) {
                 menu = false
                 clipboard.setText(AnnotatedString(file.path))
             }
@@ -217,17 +215,17 @@ private fun FileHeader(
 private fun fileBadge(file: PullRequestDiffFile): Pair<ImageVector, Color> {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     when (file.change) {
-        PullRequestDiffFile.Change.Added -> return Icons.Outlined.AddBox to PullRequestTint.addition
-        PullRequestDiffFile.Change.Deleted -> return Icons.Outlined.IndeterminateCheckBox to PullRequestTint.deletion
-        PullRequestDiffFile.Change.Renamed -> return Icons.Outlined.DriveFileRenameOutline to Color(0xFF3B82F6)
+        PullRequestDiffFile.Change.Added -> return ZuseIcons.AddCircle to PullRequestTint.addition
+        PullRequestDiffFile.Change.Deleted -> return ZuseIcons.TaskStopped to PullRequestTint.deletion
+        PullRequestDiffFile.Change.Renamed -> return ZuseIcons.Pen to Color(0xFF3B82F6)
         PullRequestDiffFile.Change.Modified -> {}
     }
     val icon =
         when (file.fileExtension) {
-            "md", "txt", "rst" -> Icons.Outlined.Description
-            "png", "jpg", "jpeg", "gif", "svg", "webp", "ico" -> Icons.Outlined.Image
-            "json", "yml", "yaml", "toml", "lock", "plist" -> Icons.Outlined.Settings
-            else -> Icons.Outlined.Code
+            "md", "txt", "rst" -> ZuseIcons.Document
+            "png", "jpg", "jpeg", "gif", "svg", "webp", "ico" -> ZuseIcons.Gallery
+            "json", "yml", "yaml", "toml", "lock", "plist" -> ZuseIcons.Settings
+            else -> ZuseIcons.FileCode
         }
     val tint =
         when (file.fileExtension) {
@@ -258,7 +256,7 @@ private fun UnmodifiedSeparator(count: Int) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.DiffExpandAll, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 if (count > 0) "%,d unmodified %s".format(count, if (count == 1) "line" else "lines") else "Next change",
                 fontSize = 12.sp,

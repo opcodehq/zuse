@@ -10,10 +10,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Reply
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -71,14 +67,14 @@ internal fun InternDetailScreen(
                 intern != null -> InternOverview(workspace, intern, push, close, embedded)
                 store.loaded ->
                     NativeEmptyState(
-                        Icons.Outlined.Delete,
+                        ZuseIcons.TrashBinMinimalistic,
                         "Intern removed",
                         "This Intern is no longer on ${workspace.sourceLabel}.",
                     ) {
                         TextButton(onClick = close) { Text("Back to Interns") }
                     }
                 !store.connected ->
-                    NativeEmptyState(Icons.Outlined.CloudOff, "Not connected", "Connect to your computer to see this Intern.")
+                    NativeEmptyState(ZuseIcons.WifiOff, "Not connected", "Connect to your computer to see this Intern.")
                 else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
         }
@@ -91,23 +87,23 @@ private fun ManageMenu(store: InternStore, intern: Intern, close: () -> Unit) {
     var confirmation by remember { mutableStateOf<ManageAction?>(null) }
     val scope = rememberCoroutineScope()
     Box {
-        SmallIcon(Icons.Outlined.MoreHoriz, "Manage", { menu = true }, enabled = store.busy[intern.id] == null)
+        RoundIconButton(ZuseIcons.MoreHorizontal, "Manage", { menu = true }, enabled = store.busy[intern.id] == null)
         ZuseMenu(menu, { menu = false }) {
             if (intern.status == InternStatus.Active)
-                MenuItem("Pause", Icons.Outlined.Pause) {
+                MenuItem("Pause", ZuseIcons.Pause) {
                     scope.launch { store.perform(InternAction.SetStatus(InternStatus.Paused), intern, "Pause") }
                 }
             else
-                MenuItem("Resume", Icons.Outlined.PlayArrow) {
+                MenuItem("Resume", ZuseIcons.ActionPlay) {
                     scope.launch { store.perform(InternAction.SetStatus(InternStatus.Active), intern, "Resume") }
                 }
-            MenuItem("Start a fresh conversation", Icons.Outlined.RestartAlt) { confirmation = ManageAction.Fresh }
+            MenuItem("Start a fresh conversation", ZuseIcons.Restart) { confirmation = ManageAction.Fresh }
             MenuDivider()
             if (intern.status != InternStatus.Stopped && intern.status != InternStatus.Archived)
-                MenuItem("Stop Intern", Icons.Outlined.StopCircle) { confirmation = ManageAction.Stop }
+                MenuItem("Stop Intern", ZuseIcons.Stop) { confirmation = ManageAction.Stop }
             if (intern.status != InternStatus.Archived)
-                MenuItem("Archive Intern and threads", Icons.Outlined.Archive) { confirmation = ManageAction.Archive }
-            MenuItem("Delete Intern…", Icons.Outlined.Delete, destructive = true) { confirmation = ManageAction.Delete }
+                MenuItem("Archive Intern and threads", ZuseIcons.ArchiveMinimalistic) { confirmation = ManageAction.Archive }
+            MenuItem("Delete Intern…", ZuseIcons.TrashBinMinimalistic, destructive = true) { confirmation = ManageAction.Delete }
         }
     }
     val name = intern.config.name
@@ -299,7 +295,7 @@ private fun Hero(store: InternStore, intern: Intern) {
                 ) {
                     if (busy == "Pause" || busy == "Resume") CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     else {
-                        Icon(if (next == InternStatus.Paused) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
+                        Icon(if (next == InternStatus.Paused) ZuseIcons.Pause else ZuseIcons.ActionPlay, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (next == InternStatus.Paused) "Pause" else "Resume", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -355,7 +351,7 @@ private fun UnconfirmedRow(store: InternStore, pending: UnconfirmedInternCommand
     val scope = rememberCoroutineScope()
     InternGroup {
         Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.SyncProblem, null, Modifier.size(20.dp), tint = InternTint.attention)
+            Icon(ZuseIcons.DangerTriangle, null, Modifier.size(20.dp), tint = InternTint.attention)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Couldn’t confirm “${pending.label}”", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -363,16 +359,15 @@ private fun UnconfirmedRow(store: InternStore, pending: UnconfirmedInternCommand
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        onClick = { scope.launch { store.retry(pending) } },
+                JoinedButtons(Modifier.padding(top = 4.dp)) {
+                    JoinedButton("Dismiss", Joined.Start, { store.dismiss(pending) })
+                    JoinedButton(
+                        "Retry",
+                        Joined.End,
+                        { scope.launch { store.retry(pending) } },
+                        tone = ButtonTone.Primary,
                         enabled = store.busy[pending.command.internId] == null,
-                    ) {
-                        Text("Retry", fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(onClick = { store.dismiss(pending) }) {
-                        Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    )
                 }
             }
         }
@@ -410,7 +405,7 @@ internal fun InternRow(
         }
         trailing?.invoke()
         if (chevron && onClick != null)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+            Icon(ZuseIcons.AltArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
     }
 }
 
@@ -437,8 +432,7 @@ private fun LazyListScope.overview(
     if (asks.isNotEmpty())
         item("needs") {
             InternGroup(title = "Needs you", titleColor = InternTint.attention) {
-                asks.forEachIndexed { index, item ->
-                    if (index > 0) InternDivider(48.dp)
+                asks.forEach { item ->
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable {
@@ -451,7 +445,7 @@ private fun LazyListScope.overview(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         RowIcon(
-                            if (item is InternNeedsYouItem.Decision) Icons.Outlined.HelpOutline else Icons.Outlined.PersonSearch,
+                            if (item is InternNeedsYouItem.Decision) ZuseIcons.StatusQuestion else ZuseIcons.ToolAgent,
                             InternTint.attention,
                         )
                         Text(item.label.split("\n\n").first(), Modifier.weight(1f), fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -464,12 +458,10 @@ private fun LazyListScope.overview(
     if (live.isNotEmpty())
         item("live") {
             InternGroup(title = "In flight") {
-                live.take(4).forEachIndexed { index, worker ->
-                    if (index > 0) InternDivider(48.dp)
+                live.take(4).forEach { worker ->
                     ThreadRow(store, intern, worker, openChat, message)
                 }
                 if (live.size > 4) {
-                    InternDivider(48.dp)
                     InternRow("See all ${live.size} threads", leading = {}, onClick = { showSection(InternSection.Threads) })
                 }
             }
@@ -485,8 +477,7 @@ private fun LazyListScope.overview(
                     if (unread.isNotEmpty()) TextButton(onClick = { acknowledge(unread) }) { Text("Mark all as read", fontSize = 13.sp) }
                 },
             ) {
-                shown.forEachIndexed { index, event ->
-                    if (index > 0) InternDivider(36.dp)
+                shown.forEach { event ->
                     ReportRow(
                         event,
                         reportSource(store, event, intern),
@@ -499,7 +490,6 @@ private fun LazyListScope.overview(
                     }
                 }
                 if (newest.size > 5) {
-                    InternDivider(36.dp)
                     InternRow(
                         if (showsAllReports) "Show fewer" else "Show all ${newest.size} reports",
                         leading = {},
@@ -515,8 +505,7 @@ private fun LazyListScope.overview(
             InternGroup(title = "Issues") {
                 InternIssueStatus.board.filter { !it.terminal }.mapNotNull { status ->
                     open.count { it.details.status == status }.takeIf { it > 0 }?.let { status to it }
-                }.forEachIndexed { index, (status, count) ->
-                    if (index > 0) InternDivider(48.dp)
+                }.forEach { (status, count) ->
                     InternRow(
                         status.label,
                         leading = { IssueStatusIcon(status) },
@@ -529,11 +518,10 @@ private fun LazyListScope.overview(
     if (intern.config.repositories.isNotEmpty())
         item("repositories") {
             InternGroup(title = "Repositories") {
-                intern.config.repositories.forEachIndexed { index, repository ->
-                    if (index > 0) InternDivider(48.dp)
+                intern.config.repositories.forEach { repository ->
                     InternRow(
                         workspace.projects.firstOrNull { it.id == repository.spaceId }?.name ?: "Repository",
-                        leading = { RowIcon(Icons.Outlined.Folder) },
+                        leading = { RowIcon(ZuseIcons.Folder) },
                         onClick = null,
                     )
                 }
@@ -543,9 +531,7 @@ private fun LazyListScope.overview(
         InternGroup(title = "Setup") {
             val model = intern.config.coordinatorModel
             Fact("Coordinator", internHarnessName(model.harness) + (model.model?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""))
-            InternDivider()
             Fact("Threads at once", "${intern.config.maxConcurrentWorkers}")
-            InternDivider()
             Fact("Automatic follow-ups", "${intern.config.maxFollowups}")
         }
     }
@@ -570,16 +556,16 @@ private fun ReportRow(event: InternEvent, source: String, onMarkRead: (() -> Uni
     var menu by remember { mutableStateOf(false) }
     val (icon, tint) =
         when (event.kind) {
-            "settled" -> Icons.Outlined.CheckCircle to InternTint.working
-            "needsInput" -> Icons.Outlined.HelpOutline to InternTint.attention
-            "failed" -> Icons.Outlined.Error to InternTint.blocked
-            "interrupted" -> Icons.Outlined.PauseCircle to MaterialTheme.colorScheme.onSurfaceVariant
-            else -> Icons.Outlined.Info to MaterialTheme.colorScheme.onSurfaceVariant
+            "settled" -> ZuseIcons.CheckCircle to InternTint.working
+            "needsInput" -> ZuseIcons.StatusQuestion to InternTint.attention
+            "failed" -> ZuseIcons.AlertCircle to InternTint.blocked
+            "interrupted" -> ZuseIcons.Pause to MaterialTheme.colorScheme.onSurfaceVariant
+            else -> ZuseIcons.InfoCircle to MaterialTheme.colorScheme.onSurfaceVariant
         }
     Box {
         SwipeActionsRow(
             trailing =
-                listOfNotNull(onMarkRead?.let { SwipeAction("Mark as read", Icons.Outlined.Done, MaterialTheme.colorScheme.primary, it) })
+                listOfNotNull(onMarkRead?.let { SwipeAction("Mark as read", ZuseIcons.Check, MaterialTheme.colorScheme.primary, it) })
         ) {
         Row(
             Modifier.fillMaxWidth()
@@ -610,7 +596,7 @@ private fun ReportRow(event: InternEvent, source: String, onMarkRead: (() -> Uni
             }
             if (onMarkRead != null)
                 Icon(
-                    Icons.Outlined.Done,
+                    ZuseIcons.Check,
                     "Mark as read",
                     Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onMarkRead).padding(7.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -618,7 +604,7 @@ private fun ReportRow(event: InternEvent, source: String, onMarkRead: (() -> Uni
         }
         }
         ZuseMenu(menu, { menu = false }) {
-            if (onMarkRead != null) MenuItem("Mark as read", Icons.Outlined.Done, onClick = onMarkRead)
+            if (onMarkRead != null) MenuItem("Mark as read", ZuseIcons.Check, onClick = onMarkRead)
         }
     }
 }
@@ -646,11 +632,11 @@ private fun ThreadRow(
     val stop = { scope.launch { store.perform(InternAction.StopWorker(worker.chatId), intern, "Stop") }; Unit }
     Box {
         SwipeActionsRow(
-            leading = listOf(SwipeAction("Message", Icons.AutoMirrored.Outlined.Reply, MaterialTheme.colorScheme.primary) { message(worker) }),
+            leading = listOf(SwipeAction("Message", ZuseIcons.ChatRoundLine, MaterialTheme.colorScheme.primary) { message(worker) }),
             trailing =
                 listOf(
-                    SwipeAction("Archive", Icons.Outlined.Archive, Color.Gray, archive),
-                    SwipeAction("Stop", Icons.Outlined.Stop, InternTint.attention, stop),
+                    SwipeAction("Archive", ZuseIcons.ArchiveMinimalistic, Color.Gray, archive),
+                    SwipeAction("Stop", ZuseIcons.Stop, InternTint.attention, stop),
                 ),
         ) {
             InternRow(
@@ -662,12 +648,12 @@ private fun ThreadRow(
             )
         }
         ZuseMenu(menu, { menu = false }) {
-            MenuItem("Message…", Icons.AutoMirrored.Outlined.Reply) { message(worker) }
-            MenuItem("Stop", Icons.Outlined.Stop, onClick = stop)
-            MenuItem("Release from Intern", Icons.AutoMirrored.Outlined.Undo) {
+            MenuItem("Message…", ZuseIcons.ChatRoundLine) { message(worker) }
+            MenuItem("Stop", ZuseIcons.Stop, onClick = stop)
+            MenuItem("Release from Intern", ZuseIcons.Restore) {
                 scope.launch { store.perform(InternAction.ReleaseWorker(worker.chatId), intern, "Release") }
             }
-            MenuItem("Archive", Icons.Outlined.Archive, destructive = true, onClick = archive)
+            MenuItem("Archive", ZuseIcons.ArchiveMinimalistic, destructive = true, onClick = archive)
         }
     }
 }
@@ -683,7 +669,7 @@ private fun LazyListScope.threads(
         if (ordered.isEmpty())
             InternGroup {
                 InternEmpty(
-                    Icons.Outlined.Forum,
+                    ZuseIcons.ChatRoundLine,
                     "No threads yet",
                     "Ask ${intern.config.name} to start on something. Its threads show up here.",
                 )
@@ -694,8 +680,7 @@ private fun LazyListScope.threads(
                 footer =
                     "Up to ${intern.config.maxConcurrentWorkers} run at once. Swipe or touch and hold a thread to message, stop, release or archive it.",
             ) {
-                ordered.forEachIndexed { index, worker ->
-                    if (index > 0) InternDivider(48.dp)
+                ordered.forEach { worker ->
                     ThreadRow(store, intern, worker, openChat, message)
                 }
             }
@@ -704,20 +689,18 @@ private fun LazyListScope.threads(
     if (finished.isNotEmpty())
         item("finished") {
             InternGroup(title = "Finished") {
-                finished.forEachIndexed { index, chat ->
-                    if (index > 0) InternDivider(48.dp)
+                finished.forEach { chat ->
                     val title = store.title(chat, "Finished thread")
-                    InternRow(title, leading = { RowIcon(Icons.Outlined.CheckCircle) }, onClick = { openChat(chat, title) })
+                    InternRow(title, leading = { RowIcon(ZuseIcons.CheckCircle) }, onClick = { openChat(chat, title) })
                 }
             }
         }
     if (intern.previousCoordinatorChats.isNotEmpty())
         item("earlier") {
             InternGroup(title = "Earlier conversations") {
-                intern.previousCoordinatorChats.reversed().forEachIndexed { index, chat ->
-                    if (index > 0) InternDivider(48.dp)
+                intern.previousCoordinatorChats.reversed().forEach { chat ->
                     val title = store.title(chat, intern.config.name)
-                    InternRow(title, leading = { RowIcon(Icons.Outlined.History) }, onClick = { openChat(chat, title) })
+                    InternRow(title, leading = { RowIcon(ZuseIcons.History) }, onClick = { openChat(chat, title) })
                 }
             }
         }
@@ -736,14 +719,13 @@ private fun LazyListScope.issues(
     if (board.isEmpty())
         item("no-issues") {
             InternGroup {
-                InternEmpty(Icons.Outlined.Checklist, "No issues yet", "${intern.config.name} tracks its work here as it plans.")
+                InternEmpty(ZuseIcons.Checklist, "No issues yet", "${intern.config.name} tracks its work here as it plans.")
             }
         }
     fun group(status: InternIssueStatus, issues: List<InternIssue>) =
         item("group:${status.wire}") {
             InternGroup(title = "${status.label}  ${issues.size}") {
-                issues.forEachIndexed { index, issue ->
-                    if (index > 0) InternDivider(48.dp)
+                issues.forEach { issue ->
                     IssueListRow(workspace, issue, intern, Modifier.padding(horizontal = 16.dp)) {
                         push(InternRoute.Issue(intern.id, issue.id))
                     }
@@ -773,19 +755,18 @@ private fun LazyListScope.drive(intern: Intern, files: List<InternFile>, push: (
         if (documents.isEmpty())
             InternGroup {
                 InternEmpty(
-                    Icons.Outlined.Folder,
+                    ZuseIcons.Folder,
                     "Nothing in Drive yet",
                     "Notes, the digest and thread rules appear here once ${intern.config.name} writes them.",
                 )
             }
         else
             InternGroup(footer = "Every edit keeps a version you can restore.") {
-                documents.forEachIndexed { index, file ->
-                    if (index > 0) InternDivider(48.dp)
+                documents.forEach { file ->
                     InternRow(
                         InternDrive.title(file.path) + "  v${file.version}",
                         InternDrive.preview(file.content),
-                        leading = { RowIcon(Icons.Outlined.Description) },
+                        leading = { RowIcon(ZuseIcons.Document) },
                         onClick = { push(InternRoute.Document(intern.id, file.path)) },
                     )
                 }

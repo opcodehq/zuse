@@ -10,8 +10,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -160,21 +158,21 @@ private fun InternsListScreen(
         NativeNavigationHeader(
             "Interns",
             actions = {
-                Row {
-                    SmallIcon(Icons.Outlined.Add, "New Intern", {
+                JoinedButtons {
+                    JoinedIconButton(ZuseIcons.Plus, "New Intern", Joined.Start, {
                         creating = null
                         showsCreate = true
                     }, enabled = canCreate)
                     Box {
-                        SmallIcon(Icons.Outlined.MoreHoriz, "Show", { menu = true })
+                        JoinedIconButton(ZuseIcons.MoreHorizontal, "Show", Joined.End, { menu = true })
                         ZuseMenu(menu, { menu = false }) {
-                            MenuItem("Active", Icons.Outlined.Bolt, selected = filter == InternFilter.Active) {
+                            MenuItem("Active", ZuseIcons.ToolIntern, selected = filter == InternFilter.Active) {
                                 filter = InternFilter.Active
                             }
-                            MenuItem("Archived", Icons.Outlined.Archive, selected = filter == InternFilter.Archived) {
+                            MenuItem("Archived", ZuseIcons.ArchiveMinimalistic, selected = filter == InternFilter.Archived) {
                                 filter = InternFilter.Archived
                             }
-                            MenuItem("All Interns", Icons.Outlined.Inbox, selected = filter == InternFilter.All) {
+                            MenuItem("All Interns", ZuseIcons.List, selected = filter == InternFilter.All) {
                                 filter = InternFilter.All
                             }
                         }
@@ -298,12 +296,12 @@ private fun InternListRow(workspace: WorkspaceViewModel, intern: Intern, push: (
             }
         }
         ZuseMenu(menu, { menu = false }) {
-            MenuItem("Overview", Icons.Outlined.Bolt) { push(InternRoute.Overview(intern.id)) }
+            MenuItem("Overview", ZuseIcons.ToolIntern) { push(InternRoute.Overview(intern.id)) }
             when (intern.status) {
                 InternStatus.Active,
                 InternStatus.Paused -> {
                     val pausing = intern.status == InternStatus.Active
-                    MenuItem(if (pausing) "Pause" else "Resume", if (pausing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow) {
+                    MenuItem(if (pausing) "Pause" else "Resume", if (pausing) ZuseIcons.Pause else ZuseIcons.ActionPlay) {
                         scope.launch {
                             store.perform(
                                 InternAction.SetStatus(if (pausing) InternStatus.Paused else InternStatus.Active),
@@ -314,7 +312,7 @@ private fun InternListRow(workspace: WorkspaceViewModel, intern: Intern, push: (
                     }
                 }
                 InternStatus.Archived ->
-                    MenuItem("Restore", Icons.Outlined.Restore) {
+                    MenuItem("Restore", ZuseIcons.ArchiveUpMinimalistic) {
                         scope.launch { store.perform(InternAction.SetStatus(InternStatus.Active), intern, "Resume") }
                     }
                 else -> {}
@@ -343,36 +341,39 @@ private fun InternsEmptyState(
     val store = workspace.interns
     when {
         filter == InternFilter.Archived ->
-            NativeEmptyState(Icons.Outlined.Archive, "No archived Interns", "Interns you archive show up here, ready to resume.")
+            NativeEmptyState(ZuseIcons.ArchiveMinimalistic, "No archived Interns", "Interns you archive show up here, ready to resume.")
         store.available && !store.loaded -> PullRequestLoadingRows(4)
         workspace.connected && !store.available ->
             NativeEmptyState(
-                Icons.Outlined.Download,
+                ZuseIcons.ArrowDown,
                 "Update Zuse to use Interns",
                 "${workspace.sourceLabel} runs a version of Zuse without Interns.",
             )
         store.interns.isEmpty() && store.available -> InternFirstRun(create)
         store.available ->
-            NativeEmptyState(Icons.Outlined.Bolt, "No active Interns", "Paused and archived Interns are under All Interns.")
+            NativeEmptyState(ZuseIcons.ToolIntern, "No active Interns", "Paused and archived Interns are under All Interns.")
         workspace.source != null && workspace.source !is Source.Cloud ->
             NativeEmptyState(
-                Icons.Outlined.Computer,
+                ZuseIcons.Monitor,
                 "Interns run on your computer",
                 "Reconnect to ${workspace.sourceLabel} to see its Interns and start new ones.",
             )
         workspace.source is Source.Cloud ->
-            NativeEmptyState(Icons.Outlined.Computer, "Interns run on your computer", "Open one of your computers to see its Interns.")
+            NativeEmptyState(ZuseIcons.Monitor, "Interns run on your computer", "Open one of your computers to see its Interns.")
         else ->
             NativeEmptyState(
-                Icons.Outlined.Computer,
+                ZuseIcons.Monitor,
                 "Interns run on your computer",
                 "Connect your computer to see its Interns and start new ones.",
             ) {
-                Button(onClick = onPair, modifier = Modifier.padding(top = 10.dp)) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add computer")
-                }
+                JoinedButton(
+                    "Add computer",
+                    Joined.Alone,
+                    onPair,
+                    Modifier.padding(top = 10.dp),
+                    tone = ButtonTone.Primary,
+                    icon = ZuseIcons.Plus,
+                )
             }
     }
 }
@@ -394,14 +395,14 @@ private fun InternFirstRun(create: (InternStarter?) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Button(
-            onClick = { create(null) },
-            modifier = Modifier.padding(top = 22.dp).widthIn(min = 220.dp, max = 280.dp).heightIn(min = 48.dp),
-        ) {
-            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Create an Intern", fontWeight = FontWeight.SemiBold)
-        }
+        JoinedButton(
+            "Create an Intern",
+            Joined.Alone,
+            { create(null) },
+            Modifier.padding(top = 22.dp).widthIn(min = 220.dp, max = 280.dp).heightIn(min = 48.dp),
+            tone = ButtonTone.Primary,
+            icon = ZuseIcons.Plus,
+        )
         Column(Modifier.widthIn(max = 420.dp).padding(top = 36.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 "Or start from an idea",
@@ -410,40 +411,33 @@ private fun InternFirstRun(create: (InternStarter?) -> Unit) {
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
-            ) {
-                Column {
-                    InternStarter.all.forEachIndexed { index, starter ->
-                        if (index > 0) InternDivider(58.dp)
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable { create(starter) }
-                                .heightIn(min = 60.dp)
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            InternFace(starter.avatar, 34.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(starter.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    starter.purpose,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Icon(
-                                Icons.Outlined.ChevronRight,
-                                null,
-                                Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+            GroupedRows {
+                InternStarter.all.forEach { starter ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { create(starter) }
+                            .heightIn(min = 60.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        InternFace(starter.avatar, 34.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(starter.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                starter.purpose,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        Icon(
+                            ZuseIcons.AltArrowRight,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+                        )
                     }
                 }
             }
@@ -492,7 +486,7 @@ internal fun NewInternSheet(
     }
     LaunchedEffect(Unit) { if (draft.name.isEmpty()) runCatching { focus.requestFocus() } }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !creating })
-    ModalBottomSheet(onDismissRequest = { if (!creating) onDismiss() }, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = { if (!creating) onDismiss() }, sheetState = sheet, containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = { SheetHandle() }) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onDismiss, enabled = !creating) { Text("Cancel") }
             Text("New Intern", Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
@@ -549,25 +543,23 @@ internal fun NewInternSheet(
             }
             InternGroup(title = "Where it works", footer = "The Intern and its threads work in this project’s repository.") {
                 Box {
-                    FormRow(Icons.Outlined.Folder, "Project", projects.firstOrNull { it.id == draft.projectID }?.name ?: "Choose") {
+                    FormRow(ZuseIcons.Folder, "Project", projects.firstOrNull { it.id == draft.projectID }?.name ?: "Choose") {
                         projectMenu = true
                     }
                     ZuseMenu(projectMenu, { projectMenu = false }) {
                         projects.forEach { project ->
-                            MenuItem(project.name, Icons.Outlined.Folder, selected = project.id == draft.projectID) {
+                            MenuItem(project.name, ZuseIcons.Folder, selected = project.id == draft.projectID) {
                                 draft = draft.copy(projectID = project.id)
                             }
                         }
                     }
                 }
-                InternDivider(50.dp)
-                FormRow(Icons.Outlined.Computer, "Runs on", workspace.sourceLabel, null)
-                InternDivider(50.dp)
+                FormRow(ZuseIcons.Monitor, "Runs on", workspace.sourceLabel, null)
                 Box {
                     val provider = catalog.firstOrNull { it.id == draft.harness }
                     val model = provider?.models?.firstOrNull { it.id == draft.model }
                     FormRow(
-                        Icons.Outlined.AutoAwesome,
+                        ZuseIcons.MagicStick3,
                         "Model",
                         when {
                             catalog.isEmpty() -> if (workspace.connected) "Loading…" else "Unavailable"
@@ -598,7 +590,7 @@ internal fun NewInternSheet(
                     Modifier.fillMaxWidth().padding(horizontal = 32.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.WarningAmber, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                    Icon(ZuseIcons.DangerTriangle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                     Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -632,6 +624,6 @@ private fun FormRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (onClick != null)
-            Icon(Icons.Outlined.UnfoldMore, null, Modifier.padding(start = 4.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.padding(start = 4.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

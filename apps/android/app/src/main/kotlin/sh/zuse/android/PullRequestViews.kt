@@ -3,8 +3,6 @@ package sh.zuse.android
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -125,7 +123,7 @@ fun PullRequestAvatar(actor: PullRequestActor, size: Dp = 18.dp) {
             val index = name.fold(0) { hash, c -> (hash * 31 + c.code) and 0xFFFF }
             val color = if (actor.isBot) Color.Gray else Color(palette[index % palette.size])
             Box(Modifier.fillMaxSize().background(color.copy(alpha = .85f)), contentAlignment = Alignment.Center) {
-                if (actor.isBot) Icon(Icons.Outlined.SmartToy, null, Modifier.size(size * .55f), tint = Color.White)
+                if (actor.isBot) Icon(ZuseIcons.Bot, null, Modifier.size(size * .55f), tint = Color.White)
                 else
                     Text(
                         name.take(1).uppercase(),
@@ -189,7 +187,7 @@ fun PullRequestCard(
 fun PullRequestUnavailable(
     title: String,
     message: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Outlined.MergeType,
+    icon: androidx.compose.ui.graphics.vector.ImageVector = ZuseIcons.PullRequest,
     retry: (() -> Unit)? = null,
 ) {
     Column(
@@ -222,11 +220,11 @@ fun PullRequestCheckIcon(outcome: PullRequestCheckOutcome, size: Dp = 15.dp, mut
     val (icon, tint) =
         when (outcome) {
             PullRequestCheckOutcome.Passed ->
-                if (muted) Icons.Outlined.TripOrigin to MaterialTheme.colorScheme.onSurfaceVariant
-                else Icons.Outlined.CheckCircle to PullRequestTint.open
-            PullRequestCheckOutcome.Failed -> Icons.Outlined.Cancel to PullRequestTint.deletion
-            PullRequestCheckOutcome.Pending -> Icons.Outlined.Schedule to PullRequestTint.attention
-            PullRequestCheckOutcome.Skipped -> Icons.Outlined.RemoveCircleOutline to MaterialTheme.colorScheme.onSurfaceVariant
+                if (muted) ZuseIcons.Loading to MaterialTheme.colorScheme.onSurfaceVariant
+                else ZuseIcons.CheckCircle to PullRequestTint.open
+            PullRequestCheckOutcome.Failed -> ZuseIcons.CloseCircle to PullRequestTint.deletion
+            PullRequestCheckOutcome.Pending -> ZuseIcons.ClockCircle to PullRequestTint.attention
+            PullRequestCheckOutcome.Skipped -> ZuseIcons.TaskStopped to MaterialTheme.colorScheme.onSurfaceVariant
         }
     Icon(icon, null, Modifier.size(size), tint = tint)
 }

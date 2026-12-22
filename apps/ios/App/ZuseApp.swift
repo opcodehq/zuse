@@ -1160,7 +1160,11 @@ struct WorkspaceView: View {
             push(.overview(intern.id))
           } label: {
             HStack(spacing: 8) {
-              InternTile(intern: intern, size: 26)
+              if intern.config.avatarImage == nil && intern.status == .active {
+                LiveInternFace(avatar: intern.avatar, act: .idle, size: 32)
+              } else {
+                InternTile(intern: intern, size: 26)
+              }
               Text(intern.config.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
             }
           }
@@ -1273,6 +1277,9 @@ struct WorkspaceView: View {
           paneContext(chat).open(.filePreview, target: target.identity, title: name)
         }
       )
+      #if os(iOS)
+        .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
+      #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
       .environment(\.chatAgent, session.providerId)
       // With no rows yet the list has no width of its own.
@@ -1353,6 +1360,14 @@ struct WorkspaceView: View {
     .padding(.horizontal, 12).padding(.vertical, 6)
     .accessibilityHidden(true)
   }
+  /// Worker threads and earlier conversations share the Intern's chat presentation.
+  private func conversationOwner(_ session: SessionRow) -> Intern? {
+    workspace.interns.interns.first { intern in
+      let ids = intern.memberChatIDs
+      return ids.contains(session.id) || session.threadId.map(ids.contains) == true
+    }
+  }
+
   /// The Intern whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Intern? {
     workspace.interns.interns.first { $0.coordinatorChatId == session.id }
@@ -1362,16 +1377,13 @@ struct WorkspaceView: View {
     composerFocused || !workspace.attachments.isEmpty || dictation.active
       || (dictation.reviewing && !workspace.draft.isEmpty)
   }
-  /// Where a message from the composer will run.
-  private var composerContext: String? {
-    let name = workspace.projects.first { $0.id == workspace.selectedSession?.projectId }?.name
-    let parts = [name, branchName].compactMap { $0 }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
   private var composerPlaceholder: String {
     if dictation.phase == .listening { return "Listening…" }
     if workspace.connectionIssue, !workspace.isCloudActive {
       return "Reconnecting to your computer…"
+    }
+    if let session = workspace.selectedSession, let intern = coordinatedBy(session) {
+      return "Message \(intern.config.name)"
     }
     return workspace.transcript.activeTurnID != nil ? "Send a follow-up…" : "Ask Zuse"
   }
@@ -1415,11 +1427,6 @@ struct WorkspaceView: View {
               }
             }.padding(.horizontal, 12).padding(.top, 10)
           }.scrollIndicators(.hidden)
-        }
-        if composerExpanded, let context = composerContext {
-          Text(context).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.top, 10)
         }
         composerInput
           .padding(.leading, composerExpanded ? 14 : 46)

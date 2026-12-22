@@ -198,7 +198,10 @@ impl Shell {
 
     /// Every listed Intern's computer key and coordinator chat, and whether
     /// every computer's Intern list is complete.
-    fn interns_tab_lists(&self, cx: &App) -> (Vec<(String, zuse_protocol::interns::Intern)>, bool) {
+    pub(super) fn interns_tab_lists(
+        &self,
+        cx: &App,
+    ) -> (Vec<(String, zuse_protocol::interns::Intern)>, bool) {
         let mut listed = Vec::new();
         let mut settled = true;
         for on in self.row_computers(cx) {

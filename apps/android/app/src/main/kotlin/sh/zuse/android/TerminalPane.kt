@@ -15,10 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -425,11 +421,11 @@ fun TerminalPane(model: TerminalSessionModel, rpc: RpcClient?) {
             }
             Box(Modifier.align(Alignment.TopEnd)) {
                 ZuseMenu(menu, { menu = false }) {
-                    MenuItem("Copy output", Icons.Outlined.ContentCopy) {
+                    MenuItem("Copy output", ZuseIcons.Copy) {
                         clipboard.setText(AnnotatedString(model.screen.text))
                     }
                     clipboard.getText()?.text?.takeIf { it.isNotEmpty() }?.let { text ->
-                        MenuItem("Paste", Icons.Outlined.ContentPaste) { model.paste(text) }
+                        MenuItem("Paste", ZuseIcons.Document) { model.paste(text) }
                     }
                 }
             }
@@ -464,9 +460,9 @@ private fun TerminalStatus(model: TerminalSessionModel, rpc: RpcClient?, modifie
         is TerminalSessionModel.Phase.Failed ->
             Surface(modifier.widthIn(max = 320.dp), shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 4.dp) {
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Outlined.Terminal, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.Terminal, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(phase.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Button(onClick = model::restart) { Text("Start a new terminal") }
+                    JoinedButton("Start a new terminal", Joined.Alone, model::restart, tone = ButtonTone.Primary)
                 }
             }
         is TerminalSessionModel.Phase.Exited ->
@@ -518,10 +514,10 @@ private fun TerminalKeyBar(model: TerminalSessionModel, dismiss: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            KeyIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Left") { model.press(TerminalKey.Left) }
-            KeyIcon(Icons.Outlined.KeyboardArrowUp, "Up") { model.press(TerminalKey.Up) }
-            KeyIcon(Icons.Outlined.KeyboardArrowDown, "Down") { model.press(TerminalKey.Down) }
-            KeyIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Right") { model.press(TerminalKey.Right) }
+            KeyIcon(ZuseIcons.AltArrowLeft, "Left") { model.press(TerminalKey.Left) }
+            KeyIcon(ZuseIcons.AltArrowUp, "Up") { model.press(TerminalKey.Up) }
+            KeyIcon(ZuseIcons.AltArrowDown, "Down") { model.press(TerminalKey.Down) }
+            KeyIcon(ZuseIcons.AltArrowRight, "Right") { model.press(TerminalKey.Right) }
             Key("esc", "Escape") { model.press(TerminalKey.Escape) }
             Key("ctrl", "Control", on = model.control) { model.control = !model.control }
             Key("alt", "Alt", on = model.alt) { model.alt = !model.alt }
@@ -535,7 +531,7 @@ private fun TerminalKeyBar(model: TerminalSessionModel, dismiss: () -> Unit) {
             modifier = Modifier.size(46.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.KeyboardHide, "Hide keyboard", Modifier.size(20.dp))
+                Icon(ZuseIcons.Keyboard, "Hide keyboard", Modifier.size(20.dp))
             }
         }
     }

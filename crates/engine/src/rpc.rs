@@ -3132,18 +3132,13 @@ impl EngineRpc {
                         == Some(serde_json::Value::Bool(true));
                     let status = if open_mcp && access.status().await.running {
                         access.status().await
+                    } else if open_mcp {
+                        access
+                            .start_mcp(std::sync::Arc::new(self.clone()))
+                            .await
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
                     } else {
-                        let options = if open_mcp {
-                            crate::browser_access::Start {
-                                listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-                                public_origin: None,
-                                tls_cert: None,
-                                tls_key: None,
-                                assets: None,
-                            }
-                        } else {
-                            parse_params(params)?
-                        };
+                        let options = parse_params(params)?;
                         access
                             .start(options, std::sync::Arc::new(self.clone()))
                             .await

@@ -8,8 +8,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -107,7 +105,7 @@ internal fun PullRequestListScreen(
                     !store.available ->
                         item("offline") {
                             NativeEmptyState(
-                                Icons.Outlined.MergeType,
+                                ZuseIcons.PullRequest,
                                 "Pull requests",
                                 "Connect a computer to see pull requests for its repositories.",
                             ) {
@@ -121,7 +119,7 @@ internal fun PullRequestListScreen(
                                 PullRequestUnavailable(
                                     "No GitHub projects",
                                     "Add a project that’s a GitHub repository on your computer to see its pull requests here.",
-                                    Icons.Outlined.FolderOff,
+                                    ZuseIcons.Folder,
                                 )
                         }
                     model.items.isEmpty() ->
@@ -130,7 +128,7 @@ internal fun PullRequestListScreen(
                             when {
                                 model.loading -> PullRequestLoadingRows()
                                 error != null ->
-                                    PullRequestUnavailable("Couldn’t load pull requests", error, Icons.Outlined.ErrorOutline) {
+                                    PullRequestUnavailable("Couldn’t load pull requests", error, ZuseIcons.AlertCircle) {
                                         scope.launch { model.load(filter, repository, refresh = true) }
                                     }
                                 else -> PullRequestUnavailable(emptyTitle(filter), emptyMessage(filter, repository, store))
@@ -165,7 +163,7 @@ internal fun PullRequestListScreen(
                             Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 model.failures.entries.sortedBy { it.key }.forEach { (slug, message) ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Outlined.WarningAmber, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(ZuseIcons.DangerTriangle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text("$slug: $message", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -217,7 +215,7 @@ private fun PullRequestFilterBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(filter.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.background)
-                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.background)
+                    Icon(ZuseIcons.AltArrowDown, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.background)
                 }
             }
             ZuseMenu(filters, { filters = false }, alignEnd = false) {
@@ -238,7 +236,7 @@ private fun PullRequestFilterBar(
                         onRepository(null)
                     }
                     store.repositories.forEach { option ->
-                        MenuItem(option.slug, Icons.Outlined.Folder, selected = repository == option.slug) {
+                        MenuItem(option.slug, ZuseIcons.Folder, selected = repository == option.slug) {
                             repositories = false
                             onRepository(option.slug)
                         }
@@ -313,15 +311,15 @@ internal fun ZuseMenuScope.PullRequestLinkMenu(url: String, dismiss: () -> Unit)
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     if (!url.startsWith("https://")) return
-    MenuItem("Open on GitHub", Icons.Outlined.OpenInBrowser) {
+    MenuItem("Open on GitHub", ZuseIcons.ArrowUpRight) {
         dismiss()
         runCatching { uri.openUri(url) }
     }
-    MenuItem("Copy link", Icons.Outlined.Link) {
+    MenuItem("Copy link", ZuseIcons.Link) {
         dismiss()
         clipboard.setText(AnnotatedString(url))
     }
-    MenuItem("Share", Icons.Outlined.Share) {
+    MenuItem("Share", ZuseIcons.Upload) {
         dismiss()
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
         runCatching { context.startActivity(Intent.createChooser(send, null)) }
