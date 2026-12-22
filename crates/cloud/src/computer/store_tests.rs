@@ -244,19 +244,22 @@ async fn two_workers_never_have_one_computer_and_a_lost_one_is_taken_over() {
     let f = Fixture::new().await;
     f.computer("one", "shadow").await;
     let controller = Controller::new(f.pool.clone());
-    let (a, b) = tokio::join!(controller.claim(NOW), controller.claim(NOW));
+    let (a, b) = tokio::join!(
+        controller.claim(Mode::Shadow, NOW),
+        controller.claim(Mode::Shadow, NOW)
+    );
     let held: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
     assert_eq!(held.len(), 1);
     // Its worker is gone: another takes it after the lease, one epoch on.
     assert!(
         controller
-            .claim(NOW + deadlines::LEASE - 1)
+            .claim(Mode::Shadow, NOW + deadlines::LEASE - 1)
             .await
             .unwrap()
             .is_none()
     );
     let taken = controller
-        .claim(NOW + deadlines::LEASE)
+        .claim(Mode::Shadow, NOW + deadlines::LEASE)
         .await
         .unwrap()
         .unwrap();
@@ -277,7 +280,11 @@ async fn a_message_that_arrives_during_a_decision_is_decided_on_next() {
     // At rest for a day, until someone wants something.
     assert_eq!(controller.reconcile_once(NOW + 60_000).await.unwrap(), None);
     let later = NOW + deadlines::REST_RECHECK;
-    let claimed = controller.claim(later).await.unwrap().unwrap();
+    let claimed = controller
+        .claim(Mode::Shadow, later)
+        .await
+        .unwrap()
+        .unwrap();
     let decision = step(&claimed.desired, &claimed.observed, later);
     assert_eq!(decision.because, Because::Met);
     // The message commits after that decision was made, before it is saved.

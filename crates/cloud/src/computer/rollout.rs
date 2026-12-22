@@ -45,7 +45,7 @@ impl Scope {
 }
 
 /// How often one kind of difference was seen.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Difference {
     pub verdict: String,
@@ -139,8 +139,13 @@ impl Controller {
         .await?;
         let (operations, computers, agreed): (i64, i64, i64) = sqlx::query_as("SELECT count(*),count(DISTINCT workspace_id),count(*) FILTER (WHERE NOT differs) FROM (SELECT workspace_id,reference,bool_or(verdict='different') AS differs FROM zuse_rust_computer_comparisons WHERE last_at>=$1 GROUP BY workspace_id,reference) o")
             .bind(since).fetch_one(&self.pool).await?;
-        let differences = sqlx::query_as("SELECT verdict,legacy,controller,because,count(*) AS operations,count(DISTINCT workspace_id) AS computers,max(last_at-first_at) AS longest_ms,max(last_at) AS last_at,(array_agg(workspace_id ORDER BY last_at DESC))[1] AS example_computer,(array_agg(reference ORDER BY last_at DESC))[1] AS example_reference FROM zuse_rust_computer_comparisons WHERE last_at>=$1 AND verdict<>'same' GROUP BY verdict,legacy,controller,because ORDER BY verdict,operations DESC")
+        let rows: Vec<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('verdict',verdict,'legacy',legacy,'controller',controller,'because',because,'operations',count(*),'computers',count(DISTINCT workspace_id),'longestMs',max(last_at-first_at),'lastAt',max(last_at),'exampleComputer',(array_agg(workspace_id ORDER BY last_at DESC))[1],'exampleReference',(array_agg(reference ORDER BY last_at DESC))[1]) FROM zuse_rust_computer_comparisons WHERE last_at>=$1 AND verdict<>'same' GROUP BY verdict,legacy,controller,because ORDER BY verdict,count(*) DESC")
             .bind(since).fetch_all(&self.pool).await?;
+        let differences = rows
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()
+            .map_err(unreadable())?;
         Ok(Report {
             since,
             modes,
