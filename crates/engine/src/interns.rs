@@ -131,7 +131,12 @@ impl Interns {
                 repository.device_id, repository.space_id
             );
             if space.device_id == self.inner.device {
-                let workdir = self.repo_workdir(&intern.id, &name, Path::new(&space.path));
+                let workdir = self.repo_workdir(
+                    &intern.id,
+                    &repository.space_id,
+                    &name,
+                    Path::new(&space.path),
+                );
                 lines.push_str(&format!("- {name}: {} ({placement})\n", workdir.display()));
             } else {
                 lines.push_str(&format!(
@@ -625,7 +630,12 @@ impl Interns {
                     .file_name()
                     .map_or_else(|| space.path.clone(), |n| n.to_string_lossy().into_owned())
             });
-            local_workdirs.push(self.repo_workdir(&intern.id, &name, Path::new(&space.path)));
+            local_workdirs.push(self.repo_workdir(
+                &intern.id,
+                &repository.space_id,
+                &name,
+                Path::new(&space.path),
+            ));
         }
         if local_workdirs.len() == 1 {
             Ok(local_workdirs.remove(0))
@@ -637,9 +647,16 @@ impl Interns {
     /// Resolve the directory an Intern should use for a local repository on
     /// this device. On a cloud computer the checkout is already isolated to
     /// that computer; on desktop, create or reuse a permanent git worktree
-    /// inside `<intern-workspace>/worktrees/<slug>` so the Intern never
-    /// mutates the owner's main checkout.
-    pub(crate) fn repo_workdir(&self, intern_id: &str, name: &str, repo_path: &Path) -> PathBuf {
+    /// inside `<intern-workspace>/worktrees/<slug>-<key>` so the Intern never
+    /// mutates the owner's main checkout and distinct repos with the same name
+    /// never collide.
+    pub(crate) fn repo_workdir(
+        &self,
+        intern_id: &str,
+        space_id: &str,
+        name: &str,
+        repo_path: &Path,
+    ) -> PathBuf {
         if self.hosted_thread().is_some() || !repo_path.is_dir() {
             return repo_path.to_path_buf();
         }
@@ -661,9 +678,14 @@ impl Interns {
             .collect();
         let slug = slug.trim_matches(['-', '.']);
         let slug = if slug.is_empty() { "repo" } else { slug };
-        let worktree = workspace.join("worktrees").join(slug);
+        let key = &supervision::event_id(&[space_id])[..8];
+        let worktree = workspace.join("worktrees").join(format!("{slug}-{key}"));
         if worktree.join(".git").exists() {
-            return worktree;
+            return if worktree_belongs_to_repo(&worktree, repo_path) {
+                worktree
+            } else {
+                repo_path.to_path_buf()
+            };
         }
         if !is_git_repo_with_head(repo_path) {
             return repo_path.to_path_buf();
@@ -3374,7 +3396,12 @@ mod device_tests {
 
         let workdir = store.coordinator_workdir(&intern).unwrap();
         assert_ne!(workdir, repo);
-        assert!(workdir.ends_with("worktrees/zuse"));
+        assert!(
+            workdir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("zuse-"))
+        );
         assert!(workdir.join(".git").exists());
         assert!(workdir.join("README.md").exists());
         // Calling again reuses the same permanent worktree.
@@ -3382,6 +3409,135 @@ mod device_tests {
         // Projects section points to the permanent worktree, not the main repo.
         let projects = store.projects_section(&intern);
         assert!(projects.contains(&workdir.display().to_string()));
+    }
+
+    #[test]
+    fn two_repos_with_the_same_name_get_distinct_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let init_repo = |path: &Path, marker: &str| {
+            std::fs::create_dir_all(path).unwrap();
+            let run_git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(path)
+                    .env("GIT_AUTHOR_NAME", "Test")
+                    .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                    .env("GIT_COMMITTER_NAME", "Test")
+                    .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+            };
+            run_git(&["init", "-q"]);
+            std::fs::write(path.join("MARKER"), marker).unwrap();
+            run_git(&["add", "MARKER"]);
+            run_git(&["commit", "-q", "-m", "init"]);
+        };
+        let repo_a = dir.path().join("client-a/app");
+        let repo_b = dir.path().join("client-b/app");
+        init_repo(&repo_a, "from-a");
+        init_repo(&repo_b, "from-b");
+
+        let store = Interns::open(dir.path(), "local").unwrap();
+        let mut cfg = config();
+        cfg.home_device_id = "local".into();
+        cfg.worker_device_id = "local".into();
+        cfg.repositories = vec![
+            zuse_protocol::interns::InternRepository {
+                device_id: "local".into(),
+                space_id: "space-a".into(),
+            },
+            zuse_protocol::interns::InternRepository {
+                device_id: "local".into(),
+                space_id: "space-b".into(),
+            },
+        ];
+        let intern = store
+            .command(command(
+                "multi",
+                "create-multi",
+                InternAction::Create { config: cfg },
+            ))
+            .unwrap()
+            .unwrap();
+        let a_clone = repo_a.clone();
+        let b_clone = repo_b.clone();
+        store.set_projects(Arc::new(move |id| match id {
+            "space-a" => Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "space-a",
+                    "name": "app",
+                    "deviceId": "local",
+                    "path": a_clone,
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }))
+                .unwrap(),
+            ),
+            "space-b" => Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "space-b",
+                    "name": "app",
+                    "deviceId": "local",
+                    "path": b_clone,
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }))
+                .unwrap(),
+            ),
+            _ => None,
+        }));
+
+        let wt_a = store.repo_workdir("multi", "space-a", "app", &repo_a);
+        let wt_b = store.repo_workdir("multi", "space-b", "app", &repo_b);
+        assert_ne!(wt_a, wt_b);
+        assert_eq!(
+            std::fs::read_to_string(wt_a.join("MARKER")).unwrap(),
+            "from-a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt_b.join("MARKER")).unwrap(),
+            "from-b"
+        );
+        let projects = store.projects_section(&intern);
+        assert!(projects.contains(&wt_a.display().to_string()));
+        assert!(projects.contains(&wt_b.display().to_string()));
+        // If space-a's path ever switches to a different repo, we do not reuse
+        // the old worktree belonging to repo_a.
+        let mismatched = store.repo_workdir("multi", "space-a", "app", &repo_b);
+        assert_eq!(mismatched, repo_b);
+    }
+}
+
+fn git_common_dir(path: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .args([
+            "-C",
+            &path.to_string_lossy(),
+            "rev-parse",
+            "--git-common-dir",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8(out.stdout).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = Path::new(trimmed);
+    let abs = if resolved.is_absolute() {
+        resolved.to_path_buf()
+    } else {
+        path.join(resolved)
+    };
+    std::fs::canonicalize(&abs).ok().or(Some(abs))
+}
+
+fn worktree_belongs_to_repo(worktree: &Path, repo_path: &Path) -> bool {
+    match (git_common_dir(worktree), git_common_dir(repo_path)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 
