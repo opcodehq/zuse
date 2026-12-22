@@ -19,6 +19,7 @@
 //! as before.
 use super::launch_upload;
 use super::*;
+use crate::uploads::UploadError;
 use futures::FutureExt as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -29,11 +30,8 @@ use std::time::Duration;
 
 /// What an upload ended with: what the server recorded for the file, or why
 /// it didn't.
-type Outcome = Result<Value, String>;
+type Outcome = Result<Value, UploadError>;
 type Pending = futures::future::Shared<futures::future::LocalBoxFuture<'static, Outcome>>;
-
-/// The discard of a stopped upload.
-const DISCARD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The computer a file was uploaded for, under this account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,7 +104,6 @@ fn discard(target: crate::state::CloudTarget, upload: String, cx: &mut Context<C
         if let Err(error) = call(
             zuse_protocol::cloud_assets::DISCARD,
             json!({"uploadId": upload}),
-            DISCARD_TIMEOUT,
         )
         .await
         {
@@ -288,7 +285,7 @@ fn start(
 ) -> Entry {
     let (sender, receiver) = futures::channel::oneshot::channel::<Outcome>();
     let pending: Pending = receiver
-        .map(|outcome| outcome.unwrap_or_else(|_| Err(launch_upload::STOPPED.into())))
+        .map(|outcome| outcome.unwrap_or_else(|_| Err(UploadError::Stopped)))
         .boxed_local()
         .shared();
     let ring = chip::UploadRing::default();
@@ -329,23 +326,13 @@ fn start(
             ring.sent.clone(),
             stopped,
         );
-        let call = launch_upload::asset_call(
-            &target.controller,
-            &target.workspace,
-            &target.subject,
-            target.organization.as_deref(),
-        );
         // Straight to object storage only, never through the server.
-        let direct = |method: &'static str, mut params: Value, timeout: Duration| {
-            if method == methods::UPLOAD_CHUNK {
-                params["directOnly"] = json!(true);
-            }
-            call(method, params, timeout)
-        };
+        let direct = launch_upload::direct_call(&target);
         let result = {
             let upload = launch_upload::upload_files(
                 &direct,
                 &executor,
+                &launch_upload::STORAGE_ROUTE,
                 std::slice::from_ref(&file),
                 &progress,
             );
@@ -372,23 +359,22 @@ fn start(
             Ok(()) if !progress.stopped() => progress
                 .assets(std::slice::from_ref(&file))
                 .pop()
-                .ok_or_else(|| "the file wasn't recorded".to_owned()),
-            Ok(()) => Err(launch_upload::STOPPED.into()),
+                .ok_or_else(|| "the file wasn't recorded".into()),
+            Ok(()) => Err(UploadError::Stopped),
             Err(failure) => Err(failure.error),
         };
         *settled.borrow_mut() = Some(outcome.clone());
         if progress.stopped() {
             // Nobody needs it: delete what reached storage.
-            if let Err(error) = call(
+            if let Err(error) = direct(
                 zuse_protocol::cloud_assets::DISCARD,
                 json!({"uploadId": upload}),
-                DISCARD_TIMEOUT,
             )
             .await
             {
                 tracing::warn!(%error, "a removed attachment's upload wasn't discarded");
             }
-            let _ = sender.send(Err(launch_upload::STOPPED.into()));
+            let _ = sender.send(Err(UploadError::Stopped));
             return;
         }
         let _ = sender.send(outcome);

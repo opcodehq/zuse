@@ -57,7 +57,7 @@ pub(super) enum Failed {
     /// The composer went away.
     Gone,
     /// Neither the computer nor server storage took them.
-    Unavailable(String),
+    Unavailable(launch_upload::Failure),
 }
 
 /// Whether a message already carries its files: paths on its computer, or
@@ -245,12 +245,15 @@ pub(super) async fn deliver(
         &target.subject,
         target.organization.as_deref(),
     );
-    let upload = launch_upload::upload_files(&call, &executor, staged, &progress);
+    let upload = launch_upload::upload_files(
+        &call,
+        &executor,
+        &launch_upload::STORAGE_ROUTE,
+        staged,
+        &progress,
+    );
     if let Err(failure) = painting(this, cx, upload).await? {
-        return Err(Failed::Unavailable(format!(
-            "{} couldn't be uploaded: {}",
-            failure.name, failure.error
-        )));
+        return Err(Failed::Unavailable(failure));
     }
     set_stored_files(request, progress.assets(staged));
     Ok(())
@@ -288,25 +291,17 @@ pub(in crate::composer) async fn upload_for_engine(
         }
         progress.set_sent(0);
     }
-    let call = launch_upload::asset_call(
-        &target.controller,
-        &target.workspace,
-        &target.subject,
-        target.organization.as_deref(),
-    );
-    let direct = |method: &'static str, mut params: Value, timeout: Duration| {
-        if method == methods::UPLOAD_CHUNK {
-            params["directOnly"] = json!(true);
-        }
-        call(method, params, timeout)
-    };
+    let direct = launch_upload::direct_call(target);
     let executor = cx.background_executor().clone();
-    let upload = launch_upload::upload_files(&direct, &executor, &files, &progress);
+    let upload = launch_upload::upload_files(
+        &direct,
+        &executor,
+        &launch_upload::STORAGE_ROUTE,
+        &files,
+        &progress,
+    );
     if let Err(failure) = painting(this, cx, upload).await.map_err(gone)? {
-        return Err(format!(
-            "{} couldn't be uploaded: {}",
-            failure.name, failure.error
-        ));
+        return Err(failure.to_string());
     }
     progress
         .assets(&files)
@@ -376,10 +371,10 @@ async fn to_computer(
             let executor = &executor;
             let sent = sent.clone();
             async move {
-                let path = attachments::upload_attachment(
+                let path = uploads::upload_attachment(
                     engine,
                     executor,
-                    Some(attachments::COMPUTER),
+                    uploads::Destination::Computer,
                     &attachment.id,
                     attachment,
                     Some(sent),
@@ -913,7 +908,7 @@ mod tests {
                         assert_eq!(params["params"]["directOnly"], true);
                     }
                     Err(zuse_rpc::RpcError::Failed(
-                        "Cloud attachment storage could not be reached.".into(),
+                        "The workspace has no room for more files.".into(),
                     ))
                 }
                 _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
@@ -1008,7 +1003,7 @@ mod tests {
         assert!(world.admitted.lock().unwrap().is_empty());
         composer.read_with(cx, |c, cx| {
             let failure = c.failure.as_deref().unwrap();
-            assert!(failure.contains("storage could not be reached"), "{failure}");
+            assert!(failure.contains("no room for more files") && !failure.contains("offline"), "{failure}");
             assert_eq!(c.input.read(cx).text(), "look");
             assert_eq!(c.staged()[0].id, image.id);
         });

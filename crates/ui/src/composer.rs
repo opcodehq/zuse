@@ -62,6 +62,7 @@ use crate::motion;
 use crate::pickers::Pickers;
 use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
+use crate::uploads;
 use crate::theme::Theme;
 
 mod chip;
@@ -11790,10 +11791,10 @@ impl Composer {
                         .ok();
                     }
                     for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                        if let Err(err) = attachments::upload_attachment(
+                        if let Err(err) = uploads::upload_attachment(
                             &engine,
                             cx.background_executor(),
-                            None,
+                            uploads::Destination::Engine,
                             upload_id,
                             att,
                             Some(progress.clone()),
@@ -11801,7 +11802,7 @@ impl Composer {
                         .await
                         {
                             tracing::warn!(name = %att.name, error = %err, "local attachment stage failed");
-                            return Err("Couldn't stage the attachment locally.".to_string());
+                            return Err(format!("{} couldn't be uploaded: {err}", att.name));
                         }
                         transfers.push(serde_json::json!({
                             "uploadId": upload_id,
@@ -11835,10 +11836,10 @@ impl Composer {
                         })?;
                     } else {
                         for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                            match attachments::upload_attachment(
+                            match uploads::upload_attachment(
                                 &engine,
                                 cx.background_executor(),
-                                host_device_id.as_deref(),
+                                uploads::Destination::device(host_device_id.as_deref()),
                                 upload_id,
                                 att,
                                 Some(progress.clone()),

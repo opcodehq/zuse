@@ -1013,14 +1013,19 @@ impl Composer {
                 match send_upload::deliver(&this, cx, &target, &mut request, &staged, profile_epoch, &chat).await {
                     Ok(()) => {}
                     Err(send_upload::Failed::Gone) => return,
-                    Err(send_upload::Failed::Unavailable(error)) => {
-                        tracing::warn!(%error, "a message's files couldn't be uploaded");
-                        // Retried with the message, under its same ids, until
-                        // the outbox shows it as not sent.
+                    Err(send_upload::Failed::Unavailable(failure)) => {
+                        tracing::warn!(error = %failure.error, "a message's files couldn't be uploaded");
                         let _ = this.update(cx, |this, cx| {
                             if this.profile_epoch != profile_epoch { return; }
                             this.cloud.task = None;
-                            this.cloud_send_unreachable(cx);
+                            if failure.error.passes() {
+                                // Retried with the message, under its same ids,
+                                // until the outbox shows it as not sent.
+                                this.cloud_send_unreachable(cx);
+                            } else {
+                                this.keep_unsent_native_send(cx);
+                                this.failure = Some(format!("{failure}. Retry sends the same message.").into());
+                            }
                         });
                         return;
                     }
@@ -2000,18 +2005,19 @@ impl Composer {
             }
             if accepted.is_none() && !hold {
                 for attachment in &staged {
-                    if let Err(error) = attachments::upload_attachment(
+                    if let Err(error) = uploads::upload_attachment(
                         &controller.engine(),
                         cx.background_executor(),
-                        None,
+                        uploads::Destination::Engine,
                         &attachment.id,
                         attachment,
                         None,
                     )
                     .await
                     {
+                        let name = &attachment.name;
                         let _ = this.update(cx, |this, cx| {
-                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_failure(error, cx))
+                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_failure(format!("{name} couldn't be uploaded: {error}"), cx))
                         });
                         return;
                     }
@@ -2118,7 +2124,11 @@ impl Composer {
                         launch_upload::asset_call(&engine, &id, &account, scope.as_deref());
                     let executor = cx.background_executor().clone();
                     let mut upload = std::pin::pin!(launch_upload::upload_files(
-                        &call, &executor, &staged, &progress
+                        &call,
+                        &executor,
+                        &launch_upload::STORAGE_ROUTE,
+                        &staged,
+                        &progress
                     ));
                     let result = loop {
                         let paint = executor.timer(launch_upload::PAINT_INTERVAL);
@@ -2577,8 +2587,8 @@ impl Composer {
         }
         self.cloud_failure(
             format!(
-                "Couldn't upload {}. Your message is saved here.",
-                failure.name
+                "Couldn't upload {}: {}. Your message is saved here.",
+                failure.name, failure.error
             ),
             cx,
         );
@@ -2692,10 +2702,10 @@ pub(crate) async fn upload_to_computer(
     use futures::{StreamExt as _, TryStreamExt as _};
     futures::stream::iter(staged.iter())
         .map(|attachment| {
-            attachments::upload_attachment(
+            uploads::upload_attachment(
                 engine,
                 executor,
-                Some(attachments::COMPUTER),
+                uploads::Destination::Computer,
                 &attachment.id,
                 attachment,
                 None,
