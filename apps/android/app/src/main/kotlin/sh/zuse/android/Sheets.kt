@@ -8,10 +8,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -65,20 +61,14 @@ fun CompactField(
 
 @Composable
 fun CompactAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
+    JoinedButton(
+        label,
+        Joined.Alone,
+        onClick,
+        Modifier.heightIn(min = 48.dp),
+        tone = ButtonTone.Primary,
         enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors =
-            ButtonDefaults.buttonColors(
-                containerColor = brandFill,
-                contentColor = Color(0xFF17220B),
-            ),
-    ) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
-    }
+    )
 }
 
 @Composable
@@ -107,7 +97,7 @@ fun SettingsSheet(
                 skipPartiallyExpanded = true,
                 confirmValueChange = { it != SheetValue.Hidden || !workspace.deletingAccount },
             ),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { SheetHandle() },
         properties =
             ModalBottomSheetProperties(
@@ -129,10 +119,10 @@ fun SettingsSheet(
                 settingsTitle(page),
                 leading = {
                     if (page != "home" && !deleting)
-                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
+                        RoundIconButton(ZuseIcons.ArrowLeft, "Back", back)
                 },
                 actions = {
-                    if (!deleting) SmallIcon(Icons.Outlined.Close, "Close settings", onClose)
+                    if (!deleting) RoundIconButton(ZuseIcons.Close, "Close settings", onClose, size = 32.dp)
                 },
             )
             androidx.compose.animation.AnimatedContent(
@@ -303,14 +293,9 @@ internal fun SettingsHome(
 ) {
     val account = workspace.account
     // Profile
-    Surface(
-        onClick = { go("account") },
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    Group {
         Row(
-            Modifier.padding(16.dp),
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { go("account") }.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -333,24 +318,21 @@ internal fun SettingsHome(
                 )
             }
             if (!workspace.signedIn)
-                FilledTonalButton(onClick = { workspace.signIn(openUri) }, shape = RoundedCornerShape(12.dp)) {
-                    Text("Sign in")
-                }
+                JoinedButton("Sign in", Joined.Alone, { workspace.signIn(openUri) }, Modifier.width(96.dp))
             else
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.AltArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
     if (workspace.signedIn)
         Group {
-            NavRow(Icons.Outlined.Business, "Workspace", account.workspace.title(account.displayName)) { go("workspace") }
+            NavRow(ZuseIcons.AutomationTemplates, "Workspace", account.workspace.title(account.displayName)) { go("workspace") }
         }
 
     SectionHeader("Computers")
     val computers = workspace.places.filter { it.first != WorkspaceViewModel.CLOUD_PLACE }
     Group {
-        computers.take(3).forEachIndexed { index, (key, name) ->
-            if (index > 0) InsetDivider()
+        computers.take(3).forEach { (key, name) ->
             val device = workspace.deviceFor(key)
             ComputerRow(
                 name,
@@ -360,17 +342,15 @@ internal fun SettingsHome(
                 onClick = onComputers,
             )
         }
-        if (computers.isNotEmpty()) InsetDivider()
         NavRow(
-            if (computers.isEmpty()) Icons.Outlined.Add else Icons.Outlined.Devices,
+            if (computers.isEmpty()) ZuseIcons.Plus else ZuseIcons.Monitor,
             if (computers.isEmpty()) "Add computer" else "Manage computers",
             if (computers.isEmpty()) "Scan a code, paste a link or use SSH"
             else if (computers.size > 3) "${computers.size} computers" else null,
             onClick = onComputers,
         )
-        InsetDivider()
         NavRow(
-            Icons.Outlined.VpnKey,
+            ZuseIcons.KeyMinimalistic,
             "Tailscale",
             when {
                 !TailnetController.enabled -> "Off"
@@ -389,27 +369,12 @@ internal fun SettingsHome(
 
     SectionHeader("About")
     Group {
-        NavRow(Icons.Outlined.PanTool, "Privacy", "Sharing with AI services") { go("privacy") }
-        InsetDivider()
-        NavRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
-        InsetDivider()
-        NavRow(Icons.Outlined.MailOutline, "Contact support", chevron = false) {
+        NavRow(ZuseIcons.AutomationSecurity, "Privacy", "Sharing with AI services") { go("privacy") }
+        NavRow(ZuseIcons.StatusQuestion, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
+        NavRow(ZuseIcons.AutomationMail, "Contact support", chevron = false) {
             openUri(Uri.parse("mailto:support@zuse.sh"))
         }
-        InsetDivider()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Icon(Icons.Outlined.Info, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Version", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text(
-                BuildConfig.VERSION_NAME,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        GroupedRow("Version", ZuseIcons.InfoCircle, value = BuildConfig.VERSION_NAME)
     }
 }
 
@@ -420,8 +385,7 @@ private fun WorkspacePage(workspace: WorkspaceViewModel) {
     val account = workspace.account
     val rows = workspace.accountWorkspaces.ifEmpty { listOf(account.workspace) }
     Group {
-        rows.forEachIndexed { index, row ->
-            if (index > 0) InsetDivider()
+        rows.forEach { row ->
             val selected = row.id == account.workspace.id
             Row(
                 Modifier.fillMaxWidth()
@@ -444,7 +408,7 @@ private fun WorkspacePage(workspace: WorkspaceViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(20.dp))
+                if (selected) Icon(ZuseIcons.Check, null, Modifier.size(20.dp))
             }
         }
     }
@@ -487,19 +451,18 @@ private fun AccountPage(
     }
     if (!workspace.signedIn) {
         Group {
-            SettingsRow(Icons.Outlined.CloudQueue, "Cloud chats", "Start chats on hosted computers, even when yours is off.", chevron = false)
-            InsetDivider()
-            SettingsRow(Icons.Outlined.Laptop, "Linked computers", "Reach computers linked with zuse link from anywhere.", chevron = false)
+            SettingsRow(ZuseIcons.Cloud, "Cloud chats", "Start chats on hosted computers, even when yours is off.", chevron = false)
+            SettingsRow(ZuseIcons.Laptop, "Linked computers", "Reach computers linked with zuse link from anywhere.", chevron = false)
         }
-        Button(
-            onClick = { workspace.signIn(openUri) },
+        JoinedButton(
+            "Sign in",
+            Joined.Alone,
+            { workspace.signIn(openUri) },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            tone = ButtonTone.Primary,
             enabled = !workspace.cloudLoading,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = brandFill, contentColor = Color(0xFF17220B)),
-        ) {
-            Text("Sign in")
-        }
+            busy = workspace.cloudLoading,
+        )
         Text(
             "By signing in you agree to the terms and privacy policy.",
             Modifier.fillMaxWidth(),
@@ -508,16 +471,16 @@ private fun AccountPage(
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = { openUri(ZusePages.terms) }) { Text("Terms") }
-            TextButton(onClick = { openUri(ZusePages.privacy) }) { Text("Privacy policy") }
+            val linkColors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { openUri(ZusePages.terms) }, colors = linkColors) { Text("Terms") }
+            TextButton(onClick = { openUri(ZusePages.privacy) }, colors = linkColors) { Text("Privacy policy") }
         }
         return
     }
     Group {
-        NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud", "Start a chat that runs in the cloud", onClick = onCloud)
-        InsetDivider()
+        NavRow(ZuseIcons.Cloud, "Zuse Cloud", "Start a chat that runs in the cloud", onClick = onCloud)
         NavRow(
-            Icons.Outlined.Refresh,
+            ZuseIcons.Refresh,
             if (workspace.cloudLoading) "Refreshing…" else "Refresh account",
             "Linked computers and cloud chats",
             chevron = false,
@@ -526,52 +489,53 @@ private fun AccountPage(
         }
     }
     Group {
-        NavRow(Icons.Outlined.Logout, "Sign out", destructive = true, chevron = false) {
+        NavRow(ZuseIcons.Logout2, "Sign out", destructive = true, chevron = false) {
             confirmSignOut = true
         }
     }
     Group {
-        NavRow(Icons.Outlined.Delete, "Delete account", destructive = true, onClick = onDeleteAccount)
+        NavRow(ZuseIcons.TrashBinMinimalistic, "Delete account", destructive = true, onClick = onDeleteAccount)
     }
     if (confirmSignOut)
-        AlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text("Sign out?") },
-            text = { Text("Cloud chats and linked computers disappear from this phone until you sign in again. Paired computers stay.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmSignOut = false
-                    workspace.signOut()
-                }) {
-                    Text("Sign out", color = MaterialTheme.colorScheme.error)
-                }
+        ZuseConfirm(
+            "Sign out?",
+            "Cloud chats and linked computers disappear from this phone until you sign in again. Paired computers stay.",
+            "Sign out",
+            onConfirm = {
+                confirmSignOut = false
+                workspace.signOut()
             },
-            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
+            onDismiss = { confirmSignOut = false },
         )
 }
 
 @Composable
 private fun HelpPage(openUri: (Uri) -> Unit, onComputers: () -> Unit) {
     Group {
-        SettingsRow(Icons.Outlined.Laptop, "Your computer", "Chats run on the computer you connect. Projects are its repositories.", chevron = false)
-        InsetDivider()
+        SettingsRow(ZuseIcons.Laptop, "Your computer", "Chats run on the computer you connect. Projects are its repositories.", chevron = false)
         SettingsRow(
-            Icons.Outlined.Wifi,
+            ZuseIcons.Wifi,
             "At home or away",
             "Zuse picks the fastest route: your Wi-Fi, Tailscale or Headscale, or SSH. Everything stays end-to-end encrypted.",
             chevron = false,
         )
-        InsetDivider()
-        SettingsRow(Icons.Outlined.CloudQueue, "Cloud chats", "A cloud workspace is a hosted computer running a repository and agent.", chevron = false)
+        SettingsRow(ZuseIcons.Cloud, "Cloud chats", "A cloud workspace is a hosted computer running a repository and agent.", chevron = false)
     }
     SectionHeader("On a server or a computer without a screen")
-    CommandChip("zuse serve --lan")
-    CommandChip("zuse pair --app")
+    Group {
+        CommandRow("zuse serve --lan")
+        CommandRow("zuse pair --app")
+    }
     SectionHeader("Reach it through your account")
-    CommandChip("zuse link")
-    Spacer(Modifier.height(4.dp))
-    CompactAction("Add a computer", onClick = onComputers)
-    TextButton(onClick = { openUri(Uri.parse("mailto:support@zuse.sh")) }) { Text("Contact support") }
+    Group {
+        CommandRow("zuse link")
+    }
+    Group {
+        NavRow(ZuseIcons.Plus, "Add a computer", onClick = onComputers)
+        NavRow(ZuseIcons.AutomationMail, "Contact support", chevron = false) {
+            openUri(Uri.parse("mailto:support@zuse.sh"))
+        }
+    }
 }
 
 @Composable
@@ -595,36 +559,7 @@ internal fun SettingsRow(
     subtitle: String? = null,
     chevron: Boolean = true,
     onClick: (() -> Unit)? = null,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = 68.dp)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(icon, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            if (subtitle != null)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (onClick == null) 3 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-        }
-        if (chevron && onClick != null)
-            Icon(
-                Icons.Outlined.ChevronRight,
-                null,
-                Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-    }
-}
+) = GroupedRow(title, icon, subtitle, chevron = chevron && onClick != null, onClick = onClick)
 
 
 @Composable

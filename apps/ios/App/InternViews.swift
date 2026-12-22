@@ -26,11 +26,71 @@ struct InternAvatarView: View {
   }
 }
 
-/// The shared mascot, standing still.
+/// Only visible conversation mascots request frames. Still art also covers older bridges.
+struct LiveInternFace: View {
+  let avatar: InternAvatar
+  let act: InternMotion
+  let size: CGFloat
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var phase
+  @State private var frame: [InternMascotView.Outline] = []
+
+  private struct Playback: Equatable {
+    let avatar: InternAvatar
+    let act: InternMotion
+    let playing: Bool
+  }
+
+  var body: some View {
+    let playing = !reduceMotion && phase == .active
+    InternMascotView(avatar: avatar, size: size, outlines: playing ? frame : [])
+      .accessibilityHidden(true)
+      .task(id: Playback(avatar: avatar, act: act, playing: playing)) {
+        frame = []
+        guard playing, let bridge = try? NativePairing() else { return }
+        let start = Date()
+        let (face, color) = InternMascots.resolve(avatar)
+        while !Task.isCancelled {
+          let next = await Self.render(
+            bridge, face.id, color.body, act.rawValue, Date().timeIntervalSince(start))
+          guard !Task.isCancelled, !next.isEmpty else { return }
+          frame = next
+          try? await Task.sleep(for: .milliseconds(act == .idle ? 80 : 40))
+        }
+      }
+  }
+
+  nonisolated private static func render(
+    _ bridge: NativePairing, _ mascot: String, _ color: UInt32, _ act: String, _ seconds: Double
+  ) async -> [InternMascotView.Outline] {
+    guard
+      let result = try? bridge.request([
+        "op": .string("mascotFrame"), "mascot": .string(mascot), "color": .number(Double(color)),
+        "act": .string(act), "seconds": .number(max(0, seconds)),
+      ])
+    else { return [] }
+    return result["layers"].array.compactMap { layer in
+      guard let data = layer["path"].string, let rgb = layer["color"].int,
+        case .number(let alpha) = layer["alpha"]
+      else { return nil }
+      return .init(
+        path: InternMascotView.outline(data), color: UInt32(rgb),
+        alpha: alpha, lit: layer["lit"].bool)
+    }
+  }
+}
+
 struct InternMascotView: View {
   let avatar: InternAvatar
   var resting = false
   var size: CGFloat = 28
+  struct Outline: Sendable {
+    let path: Path
+    let color: UInt32
+    let alpha: Double
+    let lit: Bool
+  }
+  var outlines: [Outline] = []
   /// "flat" or "solid", from Appearance settings.
   @AppStorage("native.mascotStyle") private var style = "flat"
   var body: some View {
@@ -39,6 +99,17 @@ struct InternMascotView: View {
       context.translateBy(x: canvas.width / 2, y: canvas.height / 2)
       context.scaleBy(
         x: canvas.width / InternMascots.side, y: canvas.height / InternMascots.side)
+      if !outlines.isEmpty {
+        for layer in outlines {
+          let tint = Color(hex: layer.color)
+          context.opacity = layer.alpha
+          context.fill(
+            layer.path,
+            with: layer.lit && style == "solid"
+              ? Self.light(on: layer.path.boundingRect, color: tint) : .color(tint))
+        }
+        return
+      }
       for layer in resting ? mascot.resting : mascot.awake {
         let path = Self.path(layer.path)
         if layer.color == nil && style == "solid" {
@@ -66,6 +137,12 @@ struct InternMascotView: View {
   }
   private static func path(_ data: String) -> Path {
     if let known = paths[data] { return known }
+    let path = outline(data)
+    paths[data] = path
+    return path
+  }
+  // Animated frames are unique and must never enter the still artwork cache.
+  nonisolated static func outline(_ data: String) -> Path {
     var path = Path()
     for step in InternMascots.steps(data) {
       switch step {
@@ -75,7 +152,6 @@ struct InternMascotView: View {
       case .close: path.closeSubpath()
       }
     }
-    paths[data] = path
     return path
   }
   /// Parsed outlines; the art is a fixed, small set.

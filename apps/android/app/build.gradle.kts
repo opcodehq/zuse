@@ -79,7 +79,6 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
@@ -143,3 +142,26 @@ val buildPairingNative by
 android.sourceSets["main"].jniLibs.srcDir(pairingLibraries)
 
 tasks.named("preBuild").configure { dependsOn(buildPairingNative) }
+
+// Control icons come straight from the desktop's glyphs, so the two never drift apart.
+val zuseIcons = layout.buildDirectory.dir("generated/zuse-icons")
+val buildIcons by
+    tasks.registering(Exec::class) {
+        inputs.files(
+            fileTree(rootProject.file("../../crates/icons/assets/zuse")),
+            fileTree(rootProject.file("../../crates/ui/assets/icons")) { include("*.svg") },
+            fileTree(rootProject.file("icons")),
+            rootProject.file("scripts/build-icons.py"),
+        )
+        outputs.dir(zuseIcons)
+        commandLine(
+            "python3",
+            rootProject.file("scripts/build-icons.py"),
+            "--output",
+            zuseIcons.get().asFile,
+        )
+    }
+
+android.sourceSets["main"].kotlin.srcDir(zuseIcons)
+
+tasks.named("preBuild").configure { dependsOn(buildIcons) }

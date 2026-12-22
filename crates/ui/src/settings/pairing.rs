@@ -60,6 +60,13 @@ pub struct PairingCard {
     ask_task: Option<Task<()>>,
     /// Keeps requests and the tailnet list fresh while Settings is open.
     watch: Option<Task<()>>,
+    /// Connected external MCP apps returned by `ManageMcpConnections`.
+    mcp_grants: Vec<Value>,
+    /// Brief visual confirmation after copying the MCP URL.
+    mcp_copied: bool,
+    mcp_copied_reset: Option<Task<()>>,
+    /// When true, the next `START_BROWSER_ACCESS` reply opens `mcpManagementUrl` in the browser.
+    mcp_open_browser: bool,
     _state: Subscription,
 }
 
@@ -94,6 +101,10 @@ impl PairingCard {
             this.ask_task = None;
             this.requests.clear();
             this.tailnet_hosts = Value::Null;
+            this.mcp_grants.clear();
+            this.mcp_copied = false;
+            this.mcp_copied_reset = None;
+            this.mcp_open_browser = false;
             this.invitation = None;
             this.dialog = None;
             this.peers.clear();
@@ -159,6 +170,10 @@ impl PairingCard {
             ask: None,
             ask_task: None,
             watch: None,
+            mcp_grants: vec![],
+            mcp_copied: false,
+            mcp_copied_reset: None,
+            mcp_open_browser: false,
             _state: observe,
         };
         card.refresh(cx);
@@ -171,7 +186,7 @@ impl PairingCard {
         };
         let epoch = self.epoch;
         self.load = Some(cx.spawn(async move |this, cx| {
-            let (status, peers, relay, direct, tailscale) = futures::join!(
+            let (status, peers, relay, direct, tailscale, mcp_grants) = futures::join!(
                 engine
                     .client()
                     .call(methods::BROWSER_ACCESS_STATUS, json!({})),
@@ -182,11 +197,17 @@ impl PairingCard {
                 engine
                     .client()
                     .call(methods::DIRECT_ACCESS_STATUS, json!({})),
-                engine.client().call(methods::TAILSCALE_STATUS, json!({}))
+                engine.client().call(methods::TAILSCALE_STATUS, json!({})),
+                engine
+                    .client()
+                    .call("ManageMcpConnections", json!({"action": "list"}))
             );
             let _ = this.update(cx, |card, cx| {
                 if card.epoch != epoch {
                     return;
+                }
+                if let Ok(Value::Array(grants)) = mcp_grants {
+                    card.mcp_grants = grants;
                 }
                 // Older hosts have no direct access or built-in Tailscale to report.
                 if let Ok(status) = direct {
@@ -304,7 +325,10 @@ impl PairingCard {
                 match result {
                     Ok(value)=>{
                         if method == methods::START_BROWSER_ACCESS {
-                            if let Some(url) = value["mcpManagementUrl"].as_str() {
+                            let open_browser = std::mem::take(&mut card.mcp_open_browser);
+                            if open_browser
+                                && let Some(url) = value["mcpManagementUrl"].as_str()
+                            {
                                 cx.open_url(url);
                             }
                         }
@@ -318,10 +342,16 @@ impl PairingCard {
                             card.browser_link=value["browserOrigin"].as_str().filter(|origin|value["origin"].as_str()!=Some(*origin)).zip(value["fragment"].as_str()).map(|(origin,fragment)|format!("{origin}/{fragment}"));
                             if card.invitation.is_none(){card.error=Some("The code was created, but no address can reach this computer yet. Turn on access first.".into());}
                         }else if matches!(method, methods::REVOKE_PAIRING | methods::START_DIRECT_ACCESS | methods::STOP_DIRECT_ACCESS | methods::START_RELAY_ACCESS | methods::STOP_RELAY_ACCESS | methods::RESUME_RELAY_ACCESS | methods::SET_RELAY_AUTO_START){card.invitation=None;}
-                        if method != methods::CREATE_PAIRING { card.dialog = None; }
+                        if method != methods::CREATE_PAIRING && !matches!(card.dialog, Some(Dialog::Mcp)) {
+                            card.dialog = None;
+                        }
                         card.refresh(cx);
                     },
-                    Err(error)=>{card.error=Some(error.to_string());card.refresh(cx);},
+                    Err(error)=>{
+                        card.mcp_open_browser = false;
+                        card.error=Some(error.to_string());
+                        card.refresh(cx);
+                    },
                 }
                 cx.notify();
             });
@@ -564,6 +594,7 @@ enum Dialog {
     Network,
     Computer,
     Pair,
+    Mcp,
 }
 
 pub(super) struct PairingParts {
@@ -804,6 +835,30 @@ impl PairingCard {
         self.error = None;
         window.focus(&self.dialog_focus, cx);
         cx.notify();
+    }
+    /// Opens the MCP connections modal and starts the local MCP listener if it isn't running yet.
+    fn open_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(Dialog::Mcp, window, cx);
+        if self.status["running"] != true {
+            self.mcp_open_browser = false;
+            self.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+        } else {
+            self.refresh(cx);
+        }
+    }
+    fn copy_mcp_url(&mut self, url: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.mcp_copied = true;
+        cx.notify();
+        self.mcp_copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |card, cx| {
+                card.mcp_copied = false;
+                cx.notify();
+            });
+        }));
     }
     /// Shows a fresh code and watches for the device that scans it.
     fn open_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1199,6 +1254,66 @@ impl PairingCard {
                         }
                     })),
             );
+        let mcp_url = browser_running
+            .then(|| {
+                self.status["origin"]
+                    .as_str()
+                    .map(|origin| format!("{origin}/mcp"))
+            })
+            .flatten();
+        let mcp_summary = match &mcp_url {
+            Some(url) => match self.mcp_grants.len() {
+                0 => url.clone(),
+                1 => format!("{url} · 1 app"),
+                n => format!("{url} · {n} apps"),
+            },
+            None => "Use Zuse from Claude, Cursor, or another MCP client.".into(),
+        };
+        let mut mcp_row = way("link", "Connect external apps", mcp_summary);
+        if let Some(url) = mcp_url.clone() {
+            let copy_label = if self.mcp_copied { "Copied" } else { "Copy" };
+            mcp_row = mcp_row
+                .child(
+                    row_button(&theme, widgets::ActionTone::Outlined, "native-copy-mcp-url")
+                        .child(copy_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_mcp_url(url.clone(), cx);
+                        })),
+                )
+                .child(
+                    row_button(
+                        &theme,
+                        widgets::ActionTone::Quiet,
+                        "native-open-mcp-connections",
+                    )
+                    .child("Manage")
+                    .when(busy, |button| button.opacity(0.5).cursor_default())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_mcp(window, cx);
+                    })),
+                );
+        }
+        if !browser_running || managed {
+            mcp_row = mcp_row.child(
+                switch(
+                    "native-toggle-mcp",
+                    browser_running,
+                    "Allow external apps over MCP",
+                    !busy,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.busy {
+                        return;
+                    }
+                    if browser_running {
+                        this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
+                    } else {
+                        this.mcp_open_browser = false;
+                        this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+                    }
+                })),
+            );
+        }
         let hero = widgets::section_card(&theme)
             .mt_0()
             .child(status)
@@ -1212,15 +1327,7 @@ impl PairingCard {
                     .child(row)
             }))
             .child(relay)
-            .child(
-                way("link", "Connect external apps", "Let another assistant use Zuse through MCP. Local access starts on this computer only.".into())
-                    .child(row_button(&theme, widgets::ActionTone::Outlined, "native-open-mcp-connections")
-                        .child("Manage connections")
-                        .when(busy, |button| button.opacity(0.5).cursor_default())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
-                        }))),
-            )
+            .child(mcp_row)
             .when_some(connected_through, |v, line| {
                 v.child(
                     widgets::card_row(&theme, false).child(
@@ -1375,12 +1482,16 @@ impl PairingCard {
 
         let pair_dialog =
             matches!(self.dialog, Some(Dialog::Pair)).then(|| self.pair_dialog(&theme, cx));
-        let dialog = pair_dialog.or_else(|| self.dialog.clone().filter(|d| !matches!(d, Dialog::Pair)).map(|dialog| {
+        let mcp_dialog =
+            matches!(self.dialog, Some(Dialog::Mcp)).then(|| self.mcp_dialog(&theme, cx));
+        let dialog = pair_dialog
+            .or(mcp_dialog)
+            .or_else(|| self.dialog.clone().filter(|d| !matches!(d, Dialog::Pair | Dialog::Mcp)).map(|dialog| {
             let (title, description) = match &dialog {
                 Dialog::Network if browser_running => ("Turn off browser access?", "Browsers using this address will disconnect. You can turn it on again at any time."),
                 Dialog::Network => ("Set up browser access", "Choose the address and optional HTTPS configuration browsers will use."),
                 Dialog::Computer => ("Add computer", "Paste a pairing link from the other computer to open its workspace."),
-                Dialog::Pair => unreachable!("rendered by pair_dialog"),
+                Dialog::Pair | Dialog::Mcp => unreachable!("rendered by dedicated dialog"),
             };
             let mut body = r::dialog_body();
             match &dialog {
@@ -1405,7 +1516,7 @@ impl PairingCard {
                     Dialog::Network if browser_running => "Turn off",
                     Dialog::Network => "Turn on",
                     Dialog::Computer => "Connect",
-                    Dialog::Pair => "Done",
+                    Dialog::Pair | Dialog::Mcp => "Done",
                 }
             };
             let footer = r::dialog_footer()
@@ -1424,7 +1535,7 @@ impl PairingCard {
                         Dialog::Network if browser_running => this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx),
                         Dialog::Network => this.start(cx),
                         Dialog::Computer => this.open_destination(window, cx),
-                        Dialog::Pair => {}
+                        Dialog::Pair | Dialog::Mcp => {}
                     }
                 })));
             r::Modal(
@@ -1867,6 +1978,299 @@ impl PairingCard {
                     }),
             )
             .child(div().absolute().top(px(12.)).right(px(12.)).child(close));
+        r::Modal(panel.into_any_element()).into_any_element()
+    }
+
+    fn mcp_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use zuse_viewport::{remote_access_style as r, settings_style as s};
+        let muted = theme.text_muted;
+        let running = self.status["running"] == true;
+        let origin = self.status["origin"].as_str().map(str::to_owned);
+        let mcp_url = running
+            .then(|| origin.as_deref().map(|o| format!("{o}/mcp")))
+            .flatten();
+        let is_local = origin
+            .as_deref()
+            .and_then(|o| url::Url::parse(o).ok())
+            .is_some_and(|u| matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        let busy = self.busy;
+
+        let close = div()
+            .id("close-mcp-dialog")
+            .track_focus(&self.dialog_focus)
+            .size(px(26.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label("Close")
+            .hover(|v| v.bg(s::frame_bg()))
+            .child(
+                crate::icons::icon(crate::icons::CLOSE)
+                    .size(px(13.))
+                    .text_color(muted),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)));
+
+        let url_pill = div()
+            .h(px(40.))
+            .pl(px(12.))
+            .pr(px(5.))
+            .rounded(px(12.))
+            .bg(s::frame_bg())
+            .border_1()
+            .border_color(s::card_border())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .font_family("monospace")
+                    .text_color(if mcp_url.is_some() { theme.text } else { muted })
+                    .child(SharedString::from(mcp_url.clone().unwrap_or_else(|| {
+                        if busy {
+                            "Starting local MCP server…".into()
+                        } else {
+                            "Local MCP server is off".into()
+                        }
+                    }))),
+            )
+            .child(match mcp_url.clone() {
+                Some(url) => row_button(theme, widgets::ActionTone::Solid, "native-modal-copy-mcp")
+                    .child(if self.mcp_copied { "Copied" } else { "Copy" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_mcp_url(url.clone(), cx);
+                    }))
+                    .into_any_element(),
+                None => row_button(theme, widgets::ActionTone::Solid, "native-modal-start-mcp")
+                    .child(if busy { "Starting…" } else { "Turn on" })
+                    .when(busy, |b| b.opacity(0.5).cursor_default())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.mcp_open_browser = false;
+                        this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+                    }))
+                    .into_any_element(),
+            });
+
+        let scope_note = if running && is_local {
+            "Local to this computer. Use Advanced settings for a public HTTPS URL."
+        } else if running {
+            "Reachable from external apps over HTTPS."
+        } else {
+            "Turn on local MCP access to get a URL for apps on this computer."
+        };
+
+        let grants_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child("Connected apps"),
+            )
+            .when(running, |v| {
+                v.child(
+                    div()
+                        .id("native-open-mcp-browser")
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .cursor_pointer()
+                        .hover(|h| h.text_color(theme.text))
+                        .role(Role::Button)
+                        .child("Open in browser")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mcp_open_browser = true;
+                            this.request(
+                                methods::START_BROWSER_ACCESS,
+                                json!({"openMcp": true}),
+                                cx,
+                            );
+                        })),
+                )
+            });
+
+        let grants_body = if self.mcp_grants.is_empty() {
+            div()
+                .py(px(12.))
+                .rounded(px(10.))
+                .bg(s::frame_bg())
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(muted)
+                .child("No apps connected yet.")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(self.mcp_grants.iter().enumerate().map(|(index, grant)| {
+                    let id = grant["id"].as_str().unwrap_or_default().to_owned();
+                    let name = grant["name"].as_str().unwrap_or("External app").to_owned();
+                    let projects = grant["projects"].as_array().map_or(0, Vec::len);
+                    let access_label = if grant["execute"] == true {
+                        "Read & execute"
+                    } else {
+                        "Read-only"
+                    };
+                    let project_label = if projects == 1 {
+                        "1 project".to_owned()
+                    } else {
+                        format!("{projects} projects")
+                    };
+                    div()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .bg(s::frame_bg())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(SharedString::from(name)),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(muted).child(
+                                    SharedString::from(format!("{access_label} · {project_label}")),
+                                )),
+                        )
+                        .child(
+                            row_button(
+                                theme,
+                                widgets::ActionTone::Quiet,
+                                ("native-revoke-mcp", index),
+                            )
+                            .text_color(theme.danger)
+                            .child("Revoke")
+                            .when(busy, |b| b.opacity(0.5).cursor_default())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.request(
+                                        "ManageMcpConnections",
+                                        json!({"action": "revoke", "id": id}),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        let panel = div()
+            .id("native-mcp-dialog")
+            .role(Role::Dialog)
+            .aria_label("Connect external apps")
+            .tab_group()
+            .w(px(420.))
+            .max_w(relative(1.))
+            .max_h(relative(0.92))
+            .overflow_y_scroll()
+            .relative()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(s::card_border())
+            .bg(s::card_bg())
+            .p(px(22.))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .track_focus(&self.dialog_root)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_dialog(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .size(px(44.))
+                            .rounded_full()
+                            .bg(s::frame_bg())
+                            .border_1()
+                            .border_color(s::card_border())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(r::glyph("link").size(px(18.)).text_color(theme.text)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child("Connect external apps"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .text_center()
+                                    .child("Paste this URL in Claude or Cursor and choose OAuth."),
+                            ),
+                    ),
+            )
+            .child(
+                div().flex().flex_col().gap(px(6.)).child(url_pill).child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .text_center()
+                        .child(scope_note),
+                ),
+            )
+            .child(
+                div()
+                    .pt(px(14.))
+                    .border_t_1()
+                    .border_color(widgets::row_divider(theme))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(grants_header)
+                    .child(grants_body),
+            )
+            .when_some(self.error.clone(), |v, error| {
+                v.child(widgets::error_strip(theme, error))
+            })
+            .child(div().absolute().top(px(12.)).right(px(12.)).child(close));
+
         r::Modal(panel.into_any_element()).into_any_element()
     }
 }

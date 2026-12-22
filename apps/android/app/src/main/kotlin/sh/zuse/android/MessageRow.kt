@@ -6,11 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -102,7 +97,7 @@ private fun FileCitation(path: String) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                Icons.Outlined.Description,
+                ZuseIcons.Document,
                 null,
                 Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.primary,
@@ -119,7 +114,7 @@ private fun FileCitation(path: String) {
             }
             if (panes != null)
                 Icon(
-                    Icons.AutoMirrored.Outlined.OpenInNew,
+                    ZuseIcons.ArrowUpRight,
                     null,
                     Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -148,7 +143,7 @@ private fun CodeBlock(content: String, language: String) {
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
-                        Icons.Outlined.ContentCopy,
+                        ZuseIcons.Copy,
                         "Copy code block",
                         Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -329,7 +324,7 @@ private fun ErrorNotice(title: String) {
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Icon(Icons.Filled.Error, null, Modifier.padding(top = 2.dp).size(14.dp), tint = error)
+            Icon(ZuseIcons.AlertCircle, null, Modifier.padding(top = 2.dp).size(14.dp), tint = error)
             SelectionContainer {
                 Text(
                     title,
@@ -446,8 +441,8 @@ private fun UserMessage(message: Message, onAttachment: (JsonElement) -> Unit) {
                         },
                         leadingIcon = {
                             Icon(
-                                if (attachment.isImage) Icons.Outlined.Image
-                                else Icons.Outlined.Description,
+                                if (attachment.isImage) ZuseIcons.Gallery
+                                else ZuseIcons.Document,
                                 null,
                                 Modifier.size(16.dp),
                             )
@@ -512,7 +507,7 @@ fun MessageRow(
             TranscriptTimeline.startsTurn(message) -> UserMessage(message, onAttachment)
             message.kind == "error" ->
                 ErrorNotice(content.text("message") ?: content.text("text") ?: "The agent ran into an error.")
-            message.kind == "interrupted" -> QuietLabel(Icons.Outlined.StopCircle, "Stopped")
+            message.kind == "interrupted" -> QuietLabel(ZuseIcons.Stop, "Stopped")
             message.kind == "model_switch" ->
                 NoticeDivider(
                     "Switched to ${content.text("toModel") ?: "another model"}",
@@ -533,7 +528,7 @@ fun MessageRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.AutoAwesome, null, tint = muted)
+                        Icon(ZuseIcons.MagicStick3, null, tint = muted)
                         Column {
                             Text(content.text("title") ?: "Visual", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
@@ -546,14 +541,14 @@ fun MessageRow(
                 }
             message.kind == "subagent_summary" ->
                 Disclosure(message.id, {
-                    Icon(Icons.Outlined.Groups, null, Modifier.size(16.dp), tint = muted)
+                    Icon(ZuseIcons.SummaryAgents, null, Modifier.size(16.dp), tint = muted)
                     Text(content.text("agentName") ?: "Agent summary", style = MaterialTheme.typography.bodyMedium)
                 }) {
                     Markdown(content.text("summary").orEmpty())
                 }
             message.kind == "subagent_progress" ->
                 Column {
-                    QuietLabel(Icons.Outlined.Groups, "Agent · ${content.text("status") ?: "Working"}")
+                    QuietLabel(ZuseIcons.SummaryAgents, "Agent · ${content.text("status") ?: "Working"}")
                     Text(
                         "${count(content.long("turns"))} turns · ${count(content.long("toolCalls"))} tool calls · ${count(content.long("tokens"))} tokens",
                         style = MaterialTheme.typography.labelSmall,
@@ -587,10 +582,10 @@ fun MessageRow(
                 val total = content.long("windowTokens")
                 if (used != null && total != null && total > 0)
                     Meter("Context · ${count(used)} / ${count(total)} tokens", used.toFloat() / total)
-                else QuietLabel(Icons.Outlined.BarChart, "Context usage unavailable")
+                else QuietLabel(ZuseIcons.Analytics, "Context usage unavailable")
             }
             message.kind == "context_compaction" ->
-                QuietLabel(Icons.Outlined.UnfoldLess, "Context compaction · ${content.text("status") ?: "completed"}")
+                QuietLabel(ZuseIcons.FoldVertical, "Context compaction · ${content.text("status") ?: "completed"}")
             message.kind == "usage_limit" -> {
                 val percent = content.long("usedPercent")
                 val reset = content.text("resetsAt")?.let { "Resets $it" }
@@ -603,7 +598,7 @@ fun MessageRow(
             }
             message.kind == "user_question" ->
                 content.array("questions").forEach { question ->
-                    QuietLabel(Icons.AutoMirrored.Outlined.HelpOutline, question.text("question") ?: "Agent question")
+                    QuietLabel(ZuseIcons.StatusQuestion, question.text("question") ?: "Agent question")
                     question.array("options").forEach { option ->
                         Text(
                             "• " + ((option as? JsonPrimitive)?.contentOrNull ?: option.text("label").orEmpty()),
@@ -615,7 +610,7 @@ fun MessageRow(
                 }
             message.kind == "user_question_answer" -> {
                 QuietLabel(
-                    Icons.Outlined.CheckCircle,
+                    ZuseIcons.CheckCircle,
                     content.text("resolution")?.let { "Question $it" } ?: "Answers submitted",
                 )
                 content.array("answers").forEach { answer ->
@@ -632,7 +627,7 @@ fun MessageRow(
             }
             message.kind in listOf("reasoning", "thinking") ->
                 Disclosure(message.id, {
-                    Icon(Icons.Outlined.Psychology, null, Modifier.size(16.dp), tint = muted)
+                    Icon(ZuseIcons.Brain, null, Modifier.size(16.dp), tint = muted)
                     Text("Reasoning", style = MaterialTheme.typography.bodyMedium, color = muted)
                 }) {
                     if (content.flag("redacted"))
@@ -641,7 +636,7 @@ fun MessageRow(
                 }
             message.kind == "tool_use" ->
                 Disclosure(message.id, {
-                    Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp), tint = muted)
+                    Icon(ZuseIcons.Terminal, null, Modifier.size(16.dp), tint = muted)
                     Text(content.text("tool") ?: "Tool", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     val input = content.field("input")
                     Text(
@@ -659,7 +654,7 @@ fun MessageRow(
                 val failed = content.flag("isError")
                 Disclosure(message.id, {
                     Icon(
-                        if (failed) Icons.Outlined.Warning else Icons.Outlined.CheckCircle,
+                        if (failed) ZuseIcons.DangerTriangle else ZuseIcons.CheckCircle,
                         null,
                         Modifier.size(14.dp),
                         tint = if (failed) MaterialTheme.colorScheme.error else muted,
@@ -713,36 +708,28 @@ fun InteractionBar(workspace: WorkspaceViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 5,
                     )
-                    Row {
-                        TextButton(
-                            onClick = { workspace.permission(id, false) },
+                    JoinedButtons(Modifier.padding(top = 6.dp)) {
+                        JoinedButton("Deny", Joined.Start, { workspace.permission(id, false) }, enabled = !expired && workspace.synced)
+                        JoinedButton(
+                            "Allow once",
+                            Joined.End,
+                            { workspace.permission(id, true) },
+                            tone = ButtonTone.Primary,
                             enabled = !expired && workspace.synced,
-                        ) {
-                            Text("Deny")
-                        }
-                        TextButton(
-                            onClick = { workspace.permission(id, true) },
-                            enabled = !expired && workspace.synced,
-                        ) {
-                            Text("Allow once")
-                        }
+                        )
                     }
                 }
                 "Plan" -> {
                     Text("Review the proposed plan", style = MaterialTheme.typography.labelLarge)
-                    Row {
-                        TextButton(
-                            onClick = { workspace.plan(id, "cancelled") },
+                    JoinedButtons(Modifier.padding(top = 6.dp)) {
+                        JoinedButton("Cancel", Joined.Start, { workspace.plan(id, "cancelled") }, enabled = !expired && workspace.synced)
+                        JoinedButton(
+                            "Approve",
+                            Joined.End,
+                            { workspace.plan(id, "approved") },
+                            tone = ButtonTone.Primary,
                             enabled = !expired && workspace.synced,
-                        ) {
-                            Text("Cancel")
-                        }
-                        TextButton(
-                            onClick = { workspace.plan(id, "approved") },
-                            enabled = !expired && workspace.synced,
-                        ) {
-                            Text("Approve")
-                        }
+                        )
                     }
                 }
                 "Question" -> {

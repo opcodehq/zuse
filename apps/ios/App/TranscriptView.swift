@@ -306,6 +306,7 @@ struct ChatBottomFade: View {
   }
 
   private struct TranscriptScroll: View {
+    @Environment(\.conversationAvatar) private var avatar
     let sessionID: String
     let items: [TimelineItem]
     /// Replies to draw only the end of.
@@ -377,6 +378,16 @@ struct ChatBottomFade: View {
             } action: { old, new in
               if let old, let new { keeper.shift(by: new - old) }
             }
+          }
+          if let avatar, let work = InternMotion.current(in: items) {
+            HStack(spacing: 12) {
+              LiveInternFace(avatar: avatar, act: work.action, size: 42)
+                .frame(width: 46, height: 48)
+              Text(work.label).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 20).padding(.top, 14)
+            .frame(maxWidth: 720, alignment: .leading)
+            .accessibilityIdentifier("intern-live-activity")
           }
         }
         .coordinateSpace(.named(Self.rows))

@@ -115,6 +115,8 @@ private func event(_ version: Int, _ value: JSONValue) -> JSONValue {
     #"{"id":"t","kind":"reasoning","text":"And the app."}"#,
     tool("b", "Agent: Look at the app", "running"), tool("y", "pwd", resolved: false),
   ])
+  #expect(InternMotion.current(in: working)?.action == .command)
+  #expect(InternMotion.current(in: Array(working.prefix(2)))?.action == .delegating)
   #expect(working.map(\.id) == ["e:x:activity", "e:a:agents", "e:t:activity"])
   guard case .agents(let card) = working[1] else { throw ClientError("No card") }
   #expect(card.agents.map(\.title) == ["Look at the server", "Look at the app"])
@@ -127,6 +129,7 @@ private func event(_ version: Int, _ value: JSONValue) -> JSONValue {
   guard case .agents(let only) = done[0], case .waiting = done[1] else {
     throw ClientError("Expected a card, then waiting")
   }
+  #expect(InternMotion.current(in: done)?.action == .thinking)
   #expect(only.agents.map(\.title) == ["Agent"])
 }
 
@@ -147,4 +150,16 @@ private func event(_ version: Int, _ value: JSONValue) -> JSONValue {
   #expect(card.agents.map(\.title) == ["bugs", "speed"])
   #expect(card.agents.map(\.status) == [.done, .queued])
   #expect(card.title == "review · 1 of 2 agents finished")
+}
+
+@Test func internStopsWritingWhenTheReplySettles() throws {
+  for status in ["streaming", "complete"] {
+    var fold = CanonicalTranscript()
+    try fold.apply(
+      json(
+        #"{"reset":[{"id":"e","role":"assistant","status":"\#(status)","createdAt":1,"parts":[{"id":"p","kind":"text","text":"Hi"}]}]}"#
+      ))
+    let items = ChatTimeline.project(fold.messages(sessionID: "c"))
+    #expect(InternMotion.current(in: items)?.action == (status == "streaming" ? .replying : nil))
+  }
 }

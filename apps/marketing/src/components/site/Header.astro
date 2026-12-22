@@ -4,7 +4,7 @@ import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale, languageNames, websiteLocales } from "@/i18n/registry";
 import { getGitHubStars } from "@/lib/github";
 import { cleanPathname, languageSwitchHref, localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
-import { DISCORD_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
+import { DISCORD_URL, FEATURES_PATH, GITHUB_URL, PRICING_PATH } from "@/lib/site";
 import DownloadButton from "./DownloadButton.astro";
 import { SHORT_LANGUAGE_NAMES, SITE_COPY, siteLocale } from "./site-copy";
 import ThemeToggle from "./ThemeToggle.astro";
@@ -60,6 +60,7 @@ const languages = websiteLocales.map((value) => ({
 					</button>
 				))
 			}
+			<a href={FEATURES_PATH} class="menu-trigger">Features</a>
 			<a href="/teams" class="menu-trigger">For teams</a>
 			<a href={pricingHref} class="menu-trigger">{t.nav.pricing}</a>
 		</nav>
@@ -154,6 +155,7 @@ const languages = websiteLocales.map((value) => ({
 					</details>
 				))
 			}
+			<a class="mobile-link" href={FEATURES_PATH}>Features</a>
 			<a class="mobile-link" href="/teams">For teams</a>
 			<a class="mobile-link" href={pricingHref}>{t.nav.pricing}</a>
 			<div class="mobile-download"><DownloadButton locale={locale} class="mt-6 w-full justify-center" /></div>

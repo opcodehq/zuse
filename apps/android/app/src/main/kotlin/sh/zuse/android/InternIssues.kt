@@ -11,9 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,7 +65,7 @@ internal fun IssueListRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.ChatRoundLine, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("$comments", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         if (issue.pullRequests.isNotEmpty()) PullRequestGlyph(PullRequestState.Open, size = 12.dp)
@@ -107,7 +104,7 @@ internal fun IssueSectionHeader(status: InternIssueStatus, count: Int, collapsed
         if (!collapsed || !status.terminal)
             Text("$count", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
         Icon(
-            if (collapsed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+            if (collapsed) ZuseIcons.AltArrowRight else ZuseIcons.AltArrowDown,
             null,
             Modifier.size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -130,7 +127,7 @@ internal fun IssuesScreen(workspace: WorkspaceViewModel, push: (InternRoute) -> 
     val sections = IssueBoard.sections(entries, scope, filter)
     val counts = IssueBoard.counts(entries)
     Column(Modifier.fillMaxSize()) {
-        InternPageHeader("Issues", onBack) { SmallIcon(Icons.Outlined.Tune, "Filter", { showFilter = true }) }
+        InternPageHeader("Issues", onBack) { RoundIconButton(ZuseIcons.Tuning, "Filter", { showFilter = true }) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item("chips") {
                 Row(
@@ -138,7 +135,7 @@ internal fun IssuesScreen(workspace: WorkspaceViewModel, push: (InternRoute) -> 
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box {
-                        IssueChipButton(scope.label, prominent = true, trailing = Icons.Outlined.ExpandMore) { scopeMenu = true }
+                        IssueChipButton(scope.label, prominent = true, trailing = ZuseIcons.AltArrowDown) { scopeMenu = true }
                         ZuseMenu(scopeMenu, { scopeMenu = false }, alignEnd = false) {
                             IssueScope.entries.forEach { option ->
                                 MenuItem(
@@ -153,7 +150,7 @@ internal fun IssuesScreen(workspace: WorkspaceViewModel, push: (InternRoute) -> 
                     }
                     IssueChipButton(
                         if (filter.isEmpty) "Filter" else "Filter · ${filter.activeCount}",
-                        leading = if (filter.isEmpty) Icons.Outlined.Add else Icons.Outlined.FilterList,
+                        leading = if (filter.isEmpty) ZuseIcons.Plus else ZuseIcons.SortVertical,
                     ) {
                         showFilter = true
                     }
@@ -163,7 +160,7 @@ internal fun IssuesScreen(workspace: WorkspaceViewModel, push: (InternRoute) -> 
                 !store.available && store.interns.isEmpty() ->
                     item("offline") {
                         NativeEmptyState(
-                            Icons.Outlined.Computer,
+                            ZuseIcons.Monitor,
                             "Issues live on your computer",
                             if (store.connected) "${workspace.sourceLabel} runs a version of Zuse without Interns."
                             else "Connect to your computer to see its Interns’ issues.",
@@ -173,7 +170,7 @@ internal fun IssuesScreen(workspace: WorkspaceViewModel, push: (InternRoute) -> 
                     item("empty") {
                         val hasIssues = entries.isNotEmpty()
                         NativeEmptyState(
-                            if (hasIssues) Icons.Outlined.CheckCircle else Icons.Outlined.Checklist,
+                            if (hasIssues) ZuseIcons.CheckCircle else ZuseIcons.Checklist,
                             if (hasIssues) "Nothing here right now" else "No issues yet",
                             if (hasIssues) "Nothing matches this view."
                             else "Interns track their work as issues. They show up here as soon as one plans something.",
@@ -257,11 +254,11 @@ private fun IssueFilterSheet(
     onDismiss: () -> Unit,
 ) {
     var page by remember { mutableStateOf(FilterPage.Main) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = { SheetHandle() }) {
         Box(Modifier.fillMaxWidth()) {
             if (page != FilterPage.Main)
                 Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", { page = FilterPage.Main })
+                    RoundIconButton(ZuseIcons.ArrowLeft, "Back", { page = FilterPage.Main })
                 }
             Text(
                 if (page == FilterPage.Main) "Filter" else page.name,
@@ -277,15 +274,14 @@ private fun IssueFilterSheet(
             when (page) {
                 FilterPage.Main -> {
                     InternGroup(title = "Views") {
-                        IssueScope.entries.forEachIndexed { index, option ->
-                            if (index > 0) InternDivider()
+                        IssueScope.entries.forEach { option ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { onScope(option) }.heightIn(min = 48.dp).padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(option.label, Modifier.weight(1f), fontSize = 16.sp)
                                 if (option == scope)
-                                    Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Icon(ZuseIcons.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                                 else
                                     counts[option]?.takeIf { it > 0 }?.let {
                                         Text("$it", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -294,12 +290,10 @@ private fun IssueFilterSheet(
                         }
                     }
                     InternGroup(title = "All filters") {
-                        FilterRow(Icons.Outlined.Adjust, "Status", filter.statuses.map { it.label }) { page = FilterPage.Status }
-                        InternDivider(50.dp)
-                        FilterRow(Icons.Outlined.BarChart, "Priority", filter.priorities.map { it.label }) { page = FilterPage.Priority }
-                        InternDivider(50.dp)
+                        FilterRow(ZuseIcons.Issue, "Status", filter.statuses.map { it.label }) { page = FilterPage.Status }
+                        FilterRow(ZuseIcons.Flag, "Priority", filter.priorities.map { it.label }) { page = FilterPage.Priority }
                         FilterRow(
-                            Icons.Outlined.Bolt,
+                            ZuseIcons.ToolIntern,
                             "Intern",
                             interns.filter { it.id in filter.interns }.map { it.config.name },
                         ) {
@@ -354,15 +348,14 @@ private fun FilterRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+        Icon(ZuseIcons.AltArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
     }
 }
 
 @Composable
 private fun <T> MultiChoice(options: List<ChoiceOption<T>>, selection: Set<T>, update: (Set<T>) -> Unit) {
     InternGroup {
-        options.forEachIndexed { index, option ->
-            if (index > 0) InternDivider(50.dp)
+        options.forEach { option ->
             val on = option.value in selection
             Row(
                 Modifier.fillMaxWidth()
@@ -374,7 +367,7 @@ private fun <T> MultiChoice(options: List<ChoiceOption<T>>, selection: Set<T>, u
             ) {
                 option.icon?.let { Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { it() } }
                 Text(option.title, Modifier.weight(1f), fontSize = 16.sp)
-                if (on) Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                if (on) Icon(ZuseIcons.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -409,17 +402,17 @@ internal fun InternIssueScreen(
         InternPageHeader(issue?.code ?: "Issue", onBack) {
             if (intern != null && issue != null)
                 Box {
-                    SmallIcon(Icons.Outlined.MoreHoriz, "More", { menu = true })
+                    RoundIconButton(ZuseIcons.MoreHorizontal, "More", { menu = true })
                     ZuseMenu(menu, { menu = false }) {
-                        MenuItem("Open ${intern.config.name}", Icons.Outlined.Bolt) { push(InternRoute.Overview(intern.id)) }
-                        MenuItem("Copy title", Icons.Outlined.ContentCopy) {
+                        MenuItem("Open ${intern.config.name}", ZuseIcons.ToolIntern) { push(InternRoute.Overview(intern.id)) }
+                        MenuItem("Copy title", ZuseIcons.Copy) {
                             clipboard.setText(AnnotatedString(issue.code + " " + issue.details.title))
                         }
                     }
                 }
         }
         if (intern == null || issue == null)
-            NativeEmptyState(Icons.Outlined.Checklist, "Issue unavailable", "This issue is no longer on the Intern.")
+            NativeEmptyState(ZuseIcons.Checklist, "Issue unavailable", "This issue is no longer on the Intern.")
         else IssueContent(workspace, intern, issue, push)
     }
 }
@@ -550,22 +543,22 @@ private fun IssueContent(workspace: WorkspaceViewModel, intern: Intern, issue: I
     }
     if (addingLabel) {
         var label by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { addingLabel = false },
-            title = { Text("Add label") },
-            text = { OutlinedTextField(label, { label = it }, singleLine = true, placeholder = { Text("Label") }) },
-            confirmButton = {
-                TextButton(onClick = {
-                    addingLabel = false
-                    val trimmed = label.trim()
-                    if (trimmed.isNotEmpty() && trimmed !in issue.details.labels)
-                        edit(issue.details.copy(labels = issue.details.labels + trimmed), "Label")
-                }) {
-                    Text("Add")
-                }
+        ZuseConfirm(
+            "Add label",
+            null,
+            "Add",
+            onConfirm = {
+                addingLabel = false
+                val trimmed = label.trim()
+                if (trimmed !in issue.details.labels)
+                    edit(issue.details.copy(labels = issue.details.labels + trimmed), "Label")
             },
-            dismissButton = { TextButton(onClick = { addingLabel = false }) { Text("Cancel") } },
-        )
+            onDismiss = { addingLabel = false },
+            destructive = false,
+            confirmEnabled = label.isNotBlank(),
+        ) {
+            GroupedField(label, { label = it }, "Label")
+        }
     }
     InternFailureAlert(store, intern.id, "Couldn’t update ${issue.code}")
 }
@@ -621,7 +614,7 @@ private fun IssueHeader(
             }
             issue.details.dueDate?.let { due ->
                 IssueChip(true, null) {
-                    Icon(Icons.Outlined.CalendarToday, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.Calendar, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(due)
                 }
             }
@@ -633,7 +626,7 @@ private fun IssueHeader(
                         Text(label)
                     }
                     ZuseMenu(labelMenu, { labelMenu = false }, alignEnd = false) {
-                        MenuItem("Remove label", Icons.Outlined.RemoveCircleOutline, destructive = true) {
+                        MenuItem("Remove label", ZuseIcons.TaskStopped, destructive = true) {
                             save(issue.details.copy(labels = issue.details.labels - label))
                         }
                     }
@@ -648,13 +641,13 @@ private fun IssueHeader(
                         .semantics { contentDescription = "Add to issue" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.Plus, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ZuseMenu(addMenu, { addMenu = false }, alignEnd = false) {
-                    MenuItem("Status", Icons.Outlined.Adjust) { onEdit(IssueEditor.Status) }
-                    MenuItem("Priority", Icons.Outlined.BarChart) { onEdit(IssueEditor.Priority) }
-                    MenuItem("Owner", Icons.Outlined.Person) { onEdit(IssueEditor.Owner) }
-                    MenuItem("Label", Icons.Outlined.Sell) { onAddLabel() }
+                    MenuItem("Status", ZuseIcons.Issue) { onEdit(IssueEditor.Status) }
+                    MenuItem("Priority", ZuseIcons.Flag) { onEdit(IssueEditor.Priority) }
+                    MenuItem("Owner", ZuseIcons.ToolAgent) { onEdit(IssueEditor.Owner) }
+                    MenuItem("Label", ZuseIcons.Tag) { onAddLabel() }
                 }
             }
         }
@@ -695,7 +688,7 @@ private fun IssueSubheader(title: String, count: Int, collapsed: Boolean? = null
         Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (collapsed != null)
             Icon(
-                if (collapsed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+                if (collapsed) ZuseIcons.AltArrowRight else ZuseIcons.AltArrowDown,
                 null,
                 Modifier.size(13.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -732,7 +725,7 @@ private fun LinkedThreads(store: InternStore, intern: Intern, issue: InternIssue
                         null -> Text("Finished", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.weight(1f))
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+                    Icon(ZuseIcons.AltArrowRight, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
                 }
             }
     }
@@ -799,7 +792,7 @@ private fun LinkedPullRequests(workspace: WorkspaceViewModel, issue: InternIssue
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(pullLabel(pull.url), Modifier.weight(1f), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+                Icon(ZuseIcons.AltArrowRight, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
             }
         }
     }
@@ -821,7 +814,7 @@ private fun ActivityRow(entry: InternIssueActivity, actor: String, intern: Inter
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (actor == "You")
-                    Icon(Icons.Outlined.AccountCircle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.ToolAgent, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 else InternAvatarView(intern, 16.dp)
                 Text(actor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(CompactTime.label(entry.createdAt), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -834,12 +827,12 @@ private fun ActivityRow(entry: InternIssueActivity, actor: String, intern: Inter
         val summary = first.replaceFirstChar { it.lowercase() }
         val icon =
             when (entry.kind) {
-                "workerReport" -> Icons.Outlined.Chat
-                "thread" -> Icons.Outlined.Forum
-                "pullRequest" -> Icons.Outlined.CallMerge
-                "closed" -> Icons.Outlined.Verified
-                "created" -> Icons.Outlined.Add
-                else -> Icons.Outlined.Edit
+                "workerReport" -> ZuseIcons.ChatRoundLine
+                "thread" -> ZuseIcons.ChatRoundLine
+                "pullRequest" -> ZuseIcons.GitStateMerged
+                "closed" -> ZuseIcons.CheckCircle
+                "created" -> ZuseIcons.Plus
+                else -> ZuseIcons.Pen
             }
         Row(Modifier.padding(vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, null, Modifier.padding(top = 2.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -922,7 +915,7 @@ private fun IssueComposer(
                     modifier = Modifier.size(40.dp).semantics { contentDescription = if (waiting) "Send answer" else "Send comment" },
                 ) {
                     if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Icon(Icons.Outlined.ArrowUpward, null, Modifier.size(18.dp))
+                    else Icon(ZuseIcons.ArrowUp, null, Modifier.size(18.dp))
                 }
         }
     }
