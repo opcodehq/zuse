@@ -1,11 +1,17 @@
 import { GITHUB_API_URL } from "@/lib/site";
 
-/** Star count for the header, read at build time; null when GitHub is unreachable. */
-export async function getGitHubStars(): Promise<number | null> {
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const FETCH_TIMEOUT_MS = 500;
+
+let cachedStars: number | null | undefined;
+let cachedAt = 0;
+let inFlight: Promise<number | null> | null = null;
+
+async function fetchGitHubStars(): Promise<number | null> {
 	try {
 		const response = await fetch(GITHUB_API_URL, {
 			headers: { Accept: "application/vnd.github+json", "User-Agent": "zuse-web" },
-			signal: AbortSignal.timeout(1500),
+			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		});
 		if (!response.ok) return null;
 		const repository: unknown = await response.json();
@@ -21,4 +27,32 @@ export async function getGitHubStars(): Promise<number | null> {
 	} catch {
 		return null;
 	}
+}
+
+function refreshStars(): Promise<number | null> {
+	if (!inFlight) {
+		inFlight = fetchGitHubStars()
+			.then((stars) => {
+				if (stars !== null || cachedStars === undefined) cachedStars = stars;
+				cachedAt = Date.now();
+				return cachedStars;
+			})
+			.finally(() => {
+				inFlight = null;
+			});
+	}
+	return inFlight;
+}
+
+/**
+ * Star count for the header, cached in memory for 1 hour with stale-while-revalidate
+ * so SSR requests (such as `/`) do not block TTFB on the GitHub API.
+ */
+export async function getGitHubStars(): Promise<number | null> {
+	const now = Date.now();
+	if (cachedStars !== undefined) {
+		if (now - cachedAt >= CACHE_TTL_MS) void refreshStars();
+		return cachedStars;
+	}
+	return refreshStars();
 }

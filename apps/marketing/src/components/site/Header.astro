@@ -3,7 +3,7 @@ import ZuseMark from "./ZuseMark.astro";
 import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale, languageNames, websiteLocales } from "@/i18n/registry";
 import { getGitHubStars } from "@/lib/github";
-import { localizedHref, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
+import { cleanPathname, languageSwitchHref, localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
 import { DISCORD_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
 import DownloadButton from "./DownloadButton.astro";
 import { SHORT_LANGUAGE_NAMES, SITE_COPY, siteLocale } from "./site-copy";
@@ -28,12 +28,12 @@ const menuLabels = { product: t.nav.product, "use-cases": t.nav.useCases, resour
 const pricingHref = localizedHref(PRICING_PATH, locale);
 const MENUS = menus(locale);
 const soonLabel = marketingCopy(locale).ui.soonLabel;
-// The same page in each language when it exists, otherwise that page in English.
+// The same page in each language when it exists, otherwise that language's home.
 const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
 const languages = websiteLocales.map((value) => ({
 	value,
 	name: languageNames[value],
-	href: localizedHref(path, value),
+	href: languageSwitchHref(path, value),
 }));
 ---
 
@@ -90,7 +90,7 @@ const languages = websiteLocales.map((value) => ({
 					<span class="sr-only">{t.language}: {languageNames[locale]} </span>
 					<span lang={locale}>{SHORT_LANGUAGE_NAMES[locale]}</span>
 				</summary>
-				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 grid w-[248px] grid-cols-2 gap-0.5 rounded-xl p-1 shadow-lg ring-1">
+				<ul class="bg-surface ring-line absolute right-0 z-10 mt-2 flex w-40 flex-col gap-0.5 rounded-xl p-1 shadow-lg ring-1">
 					{
 						languages.map((language) => (
 							<li>
@@ -101,14 +101,13 @@ const languages = websiteLocales.map((value) => ({
 									data-language={language.value}
 									aria-current={language.value === locale ? "page" : undefined}
 									class:list={[
-										"flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors",
+										"flex h-8 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] transition-colors",
 										language.value === locale ? "bg-bg-subtle text-ink font-medium" : "text-ink-2 hover:bg-bg-subtle hover:text-ink",
 									]}
 								>
-									<span class="text-faint w-6 font-mono text-[10.5px] uppercase">{SHORT_LANGUAGE_NAMES[language.value]}</span>
-									<span class="truncate">{language.name}</span>
+									<span>{language.name}</span>
 									{language.value === locale && (
-										<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-auto flex-none"><path d="m3.5 8.5 3 3 6-7" /></svg>
+										<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="flex-none"><path d="m3.5 8.5 3 3 6-7" /></svg>
 									)}
 								</a>
 							</li>
@@ -163,14 +162,34 @@ const languages = websiteLocales.map((value) => ({
 
 <script>
 	import { isWebsiteLocale } from "@/i18n/registry";
-	import { rememberWebsiteLanguage } from "@/lib/language-preference";
+	import { readSavedWebsiteLanguage, rememberWebsiteLanguage } from "@/lib/language-preference";
+	import { hasLocalizedPage, localizedHref, splitLocalizedPath } from "@/lib/localized-pages";
 
-	// Choosing a language saves it, so the suggestion on English pages stays away.
+	// Choosing a language saves it, so the suggestion on English pages stays away
+	// and English-only pages (like /blog) keep navigation in the chosen language.
 	for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-language]")) {
 		link.addEventListener("click", () => {
 			const value = link.dataset.language ?? "";
 			if (isWebsiteLocale(value)) rememberWebsiteLanguage(value);
 		});
+	}
+
+	// On English-only pages (like /blog or /changelog), keep internal links pointed
+	// at the visitor's saved language so navigating back to translated pages stays localized.
+	const savedLanguage = readSavedWebsiteLanguage(document.cookie);
+	const currentRoute = splitLocalizedPath(location.pathname);
+	if (
+		savedLanguage &&
+		savedLanguage !== "en" &&
+		currentRoute.locale === "en" &&
+		!hasLocalizedPage(currentRoute.path, savedLanguage)
+	) {
+		for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href^="/"]:not([data-language])')) {
+			const href = link.getAttribute("href");
+			if (!href || href.startsWith("//")) continue;
+			const localized = localizedHref(href, savedLanguage);
+			if (localized !== href) link.setAttribute("href", localized);
+		}
 	}
 	const menu = document.querySelector<HTMLDetailsElement>("[data-language-menu]");
 	if (menu) {
