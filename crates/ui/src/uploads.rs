@@ -635,9 +635,9 @@ pub(crate) fn asset_call<'a>(
 
 /// [`asset_call`] for bytes that may only go straight to object storage,
 /// never through the server.
-pub(crate) fn direct_call(
-    target: &CloudTarget,
-) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'_, Result<Value, UploadError>> + '_ {
+pub(crate) fn direct_call<'a>(
+    target: &'a CloudTarget,
+) -> impl Fn(&'static str, Value) -> LocalBoxFuture<'a, Result<Value, UploadError>> + 'a {
     let call = asset_call(
         &target.controller,
         &target.workspace,

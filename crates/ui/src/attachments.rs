@@ -20,7 +20,6 @@ use zuse_i18n::messages as msg;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures::{FutureExt as _, TryStreamExt as _};
 use gpui::{
     AnyElement, BackgroundExecutor, Image, ImageFormat, SharedString, Size, div, prelude::*, px,
 };

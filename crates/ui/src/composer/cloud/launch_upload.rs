@@ -44,6 +44,8 @@ mod tests {
     use super::*;
     use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, backoff};
     use futures::FutureExt as _;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use zuse_protocol::cloud_assets::CHUNK_BYTES;
     use std::cell::RefCell;
     use std::rc::Rc;
