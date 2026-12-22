@@ -91,7 +91,39 @@ impl RpcService for Engine {
                     "error": null,
                 }))
             }
-            methods::BROWSER_ACCESS_STATUS => RpcReply::value(&json!({"running": false})),
+            methods::BROWSER_ACCESS_STATUS => {
+                if self.scene == "mcp" {
+                    RpcReply::value(&json!({
+                        "running": true,
+                        "managed": true,
+                        "origin": "http://127.0.0.1:27656",
+                        "listen": "127.0.0.1:27656",
+                        "localHttp": true,
+                        "error": null,
+                    }))
+                } else {
+                    RpcReply::value(&json!({"running": false}))
+                }
+            }
+            methods::START_BROWSER_ACCESS => RpcReply::value(&json!({
+                "running": true,
+                "managed": true,
+                "origin": "http://127.0.0.1:27656",
+                "listen": "127.0.0.1:27656",
+                "localHttp": true,
+                "error": null,
+            })),
+            methods::STOP_BROWSER_ACCESS => RpcReply::value(&json!({"running": false})),
+            "ManageMcpConnections" => {
+                if self.scene == "mcp" {
+                    RpcReply::value(&json!([
+                        {"id": "g1", "name": "Claude Desktop", "projects": ["p1", "p2", "p3"], "execute": true, "expiresAt": now + 86_400 * 28, "resource": "http://127.0.0.1:27656/mcp"},
+                        {"id": "g2", "name": "Cursor", "projects": ["p1"], "execute": false, "expiresAt": now + 86_400 * 14, "resource": "http://127.0.0.1:27656/mcp"},
+                    ]))
+                } else {
+                    RpcReply::value(&json!([]))
+                }
+            }
             methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running": false})),
             methods::LIST_PAIRINGS => RpcReply::value(&json!([
                 {"id": "p1", "label": "Swaraj's iPhone", "createdAt": now - 86_400 * 9, "expiresAt": null, "pairedAt": now - 86_400 * 9},
