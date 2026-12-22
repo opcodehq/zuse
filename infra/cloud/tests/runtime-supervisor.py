@@ -158,6 +158,23 @@ while True:time.sleep(.1)
         request=self.request('op-memory-wake',True)
         one=helper.rpc(self.data,request);two=helper.rpc(self.data,request)
         self.assertEqual(one['childPid'],first['pid']);self.assertEqual(two['childPid'],first['pid'])
+    def test_a_redelivered_wake_the_busy_core_cannot_answer_is_still_accepted(self):
+        """REGRESSION GUARD (2026-12-22, ZUSE-302): the server re-delivers a
+        resume while the core is still authorizing the wake it already took.
+        Its wake socket exists but nobody answers; that re-delivery failed
+        with runtime_supervisor_resume_unconfirmed and the server rolled the
+        runtime back. The first ACK stands; a never-acknowledged wake does not."""
+        helper.rpc(self.data,self.request());first=self.child()
+        request=self.request('op-memory-wake',True)
+        self.assertEqual(helper.rpc(self.data,request)['childPid'],first['pid'])
+        memory=self.data/'.runtime-memory';memory.mkdir(mode=0o700)
+        listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.addCleanup(listener.close)
+        listener.bind(str(memory/'wake.sock'));os.chmod(memory/'wake.sock',0o600)
+        self.binary.write_text('#!/bin/sh\nexit 1\n')
+        self.assertEqual(helper.rpc(self.data,request)['childPid'],first['pid'])
+        self.assertEqual(self.child()['pid'],first['pid'])
+        with self.assertRaisesRegex(helper.Rejected,'runtime_supervisor_resume_unconfirmed'):
+            helper.rpc(self.data,self.request('op-next-wake',True))
     def test_recovery_private_handoff_is_idempotent_cancellable_and_fenced(self):
         operation='restore-only';directory=self.recovery/operation;directory.mkdir(mode=0o700)
         config=dict(operationId=operation,workspaceId='task',mode='restore',home=str(self.data.parent),repositoriesPath=str(self.checkout),supervisorBinding=dict(workspaceId='task',generation=2,storageIncarnationId='disk'),token='never-in-ipc',key='never-in-receipts')

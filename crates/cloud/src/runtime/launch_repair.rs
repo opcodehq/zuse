@@ -3,10 +3,14 @@
 //!
 //! ```text
 //! launch ── exit 0 ─────────────────────────────────────────────▶ launched
-//!   └─ fails ─▶ repair (root, infra/cloud/runtime-update-launch-repair.py)
+//!   └─ fails ─▶ classify the launcher's output (launch_report::classify)
+//!       ├─ anything but an incompatibility code ─▶ provider failure (retried;
+//!       │    the binary is never touched)
+//!       └─ incompatibility code ─▶ repair (root, infra/cloud/runtime-update-launch-repair.py)
 //!                ├─ not-applicable ─▶ provider failure (retried as before)
 //!                ├─ failed ─────────▶ cloud_runtime_launch_incompatible
-//!                └─ rolled-back ──▶ launch once more
+//!                └─ rolled-back ──▶ record it (taken by the lifecycle worker)
+//!                                   and launch once more
 //!                                     ├─ exit 0 ─▶ launched
 //!                                     └─ fails ──▶ cloud_runtime_launch_incompatible
 //! ```
@@ -16,9 +20,17 @@
 //! without that gate, so such a computer works until its first cold launch,
 //! which then fails on every retry (2026-11-24). The repair puts back the
 //! binary the update replaced through the root helper's standard rollback.
+//!
+//! Only a failure that shows the installed binary itself cannot start on
+//! this image may roll it back ([`rollback_eligible`]). A supervisor refusal
+//! (`runtime_supervisor_resume_unconfirmed`, fenced, busy, a repair or
+//! recovery in progress) comes from a runtime that is running: rolling back
+//! under it silently moved two production computers from 0.29.1 to 0.28.6
+//! (2026-12-22, ZUSE-302).
 use crate::providers::{ExecResult, ProviderError};
 use async_trait::async_trait;
 use serde::Deserialize;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::machine_layout::Layout;
@@ -32,6 +44,64 @@ const REPAIR: &str = include_str!("../../../../infra/cloud/runtime-update-launch
 const TAIL_BYTES: usize = 1024;
 /// Inside the lifecycle job's 120 s lease, with both launches.
 const REPAIR_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Launcher codes ([`super::launch_report::classify`]) that prove the
+/// installed runtime cannot start on this image: the harness gate refused
+/// its version, or the binary could not be executed at all (126: not
+/// executable or wrong format, 127: missing). Everything else, every
+/// supervisor refusal included, is a lifecycle or provider failure that a
+/// retry resolves and that a rollback could only make worse.
+const INCOMPATIBLE_CODES: [&str; 3] = [
+    "launcher_harness_release_refused",
+    "launcher_exit_126",
+    "launcher_exit_127",
+];
+
+/// Whether a failed launch with this classified code may roll back an
+/// in-place update.
+pub(crate) fn rollback_eligible(code: &str) -> bool {
+    INCOMPATIBLE_CODES.contains(&code)
+}
+
+/// A rollback this server performed, kept until the lifecycle worker records
+/// it ([`take_rollback`]): the computer's pinned runtime follows it back and
+/// the update offer starts a fresh attempt at the computer's next check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Rollback {
+    pub from_sha256: String,
+    pub to_sha256: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+}
+
+/// Rollbacks performed and not yet recorded, keyed by workspace. Bounded:
+/// an entry is only useful to the attempt that produced it.
+static ROLLBACKS: Mutex<Vec<(String, Rollback)>> = Mutex::new(Vec::new());
+const KEPT_ROLLBACKS: usize = 64;
+
+fn remember(workspace: &str, rollback: Rollback) {
+    let mut kept = ROLLBACKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|(id, _)| id != workspace);
+    kept.push((workspace.to_owned(), rollback));
+    let excess = kept.len().saturating_sub(KEPT_ROLLBACKS);
+    kept.drain(..excess);
+}
+
+/// The rollback performed for `workspace`'s last launch, if not yet taken.
+pub(crate) fn take_rollback(workspace: &str) -> Option<Rollback> {
+    let mut kept = ROLLBACKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = kept.iter().position(|(id, _)| id == workspace)?;
+    Some(kept.remove(index).1)
+}
+
+/// Put back a rollback whose record failed, so the next attempt retries it.
+pub(crate) fn keep_rollback(workspace: &str, rollback: Rollback) {
+    remember(workspace, rollback);
+}
 
 /// Runs one shell command on a computer.
 #[async_trait]
@@ -55,6 +125,10 @@ struct RepairResult {
     from_version: Option<String>,
     #[serde(default, rename = "toVersion")]
     to_version: Option<String>,
+    #[serde(default, rename = "fromSha256")]
+    from_sha256: Option<String>,
+    #[serde(default, rename = "toSha256")]
+    to_sha256: Option<String>,
 }
 
 /// The repair command: the helper runs as root from stdin-free `-c`.
@@ -65,8 +139,9 @@ pub(crate) fn repair_command() -> String {
     )
 }
 
-/// Launch the retained runtime with `launch`; on failure, roll back an
-/// incompatible in-place update once and launch again.
+/// Launch the retained runtime with `launch`; on a failure that shows the
+/// installed runtime cannot start, roll back its in-place update once and
+/// launch again.
 pub(crate) async fn launch(
     exec: &dyn Exec,
     machine: &str,
@@ -88,6 +163,18 @@ pub(crate) async fn launch(
         output = %tail(&first),
         "Retained runtime launch failed"
     );
+    let code = super::launch_report::classify(first.exit_code, &tail(&first));
+    if !rollback_eligible(&code) {
+        // The runtime may well be running (a resume it did not confirm in
+        // time, a fence, a repair in progress): the lifecycle retries the
+        // same runtime. Never touch the binary on this evidence.
+        tracing::info!(
+            workspace,
+            code = %code,
+            "Retained runtime launch failed for a reason a rollback cannot fix; retrying"
+        );
+        return Err(LaunchFailure::Provider(ProviderError::Unavailable));
+    }
     // Only root bases keep the root helper's journal and `previous` binary.
     if layout != Layout::Root {
         return Err(LaunchFailure::Provider(ProviderError::Unavailable));
@@ -126,6 +213,34 @@ pub(crate) async fn launch(
         to = repaired.to_version.as_deref().map(scrub_code),
         "Rolled back an in-place runtime update the image could not launch"
     );
+    let valid_sha = |value: &Option<String>| {
+        value
+            .as_deref()
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .map(str::to_owned)
+    };
+    if let (Some(from_sha256), Some(to_sha256)) = (
+        valid_sha(&repaired.from_sha256),
+        valid_sha(&repaired.to_sha256),
+    ) {
+        remember(
+            workspace,
+            Rollback {
+                from_sha256,
+                to_sha256,
+                from_version: repaired
+                    .from_version
+                    .as_deref()
+                    .map(scrub_code)
+                    .map(str::to_owned),
+                to_version: repaired
+                    .to_version
+                    .as_deref()
+                    .map(scrub_code)
+                    .map(str::to_owned),
+            },
+        );
+    }
     let second = exec
         .exec(machine, launch)
         .await
@@ -346,7 +461,7 @@ mod tests {
         })
     }
     const LAUNCH: &str = "launch-rust-runtime";
-    const ROLLED_BACK: &str = r#"{"fromSha256":"c","fromVersion":"0.26.1","outcome":"rolled-back","toSha256":"a","toVersion":"0.26.0","updateId":"u"}"#;
+    const ROLLED_BACK: &str = r#"{"fromSha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","fromVersion":"0.26.1","outcome":"rolled-back","toSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","toVersion":"0.26.0","updateId":"u"}"#;
 
     /// REGRESSION GUARD (2026-11-24): a computer updated in place to a version
     /// its image's harness gate refuses failed every resume until the deadline.
@@ -363,5 +478,91 @@ mod tests {
         assert!(commands[1].starts_with("sudo -n /usr/bin/python3 -I -B -c '"));
         assert!(commands[1].contains("runtime_launch_repair_rollback_failed"));
         assert_eq!(commands[2], LAUNCH);
+        let rollback = take_rollback("w").expect("the rollback is kept for the worker");
+        assert_eq!(
+            (rollback.from_sha256.len(), rollback.to_sha256.len()),
+            (64, 64)
+        );
+        assert_eq!(rollback.to_version.as_deref(), Some("0.26.0"));
+        assert_eq!(take_rollback("w"), None);
+    }
+
+    /// Which classified launcher codes may roll an in-place update back.
+    #[test]
+    fn only_codes_that_prove_the_binary_cannot_start_roll_back() {
+        for (code, eligible) in [
+            // The image cannot run the installed runtime.
+            ("launcher_harness_release_refused", true),
+            ("launcher_exit_126", true),
+            ("launcher_exit_127", true),
+            // A running runtime, or the lifecycle itself: never.
+            ("runtime_supervisor_resume_unconfirmed", false),
+            ("runtime_supervisor_fenced", false),
+            ("runtime_supervisor_recovery_fenced", false),
+            ("runtime_supervisor_runtime_busy", false),
+            ("runtime_supervisor_repair_in_progress", false),
+            ("runtime_supervisor_recovery_busy", false),
+            ("runtime_supervisor_update_rollback_in_progress", false),
+            ("runtime_supervisor_operation_conflict", false),
+            ("runtime_supervisor_cold_recovery_unavailable", false),
+            ("runtime_supervisor_handoff_failed", false),
+            ("runtime_supervisor_client_failed", false),
+            ("runtime_supervisor_not_accepted", false),
+            ("runtime_supervisor_missing", false),
+            ("launcher_runtime_hash_mismatch", false),
+            ("launcher_exit_1", false),
+            ("launcher_exit_255", false),
+        ] {
+            assert_eq!(rollback_eligible(code), eligible, "{code}");
+        }
+    }
+
+    /// REGRESSION GUARD (2026-12-22, ZUSE-302): a memory resume the live core
+    /// did not confirm in time rolled two prod computers back from 0.29.1 to
+    /// 0.28.6. It must be retried with the same binary: no repair command,
+    /// nothing rolled back, a retryable provider failure.
+    #[tokio::test]
+    async fn an_unconfirmed_resume_is_retried_without_touching_the_binary() {
+        for refusal in [
+            "runtime_supervisor_resume_unconfirmed",
+            "runtime_supervisor_fenced",
+            "runtime_supervisor_repair_in_progress",
+            "runtime_supervisor_recovery_busy",
+            "runtime_supervisor_update_rollback_in_progress",
+            "runtime_supervisor_handoff_failed",
+        ] {
+            let workspace = format!("w-{refusal}");
+            let exec = Script::new(vec![exit(1, "", refusal)]);
+            assert_eq!(
+                launch(&exec, "m", &workspace, Layout::Root, LAUNCH).await,
+                Err(LaunchFailure::Provider(ProviderError::Unavailable)),
+                "{refusal}"
+            );
+            assert_eq!(exec.commands(), vec![LAUNCH.to_owned()], "{refusal}");
+            assert_eq!(take_rollback(&workspace), None, "{refusal}");
+        }
+        // The retry: the same runtime launches, still nothing repaired.
+        let exec = Script::new(vec![exit(0, "", "")]);
+        assert_eq!(
+            launch(&exec, "m", "w-retry", Layout::Root, LAUNCH).await,
+            Ok(())
+        );
+        assert_eq!(exec.commands(), vec![LAUNCH.to_owned()]);
+    }
+
+    /// A binary the launcher cannot execute is an incompatibility too.
+    #[tokio::test]
+    async fn a_runtime_that_cannot_be_executed_is_rolled_back() {
+        let exec = Script::new(vec![
+            exit(126, "", "cannot execute binary file: Exec format error"),
+            exit(0, ROLLED_BACK, ""),
+            exit(0, "", ""),
+        ]);
+        assert_eq!(
+            launch(&exec, "m", "w-exec", Layout::Root, LAUNCH).await,
+            Ok(())
+        );
+        assert_eq!(exec.commands().len(), 3);
+        assert!(take_rollback("w-exec").is_some());
     }
 }

@@ -255,7 +255,14 @@ launch after its first sleep without memory.
   if a launch fails while the root journal holds a committed update that the
   gate refuses and the previous binary passes, the server discards staged
   releases, writes the standard `rollback.json`, and launches once more. If
-  that fails, the error code is `cloud_runtime_launch_incompatible`.
+  that fails, the error code is `cloud_runtime_launch_incompatible`. Only a
+  launch whose classified code proves the binary cannot start
+  (`launcher_harness_release_refused`, exit 126/127) may roll back; a
+  supervisor refusal such as `runtime_supervisor_resume_unconfirmed` comes
+  from a running runtime and is retried with the same binary (ZUSE-302). The
+  lifecycle worker records a rollback like a `rolled-back` attestation (the
+  pin follows the restored binary, one failure counted), so the next update
+  check offers the target again.
 - **Next base image:** the gate should accept a runtime the root helper
   committed (journal `committed`, `sha256(binary) == journal.sha256`) when
   the signed release declares compatibility with the harness release's

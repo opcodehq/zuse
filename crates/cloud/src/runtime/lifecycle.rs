@@ -871,6 +871,18 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         let result = self.lifecycle_step(provider, job, now).await;
+        // A rollback made by this attempt's launch is recorded whatever the
+        // attempt's outcome (it usually succeeds on the previous runtime).
+        if let Some(rollback) = super::launch_repair::take_rollback(&job.resource_id) {
+            if let Err(error) = self
+                .record_launch_rollback(&job.resource_id, &rollback, clock_ms())
+                .await
+            {
+                tracing::warn!(workspace = %job.resource_id, code = error.code,
+                    "Runtime rollback not recorded yet; kept for the next attempt");
+                super::launch_repair::keep_rollback(&job.resource_id, rollback);
+            }
+        }
         if let Err(error) = &result {
             // Diagnostics only: never let them change the failure handling.
             if let Err(stored) = super::launch_report::persist(&self.pool, &job.resource_id).await {
