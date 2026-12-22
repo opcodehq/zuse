@@ -1,6 +1,13 @@
 # Static pages skip the Worker; these match what the previous site's proxy set.
 /*
   Accept-CH: Sec-CH-UA-Arch
+# Long-lived cache for static brand marks and sized icons.
+/brands/*
+  Cache-Control: public, max-age=31536000, immutable
+/app-icon-72.webp
+  Cache-Control: public, max-age=31536000, immutable
+/app-icon.png
+  Cache-Control: public, max-age=604800
 # Markdown copies point search engines at the page they copy.
 /blog/*.md
   Content-Type: text/markdown; charset=utf-8

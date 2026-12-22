@@ -159,7 +159,7 @@ export default function Workflow() {
 
 				<div className="wk-card wk-task" {...bind("task")}>
 					<div className="wk-task-head">
-						<img src="/app-icon.png" alt="" width={36} height={36} className="wk-app" />
+						<img src="/app-icon-72.webp" alt="" width={36} height={36} loading="lazy" decoding="async" className="wk-app" />
 						<div className="min-w-0">
 							<p className="wk-task-title">Fix the login redirect loop</p>
 							<p className="wk-sub">{complete ? "Ready for review" : "3 agents working"}</p>

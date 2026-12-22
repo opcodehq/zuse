@@ -262,7 +262,7 @@ export function DitherEditor() {
 			>
 				<div className="studio-brand">
 					<a href="/" aria-label="Zuse home">
-						<img src="/app-icon.png" alt="" width={24} height={24} className="size-6 rounded-md" />
+						<img src="/app-icon-72.webp" alt="" width={24} height={24} decoding="async" className="size-6 rounded-md" />
 						<span>Zuse</span>
 					</a>
 					<span className="studio-brand-divider" />

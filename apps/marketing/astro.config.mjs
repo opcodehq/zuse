@@ -36,13 +36,14 @@ export default defineConfig({
 	devToolbar: { enabled: false },
 	// Pages are served without a trailing slash (/blog, not /blog/), as before.
 	trailingSlash: "never",
-	build: { format: "file" },
+	build: { format: "file", inlineStylesheets: "always" },
 	markdown: {
 		shikiConfig: { themes: { light: "github-light", dark: "github-dark" } },
 	},
 	// The changelog page reads the repository's root CHANGELOG.md.
 	vite: {
 		plugins: [tailwindcss(), latestRelease()],
+		build: { target: "es2022" },
 		server: { fs: { allow: ["../.."] } },
 		// Keep the environment variable names the deploy already sets.
 		envPrefix: ["PUBLIC_", "NEXT_PUBLIC_"],

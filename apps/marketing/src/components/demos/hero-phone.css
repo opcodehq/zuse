@@ -3,8 +3,8 @@
 .zip .zip-screen {
 	--surface: #f7f7f5;
 	--label: #000;
-	--secondary: rgb(60 60 67 / 0.6);
-	--tertiary: rgb(60 60 67 / 0.3);
+	--secondary: rgb(60 60 67 / 0.78);
+	--tertiary: rgb(60 60 67 / 0.72);
 	--bubble: #f0f5c4;
 	--bubble-text: #222405;
 	--send: #707609;
@@ -25,8 +25,8 @@
 .zip .ss-stage[data-theme="dark"] .zip-screen {
 	--surface: #0f0f0f;
 	--label: #fff;
-	--secondary: rgb(235 235 245 / 0.6);
-	--tertiary: rgb(235 235 245 / 0.3);
+	--secondary: rgb(235 235 245 / 0.78);
+	--tertiary: rgb(235 235 245 / 0.65);
 	--bubble: rgb(230 244 81 / 0.18);
 	--bubble-text: #f4f8c6;
 	--send: #e6f451;
@@ -199,18 +199,16 @@
 	}
 }
 .zip .zip-shimmer {
-	background: linear-gradient(90deg, var(--tertiary) 30%, var(--label) 50%, var(--tertiary) 70%) 0 0 / 300% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
-	animation: zip-shimmer 1.8s linear infinite;
+	color: var(--label);
+	animation: zip-shimmer 1.8s ease-in-out infinite;
 }
 @keyframes zip-shimmer {
-	from {
-		background-position: 100% 0;
+	0%,
+	100% {
+		opacity: 0.72;
 	}
-	to {
-		background-position: -100% 0;
+	50% {
+		opacity: 1;
 	}
 }
 .zip .zip-timer {
