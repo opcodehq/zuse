@@ -537,6 +537,129 @@ async fn managed_refusals_are_not_retried_and_transport_retries_are_bounded() {
     server.abort();
 }
 
+/// ZUSE-303: on a credit model that cannot view images, an image message
+/// failed before reaching the server (`unsupported_images`), and so did
+/// every later message of the chat, because the image stays in its history.
+/// Both turns now reach the model, the image as a note; a model the catalog
+/// marks as viewing images still receives it.
+#[tokio::test]
+async fn an_image_never_fails_a_credit_model_turn_or_the_turns_after_it() {
+    use axum::routing::post;
+    let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = bodies.clone();
+    let row = |id: &str, images: bool| {
+        json!({"id":id,"label":id,"contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],
+            "inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000,"images":images})
+    };
+    let catalog = json!({"data":[row("fixture/model", false), row("fixture/vision", true)]});
+    let router = Router::new()
+        .route(
+            "/v1/inference/models",
+            get(move || {
+                let catalog = catalog.clone();
+                async move { Json(catalog) }
+            }),
+        )
+        .route(
+            "/v1/inference/responses",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    // The server's own rule: inline images only for a model
+                    // marked as viewing them.
+                    let image = body.to_string().contains("input_image");
+                    lock(&seen).push(body.clone());
+                    if image && body["model"] != "fixture/vision" {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"error":{"code":"unsupported_inference_input"}})),
+                        )
+                            .into_response();
+                    }
+                    completed_stream("ok")
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = Arc::new(Source {
+        rows: Mutex::new(vec![]),
+        mismatch: AtomicBool::new(false),
+        lifetime: CancellationToken::new(),
+    });
+    let models = HarnessModels::configured(
+        source,
+        Arc::new(NativeTransport::new().unwrap()),
+        [String::new(), String::new()],
+    )
+    .unwrap();
+    models
+        .set_hosted_managed_inference(
+            "computer".into(),
+            origin,
+            Arc::new(crate::harness_managed::FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
+    // The image message, as the runtime builds it from an attachment.
+    let image_turn = zuse_harness::Mail {
+        id: "m1".into(),
+        text: "What is in [Image 1]?".into(),
+        images: vec![zuse_harness::Image {
+            media_type: "image/png".into(),
+            data: "aW1hZ2UtYnl0ZXM=".into(),
+            path: Some("/home/zuse/uploads/Image_1.png".into()),
+        }],
+    }
+    .message();
+    let reply = zuse_harness::Message::text(zuse_harness::Role::Assistant, "ok");
+    let next_turn = zuse_harness::Message::text(zuse_harness::Role::User, "Thanks, and now?");
+    for (model, history) in [
+        ("managed/fixture/model", vec![image_turn.clone()]),
+        (
+            "managed/fixture/model",
+            vec![image_turn.clone(), reply.clone(), next_turn.clone()],
+        ),
+        ("managed/fixture/vision", vec![image_turn.clone()]),
+    ] {
+        let mut request = input(
+            "managed-root",
+            "managed-root",
+            model,
+            Arc::new(Budget::default()),
+        );
+        request.messages = Arc::new(history);
+        let output = models
+            .request(request)
+            .await
+            .unwrap_or_else(|error| panic!("{model} turn failed: {error}"));
+        assert_eq!(output.text, "ok");
+    }
+    let bodies = lock(&bodies).clone();
+    assert_eq!(bodies.len(), 3, "every turn reached the server once");
+    for body in &bodies[..2] {
+        let wire = body.to_string();
+        assert!(
+            !wire.contains("aW1hZ2UtYnl0ZXM="),
+            "image bytes sent: {wire}"
+        );
+        assert!(wire.contains(
+            "[Image not shown: fixture/model can't view images. Saved at /home/zuse/uploads/Image_1.png."
+        ));
+        assert!(wire.contains("What is in [Image 1]?"));
+    }
+    assert!(bodies[1].to_string().contains("Thanks, and now?"));
+    let vision = bodies[2].to_string();
+    assert!(vision.contains("data:image/png;base64,aW1hZ2UtYnl0ZXM="));
+    assert!(!vision.contains("Image not shown"));
+    models.shutdown().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn cli_credentials_reuse_provider_discovery_and_forward_model_ids() {
     let fixture = Fixture::new().await;

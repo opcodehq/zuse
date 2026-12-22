@@ -398,6 +398,7 @@ mod tests {
             price_version: "v1".into(),
             reasoning: vec![],
             plan_only: false,
+            images: false,
         };
         let store = crate::store::Store::from_pool(pool.clone()).with_inference(
             crate::inference::Inference::new(

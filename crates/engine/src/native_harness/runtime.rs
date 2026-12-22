@@ -95,7 +95,13 @@ pub(super) struct Attachments {
 }
 impl Attachments {
     fn inline(&self) -> Vec<Image> {
-        self.images.iter().map(|(_, image)| image.clone()).collect()
+        self.images
+            .iter()
+            .map(|(path, image)| Image {
+                path: Some(path.clone()),
+                ..image.clone()
+            })
+            .collect()
     }
 }
 async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
@@ -140,6 +146,7 @@ async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
         let snapshot = Image {
             media_type: media_type.unwrap_or(FILE_TYPE).into(),
             data: STANDARD.encode(bytes),
+            path: None,
         };
         match media_type {
             Some(_) => result.images.push((path.clone(), snapshot)),

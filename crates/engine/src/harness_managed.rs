@@ -29,6 +29,11 @@ struct Model {
     reasoning: Vec<String>,
     input_micros_per_million: u64,
     output_micros_per_million: u64,
+    /// The model views images. Absent (an older server, or a model the
+    /// operator has not marked) means it does not: its requests carry a note
+    /// in place of each image rather than failing.
+    #[serde(default)]
+    images: bool,
 }
 struct Cached {
     at: Instant,
@@ -273,7 +278,7 @@ impl ManagedModels {
             authentication: Authentication::ManagedInference,
             betas: vec![],
             capabilities: Capabilities {
-                images: false,
+                images: model.images,
                 tools: true,
                 reasoning: !model.reasoning.is_empty(),
                 prompt_cache: false,

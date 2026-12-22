@@ -344,6 +344,9 @@ pub(crate) fn task_end(status: &Value, stopped_by_person: bool, retried: bool) -
         _ if FailureClass::from_error_code(code) == Some(FailureClass::CliModelUnsupported) => {
             "The agent on this computer can't run the chosen model. Pick another model in Zuse, then send this again."
         }
+        _ if FailureClass::from_error_code(code) == Some(FailureClass::UnsupportedInput) => {
+            "This model can't take part of this request (an image, tools or that reasoning level). Pick another model in Zuse, then send this again."
+        }
         // Never ran: refused or expired before the computer took it.
         (None | Some("queued"), _) => TRY_AGAIN,
         _ => STOPPED_EARLY,

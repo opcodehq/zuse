@@ -791,3 +791,78 @@ async fn responses_websocket_falls_back_to_http_sse_when_upgrade_is_rejected() {
     server.await.unwrap();
     transport.close().await;
 }
+/// ZUSE-303: an image in the history of a route that cannot view images
+/// failed the image turn and every later turn (`unsupported_images`). Each
+/// image now reaches the model as a short note, in every protocol.
+#[test]
+fn images_reach_a_route_without_vision_as_a_note_not_a_failure() {
+    let image = |path: Option<&str>| {
+        let mut part = json!({"type":"image","image":"aW1hZ2U=","mediaType":"image/png"});
+        if let Some(path) = path {
+            part["path"] = json!(path);
+        }
+        part
+    };
+    let user = |parts: Vec<Value>| Message {
+        role: Role::User,
+        content: Value::Array(parts).into(),
+        metadata: Default::default(),
+    };
+    let mut request = input();
+    request.messages = Arc::new(vec![
+        Message::text(Role::System, "instructions"),
+        // The earlier image turn, still in the durable history.
+        user(vec![
+            json!({"type":"text","text":"What is in this?"}),
+            image(Some("/uploads/Image_1.png")),
+        ]),
+        Message {
+            role: Role::Assistant,
+            content: json!([{"type":"tool-call","toolCallId":"call_1","toolName":"read_image","input":{"path":"/uploads/b.png"}}]).into(),
+            metadata: Default::default(),
+        },
+        Message {
+            role: Role::Tool,
+            content: json!([{"type":"tool-result","toolCallId":"call_1","toolName":"read_image","output":{"type":"content","value":[{"type":"text","text":"Read /uploads/b.png"},{"type":"image","data":{"type":"data","data":"aW1hZ2U="},"mediaType":"image/png"}]}}]).into(),
+            metadata: Default::default(),
+        },
+        // The next turn: text only.
+        user(vec![json!({"type":"text","text":"And now?"}), image(None)]),
+    ]);
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Messages,
+        Protocol::ChatCompletions,
+        Protocol::GenerateContent,
+    ] {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        route.capabilities.images = false;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        let body = request::body(&request, &credential).expect("no unsupported_images");
+        let wire = body.to_string();
+        assert!(!wire.contains("aW1hZ2U="), "{protocol:?}: image bytes sent");
+        assert!(!wire.contains("input_image") && !wire.contains("\"base64\""));
+        assert!(wire.contains(
+            "[Image not shown: fixture can't view images. Saved at /uploads/Image_1.png. Tell the user you couldn't see it.]"
+        ));
+        assert!(wire.contains("Read /uploads/b.png"), "tool text kept");
+        assert_eq!(wire.matches("Image not shown").count(), 3, "{protocol:?}");
+    }
+    // A route that views images still receives them.
+    let credential = Credential {
+        connection_id: "account".into(),
+        access_token: "unused".into(),
+        authorization_generation: 0,
+        route: Route::subscription("chatgpt").unwrap(),
+    };
+    assert!(credential.route.capabilities.images);
+    let wire = request::body(&request, &credential).unwrap().to_string();
+    assert!(wire.contains("data:image/png;base64,aW1hZ2U="));
+    assert!(!wire.contains("Image not shown"));
+}
