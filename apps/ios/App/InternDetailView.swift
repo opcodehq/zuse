@@ -141,7 +141,7 @@ struct InternDetailView: View {
         ContentUnavailableView {
           Label("Intern removed", systemImage: "trash")
         } description: {
-          Text("This Intern is no longer on \(workspace.connectedComputer ?? "this computer").")
+          Text("This Intern is no longer on \(workspace.internsComputerName ?? "this computer").")
         } actions: {
           Button("Back to chats", action: close)
         }

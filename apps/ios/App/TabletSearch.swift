@@ -27,7 +27,7 @@ import ZuseCore
       workspace.isCloudActive
       ? []
       : workspace.listedSessions.filter {
-        !workspace.internKeepsChat($0.id)
+        !workspace.internKeepsChat($0.id, threadId: $0.threadId)
           && (matches($0.title) || matches(names[$0.projectId] ?? ""))
       }
     clouds = workspace.cloudChats.filter {
@@ -174,7 +174,9 @@ import ZuseCore
       }
       if shows(.chats) {
         let sessions =
-          workspace.listedSessions.filter { !workspace.internKeepsChat($0.id) }
+          workspace.listedSessions.filter {
+            !workspace.internKeepsChat($0.id, threadId: $0.threadId)
+          }
         let clouds = workspace.cloudChats.filter { !$0.isArchived }
         if !sessions.isEmpty || !clouds.isEmpty {
           group("Recent chats")

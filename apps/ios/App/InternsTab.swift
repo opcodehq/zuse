@@ -167,7 +167,7 @@ struct InternsListView: View {
   /// Nothing made yet and nothing in the way of making one.
   private var firstRun: Bool {
     filter != .archived && store.interns.isEmpty && (store.preview || store.available)
-      && (store.loaded || store.preview)
+      && (store.loaded || store.preview) && store.loadProblem == nil
       && (store.preview || workspace.connectionState == "Connected")
   }
 
@@ -200,11 +200,16 @@ struct InternsListView: View {
         detail: "Interns you archive show up here, ready to resume.")
     } else if store.available && !store.loaded {
       LoadingRows().padding(.top, -60)
+    } else if store.interns.isEmpty, let problem = store.loadProblem {
+      InternsEmptyState(
+        symbol: "exclamationmark.triangle", title: "Couldn’t load Interns",
+        detail: "\(workspace.internsComputerName ?? "This computer") didn’t send its Interns "
+          + "(\(problem)). Retrying automatically.")
     } else if workspace.connectionState == "Connected" && !store.available && !store.preview {
       InternsEmptyState(
         symbol: "arrow.down.circle", title: "Update Zuse to use Interns",
         detail:
-          "\(workspace.connectedComputer ?? "This computer") runs a version of Zuse without Interns."
+          "\(workspace.internsComputerName ?? "This computer") runs a version of Zuse without Interns."
       )
     } else if store.interns.isEmpty && (store.available || store.preview) {
       InternFirstRun { idea in
@@ -540,7 +545,7 @@ struct NewInternSheet: View {
   private func loadCatalog() async {
     var providers: [ModelProvider] = []
     #if DEBUG
-      if workspace.interns.preview {
+      if workspace.internHome.preview {
         providers = (try? WorkspaceModel.previewModelCatalog()) ?? []
       }
     #endif
@@ -577,7 +582,7 @@ struct NewInternSheet: View {
     Task {
       defer { creating = false }
       do {
-        let id = try await workspace.interns.create(draft)
+        let id = try await workspace.internHome.create(draft)
         created(id)
       } catch {
         failure = error.localizedDescription
