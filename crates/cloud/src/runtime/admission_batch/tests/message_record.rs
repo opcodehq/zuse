@@ -870,10 +870,14 @@ async fn a_reply_carries_its_message_and_acts_name_messages() {
     let mut never = failed;
     never.message_id = "never-sent".into();
     assert_eq!(
-        send(&f, m::act_request("click-4", &never, Verb::Dismiss), f.now + 6)
-            .await
-            .unwrap_err()
-            .code,
+        send(
+            &f,
+            m::act_request("click-4", &never, Verb::Dismiss),
+            f.now + 6
+        )
+        .await
+        .unwrap_err()
+        .code,
         "cloud_task_queue_not_found"
     );
     f.close().await;
@@ -886,7 +890,9 @@ async fn each_part_can_be_turned_off_without_another_release() {
     use crate::runtime::messages::{Part, Parts};
     let mut f = idle().await;
     let off = |f: &mut Fixture, parts: &[Part]| {
-        std::sync::Arc::get_mut(&mut f.control).unwrap().message_parts = Parts::without(parts);
+        std::sync::Arc::get_mut(&mut f.control)
+            .unwrap()
+            .message_parts = Parts::without(parts);
     };
     off(&mut f, &[Part::Records]);
     let page = history(&f).await;
