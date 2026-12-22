@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 47 | 13 | 30 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 48 | 13 | 30 | 5 (ZAP-16, 17, 19, 49, 52); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 19 | 11 | 7 | 1 (UPD-15) |
@@ -32,7 +32,7 @@ Status counts come from each file's Invariants table:
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
-| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 3 | 1 | 4 (VER-5, 6, 7, 8) |
+| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 9 | 3 | 2 | 4 (VER-5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
 | Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
