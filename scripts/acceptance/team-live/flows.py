@@ -189,10 +189,10 @@ def seed_scope(scope, key):
 def connect_chat_app(project):
     """Connect the fixture chat-app workspace to the owner's personal account,
     as Settings and a browser tab do together."""
-    if must("chat app", checks.as_person(OWNER, "/v1/cloud/slack"))["connections"]:
+    if must("chat app", checks.as_person(OWNER, "/v1/cloud/slack", scope=None))["connections"]:
         return
     begun = must("chat app connect", checks.as_person(OWNER, "/v1/cloud/slack/connect", "POST", {
-        "workspaceId": "personal", "projectId": project, "agent": "claude-code", "model": ""}))
+        "workspaceId": "personal", "projectId": project, "agent": "claude-code", "model": ""}, scope=None))
     # The link is HTTPS, which loopback has not: the tab goes in over HTTP.
     link = urlsplit(begun["url"])
     state = parse_qs(link.query)["state"][0]
@@ -204,11 +204,11 @@ def connect_chat_app(project):
         raise RuntimeError(f"seeding the local stack: the chat app's sign-in answered {status}")
     scopes = parse_qs(urlsplit(headers["Location"]).query)["scope"][0]
     browser(f"{API}/slack/oauth/callback?state={state}&code={quote(scopes)}", headers={"Cookie": cookie})
-    pending = must("chat app", checks.as_person(OWNER, "/v1/cloud/slack"))["pending"]
+    pending = must("chat app", checks.as_person(OWNER, "/v1/cloud/slack", scope=None))["pending"]
     if not pending:
         raise RuntimeError("seeding the local stack: the chat app's sign-in never waited for the owner")
     must("chat app confirm", checks.as_person(OWNER, "/v1/cloud/slack/confirm", "POST", {
-        "pendingId": pending[0]["pendingId"], "accept": True}))
+        "pendingId": pending[0]["pendingId"], "accept": True}, scope=None))
 
 
 def chat_event(nonce, thread=None):

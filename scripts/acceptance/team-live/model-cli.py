@@ -10,11 +10,17 @@ is decided here from the message alone, first match wins:
 - `live-call-tool` with an `mcp__…` word: that MCP tool is called for real;
 - "question tool": one sentence of hello, then one question through the
   question tool; the reply after the answer repeats the answer;
-- "Run the shell command `X`": a shell call that shows as running. `sleep N`
+- "Start one worker thread now. Its objective: X When it reports": the Intern's
+  own delegate command, called for real with the placement its brief names;
+- a thread's report (it names a `gate-worker-…` token): the reply passes on
+  the token;
+- "run the shell command `X`": a shell call that shows as running. `sleep N`
   is not slept through: it ends when a message arrives for the turn, or after
   N seconds, so a steer or a queued message is taken up at the next step,
-  as the CLI does, without the wait. Any other command runs for real, after
-  the owner allows it when the run asks before acting;
+  as the CLI does, without the wait. `sleep N; Y` waits at most
+  NAP_SECONDS, then runs Y. Any other command runs for real, after the owner
+  allows it when the run asks before acting; a request to "report the output"
+  is answered with it;
 - "single word: X": the reply is X, followed by the model that answered and
   any "code word" a steered message asked for;
 - anything else: the fixture's reply.
@@ -36,6 +42,7 @@ from uuid import uuid4
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
 THINK_SECONDS = 2.0
+NAP_SECONDS = 15.0
 OUT = threading.Lock()
 
 
@@ -304,11 +311,23 @@ class Cli:
                                   capture_output=True, text=True, timeout=30)
             answer["reply"] = f"Fixture fork push exited {push.returncode}."
         reply = answer["reply"]
-        if self.tools and "question tool" in text:
+        # An owner who wrote "Never ask questions" into the Intern's purpose gets none.
+        if self.tools and "question tool" in text and not re.search(
+                r"never ask questions", argument("--append-system-prompt") or "", re.I):
             reply = self.question()
         steered = []
-        if self.tools and (command := re.search(r"Run the shell command `([^`]+)`", text)):
-            steered = self.shell(command.group(1), taken)
+        # An Intern's turn restates its board and open requests first; only
+        # what follows is new.
+        said = text.rpartition("\n## User message\n")[2]
+        if self.tools and (objective := re.search(
+                r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
+            reply = self.delegate(objective.group(1))
+        elif self.tools and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
+            steered, output = self.shell(command.group(1), taken)
+            if "report the output" in said:
+                reply = f"Status: done. The output is: {output}"
+        elif token := re.search(r"gate-worker-[0-9a-f]+", said):
+            reply = f"The thread reported: {token.group()}"
         words = re.findall(r"single word: (\w+)", text)
         for each in steered:
             words += re.findall(r"single word: (\w+)", each)
@@ -333,20 +352,42 @@ class Cli:
         self.result_of(tool_id, f"The owner answered: {chosen}")
         return f"Hello back. Your answer was: {chosen}"
 
+    def delegate(self, objective):
+        """Start a worker thread as an Intern does: its delegate command."""
+        brief = argument("--append-system-prompt") or ""
+        intern = re.search(r'internId "([^"]+)"', brief)
+        place = re.search(r'deviceId "([^"]+)", spaceId "([^"]+)"', brief)
+        if not intern or not place:
+            return "I have no brief that names a place for a thread."
+        command = f"gate-{uuid4().hex}"
+        arguments = {"commandId": command, "internId": intern.group(1), "action": {
+            "type": "delegate", "base": "origin/main",
+            "model": {"harness": "claude-code", "model": self.model},
+            "worker": {"chatId": f"zapper-worker-{command}", "deviceId": place.group(1),
+                       "spaceId": place.group(2), "objective": objective, "followups": 0}}}
+        tool = "mcp__zuse__intern_command"
+        tool_id = self.use(tool, arguments)
+        result = call_tool(tool, arguments)
+        failed = result.get("isError", False)
+        self.result_of(tool_id, result.get("content", []), failed)
+        return "The thread could not start." if failed else "I started the thread."
+
     def shell(self, command, taken):
-        """Run `command` as the shell tool; returns the messages steered in while it ran."""
+        """Run `command` as the shell tool; returns the messages steered in
+        while it ran, and its output."""
         tool_input = {"command": command, "description": "Scripted shell call"}
         tool_id = self.use("Bash", tool_input)
         # As the CLI does, a command that only reads or waits runs unasked.
         harmless = command.split()[0] in ("sleep", "echo", "pwd", "ls", "cat", "true", "date")
         if self.asks and not harmless and self.ask("Bash", tool_input).get("behavior") != "allow":
             self.result_of(tool_id, "The owner did not allow this command.", failed=True)
-            return []
-        nap = re.fullmatch(r"sleep (\d+(?:\.\d+)?)", command.strip())
+            return [], ""
+        nap = re.fullmatch(r"sleep (\d+(?:\.\d+)?)(?:; (.+))?", command.strip())
+        output = ""
         if nap:
-            self.wait(lambda: bool(self.waiting), float(nap.group(1)))
-            output = ""
-        else:
+            seconds, command = float(nap.group(1)), nap.group(2)
+            self.wait(lambda: bool(self.waiting), min(seconds, NAP_SECONDS) if command else seconds)
+        if command:
             ran = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
             output = (ran.stdout + ran.stderr).strip()
         self.result_of(tool_id, output)
@@ -362,7 +403,7 @@ class Cli:
         if steered:
             # The step that reads a steered message takes a model a moment.
             self.wait(lambda: False, THINK_SECONDS)
-        return steered
+        return steered, output
 
 
 if "--version" in sys.argv:
