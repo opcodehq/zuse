@@ -209,19 +209,17 @@ impl RuntimeControl {
             return Ok(false);
         };
         let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
-        match self
+        if let Err(error) = self
             .task_command_wake_tx(&mut attempt, workspace, actor, &command, now)
             .await
         {
-            Ok(_) => attempt.commit().await?,
-            Err(error) => {
-                attempt.rollback().await?;
-                tracing::info!(workspace = %id, code = error.code, "Queued message still waits for its computer to wake");
-                return Ok(false);
-            }
+            attempt.rollback().await?;
+            tracing::info!(workspace = %id, code = error.code, "Queued message still waits for its computer to wake");
+            return Ok(false);
         }
         sqlx::query("UPDATE zuse_rust_task_command_actions SET acceptance=jsonb_set(acceptance,'{wake,state}','\"waking\"') WHERE workspace_id=$1 AND acceptance->'wake'->>'state'='held'")
-            .bind(id).execute(&mut **tx).await?;
+            .bind(id).execute(&mut *attempt).await?;
+        attempt.commit().await?;
         Ok(true)
     }
     async fn promote_task_queue(&self, job: &Value, now: i64) -> Result<(), ApiError> {
