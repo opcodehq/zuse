@@ -28,6 +28,8 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / ".context/native-type
 DIST = ROOT / ".context/dist-live"
 PORT = int(os.environ.get("ZUSE_TEAM_LIVE_PORT", "18540"))
 API = f"http://127.0.0.1:{PORT}"
+# On Linux the API listens behind link.py, which can cut a connection to it.
+API_PORT = PORT + 2 if sys.platform == "linux" else PORT
 DIRECTORY = f"http://127.0.0.1:{PORT + 1}"
 DB = database_url(DATABASE) + f"&options=-csearch_path%3D{SCHEMA}"
 # The cargo profile the stack is built with (CI builds with `ci`).
@@ -123,7 +125,7 @@ def local_environment(closure_workspaces=()):
         "ZUSE_WORKOS_API_BASE": DIRECTORY, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1",
         "API_ISSUER": API, "ZUSE_API_URL": API, "ZUSE_CLOUD_API_URL": API,
         "CLOUD_PUBLIC_API_URL": API, "ZUSE_CLOUD_PUBLIC_ORIGIN": API,
-        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": f"127.0.0.1:{PORT}",
+        "ZUSE_CLOUD_DATABASE_URL": DB, "ZUSE_CLOUD_LISTEN": f"127.0.0.1:{API_PORT}",
         "ZUSE_CLOUD_RELEASE_DATABASE_URL": DB,
         "ZUSE_CLOUD_ACCESS_POLICY": "entitled", "ZUSE_CLOUD_RUNTIME_WRITES": "true",
         "ZUSE_CLOUD_ACCOUNT_EVENTS": "true",
@@ -279,6 +281,8 @@ def stack(run_clients, closure_workspaces=()):
         for organization in (SOLO_WORKSPACE, *closure_workspaces):
             subprocess.run([str(CLOUD), "billing-enroll", "--owner", f"organization:{organization}"],
                            env=env, check=True)
+        if API_PORT != PORT:
+            start("link", sys.executable, HERE / "link.py", str(PORT), str(API_PORT), STATE)
         start("api", CLOUD, "serve")
         wait_http(f"{API}/readyz")
         start("worker", CLOUD, "worker", "--poll-interval-ms", "250")

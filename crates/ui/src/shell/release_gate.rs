@@ -39,13 +39,15 @@
 //! 16. the model picker on a sleeping computer lists models and takes one;
 //! 17. a queued message goes with Send next exactly once, no stale revision.
 //!
-//! Flows 18-20 pull a fault switch on the stack (`faults`), so they run on
+//! Flows 18-21 pull a fault switch on the stack (`faults`), so they run on
 //! the local target only and are skipped on staging:
 //! 18. the runtime is killed mid-turn: nothing is lost or delivered twice;
 //! 19. the model fails, sends nothing or sends only keepalives: tried again
 //!     once, then shown with a Retry that works;
 //! 20. an image sent to a model that cannot view images gets a reply, and so
-//!     does the message after it.
+//!     does the message after it;
+//! 21. the app's connection drops mid-turn: the reply that finished meanwhile
+//!     shows once it is back.
 //!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
@@ -908,5 +910,14 @@ fn flow_20_image_on_text_only_model(cx: &mut TestAppContext) {
         "20 Image on a text-only model",
         cx,
         faults::image_on_text_only_model,
+    );
+}
+
+#[gpui::test]
+fn flow_21_connection_drops_mid_turn(cx: &mut TestAppContext) {
+    run(
+        "21 Connection drops mid-turn",
+        cx,
+        faults::connection_drops_mid_turn,
     );
 }

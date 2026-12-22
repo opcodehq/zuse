@@ -1,4 +1,4 @@
-//! Flows 18-20: what a person sees when something under the chat breaks. Each
+//! Flows 18-21: what a person sees when something under the chat breaks. Each
 //! breaks it through the target's fault switches ([`Gate::fault`]), so they run
 //! on the local stack; the other two breakages are everyday flows: a computer
 //! asleep under a waiting question (15) and a server restart (3 and 9).
@@ -133,6 +133,57 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
             format!("{ran_second} times"),
         )?;
         gate.clean("the restart of the runtime")
+    })
+}
+
+/// Flow 21: the app's connection drops while a turn runs, and the turn ends
+/// before it is back. The reply shows without anything being sent again, the
+/// chat reads as connected, and the next message is answered.
+pub(super) fn connection_drops_mid_turn(gate: &mut Gate) -> Result<(), String> {
+    on_chat(gate, None, |gate, _| {
+        const COMMAND: &str = "sleep 8";
+        const AWAY: &str = "15";
+        let tag = format!("away{}", team_intern::nonce());
+        let before = gate.screen().assistant.join("\n");
+        let how = gate.send(&format!(
+            "{tag}: Run the shell command `{COMMAND}` and then reply with the single word: kept."
+        ))?;
+        gate.note(format!("asked for a task: {how}"));
+        gate.running(COMMAND)?;
+        gate.fault("drop-connection", &[AWAY])?;
+        gate.wait_clean(
+            "the chat notices that its connection dropped",
+            Duration::from_secs(12),
+            |gate| match gate.screen() {
+                screen if screen.live == Some(false) => Ok(()),
+                screen => Err(screen.brief()),
+            },
+        )?;
+        let shown = gate.screen().brief();
+        gate.note(format!("while disconnected: {shown}"));
+        gate.said(
+            "kept",
+            &before,
+            "the reply that finished while disconnected shows once the connection is back",
+        )?;
+        gate.wait_clean(
+            "the chat is connected again, with no strip",
+            Duration::from_secs(60),
+            |gate| match gate.screen() {
+                screen if screen.live == Some(true) && screen.strip.is_none() => Ok(()),
+                screen => Err(screen.brief()),
+            },
+        )?;
+        let shown = gate.copies(&tag);
+        let (ran, _) = gate.prompts(&tag)?;
+        gate.expect(
+            "the message is in the conversation once and reached the model once",
+            shown == 1 && ran == 1,
+            format!("{shown} copies, {ran} times"),
+        )?;
+        let next = format!("next{}", team_intern::nonce());
+        gate.ask_word(&next, "again", "a message after the drop gets its reply")?;
+        gate.clean("the connection came back")
     })
 }
 

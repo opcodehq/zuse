@@ -10,6 +10,9 @@
         sends nothing), keepalive (sends only keepalives), error (its stream
         says server_error), unavailable (answers 502), or ok (clears the
         switch)
+    flows.py fault drop-connection <seconds>   the app's connections to the
+        server are cut and new ones refused for that long; the server and the
+        computers stay up and connected (link.py)
     flows.py fault prompts <text>   how often a model was given a message
         containing <text>, and how many images came with it (a reading, not a
         fault)
@@ -45,6 +48,22 @@ def kill_runtime(workspace):
     return {"killed": int(killed)}
 
 
+def drop_connection(seconds):
+    # The gate ran this through a shell: the app is the nearest test process.
+    pid = os.getpid()
+    while not Path(f"/proc/{pid}/comm").read_text().startswith("zuse_ui"):
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        if pid <= 1:
+            raise SystemExit("drop-connection is run by the gate: no app process above this one")
+    order = STATE / "link-cut.json"
+    draft = order.with_suffix(".new")
+    draft.write_text(json.dumps({"pid": pid, "until": time.time() + float(seconds)}))
+    draft.rename(order)
+    while order.exists():
+        time.sleep(0.02)
+    return {"cut": pid, "seconds": float(seconds)}
+
+
 def model(mode, count="1"):
     return json_http(f"{DIRECTORY}/fixture/model-fault", {"mode": mode, "count": int(count)})
 
@@ -57,7 +76,7 @@ def prompts(text):
 
 
 def main(arguments):
-    switches = {"kill-runtime": kill_runtime, "model": model, "prompts": prompts}
+    switches = {"kill-runtime": kill_runtime, "drop-connection": drop_connection, "model": model, "prompts": prompts}
     if not arguments or arguments[0] not in switches:
         print(__doc__)
         return 2

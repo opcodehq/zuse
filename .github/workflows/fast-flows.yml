@@ -94,6 +94,8 @@ jobs:
       - name: Run the flows on the loopback stack
         env:
           ZUSE_FAST_FLOWS_NO_BUILD: '1'
+          # Side by side: the flows mostly wait, on a watch window or a sleep.
+          ZUSE_FAST_FLOWS_STACKS: '4'
           FLOWS: ${{ inputs.flows }}
         run: |
           # shellcheck disable=SC2086
@@ -104,10 +106,8 @@ jobs:
         with:
           name: fast-flows-logs
           path: |
-            .context/fast-flows/*.log
-            .context/fast-flows/launch.out
-            .context/fast-flows/model-wire.log
-            .context/fast-flows/runtime-logs/*.log
+            .context/fast-flows/**/*.log
+            .context/fast-flows/**/launch.out
           if-no-files-found: ignore
           retention-days: 7
       - name: Record source fingerprints for the build cache

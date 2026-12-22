@@ -42,7 +42,7 @@ from uuid import uuid4
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
 THINK_SECONDS = 2.0
-NAP_SECONDS = 30.0
+NAP_SECONDS = 60.0
 OUT = threading.Lock()
 
 

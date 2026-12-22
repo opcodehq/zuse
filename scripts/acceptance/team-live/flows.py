@@ -56,6 +56,7 @@ FLOWS = {
     18: "flow_18_runtime_killed_mid_turn",
     19: "flow_19_model_stops_responding",
     20: "flow_20_image_on_text_only_model",
+    21: "flow_21_connection_drops_mid_turn",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
