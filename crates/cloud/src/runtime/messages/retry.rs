@@ -181,10 +181,20 @@ mod tests {
 
     #[test]
     fn only_an_attempt_that_may_have_worked_was_cut_off() {
-        for cause in ["runtime-process-lost", "stalled", "harness_crash", "unknown"] {
+        for cause in [
+            "runtime-process-lost",
+            "stalled",
+            "harness_crash",
+            "unknown",
+        ] {
             assert!(cut_off(Some(cause)), "{cause}");
         }
-        for cause in [Some("not_started"), Some("auth_failed"), Some("model_capacity"), None] {
+        for cause in [
+            Some("not_started"),
+            Some("auth_failed"),
+            Some("model_capacity"),
+            None,
+        ] {
             assert!(!cut_off(cause), "{cause:?}");
         }
         assert!(LOST.iter().all(|code| {

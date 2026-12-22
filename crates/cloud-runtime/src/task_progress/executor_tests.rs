@@ -368,6 +368,52 @@ async fn exercise_asset_turn(stop_inputs: bool) {
         .await
         .unwrap();
         assert_eq!(harness.requests.lock().unwrap().len(), 1);
+        // The next attempt at that message: the agent hears it was cut off,
+        // the transcript keeps the one message as it was written.
+        let mut again = serde_json::to_value(&later).unwrap();
+        again["commandId"] = json!("later-message:2");
+        again["runtimeBinding"]["cutOff"] = json!(true);
+        let again: CloudSessionCommand = serde_json::from_value(again).unwrap();
+        let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
+        let taken = mailbox
+            .apply(&sealed(&key, &again, 4))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            taken.state,
+            zuse_protocol::cloud_commands::AcknowledgmentState::Applied
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while harness.requests.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let prompt = harness.requests.lock().unwrap()[1].prompt.clone();
+        assert!(
+            prompt.starts_with("Your last turn was interrupted"),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with("read attachment"), "{prompt}");
+        let written: Vec<_> = core
+            .chat_runtime
+            .reopen("session")
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.id == "later-message")
+            .map(|entry| serde_json::to_string(&entry.parts).unwrap())
+            .collect();
+        assert_eq!(written.len(), 1);
+        assert!(
+            written[0].contains("read attachment") && !written[0].contains("earlier attempt"),
+            "{}",
+            written[0]
+        );
     } else {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

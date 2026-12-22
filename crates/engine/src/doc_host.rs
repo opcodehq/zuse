@@ -8177,7 +8177,7 @@ mod consumed_pending_tests {
             .insert(entry.id.clone());
         store.mark_processed(&entry.id).unwrap();
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(lock(&host.inner.executing).contains(&entry.id));
         handle
             .doc
@@ -8187,7 +8187,7 @@ mod consumed_pending_tests {
         assert!(!host.reject_consumed_pending(&handle, &stale[0]).unwrap());
         // The first drain is finished: the live slot is free, but a second
         // drain holding the old Pending snapshot must still lose the claim.
-        assert!(!host.claim_command_execution(&stale[0].id).unwrap());
+        assert!(!host.claim_command_execution(&stale[0].id, false).unwrap());
         assert!(!lock(&host.inner.executing).contains(&entry.id));
         assert_eq!(
             handle.doc.read_commands().unwrap()[0].status,
@@ -8210,11 +8210,30 @@ mod consumed_pending_tests {
         );
         // A genuinely new command owns the slot until its executor releases
         // it; a losing contender must not clear that ownership.
-        assert!(host.claim_command_execution("fresh-command").unwrap());
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        // A server-admitted run is claimed just before its agent gets it: a
+        // crash while it is prepared leaves it to run after the restart.
+        assert!(host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.inner.store.is_processed("late-command").unwrap());
+        lock(&host.inner.executing).remove("late-command");
+        host.inner.store.mark_processed("late-command").unwrap();
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(
+            host.claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(lock(&host.inner.executing).contains("fresh-command"));
         lock(&host.inner.executing).remove("fresh-command");
-        assert!(!host.claim_command_execution("fresh-command").unwrap());
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(!lock(&host.inner.executing).contains("fresh-command"));
         host.shutdown_workers().await;
     }
