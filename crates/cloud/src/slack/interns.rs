@@ -294,10 +294,72 @@ impl Slack {
             })
             .collect())
     }
-    async fn route_mention(
+    /// Whether a Slack user with no linked Zuse member is a person in the
+    /// installed Slack workspace. Slack is asked once per request (`users.info`)
+    /// and the answer rides with it. Bots and the app itself are ignored;
+    /// guests and people from another team (Slack Connect) are outsiders.
+    pub(super) async fn slack_sender(
         &self,
         e: &mut Event,
-        access: &Access,
+        token: &str,
+        bot: &str,
+    ) -> Result<SlackSender, ApiError> {
+        if e.workspace_member {
+            return Ok(SlackSender::Member);
+        }
+        if e.user == bot {
+            return Ok(SlackSender::Ignored);
+        }
+        let user = match self
+            .call(token, "users.info", json!({"user":e.user}))
+            .await?
+        {
+            Ok(info) => info["user"].clone(),
+            // Slack doesn't know them from this workspace.
+            Err(_) => return Ok(SlackSender::Outsider),
+        };
+        let sender = sender_kind(&user, &e.team);
+        if sender == SlackSender::Member {
+            e.workspace_member = true;
+        }
+        Ok(sender)
+    }
+    /// What a request from an unlinked member of the installed Slack
+    /// workspace runs as on `workspace`: the team Intern's owner, exactly as
+    /// every turn of a team Intern does (`WorkspaceChat::acting_person`), so
+    /// the owner's seat, plan and limits apply. A personal Intern stays its
+    /// owner's alone.
+    pub(super) async fn intern_owner_access(
+        &self,
+        scope_owner: &str,
+        workspace: &str,
+    ) -> Result<Access, ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        )
+        .bind(workspace)
+        .bind(scope_owner)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        if !chat.team_intern() {
+            return Err(ApiError::forbidden(PERSONAL_INTERN));
+        }
+        let owner = chat.runtime_actor()?;
+        crate::access::for_member(
+            &self.app,
+            scope_owner,
+            owner,
+            chat.scope().organization_id(),
+            "slack_intern_owner_access_denied",
+        )
+        .await
+    }
+    pub(super) async fn route_mention(
+        &self,
+        e: &mut Event,
+        acting: Acting<'_>,
         routes: &[Route],
     ) -> Result<Option<String>, ApiError> {
         let current = self.channel_routes(e).await?;
@@ -311,10 +373,28 @@ impl Slack {
                 continue;
             }
             if !by_workspace.contains_key(&route.workspace) {
-                let snapshots = match runtime.workspace_interns(&route.workspace, access).await {
+                // An unlinked sender sees each computer's Interns as its owner.
+                let owner;
+                let access = match acting {
+                    Acting::Sender(access) => Ok(access),
+                    Acting::Owner(scope_owner) => {
+                        owner = self
+                            .intern_owner_access(scope_owner, &route.workspace)
+                            .await;
+                        owner.as_ref().map_err(Clone::clone)
+                    }
+                };
+                let snapshots = match access {
+                    Ok(access) => runtime.workspace_interns(&route.workspace, access).await,
+                    Err(error) => Err(error),
+                };
+                let snapshots = match snapshots {
                     Ok(snapshots) => snapshots,
                     Err(error) if error.status.is_client_error() => {
-                        denied = Some(refusal(&error));
+                        denied = Some(match acting {
+                            Acting::Sender(_) => refusal(&error),
+                            Acting::Owner(_) => unlinked_refusal(&error),
+                        });
                         Vec::new()
                     }
                     Err(error) => return Err(error),
@@ -375,7 +455,9 @@ impl Slack {
         use zuse_protocol::cloud_task_commands as wire;
         let routes = std::mem::take(&mut e.intern_routes);
         if !routes.is_empty()
-            && let Some(message) = self.route_mention(e, access, &routes).await?
+            && let Some(message) = self
+                .route_mention(e, Acting::Sender(access), &routes)
+                .await?
         {
             self.progress(e, token, &message).await?;
             return self.save(e, "done", 0).await;
@@ -388,8 +470,8 @@ impl Slack {
         if !bound {
             return self.save(e, "done", 0).await;
         }
-        // The sender is a mapped member here: a refusal is never fixed by
-        // connecting Slack again, so it never asks for that.
+        // A refusal is never fixed by connecting Slack, so it never asks
+        // for that.
         let intern = match self.cloud_intern(access, &workspace, &intern_id).await {
             Ok(z) => z,
             Err(error) if error.status.is_client_error() => {
@@ -581,8 +663,59 @@ impl Slack {
         .await
     }
 }
-/// Asked of a Slack user we cannot map to a Zuse account.
-pub(super) const CONNECT: &str = "Connect your Slack account from Zuse → Settings → Cloud → Slack so this Intern knows you're on its team, then send this request again.";
+/// Who a request to an Intern is checked as.
+#[derive(Clone, Copy)]
+pub(super) enum Acting<'a> {
+    /// A linked member, with their own access.
+    Sender(&'a Access),
+    /// An unlinked person in the installed Slack workspace, acting as each
+    /// routed team Intern's owner in this install's Zuse workspace.
+    Owner(&'a str),
+}
+/// A Slack sender with no linked Zuse member.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SlackSender {
+    /// A person in the installed Slack workspace: they may message its team
+    /// Interns.
+    Member,
+    /// A guest, someone from another Slack team, or a deactivated account.
+    Outsider,
+    /// A bot or app: never answered.
+    Ignored,
+}
+/// Reads a `users.info` user. Only full members whose team is the installed
+/// team count; Slack Connect people keep their own team's id.
+pub(super) fn sender_kind(user: &Value, team: &str) -> SlackSender {
+    if user["is_bot"] == true || user["is_app_user"] == true {
+        return SlackSender::Ignored;
+    }
+    if user["team_id"].as_str() != Some(team)
+        || user["deleted"] == true
+        || user["is_restricted"] == true
+        || user["is_ultra_restricted"] == true
+        || user["is_stranger"] == true
+    {
+        return SlackSender::Outsider;
+    }
+    SlackSender::Member
+}
+/// Told to someone outside the installed Slack workspace who messages an
+/// Intern: a guest or a person from another team.
+pub(super) const OUTSIDER: &str = "Only members of this Slack workspace can message this Intern.";
+/// Told to an unlinked person who messages a personal Intern.
+pub(super) const PERSONAL: &str =
+    "This is a personal Intern, so only the person who created it can message it.";
+const PERSONAL_INTERN: &str = "slack_personal_intern";
+/// Told to an unlinked person when the Intern's owner can't run it.
+pub(super) fn unlinked_refusal(error: &ApiError) -> &'static str {
+    if error.code == PERSONAL_INTERN {
+        PERSONAL
+    } else if error.status == axum::http::StatusCode::NOT_FOUND {
+        "This Intern is no longer available. Link this channel to an Intern again from Zuse."
+    } else {
+        "This Intern's owner can't run it in their Zuse workspace right now, so it can't take requests."
+    }
+}
 /// Told to a mapped member an Intern refuses. Every member of a team may talk
 /// to its Interns, so this is someone outside it or an Intern that is gone.
 pub(super) fn refusal(error: &ApiError) -> &'static str {
