@@ -117,6 +117,25 @@ pub(super) fn of_provider(error: &ProviderError) -> Cause {
     }
 }
 
+/// An error code the older code stored with a job. It has one code for most
+/// provider and guest errors, so most of them say little.
+pub(super) fn of_legacy(code: &str) -> Cause {
+    match code {
+        "cloud_retained_machine_missing" | "cloud_provider_machine_missing" => {
+            Cause::MachineMissing
+        }
+        "cloud_provider_rejected" => Cause::ProviderRejected,
+        "cloud_provider_outcome_unknown" | "cloud_provider_invalid_response" => {
+            Cause::ProviderOutcomeUnknown
+        }
+        "cloud_retained_provider_failed"
+        | "cloud_provider_unavailable"
+        | "cloud_provider_rate_limited"
+        | "cloud_provider_conflict" => Cause::ProviderUnavailable,
+        code => of_code(code),
+    }
+}
+
 /// A step that reached its deadline without its result. Time alone is never
 /// evidence about a binary.
 pub(super) fn of_timeout(kind: StepKind) -> Cause {

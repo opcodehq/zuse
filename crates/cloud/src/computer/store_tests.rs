@@ -5,13 +5,39 @@ use sqlx::postgres::PgPoolOptions;
 
 const NOW: Millis = 1_766_400_000_000;
 
-struct Fixture {
+pub(super) struct Fixture {
     admin: PgPool,
-    pool: PgPool,
+    pub(super) pool: PgPool,
     schema: String,
 }
 impl Fixture {
+    /// All the migration asks of the workspace table is its key.
     async fn new() -> Self {
+        Self::on(&["CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY)"]).await
+    }
+    /// With the tables the older code keeps a computer in.
+    pub(super) async fn with_older_tables() -> Self {
+        Self::on(&[
+            include_str!("../../tests/fixtures/legacy-catalog.sql"),
+            "DELETE FROM api_cloud_workspaces; ALTER TABLE api_cloud_workspaces ADD COLUMN managed_release_id text",
+            crate::jobs::MIGRATION,
+            crate::runtime::lifecycle::MIGRATION,
+            "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)",
+        ])
+        .await
+    }
+    /// A computer that works, with a message a minute ago.
+    pub(super) async fn workspace(&self, id: &str, account: &str) {
+        let config = json!({"runtimeGeneration":3,"runtimeCredentialExpiresAtMs":NOW+600_000,"rustStorageEnrollment":{"capabilities":[]}});
+        sqlx::query("INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,provider_sandbox_id,runtime_state,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,request_config,revision,created_at,updated_at,last_activity_at) VALUES($1,$2,'project','image','boat','machine-1','online','chat','session','feature','main','ready','ready','ready',$3,1,1,1,$4)")
+            .bind(id).bind(account).bind(config).bind(NOW-60_000).execute(&self.pool).await.unwrap();
+    }
+    /// Every row the older code works from, to show that nothing touched it.
+    pub(super) async fn older_rows(&self) -> serde_json::Value {
+        sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(w) ORDER BY workspace_id) FROM api_cloud_workspaces w),(SELECT jsonb_agg(to_jsonb(o) ORDER BY operation_id) FROM zuse_rust_lifecycle_operations o),(SELECT jsonb_agg(to_jsonb(j) ORDER BY job_id) FROM zuse_rust_jobs j))")
+            .fetch_one(&self.pool).await.unwrap()
+    }
+    async fn on(tables: &[&str]) -> Self {
         let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
         let admin = PgPool::connect(&url).await.unwrap();
         let schema = format!("computers_{}", uuid::Uuid::new_v4().simple());
@@ -32,12 +58,9 @@ impl Fixture {
             .connect(&url)
             .await
             .unwrap();
-        // All the migration asks of the workspace table is its key.
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::raw_sql(MIGRATION).execute(&pool).await.unwrap();
+        for sql in tables.iter().chain(&[MIGRATION]) {
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        }
         Self {
             admin,
             pool,
@@ -48,7 +71,7 @@ impl Fixture {
         self.run(&format!("INSERT INTO api_cloud_workspaces VALUES('{id}'); INSERT INTO zuse_rust_computers(workspace_id,generation,mode,desired_presence,desired_reason,due_at,created_at,updated_at) VALUES('{id}',1,'{mode}','asleep','idle',{NOW},1,1)")).await.unwrap();
         ComputerId(id.into())
     }
-    async fn run(&self, sql: &str) -> Result<(), sqlx::Error> {
+    pub(super) async fn run(&self, sql: &str) -> Result<(), sqlx::Error> {
         sqlx::raw_sql(sql).execute(&self.pool).await.map(|_| ())
     }
     async fn intend(&self, id: &ComputerId, intent: Intent, now: Millis) -> Result<i64, ApiError> {
@@ -68,7 +91,7 @@ impl Fixture {
         let mut conn = self.pool.acquire().await.unwrap();
         view(&mut conn, id).await.unwrap()
     }
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .execute(&self.admin)

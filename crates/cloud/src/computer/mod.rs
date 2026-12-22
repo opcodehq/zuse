@@ -10,18 +10,23 @@
 //! ```
 //! Design and phases: `internal-docs/foundation/one-computer-controller.md`.
 //!
-//! **Not in use yet.** Nothing calls this module: no caller writes an intent
-//! or a fact, and the worker does not run [`Controller::reconcile_once`].
-//! It claims only computers in `shadow` mode, for which it decides and does
-//! nothing. The code that carries out steps arrives in phase 3.
+//! [`Mode`] says who runs a computer. In `shadow` ([`Controller::shadow_once`])
+//! this module reads the older code's rows, decides, and stores where the two
+//! differ; it does nothing to the computer. `zuse_rust_computer_rollout` and
+//! [`Switch`] choose the mode.
 use crate::error::ApiError;
 use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
 
 mod cause;
 mod deadlines;
 mod holds;
+mod legacy;
 mod policy;
 mod record;
+mod rollout;
+mod shadow;
+#[cfg(test)]
+mod shadow_tests;
 mod step;
 #[cfg(test)]
 mod store_tests;
@@ -34,6 +39,7 @@ pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,
 };
+pub use rollout::{Difference, Report, Scope, Switch};
 pub use step::{Because, Decision, step};
 
 pub const MIGRATION: &str = include_str!("../../migrations/0115_computers.sql");
@@ -292,15 +298,24 @@ pub async fn view(
 #[derive(Clone)]
 pub struct Controller {
     pool: PgPool,
+    /// How long a computer without work stays awake.
+    idle_ms: Millis,
 }
 impl Controller {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            idle_ms: 10 * 60 * 1000,
+        }
+    }
+    pub fn with_idle(mut self, idle_ms: Millis) -> Self {
+        self.idle_ms = idle_ms;
+        self
     }
     /// Claims one due computer and decides its next step. Phase 1: only
     /// computers in shadow mode, and the step is not carried out.
     pub async fn reconcile_once(&self, now: Millis) -> Result<Option<Advanced>, ApiError> {
-        let Some(claimed) = self.claim(now).await? else {
+        let Some(claimed) = self.claim(Mode::Shadow, now).await? else {
             return Ok(None);
         };
         let decision = step(&claimed.desired, &claimed.observed, now);
@@ -334,12 +349,13 @@ impl Controller {
             decision,
         }))
     }
-    async fn claim(&self, now: Millis) -> Result<Option<Claimed>, ApiError> {
+    async fn claim(&self, mode: Mode, now: Millis) -> Result<Option<Claimed>, ApiError> {
         let token = uuid::Uuid::new_v4().to_string();
-        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode='shadow' AND due_at<=$3 AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
+        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode=$4 AND due_at<=$3 AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
             .bind(&token)
             .bind(now + deadlines::LEASE)
             .bind(now)
+            .bind(mode.word())
             .fetch_optional(&self.pool)
             .await?;
         let Some(row) = row else { return Ok(None) };
