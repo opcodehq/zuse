@@ -1520,11 +1520,7 @@ impl Composer {
         });
         cx.spawn(async move |this, cx| {
             let result = route
-                .call(
-                    cx.background_executor(),
-                    methods::REMOVE_QUEUED_MESSAGE,
-                    params,
-                )
+                .queue_verb(methods::REMOVE_QUEUED_MESSAGE, params)
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);

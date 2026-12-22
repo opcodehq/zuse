@@ -51,8 +51,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use zuse_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
 use zuse_protocol::submit::{Intent, Place, Submission};
 use zuse_protocol::{
-    FileSearchMatch, HarnessId, RunRequest, SandboxLevel, SlashCommand, UserInputAnswer,
-    UserInputQuestion, capabilities,
+    FileSearchMatch, HarnessId, SandboxLevel, SlashCommand, UserInputAnswer, UserInputQuestion,
+    capabilities,
 };
 use zuse_rpc::{RpcError, methods};
 

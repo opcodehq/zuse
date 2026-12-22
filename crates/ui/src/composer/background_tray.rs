@@ -9,7 +9,6 @@ use crate::tooltip::TooltipExt as _;
 use chrono::Utc;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
-use zuse_rpc::methods;
 
 use super::tray::TrayPill;
 use super::{Composer, ComposerEvent};
