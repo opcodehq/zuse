@@ -90,7 +90,13 @@ mod tests {
     /// the message row decides while it waits, its attempt decides after.
     #[test]
     fn every_combination_of_facts_has_one_state() {
-        let rows = [None, Some("queued"), Some("claimed"), Some("deleted"), Some("carried")];
+        let rows = [
+            None,
+            Some("queued"),
+            Some("claimed"),
+            Some("deleted"),
+            Some("carried"),
+        ];
         let attempts = [
             ("queued", Accepted),
             ("starting", Delivered),

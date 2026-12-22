@@ -291,7 +291,10 @@ pub(in crate::runtime) async fn dismiss_tx(
 ///
 /// Called from Phase 2 on: a runtime without the message lifecycle capability
 /// refuses a message id it has seen.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired with the runtime capability in phase 2"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired with the runtime capability in phase 2")
+)]
 pub(in crate::runtime) async fn retry_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,

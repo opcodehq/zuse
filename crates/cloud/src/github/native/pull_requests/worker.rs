@@ -5,8 +5,8 @@
 //! Webhooks wake the worker at once; a short timer covers checks that come
 //! due later. GitHub is only asked about a pull request after a push that can
 //! change whether it merges cleanly, never on a schedule of its own.
-use crate::runtime::messages::{NewMessage, Origin};
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use std::collections::{BTreeMap, HashMap};
 use zuse_protocol::cloud_task_commands as wire;
 use zuse_protocol::pull_request_links::{WAKE_INSTRUCTION, activity_text};

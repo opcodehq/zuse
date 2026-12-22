@@ -6,7 +6,10 @@ use std::{
 };
 use syn::visit::Visit;
 
-const TABLES: [&str; 2] = ["zuse_rust_task_command_queue", "zuse_rust_task_command_execution"];
+const TABLES: [&str; 2] = [
+    "zuse_rust_task_command_queue",
+    "zuse_rust_task_command_execution",
+];
 
 /// `(table, state)` this SQL writes: `state=…` in an UPDATE's SET, or the
 /// `state` column of an INSERT. `?` when the state is a parameter.
@@ -17,19 +20,32 @@ fn writes(sql: &str) -> Vec<(&'static str, String)> {
             for (at, _) in sql.match_indices(&format!("{verb}{table}")) {
                 let rest = &sql[at + verb.len() + table.len()..];
                 let quoted = |text: &str| {
-                    text.split('\'').nth(1).filter(|_| text.starts_with('\'')).unwrap_or("?").to_owned()
+                    text.split('\'')
+                        .nth(1)
+                        .filter(|_| text.starts_with('\''))
+                        .unwrap_or("?")
+                        .to_owned()
                 };
                 if insert {
                     let columns = rest.split(')').next().unwrap_or_default();
-                    if columns.split(['(', ',']).any(|column| column.trim() == "state") {
-                        let state = ["'queued'", "'claimed'"].into_iter().find(|s| rest.contains(s));
-                        found.push((table, state.map_or("?".into(), |s| s.trim_matches('\'').into())));
+                    if columns
+                        .split(['(', ','])
+                        .any(|column| column.trim() == "state")
+                    {
+                        let state = ["'queued'", "'claimed'"]
+                            .into_iter()
+                            .find(|s| rest.contains(s));
+                        found.push((
+                            table,
+                            state.map_or("?".into(), |s| s.trim_matches('\'').into()),
+                        ));
                     }
                 } else if let Some((_, set)) = rest.split_once("SET") {
                     let set = set.split(" WHERE ").next().unwrap_or_default();
                     for (at, _) in set.match_indices("state=") {
                         let before = set[..at].chars().next_back();
-                        if before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '.') {
+                        if before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+                        {
                             found.push((table, quoted(&set[at + "state=".len()..])));
                         }
                     }
@@ -145,8 +161,16 @@ fn each_message_transition_has_exactly_one_writer() {
     );
     let expected: &[(&str, &str, &[&str])] = &[
         // Accepted: it waits, or was sealed at once, or came back.
-        ("queue", "queued", &["carried_back_tx", "retry_tx", "waiting_tx"]),
-        ("queue", "claimed", &["LAUNCH", "sent_at_once_tx", "sent_tx"]),
+        (
+            "queue",
+            "queued",
+            &["carried_back_tx", "retry_tx", "waiting_tx"],
+        ),
+        (
+            "queue",
+            "claimed",
+            &["LAUNCH", "sent_at_once_tx", "sent_tx"],
+        ),
         ("queue", "carried", &["carry_tx"]),
         ("queue", "deleted", &["carried_away_tx", "remove_tx"]),
         ("execution", "queued", &["LAUNCH", "attempt_tx"]),
@@ -170,10 +194,15 @@ fn each_message_transition_has_exactly_one_writer() {
 fn the_check_sees_writes_and_ignores_reads() {
     let t = TABLES[1];
     assert_eq!(
-        writes(&format!("UPDATE {t} e SET error_code=$1,state='failed' WHERE e.state='queued'")),
+        writes(&format!(
+            "UPDATE {t} e SET error_code=$1,state='failed' WHERE e.state='queued'"
+        )),
         [(t, "failed".to_owned())]
     );
-    assert_eq!(writes(&format!("INSERT INTO {t}(a,state) VALUES($1,'queued')")), [(t, "queued".to_owned())]);
+    assert_eq!(
+        writes(&format!("INSERT INTO {t}(a,state) VALUES($1,'queued')")),
+        [(t, "queued".to_owned())]
+    );
     for read in [
         format!("UPDATE {t} SET turn_id=$1 WHERE state='queued'"),
         format!("UPDATE {t} SET delivery_state='x' WHERE a=1"),

@@ -1,5 +1,5 @@
-use crate::runtime::messages::{NewMessage, Origin};
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use sqlx::Row;
 use zuse_cloud_runtime::mailbox::CommandKey;
 use zuse_protocol::{

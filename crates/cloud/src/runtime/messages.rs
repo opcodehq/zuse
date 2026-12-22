@@ -13,8 +13,8 @@
 //! Only [`transitions`] writes the two tables' `state` columns, which
 //! [`writers_lint`] checks: liveness, the backstop, Stop, handoff and the
 //! mailbox call it with what they learned.
-use super::*;
 pub(in crate::runtime) use super::task_commands::{authorized_actor, context, error};
+use super::*;
 
 mod accept;
 pub(in crate::runtime) mod held;

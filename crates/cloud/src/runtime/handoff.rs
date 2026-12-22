@@ -314,7 +314,14 @@ impl RuntimeControl {
         if queued {
             // Under the workspace lock every queue write takes, so no message
             // is sent to the computer or edited in between.
-            super::messages::transitions::carry_tx(&mut *tx, id, &request.session_id, &handoff, now).await?;
+            super::messages::transitions::carry_tx(
+                &mut *tx,
+                id,
+                &request.session_id,
+                &handoff,
+                now,
+            )
+            .await?;
         }
         tx.commit().await?;
         record(&created)
@@ -585,7 +592,10 @@ impl RuntimeControl {
             && carry_schema
         {
             let session = row["session_id"].as_str().ok_or_else(failed)?;
-            let restored = super::messages::transitions::carried_back_tx(&mut *tx, &workspace, session, handoff, now).await?;
+            let restored = super::messages::transitions::carried_back_tx(
+                &mut *tx, &workspace, session, handoff, now,
+            )
+            .await?;
             if restored > 0 {
                 // Send them on when the computer can take them.
                 self.enqueue_task_drain_tx(&mut tx, computer, session, now)
@@ -609,7 +619,10 @@ impl RuntimeControl {
         if !crate::db::schema::present(&self.pool, CARRY_SCHEMA).await? {
             return Ok(());
         }
-        let delivered = super::messages::transitions::carried_away_tx(&mut **tx, workspace, session, handoff, now).await?;
+        let delivered = super::messages::transitions::carried_away_tx(
+            &mut **tx, workspace, session, handoff, now,
+        )
+        .await?;
         if !delivered.is_empty() && self.asset_release_ready(&mut **tx).await? {
             // Their holds become delivered ones, as a sent message's do, so
             // the release sweep deletes files nothing else still needs.

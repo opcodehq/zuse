@@ -126,7 +126,11 @@ impl RuntimeControl {
         }
         records.sort_by_key(|record| {
             // What waits comes last, in the order it will be sent.
-            (record.position.is_some(), record.position, record.accepted_at)
+            (
+                record.position.is_some(),
+                record.position,
+                record.accepted_at,
+            )
         });
         let sent = records.iter().filter(|r| r.position.is_none()).count();
         records.drain(..sent.saturating_sub(RECENT as usize));

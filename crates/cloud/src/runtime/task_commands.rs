@@ -1,13 +1,13 @@
 //! Canonical API admission for server-admitted-v2 computers. Kept unadvertised
 //! until producer, queue, runtime progress and asset contracts are certified.
+use super::messages::{Origin, transitions};
 use super::*;
 use crate::access::Access;
 use sqlx::Row;
-use super::messages::{Origin, transitions};
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
-mod catalogs;
 pub(in crate::runtime) mod agents;
+mod catalogs;
 pub(super) mod dispatch;
 mod drain;
 pub(super) mod initial;
@@ -75,7 +75,13 @@ fn invalid_model_option<'a>(
         })
         .map(|(name, _)| name.as_str())
 }
-pub(in crate::runtime) fn context(owner: &str, id: &str, session: &str, kind: &str, key: &str) -> String {
+pub(in crate::runtime) fn context(
+    owner: &str,
+    id: &str,
+    session: &str,
+    kind: &str,
+    key: &str,
+) -> String {
     format!("task-command-v2:{owner}:{id}:{session}:{kind}:{key}")
 }
 pub(crate) fn command_mode(row: &Value) -> bool {

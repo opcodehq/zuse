@@ -263,10 +263,7 @@ impl RuntimeControl {
             origin: super::messages::Origin::Thread,
         };
         let result = match Self::computer_access(&row) {
-            Ok(access) => match self
-                .accept_message(&parent, &access, message, now)
-                .await
-            {
+            Ok(access) => match self.accept_message(&parent, &access, message, now).await {
                 Ok(_) => {
                     queue_worker_replies(
                         &self.pool,

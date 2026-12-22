@@ -4,9 +4,9 @@
 //! it on a new cloud computer, later mentions continue it. The commenter must
 //! be a connected Zuse member who can run tasks in the workspace that owns a
 //! cloud project for the repository; anyone else is ignored without a reply.
-use crate::runtime::messages::{NewMessage, Origin};
 use super::*;
 use crate::github::native::mentions::{Mention, Reply};
+use crate::runtime::messages::{NewMessage, Origin};
 use zuse_protocol::cloud::CloudRuntimeMode;
 use zuse_protocol::pull_request_links::PullRequestMention;
 

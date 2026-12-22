@@ -1,6 +1,6 @@
 //! Server-owned channel bindings and coordinator delivery. No engine inbox polling.
-use crate::runtime::messages::{NewMessage, Origin};
 use super::*;
+use crate::runtime::messages::{NewMessage, Origin};
 use axum::{
     Json,
     extract::{Query, State},

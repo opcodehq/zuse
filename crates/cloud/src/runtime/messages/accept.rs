@@ -135,15 +135,24 @@ impl RuntimeControl {
         if let wire::Action::Queue { input, .. } = &waiting.action
             && let Some(selection) = &input.run_selection
         {
-            self.record_settings_tx(tx, row, sender, &request.session_id, Settings::of(selection))
-                .await?;
+            self.record_settings_tx(
+                tx,
+                row,
+                sender,
+                &request.session_id,
+                Settings::of(selection),
+            )
+            .await?;
         }
         if !matches!(
             held,
             Some(zuse_protocol::cloud_runtime_updates::RECREATING | held::RECOVERY_REQUIRED)
         ) {
             let explicit = request.wake == wire::WakePolicy::ExplicitResume;
-            match self.wake_for_message_tx(tx, row, sender, request, now).await {
+            match self
+                .wake_for_message_tx(tx, row, sender, request, now)
+                .await
+            {
                 Ok(Some(wake)) => acceptance["wake"] = wake,
                 Ok(None) => {}
                 // The person asked for the computer and is there to be told.
@@ -200,7 +209,10 @@ impl RuntimeControl {
                     attempt.commit().await?;
                     let mut acceptance =
                         sent.ok_or_else(|| error("cloud_task_queue_delivery_update_required"))?;
-                    match self.wake_for_message_tx(tx, row, sender, request, now).await {
+                    match self
+                        .wake_for_message_tx(tx, row, sender, request, now)
+                        .await
+                    {
                         Ok(Some(wake)) => acceptance["wake"] = wake,
                         Ok(None) => {}
                         Err(refused) => {
@@ -279,11 +291,18 @@ impl RuntimeControl {
             .await?;
         let input = input_of(&request.action)?;
         if let Some(selection) = &input.run_selection {
-            self.record_settings_tx(tx, row, sender, &request.session_id, Settings::of(selection))
-                .await?;
+            self.record_settings_tx(
+                tx,
+                row,
+                sender,
+                &request.session_id,
+                Settings::of(selection),
+            )
+            .await?;
         }
         let workspace = required(row, "workspace_id")?;
-        let ciphertext = self.seal_message(sender, workspace, &request.session_id, message_id, &input)?;
+        let ciphertext =
+            self.seal_message(sender, workspace, &request.session_id, message_id, &input)?;
         let message = transitions::Row {
             workspace,
             session: &request.session_id,
@@ -341,7 +360,9 @@ impl RuntimeControl {
         let asleep = row["desired_state"] == "paused";
         let sends = matches!(
             request.action,
-            wire::Action::Queue { .. } | wire::Action::SendNow { .. } | wire::Action::SteerNow { .. }
+            wire::Action::Queue { .. }
+                | wire::Action::SendNow { .. }
+                | wire::Action::SteerNow { .. }
         );
         if request.wake != wire::WakePolicy::ExplicitResume && !(asleep && sends) {
             return Ok(None);

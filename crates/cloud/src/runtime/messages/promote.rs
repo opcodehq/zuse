@@ -74,7 +74,15 @@ impl RuntimeControl {
             .is_some_and(|(_, policy)| !policy.matches(&workspace));
         let author = fresh.as_ref().map_or(&personal, |(access, _)| access);
         if self
-            .promote_tx(&mut tx, &workspace, &job, &preview, author, sharing_changed, now)
+            .promote_tx(
+                &mut tx,
+                &workspace,
+                &job,
+                &preview,
+                author,
+                sharing_changed,
+                now,
+            )
             .await?
         {
             tx.commit().await?;

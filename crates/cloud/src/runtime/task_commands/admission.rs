@@ -442,7 +442,9 @@ impl RuntimeControl {
                     .await?
             }
             _ => messages::Accepted {
-                acceptance: self.control_tx(tx, row, access, request, origin, now).await?,
+                acceptance: self
+                    .control_tx(tx, row, access, request, origin, now)
+                    .await?,
                 held: None,
             },
         };
@@ -1086,8 +1088,8 @@ impl RuntimeControl {
             .map_err(ApiError::unavailable_because(
                 "cloud_command_encryption_failed",
             ))?;
-        let message = (run || matches!(payload, SessionCommandPayload::Steer { .. }))
-            .then_some(message);
+        let message =
+            (run || matches!(payload, SessionCommandPayload::Steer { .. })).then_some(message);
         transitions::attempt_tx(
             &mut **tx,
             transitions::Sealed {

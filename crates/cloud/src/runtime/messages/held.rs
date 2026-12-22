@@ -36,11 +36,31 @@ const HELD: &[(&str, &str, When)] = &[
     (updates::RECREATING, "computer-recreating", Always),
     (RECOVERY_REQUIRED, NEEDS_ATTENTION, Always),
     // A wake that could not start.
-    ("cloud_lifecycle_transition_unavailable", NEEDS_ATTENTION, Always),
-    ("cloud_lifecycle_runtime_update_required", NEEDS_ATTENTION, Always),
-    ("cloud_lifecycle_quiescence_required", NEEDS_ATTENTION, Always),
-    ("cloud_lifecycle_generation_invalid", NEEDS_ATTENTION, Always),
-    ("cloud_transcript_store_unavailable", NEEDS_ATTENTION, Always),
+    (
+        "cloud_lifecycle_transition_unavailable",
+        NEEDS_ATTENTION,
+        Always,
+    ),
+    (
+        "cloud_lifecycle_runtime_update_required",
+        NEEDS_ATTENTION,
+        Always,
+    ),
+    (
+        "cloud_lifecycle_quiescence_required",
+        NEEDS_ATTENTION,
+        Always,
+    ),
+    (
+        "cloud_lifecycle_generation_invalid",
+        NEEDS_ATTENTION,
+        Always,
+    ),
+    (
+        "cloud_transcript_store_unavailable",
+        NEEDS_ATTENTION,
+        Always,
+    ),
     (QUEUE_PAUSED, "paused-by-person", Waiting),
     (cloud_handoff::IN_PROGRESS, MOVING, Waiting),
     (cloud_handoff::CHAT_MOVED, MOVING, Waiting),
@@ -59,7 +79,8 @@ const HELD: &[(&str, &str, When)] = &[
 
 /// Whether a send that met `code` is accepted and waits.
 pub(super) fn holds_a_new_message(code: &str) -> bool {
-    HELD.iter().any(|(held, _, when)| *held == code && *when == Always)
+    HELD.iter()
+        .any(|(held, _, when)| *held == code && *when == Always)
 }
 
 /// What a waiting message's record says for `code`. A code nobody listed is
