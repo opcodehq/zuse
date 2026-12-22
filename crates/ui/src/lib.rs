@@ -98,6 +98,7 @@ pub mod shell;
 pub(crate) mod site_links;
 pub mod sound;
 pub mod state;
+pub(crate) mod status_bar;
 pub(crate) mod surface_chrome;
 pub mod syntax_cache;
 pub mod terminal;
@@ -384,6 +385,7 @@ pub fn run_app(config: UiConfig) {
         open_main_window(state, config.boot(), cx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         start_appshot_service(config.boot().data_dir, cx);
+        start_status_bar_service(cx);
         // Native menu bar — macOS gets the standard app menu (About/Services/
         // Hide/Quit ⌘Q), Edit clipboard verbs routed to the focused input, and
         // a Window menu (⌘M/⌘W). Without this, `NSApp.mainMenu` stays nil: no
@@ -484,6 +486,96 @@ fn open_notification_target(target: String, state: &gpui::Entity<state::AppState
         }
         None => {}
     }
+}
+
+fn start_status_bar_service(cx: &mut App) {
+    let mut actions = status_bar::init();
+    cx.spawn(async move |cx| {
+        while let Some(action) = actions.next().await {
+            match action {
+                status_bar::StatusBarAction::CaptureAppshot => {
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        let (zuse_active, identity) = cx.update(|cx| {
+                            let active = cx.active_window().is_some();
+                            if active {
+                                cx.hide();
+                            }
+                            (active, current_appshot_identity(cx))
+                        });
+                        // Let the NSMenu fade out (or Zuse hide) before capturing the
+                        // frontmost window so neither overlaps the screenshot.
+                        let delay = if zuse_active {
+                            std::time::Duration::from_millis(220)
+                        } else {
+                            std::time::Duration::from_millis(100)
+                        };
+                        cx.background_executor().timer(delay).await;
+                        let capture = cx
+                            .background_executor()
+                            .spawn(async { appshots::capture_active_window().await })
+                            .await;
+                        cx.update(|cx| deliver_appshot(capture, identity, cx));
+                    }
+                }
+                status_bar::StatusBarAction::OpenIntern {
+                    computer_key,
+                    chat_id,
+                }
+                | status_bar::StatusBarAction::OpenThread {
+                    computer_key,
+                    chat_id,
+                } => {
+                    cx.update(|cx| {
+                        activate_main_window(cx);
+                        if let Some(shell) = cx
+                            .windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<shell::Shell>())
+                        {
+                            let _ = shell.update(cx, |shell, window, cx| {
+                                window.activate_window();
+                                shell.open_intern_chat_on(&computer_key, chat_id, cx);
+                            });
+                        }
+                    });
+                }
+                status_bar::StatusBarAction::OpenApp => {
+                    cx.update(|cx| {
+                        activate_main_window(cx);
+                        if let Some(shell) = cx
+                            .windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<shell::Shell>())
+                        {
+                            let _ = shell.update(cx, |_, window, _| {
+                                window.activate_window();
+                            });
+                        }
+                    });
+                }
+                status_bar::StatusBarAction::OpenSettings => {
+                    cx.update(|cx| {
+                        activate_main_window(cx);
+                        if let Some(shell) = cx
+                            .windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<shell::Shell>())
+                        {
+                            let _ = shell.update(cx, |shell, window, cx| {
+                                window.activate_window();
+                                shell.open_last_settings(cx);
+                            });
+                        }
+                    });
+                }
+                status_bar::StatusBarAction::Quit => {
+                    cx.update(app_menus::request_quit);
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 fn restored_main_window_bounds(cx: &App) -> (Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
