@@ -90,15 +90,24 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     tasks.append(
       Task { [weak self] in
         guard await client.canonical else { return }
-        do {
-          let info = try await client.call("ControlInfo")
-          guard InternProtocol.capabilities.contains(where: { info["capabilities"].array.contains(.string($0)) })
-          else {
-            return
+        var backoff = RetryBackoff()
+        while true {
+          do {
+            let info = try await client.call("ControlInfo")
+            let advertised = info["capabilities"].array
+            guard InternProtocol.capabilities.contains(where: { advertised.contains(.string($0)) })
+            else { return }
+            break
+          } catch {
+            // Engines without `ControlInfo` predate Interns.
+            if ClientError.isMissingMethod(error) { return }
+            // Anything else is this attempt failing: say so and ask again, rather than leave
+            // a computer that has Interns looking like it needs an update.
+            guard !Task.isCancelled, let self, self.rpc === client else { return }
+            self.loadProblem = error.localizedDescription
+            try? await Task.sleep(for: .seconds(backoff.nextDelay()))
+            guard !Task.isCancelled else { return }
           }
-        } catch {
-          // Engines without `ControlInfo` predate Interns.
-          return
         }
         guard let self, !Task.isCancelled, self.rpc === client else { return }
         self.available = true
@@ -156,9 +165,17 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         while !Task.isCancelled {
           let started = ContinuousClock.now
           do {
+            var received = false
             for try await value in try await open() {
+              received = true
               guard let self, self.rpc === client else { return }
               await apply(self, value)
+            }
+            // A watch that ends before its first value failed too (an engine whose list read
+            // fails ends the stream quietly); without this the tab would load forever.
+            if !received, !Task.isCancelled, let self, self.rpc === client {
+              failed?(
+                self, ClientError("The computer stopped the list before sending anything."))
             }
           } catch {
             guard !Task.isCancelled, let self, self.rpc === client else { return }

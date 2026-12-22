@@ -156,19 +156,28 @@ public struct CanonicalWorkspace: Sendable {
       branch = tree["branch"]
     } else if creation.freshWorktree {
       guard let space else { throw ClientError("Choose a project for an isolated checkout") }
-      // `branch` is the base to start from, not the new branch's name: the host
-      // mints its own branch. `HEAD` starts from the latest remote default branch.
-      let result = try await rpc.call(
-        "CreateWorktree",
-        [
-          "repoPath": space["path"], "spaceId": .string(creation.projectID),
-          "branch": .string("HEAD"),
-        ])
-      guard result["worktree"]["path"].string != nil else {
-        throw ClientError("The host did not return a checkout path")
+      // A retry of this creation reuses the checkout its first attempt made, so a chat that
+      // failed to register after the checkout was made never leaves another one behind.
+      let tree: JSONValue
+      if let made = await Self.freshCheckouts.checkout(for: creation.operationID) {
+        tree = made
+      } else {
+        // `branch` is the base to start from, not the new branch's name: the host mints its
+        // own branch. `HEAD` starts from the latest remote default branch.
+        let result = try await rpc.call(
+          "CreateWorktree",
+          [
+            "repoPath": space["path"], "spaceId": .string(creation.projectID),
+            "branch": .string("HEAD"),
+          ])
+        tree = Self.checkout(fromCreateWorktree: result)
+        guard tree["path"].string != nil else {
+          throw ClientError("The host did not return a checkout path")
+        }
+        await Self.freshCheckouts.remember(tree, for: creation.operationID)
       }
-      cwd = result["worktree"]["path"]
-      branch = result["worktree"]["branch"]
+      cwd = tree["path"]
+      branch = tree["branch"]
     }
     // The engine has a field of its own for the reasoning level.
     var options = creation.modelOptions ?? [:]
@@ -191,6 +200,19 @@ public struct CanonicalWorkspace: Sendable {
       throw ClientError("The created chat is not visible yet. Refresh before retrying.")
     }
     return session
+  }
+
+  /// The checkout in a `CreateWorktree` reply. The engine flattens it into the reply
+  /// (`CreateWorktreeOutcome`); a nested `worktree` is accepted too.
+  static func checkout(fromCreateWorktree reply: JSONValue) -> JSONValue {
+    reply["path"].string != nil ? reply : reply["worktree"]
+  }
+  /// Checkouts made for chat creations, by operation, while this app runs.
+  static let freshCheckouts = FreshCheckouts()
+  actor FreshCheckouts {
+    private var made: [String: JSONValue] = [:]
+    func checkout(for operation: String) -> JSONValue? { made[operation] }
+    func remember(_ checkout: JSONValue, for operation: String) { made[operation] = checkout }
   }
 
   /// Adds a session to a chat: a fresh conversation in the same checkout, with the chat's agent.

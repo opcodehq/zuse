@@ -99,6 +99,14 @@ public struct ClientError: LocalizedError, Sendable {
     self.code = code
   }
   public var errorDescription: String? { message }
+  /// Whether `error` says the computer doesn't serve the method at all (an older Zuse), as
+  /// opposed to failing to answer this time.
+  public static func isMissingMethod(_ error: Error) -> Bool {
+    let text = error.localizedDescription.lowercased()
+    return ["unknown method", "method not found", "unknownmethod", "methodnotfound"].contains {
+      text.contains($0)
+    }
+  }
   /// A paired computer answered on none of its known addresses.
   public static let computerUnreachable = "computer-unreachable"
   public var requiresUserAction: Bool {

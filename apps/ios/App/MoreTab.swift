@@ -29,7 +29,9 @@ struct MoreView: View {
     }
   }
   private var archivedCount: Int {
-    workspace.listedArchivedSessions.filter { !workspace.internKeepsChat($0.id) }.count
+    workspace.listedArchivedSessions.filter {
+      !workspace.internKeepsChat($0.id, threadId: $0.threadId)
+    }.count
       + workspace.cloudChats.filter(\.isArchived).count
   }
 
@@ -296,7 +298,9 @@ struct ArchivedChatsView: View {
   /// Shows a restored chat in the Chats tab.
   let open: (SessionRow) -> Void
   var body: some View {
-    let sessions = workspace.listedArchivedSessions.filter { !workspace.internKeepsChat($0.id) }
+    let sessions = workspace.listedArchivedSessions.filter {
+      !workspace.internKeepsChat($0.id, threadId: $0.threadId)
+    }
     let clouds = workspace.cloudChats.filter(\.isArchived)
     let names = Dictionary(
       workspace.listedProjects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })

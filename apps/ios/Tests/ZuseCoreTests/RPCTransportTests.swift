@@ -16,6 +16,10 @@ private actor CanonicalUploadState {
   private var sequence = 0
   private var chats: [String: JSONValue] = [:]
   private var createdBranches = Set<String>()
+  var failNextCreateChat = false
+  var checkoutsMade: Int { createdBranches.count }
+  func chat(_ id: String) -> JSONValue? { chats[id] }
+  func failCreateChatOnce() { failNextCreateChat = true }
   private var watchingChats: JSONValue?
   /// The chat list as its open watch would next send it.
   func chatsUpdate() -> JSONValue? {
@@ -76,16 +80,21 @@ private actor CanonicalUploadState {
       guard params["branch"].string == "HEAD" else {
         throw ClientError("git: fatal: invalid reference: \(params["branch"].string ?? "")")
       }
-      createdBranches.insert("zuse/fresh-\(createdBranches.count)")
+      // The engine's reply: `CreateWorktreeOutcome` flattens the checkout into it.
+      let name = "fresh-\(createdBranches.count)"
+      createdBranches.insert(name)
       return .object([
-        "worktree": .object([
-          "path": .string("/host/worktrees/fresh"), "branch": .string("zuse/fresh"),
-        ])
+        "repoPath": .string("/host/repo"), "path": .string("/host/worktrees/" + name),
+        "branch": .string("zuse/" + name), "name": .string(name),
       ])
     case "WatchChats":
       watchingChats = frame["id"]
       return chatRows
     case "Mutate":
+      if params["op"].string == "createChat", failNextCreateChat {
+        failNextCreateChat = false
+        throw ClientError("The connection dropped.")
+      }
       if params["op"].string == "createChat", let id = params["chatId"].string {
         chats[id] = .object([
           "id": .string(id), "spaceId": params["spaceId"], "deviceId": params["deviceId"],
@@ -107,6 +116,7 @@ private actor CanonicalUploadState {
 
 private struct MemoryRPC: Sendable {
   private let canonicalUploads = CanonicalUploadState()
+  var host: CanonicalUploadState { canonicalUploads }
   let incoming = AsyncThrowingStream<Data, Error>.makeStream()
   let outgoing = AsyncStream<JSONValue>.makeStream()
   var supportsFilePreview = true
@@ -345,6 +355,25 @@ struct RPCTransportTests {
     let second = try await workspace.create(
       ChatCreation(projectID: "p", providerID: "codex", model: "model", freshWorktree: true))
     #expect(first.id != second.id)
+    // Each chat runs in the checkout the engine's (flattened) reply named.
+    #expect(await fixture.host.chat(first.id)?["cwd"].string == "/host/worktrees/fresh-0")
+    #expect(await fixture.host.chat(second.id)?["branch"].string == "zuse/fresh-1")
+    await client.close()
+  }
+
+  /// A chat that failed to register after its checkout was made reuses that checkout on retry.
+  @Test func retryingAFreshWorktreeChatReusesItsCheckout() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    let workspace = CanonicalWorkspace(client)
+    let creation = ChatCreation(
+      projectID: "p", providerID: "codex", model: "model", freshWorktree: true)
+    await fixture.host.failCreateChatOnce()
+    await #expect(throws: ClientError.self) { _ = try await workspace.create(creation) }
+    let chat = try await workspace.create(creation)
+    #expect(await fixture.host.checkoutsMade == 1)
+    #expect(await fixture.host.chat(chat.id)?["cwd"].string == "/host/worktrees/fresh-0")
     await client.close()
   }
 
