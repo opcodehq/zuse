@@ -40,6 +40,9 @@ impl Route for Script {
     async fn again(&self, _: &Act) -> Result<Again, RouteError> {
         Ok(Again::New(Box::new(message("m1-again"))))
     }
+    async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError> {
+        Err(RouteError::NoAnswer(pick.conversation.chat_id.clone()))
+    }
 }
 fn accepted() -> OutgoingState {
     OutgoingState::Accepted {

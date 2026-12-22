@@ -22,10 +22,12 @@ pub(super) const TEAM_ORG: &str = "org_01MABWNGXADT1Z4CR1A5HKSG5H";
 pub(super) const TEAM_PROJECT: &str = "project_e47d6706262b4959befe6dd4940c284e";
 
 /// What the window never shows while a team Intern works.
-pub(super) const FORBIDDEN: [&str; 4] = [
+pub(super) const FORBIDDEN: [&str; 6] = [
     "Cloud access ended",
     "Chat choices unavailable",
     "Couldn't send",
+    "Message didn't go through",
+    "Couldn't confirm this message",
     "The queue changed",
 ];
 
@@ -58,8 +60,8 @@ impl Gate<'_> {
             if let Some(held) = held {
                 notices.push(format!("queue header: {held}"));
             }
-            for row in rows.iter().filter(|row| row.action.starts_with("Not sent")) {
-                notices.push(format!("queue row {:?}: {}", row.text, row.action));
+            if let Some(outcome) = composer.gate_outcome() {
+                notices.push(format!("message: {outcome}"));
             }
             let connection = format!("{:?}", shell.conversation_state(cx).read(cx).connection);
             if connection != "Ready" {

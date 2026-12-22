@@ -28,6 +28,8 @@ pub(in crate::composer) struct Chat {
     pub(in crate::composer) state: Entity<AppState>,
     requests: tokio::sync::mpsc::Receiver<String>,
     replies: tokio::sync::mpsc::Sender<String>,
+    /// The read of what an earlier run of the app left unsent.
+    pub(in crate::composer) earlier: Value,
     runtime: &'static tokio::runtime::Runtime,
     _entered: tokio::runtime::EnterGuard<'static>,
 }
@@ -71,14 +73,19 @@ impl Chat {
             };
             c.set_cloud_task(target, config, cx);
         });
-        Self {
+        let mut chat = Self {
             composer,
             state,
             requests,
             replies,
             runtime,
+            earlier: Value::Null,
             _entered: entered,
-        }
+        };
+        let earlier = chat.next(cx).expect("an earlier run's messages are read");
+        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
+        chat.earlier = earlier;
+        chat
     }
     pub(in crate::composer) fn settle(&self, cx: &mut gpui::TestAppContext) {
         for _ in 0..8 {

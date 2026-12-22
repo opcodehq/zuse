@@ -298,7 +298,7 @@ mod tests {
             activity(&chat, false),
             TurnActivity {
                 line: Line::Stage("Sending message…".into()),
-                turn: Turn::Running,
+                turn: Turn::Sending,
             }
         );
         let next = json!([

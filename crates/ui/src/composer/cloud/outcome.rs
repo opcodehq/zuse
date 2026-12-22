@@ -26,6 +26,23 @@ pub(in crate::composer) struct Outcome {
     can_retry: bool,
 }
 
+impl Outcome {
+    fn wording(&self, retry: bool) -> Wording {
+        self.class
+            .and_then(FailureClass::wording)
+            .unwrap_or(match (self.lost, retry) {
+                (true, false) => Wording {
+                    title: "Couldn't confirm this message",
+                    next: "It may have run. Check its reply.",
+                },
+                _ => Wording {
+                    title: "Message didn't go through",
+                    next: "The computer couldn't run it. Retry to send it again.",
+                },
+            })
+    }
+}
+
 #[derive(Default)]
 pub(in crate::composer) struct State {
     pub(in crate::composer) current: Option<Outcome>,
@@ -151,6 +168,11 @@ impl Composer {
                 &outcome.message,
             )
     }
+    #[cfg(all(test, feature = "release-gate"))]
+    pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
+        let outcome = self.cloud.outcome.current.as_ref()?;
+        Some(outcome.wording(true).title)
+    }
     pub(super) fn cloud_outcome_retrying(&self) -> bool {
         self.cloud.outcome.acting
     }
@@ -168,20 +190,7 @@ impl Composer {
             return None;
         }
         let retry = self.cloud_outcome_can_retry(outcome, cx);
-        let Wording { title, next } =
-            outcome
-                .class
-                .and_then(FailureClass::wording)
-                .unwrap_or(match (outcome.lost, retry) {
-                    (true, false) => Wording {
-                        title: "Couldn't confirm this message",
-                        next: "It may have run. Check its reply.",
-                    },
-                    _ => Wording {
-                        title: "Message didn't go through",
-                        next: "The computer couldn't run it. Retry to send it again.",
-                    },
-                });
+        let Wording { title, next } = outcome.wording(retry);
         let pill = TrayPill::new("cloud-message-outcome", title)
             .subtitle(next)
             .tone(TrayTone::Warning)

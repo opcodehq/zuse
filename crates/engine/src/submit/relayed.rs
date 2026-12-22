@@ -1,6 +1,6 @@
 //! A conversation on a cloud computer: the server takes the message, whether
 //! or not the computer runs.
-use super::{Act, Again, OutgoingState, Route, RouteError, Submission};
+use super::{Act, Again, OutgoingState, PickSettings, Route, RouteError, SettingsView, Submission};
 use crate::cloud::{self, CloudApi, identity::CloudIdentity};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -244,6 +244,16 @@ impl Route for Relayed {
             })
         })
         .await
+    }
+
+    async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError> {
+        let (api, place) = self.place(&pick.conversation)?;
+        let session = &pick.conversation.chat_id;
+        let view = api
+            .pick_settings(&self.auth, place, session, &pick.pick)
+            .await
+            .map_err(|error| RouteError::from(Failure::of(error)))?;
+        serde_json::from_value(view).map_err(|error| RouteError::NoAnswer(error.to_string()))
     }
 
     async fn again(&self, act: &Act) -> Result<Again, RouteError> {

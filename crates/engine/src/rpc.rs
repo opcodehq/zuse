@@ -2784,7 +2784,10 @@ impl EngineRpc {
         // call, and is saved without asking a server anything.
         let cloud_message = matches!(
             method,
-            methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::WATCH_MESSAGES
+            methods::SUBMIT_MESSAGE
+                | methods::ACT_ON_MESSAGE
+                | methods::WATCH_MESSAGES
+                | methods::PICK_CONVERSATION_SETTINGS
         );
         let private_profile = !AuthRpc::handles(method)
             && !cloud_message
@@ -3607,7 +3610,10 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::WATCH_MESSAGES
+            methods::SUBMIT_MESSAGE
+                | methods::ACT_ON_MESSAGE
+                | methods::WATCH_MESSAGES
+                | methods::PICK_CONVERSATION_SETTINGS
         ) {
             return self.submit(method, params).await;
         }

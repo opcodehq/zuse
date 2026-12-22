@@ -572,6 +572,9 @@ pub const ACT_ON_MESSAGE: &str = "ActOnMessage";
 /// A conversation's messages the engine still holds ([`crate::submit::Outgoing`]).
 pub const WATCH_MESSAGES: &str = "WatchMessages";
 
+/// Change a cloud conversation's settings ([`crate::submit::PickSettings`]).
+pub const PICK_CONVERSATION_SETTINGS: &str = "PickConversationSettings";
+
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";
 

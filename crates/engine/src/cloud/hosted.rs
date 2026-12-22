@@ -332,6 +332,7 @@ impl RpcService for Controller {
                 | methods::CLOUD_TASK_COMMAND
                 | methods::SUBMIT_MESSAGE
                 | methods::ACT_ON_MESSAGE
+                | methods::PICK_CONVERSATION_SETTINGS
                 | methods::CLOUD_PAUSE
                 | methods::CLOUD_DELETE
         );
@@ -400,7 +401,7 @@ impl RpcService for Controller {
                 if params.get("targetDeviceId").is_some_and(|v| !v.is_null()) { return Err(RpcError::BadParams("Choose a cloud conversation on this controller.".into())); }
                 scoped = true;
                 match method {
-                    methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::WATCH_MESSAGES => self.submit.handle(method, params).await?,
+                    methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::WATCH_MESSAGES | methods::PICK_CONVERSATION_SETTINGS => self.submit.handle(method, params).await?,
                     methods::CLOUD_EVENTS => cloud::events::handle_with_api(&self.auth, params, self.api.clone()).await?,
                     methods::CLOUD_ENVIRONMENT | methods::CLOUD_ENVIRONMENT_RETRY | methods::CLOUD_RPC => {
                         if method == methods::CLOUD_ENVIRONMENT && params.get("interactiveResume").is_none() { params["interactiveResume"] = json!(false); }

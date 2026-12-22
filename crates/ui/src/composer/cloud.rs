@@ -274,6 +274,22 @@ impl Composer {
         self.adopt_outgoing(cx);
         cx.notify();
     }
+    /// The settings in the conversation's record; until it has any, those its
+    /// saved `chat` row was created with.
+    pub(crate) fn observe_cloud_settings(
+        &mut self,
+        history: &Value,
+        chat: Option<zuse_protocol::ChatConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.native_cloud_target() else {
+            return;
+        };
+        let observed = crate::cloud_settings::read(history, &target.initial_session);
+        self.pickers.update(cx, |pickers, cx| {
+            pickers.observe_cloud_settings(observed, chat, cx)
+        });
+    }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
         self.cloud.outcome = Default::default();
         self.cloud.runtime = Default::default();
@@ -2049,7 +2065,8 @@ mod cached_tests {
             );
             chat.composer.update(cx, |c, cx| {
                 c.pickers.update(cx, |p, cx| {
-                    p.set_cloud_task_sandbox(SandboxLevel::WorkspaceWrite, cx);
+                    p.change_cloud_task_model_for_test("picked-grok", cx);
+                    p.set_cloud_task_sandbox(SandboxLevel::Auto, cx);
                 });
             });
             chat.send("Keep this queued draft", true, cx);
@@ -2069,9 +2086,9 @@ mod cached_tests {
             assert_eq!(message.text, "Keep this queued draft");
             let settings = message.settings.unwrap();
             assert_eq!(settings.harness, Some(HarnessId::Grok));
-            assert_eq!(settings.model.as_deref(), Some("selected-grok"));
+            assert_eq!(settings.model.as_deref(), Some("picked-grok"));
             assert_eq!(settings.model_options["speed"], "fast");
-            assert_eq!(settings.sandbox, SandboxLevel::WorkspaceWrite);
+            assert_eq!(settings.sandbox, SandboxLevel::Auto);
         }
     }
 
@@ -2138,6 +2155,8 @@ mod cached_tests {
             c.set_cloud_task(target, config, cx);
             assert!(c.pickers.read(cx).cloud_task_selection_changed());
         });
+        let earlier = chat.next(cx).expect("the new composer reads them too");
+        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
         chat.send("Follow up", true, cx);
         let (_, message) = chat.handed_over(cx);
         assert_eq!(message.intent, Intent::Queue);
@@ -2263,9 +2282,7 @@ mod cached_tests {
         let mut chat = Chat::new(cx);
         let earlier = json!({"id":"old","conversation":{"chatId":"session"},
             "text":"Before the restart","intent":"run"});
-        chat.composer.update(cx, |c, cx| c.adopt_outgoing(cx));
-        let watch = chat.next(cx).expect("its unsent messages are read");
-        assert_eq!(watch["method"], methods::WATCH_MESSAGES);
+        let watch = chat.earlier.clone();
         assert_eq!(
             watch["params"]["conversation"]["cloud"]["workspaceId"],
             "task"

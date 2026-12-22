@@ -884,6 +884,25 @@ impl CloudApi {
         }
         Ok(mode.record_version)
     }
+    pub(crate) async fn pick_settings(
+        &self,
+        auth: &Auth,
+        place: &zuse_protocol::submit::CloudPlace,
+        session: &str,
+        pick: &zuse_protocol::messages::SettingsPick,
+    ) -> Result<Value> {
+        let organization = place.organization_id.as_deref();
+        let token = auth.access_token().await?;
+        scoped(auth, &place.account_id, organization)?;
+        self.request_scoped(
+            &token,
+            &zuse_protocol::messages::settings_path(&place.workspace_id, session),
+            Some(serde_json::to_value(pick)?),
+            organization,
+            &[],
+        )
+        .await
+    }
     /// A conversation as its server keeps it, with its recent messages.
     pub(crate) async fn message_history(
         &self,

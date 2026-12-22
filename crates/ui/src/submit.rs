@@ -10,11 +10,12 @@ use crate::state::{AppState, CloudTarget, EngineHandle};
 use serde_json::{Value, json};
 use std::time::Duration;
 use zuse_protocol::{
+    messages::{SettingsPick, SettingsView},
     methods,
     session_commands::SessionCommandPayload,
     submit::{
-        Act, CloudPlace, Conversation, FileRef, Outgoing, OutgoingState, Submission, Verb,
-        engine_accepted, engine_act, engine_call,
+        Act, CloudPlace, Conversation, FileRef, Outgoing, OutgoingState, PickSettings, Submission,
+        Verb, engine_accepted, engine_act, engine_call,
     },
 };
 use zuse_rpc::RpcError;
@@ -285,6 +286,30 @@ impl Route {
                 engine.client().call(method, params).await
             }
         }
+    }
+    /// Change `chat`'s settings for everyone in it. `Err(true)`: refused;
+    /// else the server was not reached.
+    pub(crate) async fn pick(&self, chat: &str, pick: SettingsPick) -> Result<SettingsView, bool> {
+        let Self::Cloud(target) = self else {
+            return Err(true);
+        };
+        let params = json!(PickSettings {
+            conversation: self.conversation(chat),
+            pick,
+        });
+        let reply = target
+            .controller
+            .client()
+            .call_scoped(methods::PICK_CONVERSATION_SETTINGS, params)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%chat, %error, "a settings pick was not saved");
+                matches!(error, RpcError::Failed(_))
+            })?;
+        serde_json::from_value(reply).map_err(|error| {
+            tracing::warn!(%chat, %error, "conversation settings could not be read");
+            false
+        })
     }
     /// Answer a question, stop the turn or a background task.
     pub(crate) async fn control(

@@ -76,19 +76,17 @@ impl Composer {
         let origin = self.origin();
         // The chat's own state keeps the shown copy, whichever chat is in
         // front when the answer comes.
-        let shown_in = self.state.clone();
+        let shown_in = self.state.downgrade();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let Err(error) = route.send(&executor, &message).await else {
                 return;
             };
             tracing::warn!(%chat, message_id = %message.id, %error, "message send failed");
-            cx.update(|cx| {
-                shown_in.update(cx, |s, cx| {
-                    s.remove_echo(&chat, &message.id);
-                    s.end_pending_send(&chat, &message.id);
-                    cx.notify();
-                });
+            let _ = shown_in.update(cx, |s, cx| {
+                s.remove_echo(&chat, &message.id);
+                s.end_pending_send(&chat, &message.id);
+                cx.notify();
             });
             this.update(cx, |this, cx| {
                 let take = DraftTake::detached(text, Vec::new());

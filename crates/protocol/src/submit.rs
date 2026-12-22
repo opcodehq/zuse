@@ -193,6 +193,15 @@ pub struct WatchMessages {
     pub conversation: Conversation,
 }
 
+/// Change a cloud conversation's settings for everyone in it. Answers the
+/// [`messages::SettingsView`] after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickSettings {
+    pub conversation: Conversation,
+    pub pick: messages::SettingsPick,
+}
+
 /// The request a server with message records takes.
 pub fn message_request(message: &Submission) -> Request {
     messages::message_request(

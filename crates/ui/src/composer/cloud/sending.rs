@@ -86,7 +86,8 @@ impl Composer {
             return false;
         };
         if self.cloud.registering {
-            self.failure = Some(STILL_OPENING.into());
+            // A shown reason (a failed attempt being retried) stays visible.
+            self.failure.get_or_insert_with(|| STILL_OPENING.into());
             cx.notify();
             return true;
         }

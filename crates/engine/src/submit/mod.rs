@@ -31,7 +31,8 @@ use tokio::{
 use tokio_util::task::AbortOnDropHandle;
 use zuse_protocol::{
     message_budget as budget,
-    submit::{Act, Conversation, Outgoing, OutgoingState, Submission, Verb},
+    messages::SettingsView,
+    submit::{Act, Conversation, Outgoing, OutgoingState, PickSettings, Submission, Verb},
 };
 use zuse_sync::DocsStore;
 
@@ -71,6 +72,8 @@ pub(crate) trait Route: Send + Sync {
     async fn act(&self, act: &Act) -> Result<Value, RouteError>;
     /// Try a message the conversation has once more.
     async fn again(&self, act: &Act) -> Result<Again, RouteError>;
+    /// Change the conversation's settings for everyone in it.
+    async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError>;
 }
 
 /// What trying a message again came to.
@@ -176,6 +179,15 @@ impl Submit {
             methods::ACT_ON_MESSAGE => {
                 let act = serde_json::from_value(params).map_err(bad)?;
                 RpcReply::value(&self.act(act).await.map_err(RouteError::rpc)?)
+            }
+            methods::PICK_CONVERSATION_SETTINGS => {
+                let pick = serde_json::from_value(params).map_err(bad)?;
+                match self.0.route.pick(&pick).await {
+                    Ok(view) => RpcReply::value(&view),
+                    Err(RouteError::Refused(reason)) => Err(RpcError::Failed(reason)),
+                    // Not a refusal: the app keeps the pick and tries again.
+                    Err(error) => Err(RpcError::Transport(format!("{error:?}"))),
+                }
             }
             _ => {
                 let watch: WatchMessages = serde_json::from_value(params).map_err(bad)?;
