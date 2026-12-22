@@ -23,7 +23,7 @@ fn capture(
 fn press(window: gpui::AnyWindowHandle, cx: &mut AsyncApp, key: &str) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.draw(cx).clear(cx);
-        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
         w.dispatch_event(
             gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                 keystroke: keystroke.clone(),

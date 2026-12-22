@@ -19223,7 +19223,7 @@ impl Shell {
 
     pub fn fixture_blur_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.route = Route::Settings(SettingsSection::Devices);
-        window.blur();
+        window.blur(cx);
         cx.notify();
     }
 

@@ -268,7 +268,11 @@ impl Scenario {
             .update(cx, |_, w, cx| {
                 for ch in text.chars() {
                     assert!(
-                        w.dispatch_keystroke(gpui::Keystroke::parse(&ch.to_string()).unwrap(), cx)
+                        w.dispatch_keystroke(
+                            gpui::Keystroke::parse_with_os(&ch.to_string(), cx.platform_info().os)
+                                .unwrap(),
+                            cx
+                        )
                     );
                 }
             })
@@ -371,7 +375,7 @@ impl Scenario {
     async fn key(&self, key: &str, cx: &mut AsyncApp) {
         self.window
             .update(cx, |_, w, cx| {
-                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
                 w.dispatch_keystroke(keystroke.clone(), cx);
                 w.dispatch_event(
                     gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),

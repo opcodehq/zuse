@@ -5,31 +5,12 @@
 //! fade: over a see-through blurred backdrop no painted overlay can fade
 //! content out, because "what is behind the window" is not a paintable color.
 
-use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, EdgeFade, Element, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ScrollHandle, Window, WindowId, px,
+    AnyElement, App, Bounds, EdgeFade, Element, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, ScrollHandle, Window, px,
 };
-
-// GPUI replaces rather than composes nested EdgeFade scopes. Keep the active
-// wrapper scopes during painting so a label can retain its scroll container's
-// vertical fade. Window IDs prevent a nested draw of another window inheriting it.
-#[derive(Default)]
-struct PaintFades(RefCell<Vec<(WindowId, EdgeFade)>>);
-
-impl Global for PaintFades {}
-
-fn active_fade(window: &Window, cx: &App) -> Option<EdgeFade> {
-    cx.try_global::<PaintFades>()?
-        .0
-        .borrow()
-        .iter()
-        .rev()
-        .find(|(id, _)| *id == window.window_handle().window_id())
-        .map(|(_, fade)| *fade)
-}
 
 fn inherit_vertical_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
     if !label.top && !label.bottom && (parent.top || parent.bottom) {
@@ -312,19 +293,11 @@ impl Element for EdgeFaded {
             return;
         };
         if self.smooth_overflow_x
-            && let Some(parent) = active_fade(window, cx)
+            && let Some(parent) = window.current_edge_fade()
         {
             fade = inherit_horizontal_fade(inherit_vertical_fade(fade, parent), parent);
         }
-        if !cx.has_global::<PaintFades>() {
-            cx.set_global(PaintFades::default());
-        }
-        cx.global::<PaintFades>()
-            .0
-            .borrow_mut()
-            .push((window.window_handle().window_id(), fade));
         window.with_edge_fade(Some(fade), |window| self.child.paint(window, cx));
-        cx.global::<PaintFades>().0.borrow_mut().pop();
     }
 }
 
