@@ -10999,7 +10999,12 @@ impl Composer {
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
-            access_unconfirmed: !offline && self.permission_blocked(cx),
+            // A cloud Intern's send goes to the server carrying its run
+            // selection (model, reasoning, access) from the picks shown; it
+            // never waits on its computer confirming the chat's saved choices.
+            access_unconfirmed: !offline
+                && engine.and_then(|engine| engine.cloud_target()).is_none()
+                && self.permission_blocked(cx),
             references: offline || self.reference_delivery_supported(cx),
             connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),

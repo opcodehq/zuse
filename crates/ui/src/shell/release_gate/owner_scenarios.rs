@@ -12,8 +12,8 @@
 //! 16. With a cloud chat's computer asleep, the model picker lists its models
 //!     (never an endless "Checking available agents…"), takes another one,
 //!     and the next message runs on it.
-//! 17. A message queued behind a running turn goes with Send next exactly
-//!     once, with no stale-revision notice.
+//! 17. On a cloud Intern, a message queued behind a running turn goes with
+//!     Send next exactly once, with no stale-revision notice.
 //!
 //! At every step the window must not show "Cloud access ended", "Chat
 //! choices unavailable", "Couldn't send" or "The queue changed", and the
@@ -451,9 +451,15 @@ fn models_asleep(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<()
     model_change(gate)
 }
 
-/// Flow 17.
+/// Flow 17, on a personal cloud Intern: a cloud chat delivers a message
+/// sent during a turn straight into it (flow 14), an Intern queues it.
 pub(super) fn queue_send_next_once(gate: &mut Gate) -> Result<(), String> {
-    on_cloud_chat(gate, |gate, _| queue_once(gate))
+    let id = intern::create(gate, INTERN_PURPOSE)?;
+    let checked = everyday::kickoff(gate, &id)
+        .and_then(|()| gate.delivered("the kickoff and the answered question"))
+        .and_then(|()| queue_once(gate));
+    let deleted = delete_intern(gate, &id);
+    checked.and(deleted)
 }
 
 fn queue_once(gate: &mut Gate) -> Result<(), String> {
