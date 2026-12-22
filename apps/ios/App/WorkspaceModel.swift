@@ -64,7 +64,17 @@ private struct CloudLaunch {
       return self.cloud
     }
   }
-  var interns: InternStore { (home ?? focused)?.interns ?? noInterns }
+  /// The Interns the Interns tab shows: your computer's, or, when it has none, those of
+  /// another connected computer that hosts some (an Intern lives on the computer it was made
+  /// on, so one made on a server never shows up on your laptop's list).
+  var interns: InternStore {
+    let primary = (home ?? focused)?.interns
+    if let primary, primary.preview || !primary.interns.isEmpty { return primary }
+    if let hosting = listed.lazy.map(\.interns).first(where: { !$0.interns.isEmpty }) {
+      return hosting
+    }
+    return primary ?? noInterns
+  }
   var pullRequests: PullRequestStore { (home ?? focused)?.pullRequests ?? noPullRequests }
   var cloudChats: [CloudChat] = []
   private(set) var cloudRequestsBusy = Set<String>()
@@ -375,7 +385,11 @@ private struct CloudLaunch {
     }
   }
   /// Whether a chat belongs under an Intern, on any computer, rather than in the list.
-  func internKeepsChat(_ id: String) -> Bool { listed.contains { $0.interns.keepsChat(id) } }
+  func internKeepsChat(_ id: String, threadId: String? = nil) -> Bool {
+    // Its name alone says so even while the Intern's computer is offline or loading.
+    InternMembership.keepsChat(id, threadId: threadId, members: [])
+      || listed.contains { $0.interns.keepsChat(id, threadId: threadId) }
+  }
   /// Whether the list has computer chats to show: always, unless a cloud chat is the only place
   /// connected (its own sessions are not computer chats).
   var listsComputerChats: Bool { !listed.isEmpty }

@@ -156,11 +156,13 @@ public struct CanonicalWorkspace: Sendable {
       branch = tree["branch"]
     } else if creation.freshWorktree {
       guard let space else { throw ClientError("Choose a project for an isolated checkout") }
+      // `branch` is the base to start from, not the new branch's name: the host
+      // mints its own branch. `HEAD` starts from the latest remote default branch.
       let result = try await rpc.call(
         "CreateWorktree",
         [
           "repoPath": space["path"], "spaceId": .string(creation.projectID),
-          "branch": .string("mobile-" + creation.operationID),
+          "branch": .string("HEAD"),
         ])
       guard result["worktree"]["path"].string != nil else {
         throw ClientError("The host did not return a checkout path")

@@ -129,13 +129,23 @@ public enum InternMembership {
   public static func isThreadID(_ id: String) -> Bool {
     InternProtocol.workerPrefixes.contains { id.hasPrefix($0) }
   }
+  /// Whether `id` is an Intern's own conversation by its name: a coordinator
+  /// (`intern-<intern>-<n>`, or `zapper-`/`zot-` from before the renames) or a thread it
+  /// started. Holds whether or not that Intern's computer is connected, like desktop's
+  /// `intern_chat_id`.
+  public static func isInternChatID(_ id: String) -> Bool {
+    InternProtocol.coordinatorPrefixes.contains { id.hasPrefix($0) } || isThreadID(id)
+  }
   /// Whether a chat stays out of project lists: owned by an Intern now (as coordinator,
-  /// earlier coordinator or worker, or a side chat of one), or a thread an Intern started.
-  /// Threads an Intern adopted keep their own id and rejoin their project on release.
+  /// earlier coordinator or worker, or a side chat or session of one), or named as an Intern's
+  /// conversation. Threads an Intern adopted keep their own id and rejoin their project on
+  /// release.
   public static func keepsChat(
-    _ id: String, parentChatId: String? = nil, members: Set<String>
+    _ id: String, parentChatId: String? = nil, threadId: String? = nil, members: Set<String>
   ) -> Bool {
-    [id, parentChatId].compactMap { $0 }.contains { members.contains($0) || isThreadID($0) }
+    [id, parentChatId, threadId].compactMap { $0 }.contains {
+      members.contains($0) || isInternChatID($0)
+    }
   }
   public static func members(_ interns: [Intern]) -> Set<String> {
     interns.reduce(into: Set<String>()) { $0.formUnion($1.memberChatIDs) }

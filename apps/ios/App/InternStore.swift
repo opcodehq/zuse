@@ -25,6 +25,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   /// Whether the open computer hosts Interns (`interns.v1` in `ControlInfo`).
   private(set) var available = false
   private(set) var loaded = false
+  /// Why the last attempt to read this computer's Interns failed, until one succeeds.
+  private(set) var loadProblem: String?
   private(set) var interns: [Intern] = []
   private(set) var members: Set<String> = []
   private(set) var chats: [String: InternChatInfo] = [:]
@@ -43,8 +45,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   func intern(_ id: String) -> Intern? { interns.first { $0.id == id } }
 
   /// Whether a chat belongs under an Intern rather than in its project.
-  func keepsChat(_ id: String) -> Bool {
-    InternMembership.keepsChat(id, members: members)
+  func keepsChat(_ id: String, parentChatId: String? = nil, threadId: String? = nil) -> Bool {
+    InternMembership.keepsChat(id, parentChatId: parentChatId, threadId: threadId, members: members)
   }
 
   func runStatus(of chat: String) -> InternRunStatus? {
@@ -104,6 +106,10 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
           try await client.stream(InternProtocol.Legacy.watch)
         } apply: { store, value in
           store.apply(interns: value)
+        } failed: { store, error in
+          // Never spin forever: say what went wrong and keep retrying underneath.
+          store.loadProblem = error.localizedDescription
+          store.loaded = true
         }
         self.watch(client) {
           await client.chats.updates()
@@ -128,6 +134,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     guard !preview else { return }
     available = false
     loaded = false
+    loadProblem = nil
     interns = []
     members = []
     chats = [:]
@@ -140,7 +147,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private func watch<Value: Sendable>(
     _ client: RPCClient,
     open: @escaping @Sendable () async throws -> AsyncThrowingStream<Value, Error>,
-    apply: @escaping @MainActor (InternStore, Value) async -> Void
+    apply: @escaping @MainActor (InternStore, Value) async -> Void,
+    failed: (@MainActor (InternStore, Error) -> Void)? = nil
   ) {
     tasks.append(
       Task { [weak self] in
@@ -152,7 +160,10 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
               guard let self, self.rpc === client else { return }
               await apply(self, value)
             }
-          } catch {}
+          } catch {
+            guard !Task.isCancelled, let self, self.rpc === client else { return }
+            failed?(self, error)
+          }
           guard !Task.isCancelled else { return }
           let healthy = Double(started.duration(to: .now).components.seconds)
           try? await Task.sleep(for: .seconds(backoff.nextDelay(healthyForSeconds: healthy)))
@@ -161,6 +172,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   }
 
   private func apply(interns value: JSONValue) {
+    loadProblem = nil
     interns = Intern.snapshot(value)
     members = InternMembership.members(interns)
     loaded = true

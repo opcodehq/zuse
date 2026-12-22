@@ -72,11 +72,15 @@ private actor CanonicalUploadState {
         ]),
       ])
     case "CreateWorktree":
-      guard createdBranches.insert(params["branch"].string ?? "").inserted else {
-        throw ClientError("Worktree already exists")
+      // `branch` is the base; like the engine, refuse one that doesn't name a real ref.
+      guard params["branch"].string == "HEAD" else {
+        throw ClientError("git: fatal: invalid reference: \(params["branch"].string ?? "")")
       }
+      createdBranches.insert("zuse/fresh-\(createdBranches.count)")
       return .object([
-        "worktree": .object(["path": .string("/host/worktrees/fresh"), "branch": params["branch"]])
+        "worktree": .object([
+          "path": .string("/host/worktrees/fresh"), "branch": .string("zuse/fresh"),
+        ])
       ])
     case "WatchChats":
       watchingChats = frame["id"]
@@ -326,6 +330,21 @@ struct RPCTransportTests {
     let next = try await request()
     #expect(next["reasoning"].string == "high")
     #expect(next["sandbox"].string == AccessLevel.ask && !next["autoApprove"].bool)
+    await client.close()
+  }
+
+  /// `CreateWorktree`'s `branch` is the base to start from: a made-up branch name there is
+  /// an invalid git reference and every new-worktree chat from the phone failed to send.
+  @Test func aFreshWorktreeChatStartsFromTheDefaultBranch() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    let workspace = CanonicalWorkspace(client)
+    let first = try await workspace.create(
+      ChatCreation(projectID: "p", providerID: "codex", model: "model", freshWorktree: true))
+    let second = try await workspace.create(
+      ChatCreation(projectID: "p", providerID: "codex", model: "model", freshWorktree: true))
+    #expect(first.id != second.id)
     await client.close()
   }
 
