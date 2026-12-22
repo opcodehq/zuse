@@ -228,7 +228,11 @@ pub(super) async fn waits(
         .unwrap();
     assert_eq!(accepted["durablyAdmitted"], true, "{cid}");
     assert_eq!(accepted["waitingFor"], code, "{cid}");
-    assert_eq!(enqueued(pool, id).await, before, "{cid} reached the mailbox");
+    assert_eq!(
+        enqueued(pool, id).await,
+        before,
+        "{cid} reached the mailbox"
+    );
     let remove = w::Request {
         command_id: format!("{cid}-remove"),
         session_id: format!("session:{id}"),

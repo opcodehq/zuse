@@ -354,7 +354,16 @@ pub(super) async fn exercise(
     );
     let before = enqueued(pool, id).await;
     let files = format!("{id}-files");
-    super::runtime_outdated::waits(control, pool, access, id, run(id, &files, &[FILE], false), u::RUNTIME_UPDATING, now).await;
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &files, &[FILE], false),
+        u::RUNTIME_UPDATING,
+        now,
+    )
+    .await;
     assert_eq!(enqueued(pool, id).await, before);
     let urgency: (String, String) =
         sqlx::query_as("SELECT urgency,state FROM zuse_rust_runtime_updates WHERE workspace_id=$1")
@@ -556,7 +565,16 @@ pub(super) async fn exercise(
     )
     .await;
     attach_runtime(owner, id, &new, now).await;
-    super::runtime_outdated::waits(control, pool, access, id, run(id, &format!("{id}-files"), &[FILE], false), u::RUNTIME_UPDATE_UNAVAILABLE, now).await;
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-files"), &[FILE], false),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
     assert_eq!(
         status(control, pool, id).await.state,
         u::UpdateState::Current
@@ -568,7 +586,16 @@ pub(super) async fn exercise(
     without.retain(|c| c != u::CAPABILITY);
     computer(control, pool, access, master, plan(id), Some(without), now).await;
     attach_runtime(owner, id, &old, now).await;
-    super::runtime_outdated::waits(control, pool, access, id, run(id, &format!("{id}-mode"), &[], true), u::RUNTIME_UPDATE_UNAVAILABLE, now).await;
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-mode"), &[], true),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
     assert!(
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT urgency FROM zuse_rust_runtime_updates WHERE workspace_id=$1"
@@ -635,7 +662,16 @@ pub(super) async fn exercise(
         exhausted.error_code.as_deref(),
         Some("runtime_update_rolled_back")
     );
-    super::runtime_outdated::waits(control, pool, access, id, run(id, &format!("{id}-files"), &[FILE], false), u::RUNTIME_UPDATE_UNAVAILABLE, now).await;
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, &format!("{id}-files"), &[FILE], false),
+        u::RUNTIME_UPDATE_UNAVAILABLE,
+        now,
+    )
+    .await;
 
     strict_base(
         control, owner, pool, access, master, &plan, &old, &new, &old_caps, now,
