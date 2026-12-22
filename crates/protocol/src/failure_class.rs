@@ -157,6 +157,11 @@ impl FailureClass {
             "oauth",
         ]) {
             Self::AuthFailed
+        } else if any(&["stopped responding"]) {
+            // Before timeouts: a stalled model request names its code
+            // ("The model stopped responding. Try again.
+            // (model_headers_timeout)").
+            Self::Stalled
         } else if any(&["timed out", "timeout", "deadline exceeded"]) {
             Self::Timeout
         } else if any(&[
@@ -175,8 +180,6 @@ impl FailureClass {
             "could not be reached",
         ]) {
             Self::Network
-        } else if any(&["stopped responding"]) {
-            Self::Stalled
         } else if any(&[
             "exited",
             "exit code",
@@ -305,6 +308,25 @@ mod tests {
         assert_eq!(
             FailureClass::from_error_code(Some("unsupported_input")),
             Some(UnsupportedInput)
+        );
+    }
+
+    /// SILENT-5: a credit-model turn waited seven minutes on a stream that
+    /// carried no model events. A model that stops responding ends the turn
+    /// as `stalled`, never as silence or an unexplained failure.
+    #[test]
+    fn a_stalled_model_request_reads_as_stalled() {
+        for text in [
+            "The model stopped responding. Try again. (model_stalled)",
+            "The model stopped responding. Try again. (managed_inference_model_stalled)",
+            "The model stopped responding. Try again. (model_headers_timeout)",
+            "The model stopped responding. Try again. (managed_inference_model_stream_timeout)",
+        ] {
+            assert_eq!(FailureClass::classify(text), Stalled, "{text}");
+        }
+        assert_eq!(
+            FailureClass::classify("request timed out after 60s"),
+            Timeout
         );
     }
 

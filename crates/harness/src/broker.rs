@@ -67,6 +67,7 @@ impl AccountBroker {
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         let mut attempted = HashSet::new();
         let mut physical = 0;
+        let mut stalls = 0;
         loop {
             if input.cancel.is_cancelled() {
                 return Err(Error::Interrupted);
@@ -107,7 +108,7 @@ impl AccountBroker {
             }
             for retry in 0..=TRANSPORT_RETRIES {
                 if physical > 0 {
-                    input.budget.reserve().await?;
+                    reserve(input.budget.as_ref()).await?;
                 }
                 physical += 1;
                 if input.cancel.is_cancelled() {
@@ -166,12 +167,14 @@ impl AccountBroker {
                                 || status == Some(500)
                                 || code == "subscription_sharing_unavailable") =>
                     {
-                        if retry == TRANSPORT_RETRIES {
+                        let stalled = stall(code);
+                        if retry == TRANSPORT_RETRIES || (stalled && stalls >= STALL_RETRIES) {
                             return Err(Error::Model {
                                 code: code.clone(),
                                 status,
                             });
                         }
+                        stalls += u32::from(stalled);
                         tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),_=tokio::time::sleep(retry_backoff(retry))=>{}}
                     }
                     Err(error) => return Err(error),
@@ -182,6 +185,27 @@ impl AccountBroker {
 }
 /// Retries after a transport failure, per account. Each one is a new request.
 pub const TRANSPORT_RETRIES: u32 = 2;
+/// Retries after a stall, per request: a model that stopped responding is
+/// asked once more, then the turn ends with a visible failure. Each stall
+/// already waited out a full progress bound, so a second retry would leave
+/// the chat silent for minutes (SILENT-5).
+pub const STALL_RETRIES: u32 = 1;
+/// The model stopped responding: no headers, no bytes, or bytes without any
+/// model event within the transport's bounds ([`crate::transport::Limits`]).
+/// `managed_inference_` codes match too.
+pub fn stall(code: &str) -> bool {
+    matches!(
+        code.strip_prefix("managed_inference_").unwrap_or(code),
+        "model_headers_timeout" | "model_stream_timeout" | "model_stalled"
+    )
+}
+/// Reserves one request of the turn's budget, bounded like every other wait
+/// on the model path ([`crate::transport::Limits::reservation`]).
+pub async fn reserve(budget: &dyn crate::RequestBudget) -> Result<(), Error> {
+    crate::transport::Limits::default()
+        .reserve("model_budget_timeout", budget.reserve())
+        .await
+}
 /// The wait before transport retry `retry` (0-based): 250 ms, then 500 ms.
 pub fn retry_backoff(retry: u32) -> Duration {
     Duration::from_millis(250 * (1 << retry))
@@ -196,6 +220,7 @@ pub fn transport_failure(code: &str, status: Option<u16>) -> bool {
             "model_connection_failed"
                 | "model_headers_timeout"
                 | "model_stream_timeout"
+                | "model_stalled"
                 | "stream_interrupted"
         )
 }
