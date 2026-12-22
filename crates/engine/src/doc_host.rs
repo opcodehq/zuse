@@ -8210,6 +8210,14 @@ mod consumed_pending_tests {
         );
         // A genuinely new command owns the slot until its executor releases
         // it; a losing contender must not clear that ownership.
+        // A server-admitted run is claimed just before its agent gets it: a
+        // crash while it is prepared leaves it to run after the restart.
+        assert!(host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
+        assert!(!host.inner.store.is_processed("late-command").unwrap());
+        lock(&host.inner.executing).remove("late-command");
+        host.inner.store.mark_processed("late-command").unwrap();
+        assert!(!host.claim_command_execution("late-command", true).unwrap());
         assert!(
             host.claim_command_execution("fresh-command", false)
                 .unwrap()
