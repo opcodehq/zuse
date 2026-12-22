@@ -6,8 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,16 +31,16 @@ private const val PREVIEW_ICONS = 5
 
 private fun ToolIcon.vector(): ImageVector =
     when (this) {
-        ToolIcon.Terminal -> Icons.Outlined.Terminal
-        ToolIcon.Read -> Icons.Outlined.Description
-        ToolIcon.Edit -> Icons.Outlined.Edit
-        ToolIcon.Search -> Icons.Outlined.Search
-        ToolIcon.Web -> Icons.Outlined.Language
-        ToolIcon.Tasks -> Icons.Outlined.Checklist
-        ToolIcon.Plugin -> Icons.Outlined.Extension
-        ToolIcon.Agent -> Icons.Outlined.Groups
-        ToolIcon.Thinking -> Icons.Outlined.Psychology
-        ToolIcon.Other -> Icons.Outlined.Build
+        ToolIcon.Terminal -> ZuseIcons.Terminal
+        ToolIcon.Read -> ZuseIcons.Document
+        ToolIcon.Edit -> ZuseIcons.ToolEdit
+        ToolIcon.Search -> ZuseIcons.Magnifer
+        ToolIcon.Web -> ZuseIcons.ToolWeb
+        ToolIcon.Tasks -> ZuseIcons.Checklist
+        ToolIcon.Plugin -> ZuseIcons.Widget
+        ToolIcon.Agent -> ZuseIcons.ToolAgent
+        ToolIcon.Thinking -> ZuseIcons.ToolThinking
+        ToolIcon.Other -> ZuseIcons.ToolGeneric
     }
 
 /**

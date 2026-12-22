@@ -11,9 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -199,7 +196,7 @@ fun InternSidebarInvite(create: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             InternTrio(34.dp)
@@ -211,11 +208,14 @@ fun InternSidebarInvite(create: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Button(onClick = create, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("New Intern", fontWeight = FontWeight.SemiBold)
-            }
+            JoinedButton(
+                "New Intern",
+                Joined.Alone,
+                create,
+                Modifier.fillMaxWidth(),
+                tone = ButtonTone.Primary,
+                icon = ZuseIcons.Plus,
+            )
         }
     }
 }
@@ -263,7 +263,7 @@ fun InternThreadMark(rank: InternThreadRank) {
             InternThreadRank.Working -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
             InternThreadRank.NeedsYou -> Box(Modifier.size(7.dp).clip(CircleShape).background(InternTint.attention))
             InternThreadRank.Queued ->
-                Icon(Icons.Outlined.Schedule, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.ClockCircle, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             InternThreadRank.Idle ->
                 Box(
                     Modifier.size(8.dp)
@@ -402,7 +402,7 @@ fun IssueOwnerMark(owner: InternIssueOwner?, intern: Intern?, workspace: Workspa
                         style = Stroke(density, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2 * density, 2 * density))),
                     )
                 }
-                Icon(Icons.Outlined.Person, "No owner", Modifier.size(size * .55f), tint = tint)
+                Icon(ZuseIcons.ToolAgent, "No owner", Modifier.size(size * .55f), tint = tint)
             }
         }
     }
@@ -502,7 +502,7 @@ fun InternPageHeader(title: String, onBack: (() -> Unit)?, actions: @Composable 
     Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
         if (onBack != null)
             Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack)
+                RoundIconButton(ZuseIcons.ArrowLeft, "Back", onBack)
             }
         Text(
             title,
@@ -523,7 +523,7 @@ fun InternGroup(
     titleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: (@Composable () -> Unit)? = null,
     footer: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title != null || trailing != null)
@@ -531,9 +531,7 @@ fun InternGroup(
                 Text(title.orEmpty(), Modifier.weight(1f), fontSize = 13.sp, color = titleColor)
                 trailing?.invoke()
             }
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(content = content)
-        }
+        GroupedRows(content)
         if (footer != null)
             Text(
                 footer,
@@ -542,15 +540,6 @@ fun InternGroup(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
     }
-}
-
-@Composable
-fun InternDivider(start: Dp = 16.dp) {
-    HorizontalDivider(
-        Modifier.padding(start = start),
-        thickness = .5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
 }
 
 /** A centred empty state with an optional action. */
@@ -591,7 +580,7 @@ fun InternAnswerSheet(
     val focus = remember { FocusRequester() }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !sending })
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    ModalBottomSheet(onDismissRequest = { if (!sending) onDismiss() }, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = { if (!sending) onDismiss() }, sheetState = sheet, containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = { SheetHandle() }) {
         Column(
             Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -664,7 +653,7 @@ fun <T> ChoiceSheet(
     footer: (@Composable () -> Unit)? = null,
     choose: (T) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = { SheetHandle() }) {
         Text(
             title,
             Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { heading() },
@@ -694,7 +683,7 @@ fun <T> ChoiceSheet(
                             Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (on) Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    if (on) Icon(ZuseIcons.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 }
             }
             if (footer != null) item("footer") { footer() }
@@ -712,19 +701,16 @@ fun InternConfirm(
     onDismiss: () -> Unit,
     confirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                confirm()
-            }) {
-                Text(action, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-            }
+    ZuseConfirm(
+        title,
+        message,
+        action,
+        onConfirm = {
+            onDismiss()
+            confirm()
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        onDismiss = onDismiss,
+        destructive = destructive,
     )
 }
 
@@ -732,10 +718,5 @@ fun InternConfirm(
 @Composable
 fun InternFailureAlert(store: InternStore, internId: String, title: String) {
     val message = store.failure[internId] ?: return
-    AlertDialog(
-        onDismissRequest = { store.failure.remove(internId) },
-        title = { Text(title) },
-        text = { Text(message) },
-        confirmButton = { TextButton(onClick = { store.failure.remove(internId) }) { Text("OK") } },
-    )
+    ZuseNotice(title, message) { store.failure.remove(internId) }
 }

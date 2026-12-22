@@ -1377,12 +1377,6 @@ struct WorkspaceView: View {
     composerFocused || !workspace.attachments.isEmpty || dictation.active
       || (dictation.reviewing && !workspace.draft.isEmpty)
   }
-  /// Where a message from the composer will run.
-  private var composerContext: String? {
-    let name = workspace.projects.first { $0.id == workspace.selectedSession?.projectId }?.name
-    let parts = [name, branchName].compactMap { $0 }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
   private var composerPlaceholder: String {
     if dictation.phase == .listening { return "Listening…" }
     if workspace.connectionIssue, !workspace.isCloudActive {
@@ -1433,11 +1427,6 @@ struct WorkspaceView: View {
               }
             }.padding(.horizontal, 12).padding(.top, 10)
           }.scrollIndicators(.hidden)
-        }
-        if composerExpanded, let context = composerContext {
-          Text(context).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.top, 10)
         }
         composerInput
           .padding(.leading, composerExpanded ? 14 : 46)

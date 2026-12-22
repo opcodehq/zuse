@@ -15,9 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,7 +93,7 @@ fun ComputersButton(workspace: WorkspaceViewModel, onClick: () -> Unit) {
         }
     IconButton(onClick = onClick, modifier = Modifier.size(44.dp).semantics { contentDescription = description }) {
         Box {
-            Icon(Icons.Outlined.Laptop, null, Modifier.size(20.dp))
+            Icon(ZuseIcons.Laptop, null, Modifier.size(20.dp))
             if (state != null)
                 Box(
                     Modifier.align(Alignment.TopEnd)
@@ -156,7 +153,7 @@ fun ComputersSheet(
         onDismissRequest = onClose,
         sheetMaxWidth = 600.dp,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { SheetHandle() },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = stack.size == 1),
     ) {
@@ -167,11 +164,15 @@ fun ComputersSheet(
             PaneHeader(
                 computersTitle(workspace, page),
                 leading = {
-                    if (stack.size > 1) SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", ::back)
+                    if (stack.size > 1) RoundIconButton(ZuseIcons.ArrowLeft, "Back", ::back)
                 },
                 actions = {
-                    if (page == "list") SmallIcon(Icons.Outlined.Add, "Add computer", { go("add") })
-                    SmallIcon(Icons.Outlined.Close, "Close", onClose)
+                    if (page == "list")
+                        JoinedButtons {
+                            JoinedIconButton(ZuseIcons.Plus, "Add computer", Joined.Start, { go("add") })
+                            JoinedIconButton(ZuseIcons.Close, "Close", Joined.End, onClose)
+                        }
+                    else RoundIconButton(ZuseIcons.Close, "Close", onClose, size = 32.dp)
                 },
             )
             AnimatedContent(
@@ -268,7 +269,7 @@ private fun ComputerList(
                 Modifier.size(72.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Laptop, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.Laptop, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
                 "Connect your computer",
@@ -287,8 +288,7 @@ private fun ComputerList(
         }
     } else {
         Group {
-            computers.forEachIndexed { index, (key, name) ->
-                if (index > 0) InsetDivider()
+            computers.forEach { (key, name) ->
                 val status = workspace.computerStatus(key)
                 val device = workspace.deviceFor(key)
                 ComputerRow(
@@ -309,10 +309,10 @@ private fun ComputerList(
     }
     Group {
         if (workspace.signedIn)
-            NavRow(Icons.Outlined.CloudQueue, "Zuse Cloud", "Hosted chats that run without your computer", onClick = onCloud)
+            NavRow(ZuseIcons.Cloud, "Zuse Cloud", "Hosted chats that run without your computer", onClick = onCloud)
         else
             NavRow(
-                Icons.Outlined.AccountCircle,
+                ZuseIcons.ToolAgent,
                 "Sign in to Zuse",
                 "Reach computers linked to your account, and Zuse Cloud",
                 onClick = onSignIn,
@@ -324,7 +324,7 @@ private fun ComputerList(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp),
         ) {
-            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+            Icon(ZuseIcons.Plus, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Add computer")
         }
@@ -351,7 +351,7 @@ internal fun ComputerRow(
             Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Laptop, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.Laptop, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             StatusDot(status.state, 7.dp, Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 5.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -377,7 +377,7 @@ internal fun ComputerRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(ZuseIcons.AltArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -416,7 +416,7 @@ private fun ComputerDetail(
             Modifier.size(64.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Laptop, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.Laptop, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(
             Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50))
@@ -434,7 +434,7 @@ private fun ComputerDetail(
                 Modifier.fillMaxWidth().padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Icons.Outlined.Lightbulb, null, Modifier.size(18.dp), tint = pendingAmber)
+                Icon(ZuseIcons.InfoCircle, null, Modifier.size(18.dp), tint = pendingAmber)
                 Text(hint, style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -449,8 +449,7 @@ private fun ComputerDetail(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Group {
-                routes.forEachIndexed { index, row ->
-                    if (index > 0) InsetDivider()
+                routes.forEach { row ->
                     RouteRow(row, if (row.state == ComputerRouteRow.State.InUse) status.rttMs else null)
                 }
             }
@@ -463,7 +462,6 @@ private fun ComputerDetail(
     Group {
         if (routes.isEmpty()) {
             InfoRow("Route", status.route?.let { r -> status.rttMs?.let { "$r · $it ms" } ?: r } ?: "—")
-            InsetDivider()
         }
         InfoRow(
             "Connected through",
@@ -476,27 +474,23 @@ private fun ComputerDetail(
             },
         )
         device?.pairingLink?.let(Invitation::parse)?.takeIf { !it.loopbackOnly }?.let { invitation ->
-            InsetDivider()
             InfoRow("Paired at", "${invitation.routeClass.label} · ${invitation.host}")
         }
         device?.ssh?.hostKey?.let {
-            InsetDivider()
             InfoRow("Host key", it, mono = true) { copy(context, "Host key", it) }
         }
         ago(status.lastSeen)?.let {
-            InsetDivider()
             InfoRow("Last connected", it)
         }
     }
     Group {
-        NavRow(Icons.Outlined.ChatBubbleOutline, "Show its chats", chevron = false) {
+        NavRow(ZuseIcons.ChatRoundLine, "Show its chats", chevron = false) {
             workspace.showPlace(key)
             onShowChats()
         }
-        InsetDivider()
         val target = workspace.targetFor(key)
         NavRow(
-            Icons.Outlined.Refresh,
+            ZuseIcons.Refresh,
             if (workspace.currentPlace == key) "Reconnect" else "Try again",
             chevron = false,
         ) {
@@ -504,67 +498,49 @@ private fun ComputerDetail(
             else if (target != null) workspace.connections[key]?.reopen()
         }
         if (workspace.connections[key]?.client?.canonical == true) {
-            InsetDivider()
-            NavRow(Icons.Outlined.PhonelinkLock, "Phone access", "Devices paired with $name, and pairing another") {
+            NavRow(ZuseIcons.Smartphone, "Phone access", "Devices paired with $name, and pairing another") {
                 onAccess(key)
             }
         }
         if (device != null) {
-            InsetDivider()
-            NavRow(Icons.Outlined.NetworkCheck, "Check connection", "Find out what’s in the way") { onCheck(device.id) }
-            InsetDivider()
-            NavRow(Icons.Outlined.DriveFileRenameOutline, "Rename", chevron = false) { renaming = true }
+            NavRow(ZuseIcons.CloudActivity, "Check connection", "Find out what’s in the way") { onCheck(device.id) }
+            NavRow(ZuseIcons.Pen, "Rename", chevron = false) { renaming = true }
         }
     }
     if (device != null)
         Group {
-            NavRow(Icons.Outlined.DeleteOutline, "Forget this computer", destructive = true, chevron = false) {
+            NavRow(ZuseIcons.TrashBinMinimalistic, "Forget this computer", destructive = true, chevron = false) {
                 forgetting = true
             }
         }
     if (renaming && device != null) {
         var text by remember { mutableStateOf(device.label) }
-        AlertDialog(
-            onDismissRequest = { renaming = false },
-            title = { Text("Rename computer") },
-            text = {
-                OutlinedTextField(text, { text = it }, singleLine = true, label = { Text("Name") }, shape = RoundedCornerShape(12.dp))
+        ZuseConfirm(
+            "Rename computer",
+            null,
+            "Save",
+            onConfirm = {
+                workspace.renameDevice(device, text)
+                renaming = false
             },
-            confirmButton = {
-                TextButton(
-                    enabled = text.isNotBlank(),
-                    onClick = {
-                        workspace.renameDevice(device, text)
-                        renaming = false
-                    },
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
-        )
+            onDismiss = { renaming = false },
+            destructive = false,
+            confirmEnabled = text.isNotBlank(),
+        ) {
+            GroupedField(text, { text = it }, "Name")
+        }
     }
     if (forgetting && device != null)
-        AlertDialog(
-            onDismissRequest = { forgetting = false },
-            title = { Text("Forget ${device.label}?") },
-            text = {
-                Text(
-                    "This phone stops connecting to it. To keep it from accepting this phone, revoke it on the computer under Settings → Devices."
-                )
+        ZuseConfirm(
+            "Forget ${device.label}?",
+            "This phone stops connecting to it. To keep it from accepting this phone, revoke it on the computer under Settings → Devices.",
+            "Forget",
+            onConfirm = {
+                forgetting = false
+                workspace.forgetDevice(device)
+                onForgotten()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        forgetting = false
-                        workspace.forgetDevice(device)
-                        onForgotten()
-                    }
-                ) {
-                    Text("Forget", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { forgetting = false }) { Text("Cancel") } },
+            onDismiss = { forgetting = false },
         )
 }
 
@@ -644,7 +620,7 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
                 },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(32.dp))
+                Icon(ZuseIcons.Qr, null, Modifier.size(32.dp))
             }
             Text("Scan QR code", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
             Text(
@@ -672,7 +648,7 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
             trailingIcon = {
                 if (link.isEmpty())
                     TextButton(onClick = { clipboardText(context)?.let { link = it.trim() } }) { Text("Paste") }
-                else SmallIcon(Icons.Outlined.Close, "Clear link", { link = "" })
+                else SmallIcon(ZuseIcons.Close, "Clear link", { link = "" })
             },
         )
         AnimatedVisibility(link.isNotBlank()) {
@@ -687,23 +663,19 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
         }
         failure?.let {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
+                Icon(ZuseIcons.AlertCircle, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
-        Button(
-            onClick = { submit(link) },
+        JoinedButton(
+            "Connect",
+            Joined.Alone,
+            { submit(link) },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            tone = ButtonTone.Primary,
             enabled = link.isNotBlank() && !workspace.busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = brandFill, contentColor = Color(0xFF17220B)),
-        ) {
-            if (workspace.busy) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF17220B))
-                Spacer(Modifier.width(10.dp))
-                Text("Connecting…")
-            } else Text("Connect")
-        }
+            busy = workspace.busy,
+        )
     }
     TailnetConnectSection(workspace) { link, computer ->
         if (name.isBlank()) name = computer
@@ -711,7 +683,7 @@ private fun AddComputer(workspace: WorkspaceViewModel, onSsh: () -> Unit, onDone
     }
     Group {
         NavRow(
-            Icons.Outlined.Terminal,
+            ZuseIcons.Terminal,
             "Connect with SSH",
             "Sign in to a computer or server and let Zuse set it up",
             onClick = onSsh,
@@ -844,7 +816,7 @@ private fun TailnetConnectSection(workspace: WorkspaceViewModel, onLink: (link: 
             )
         failure?.let {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
+                Icon(ZuseIcons.AlertCircle, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
@@ -920,21 +892,19 @@ private fun SshConnect(workspace: WorkspaceViewModel, onDone: () -> Unit) {
                 alwaysTunnel = it
             }
         }
-        Button(
-            onClick = { run() },
+        JoinedButton(
+            "Connect",
+            Joined.Alone,
+            { run() },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            tone = ButtonTone.Primary,
             enabled = target != null && (!usePassword || password.isNotEmpty()),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = brandFill, contentColor = Color(0xFF17220B)),
-        ) {
-            Text("Connect")
-        }
+        )
         return
     }
     Text(progress.target.display, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
     Group {
-        WorkspaceViewModel.SshStep.entries.forEachIndexed { index, step ->
-            if (index > 0) InsetDivider()
+        WorkspaceViewModel.SshStep.entries.forEach { step ->
             val detail =
                 when (step) {
                     WorkspaceViewModel.SshStep.SignIn -> progress.hostKey?.let { "Host key ${it.take(19)}…" }
@@ -955,7 +925,7 @@ private fun SshConnect(workspace: WorkspaceViewModel, onDone: () -> Unit) {
     }
     progress.message?.let { message ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
+            Icon(ZuseIcons.AlertCircle, null, Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.error)
             Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
     }
@@ -972,18 +942,18 @@ private fun SshConnect(workspace: WorkspaceViewModel, onDone: () -> Unit) {
                 visualTransformation = PasswordVisualTransformation(),
                 shape = RoundedCornerShape(14.dp),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run() }, shape = RoundedCornerShape(12.dp)) { Text("I added the key") }
-                Button(
-                    onClick = {
+            JoinedButtons {
+                JoinedButton("I added the key", Joined.Start, { run() })
+                JoinedButton(
+                    "Use password",
+                    Joined.End,
+                    {
                         usePassword = true
                         run()
                     },
+                    tone = ButtonTone.Primary,
                     enabled = password.isNotEmpty(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Use password")
-                }
+                )
             }
         }
         progress.needsStart -> {
@@ -991,9 +961,9 @@ private fun SshConnect(workspace: WorkspaceViewModel, onDone: () -> Unit) {
             CompactAction("Start Zuse") { run(start = true) }
         }
         progress.failed != null ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { workspace.cancelSsh() }, shape = RoundedCornerShape(12.dp)) { Text("Edit") }
-                CompactAction("Try again") { run() }
+            JoinedButtons {
+                JoinedButton("Edit", Joined.Start, { workspace.cancelSsh() })
+                JoinedButton("Try again", Joined.End, { run() }, tone = ButtonTone.Primary)
             }
         running ->
             TextButton(onClick = { workspace.cancelSsh() }) { Text("Cancel") }
@@ -1005,7 +975,7 @@ private fun PublicKeyCard(key: String?, onCopy: (String) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Key, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.KeyMinimalistic, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     "This phone’s SSH key",
                     Modifier.weight(1f).padding(start = 8.dp),
@@ -1013,7 +983,7 @@ private fun PublicKeyCard(key: String?, onCopy: (String) -> Unit) {
                 )
                 if (key != null)
                     TextButton(onClick = { onCopy(key) }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
+                        Icon(ZuseIcons.Copy, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Copy")
                     }
@@ -1040,12 +1010,10 @@ private fun CheckConnection(workspace: WorkspaceViewModel, device: SavedDevice) 
     LaunchedEffect(device.id) { workspace.checkConnection(device) }
     HelpText("Checking ${device.label} one step at a time.")
     Group {
-        workspace.checkSteps.forEachIndexed { index, step ->
-            if (index > 0) InsetDivider()
+        workspace.checkSteps.forEach { step ->
             StepRow(step.title, step.ok, detail = step.detail, failedDetailIsError = true)
         }
         if (workspace.checking) {
-            if (workspace.checkSteps.isNotEmpty()) InsetDivider()
             StepRow("Checking…", null, running = true)
         }
     }
@@ -1072,8 +1040,8 @@ private fun StepRow(
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
             when {
                 running -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                ok == true -> Icon(Icons.Outlined.CheckCircle, "Done", Modifier.size(20.dp), tint = connectedGreen)
-                ok == false -> Icon(Icons.Outlined.ErrorOutline, "Failed", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
+                ok == true -> Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(20.dp), tint = connectedGreen)
+                ok == false -> Icon(ZuseIcons.AlertCircle, "Failed", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
                 else ->
                     Box(
                         Modifier.size(14.dp)
@@ -1115,12 +1083,12 @@ private fun RouteRow(row: ComputerRouteRow, rttMs: Long?) {
     ) {
         Icon(
             when (row.kind) {
-                RouteClass.Lan -> Icons.Outlined.Wifi
-                RouteClass.Tailnet -> Icons.Outlined.Hub
-                RouteClass.Relay -> Icons.Outlined.CloudQueue
-                RouteClass.Ssh -> Icons.Outlined.Terminal
-                RouteClass.Loopback -> Icons.Outlined.Laptop
-                RouteClass.Public -> Icons.Outlined.Language
+                RouteClass.Lan -> ZuseIcons.Wifi
+                RouteClass.Tailnet -> ZuseIcons.AutomationWebhook
+                RouteClass.Relay -> ZuseIcons.Cloud
+                RouteClass.Ssh -> ZuseIcons.Terminal
+                RouteClass.Loopback -> ZuseIcons.Laptop
+                RouteClass.Public -> ZuseIcons.Globe
             },
             null,
             Modifier.size(20.dp),
@@ -1243,10 +1211,12 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { copy(context, "Pairing link", current.link) }) { Text("Copy link") }
-                            OutlinedButton(
-                                onClick = {
+                        JoinedButtons {
+                            JoinedButton("Copy link", Joined.Start, { copy(context, "Pairing link", current.link) })
+                            JoinedButton(
+                                "Share",
+                                Joined.End,
+                                {
                                     context.startActivity(
                                         android.content.Intent.createChooser(
                                             android.content.Intent(android.content.Intent.ACTION_SEND)
@@ -1255,10 +1225,8 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
                                             "Share pairing link",
                                         )
                                     )
-                                }
-                            ) {
-                                Text("Share")
-                            }
+                                },
+                            )
                         }
                     }
                 } else
@@ -1268,10 +1236,9 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                InsetDivider()
             }
             NavRow(
-                Icons.Outlined.QrCode2,
+                ZuseIcons.Qr,
                 if (invitation == null) "Generate pairing code" else "Generate a new code",
                 chevron = false,
             ) {
@@ -1297,8 +1264,7 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Group {
-            devices.forEachIndexed { index, device ->
-                if (index > 0) InsetDivider()
+            devices.forEach { device ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1325,31 +1291,22 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            InsetDivider()
-            NavRow(Icons.Outlined.Refresh, "Refresh devices", chevron = false) { load() }
+            NavRow(ZuseIcons.Refresh, "Refresh devices", chevron = false) { load() }
         }
     }
     revoking?.let { device ->
-        AlertDialog(
-            onDismissRequest = { revoking = null },
-            title = { Text("Revoke ${device.displayName}?") },
-            text = {
-                Text("This device will need to pair again. Revoking this phone may end your current connection.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        revoking = null
-                        act { rpc ->
-                            rpc.call("RevokePairing", obj("pairId" to device.id.json()))
-                            devices = devices.filterNot { it.id == device.id }
-                        }
-                    }
-                ) {
-                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+        ZuseConfirm(
+            "Revoke ${device.displayName}?",
+            "This device will need to pair again. Revoking this phone may end your current connection.",
+            "Revoke",
+            onConfirm = {
+                revoking = null
+                act { rpc ->
+                    rpc.call("RevokePairing", obj("pairId" to device.id.json()))
+                    devices = devices.filterNot { it.id == device.id }
                 }
             },
-            dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } },
+            onDismiss = { revoking = null },
         )
     }
 }
@@ -1357,20 +1314,7 @@ private fun ComputerAccess(workspace: WorkspaceViewModel, key: String) {
 // ---- Small building blocks shared by these pages ----
 
 @Composable
-fun Group(content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth(), content = content)
-    }
-}
-
-@Composable
-fun InsetDivider() {
-    HorizontalDivider(
-        Modifier.padding(start = 16.dp),
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
-    )
-}
+fun Group(content: @Composable () -> Unit) = GroupedRows(content)
 
 @Composable
 fun NavRow(
@@ -1380,34 +1324,7 @@ fun NavRow(
     destructive: Boolean = false,
     chevron: Boolean = true,
     onClick: () -> Unit,
-) {
-    val tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = tint)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            )
-            if (subtitle != null)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-        }
-        if (chevron)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
+) = GroupedRow(title, icon, subtitle, destructive = destructive, chevron = chevron, onClick = onClick)
 
 @Composable
 private fun InfoRow(label: String, value: String, mono: Boolean = false, onClick: (() -> Unit)? = null) {
@@ -1451,7 +1368,7 @@ fun Accordion(title: String, content: @Composable ColumnScope.() -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp).rotate(rotation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.AltArrowRight, null, Modifier.size(18.dp).rotate(rotation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (open)
@@ -1466,6 +1383,43 @@ fun Accordion(title: String, content: @Composable ColumnScope.() -> Unit) {
 @Composable
 fun HelpText(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** A shell command row inside a [Group], with one-tap copy. */
+@Composable
+fun CommandRow(command: String) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1_500)
+            copied = false
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button) {
+                copy(context, "Command", command)
+                copied = true
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .semantics { contentDescription = "Copy $command" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            command,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+        )
+        Icon(
+            if (copied) ZuseIcons.Check else ZuseIcons.Copy,
+            null,
+            Modifier.size(16.dp),
+            tint = if (copied) connectedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 /** A shell command with a one-tap copy. */
@@ -1485,7 +1439,8 @@ fun CommandChip(command: String) {
             copied = true
         },
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = groupFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Copy $command" },
     ) {
         Row(Modifier.padding(start = 12.dp, end = 8.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1496,7 +1451,7 @@ fun CommandChip(command: String) {
                 fontFamily = FontFamily.Monospace,
             )
             Icon(
-                if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                if (copied) ZuseIcons.Check else ZuseIcons.Copy,
                 null,
                 Modifier.size(15.dp),
                 tint = if (copied) connectedGreen else MaterialTheme.colorScheme.onSurfaceVariant,

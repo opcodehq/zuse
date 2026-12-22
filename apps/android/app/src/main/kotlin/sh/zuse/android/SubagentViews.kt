@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,7 +60,7 @@ fun AgentsView(group: TranscriptGroup, live: Boolean, client: RpcClient?) {
                 if (failed > 0)
                     Text("· $failed failed", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), color = removed, maxLines = 1)
                 Icon(
-                    if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    if (open) ZuseIcons.AltArrowDown else ZuseIcons.AltArrowRight,
                     null,
                     Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -145,7 +143,7 @@ private fun AgentRow(agent: Subagent, client: RpcClient?, alone: Boolean, modifi
                 else Text(detail, style = style, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         }
         if (opens && alone)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(14.dp), tint = muted.copy(alpha = .6f))
+            Icon(ZuseIcons.AltArrowRight, null, Modifier.size(14.dp), tint = muted.copy(alpha = .6f))
     }
 }
 
@@ -265,9 +263,9 @@ fun SubagentPane(reference: String, client: RpcClient?) {
             }
         }
         client == null ->
-            PaneUnavailable(Icons.Outlined.WifiOff, "What this agent did shows here once your computer is connected.")
+            PaneUnavailable(ZuseIcons.WifiOff, "What this agent did shows here once your computer is connected.")
         loading ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        else -> PaneUnavailable(Icons.Outlined.Groups, "Your computer doesn’t have what this agent did.")
+        else -> PaneUnavailable(ZuseIcons.SummaryAgents, "Your computer doesn’t have what this agent did.")
     }
 }

@@ -8,14 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.Comment
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Feedback
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,7 +65,7 @@ internal fun PullRequestDetailScreen(
             Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                 if (onBack != null)
                     Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                        SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack)
+                        RoundIconButton(ZuseIcons.ArrowLeft, "Back", onBack)
                     }
                 Text(
                     link.shortLabel,
@@ -84,11 +76,11 @@ internal fun PullRequestDetailScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Box(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)) {
-                    SmallIcon(Icons.Outlined.MoreHoriz, "More", { menu = true })
+                    RoundIconButton(ZuseIcons.MoreHorizontal, "More", { menu = true })
                     ZuseMenu(menu, { menu = false }) {
                         PullRequestLinkMenu(link.url) { menu = false }
                         MenuDivider()
-                        MenuItem("Refresh", Icons.Outlined.Refresh) {
+                        MenuItem("Refresh", ZuseIcons.Refresh) {
                             menu = false
                             scope.launch { model.load(refresh = true) }
                         }
@@ -103,7 +95,7 @@ internal fun PullRequestDetailScreen(
                     PullRequestUnavailable(
                         "Not connected",
                         "Connect to your computer to see this pull request.",
-                        Icons.Outlined.CloudOff,
+                        ZuseIcons.WifiOff,
                     )
                 detail != null ->
                     PullRequestPage(
@@ -116,7 +108,7 @@ internal fun PullRequestDetailScreen(
                         onChecks = { showsChecks = true },
                     )
                 error != null ->
-                    PullRequestUnavailable("Couldn’t open this pull request", error, Icons.Outlined.ErrorOutline) {
+                    PullRequestUnavailable("Couldn’t open this pull request", error, ZuseIcons.AlertCircle) {
                         scope.launch { model.load(refresh = true) }
                     }
                 else -> PullRequestSkeleton()
@@ -132,7 +124,7 @@ internal fun PullRequestDetailScreen(
     if (showsChecks && detail != null)
         ModalBottomSheet(
             onDismissRequest = { showsChecks = false },
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface, dragHandle = { SheetHandle() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             PullRequestChecksList(detail)
@@ -176,9 +168,9 @@ private fun PullRequestPage(
                             Text("Activity", Modifier.weight(1f), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Box {
                                 var menu by remember { mutableStateOf(false) }
-                                SmallIcon(Icons.Outlined.FilterList, "Activity filter", { menu = true })
+                                SmallIcon(ZuseIcons.SortVertical, "Activity filter", { menu = true })
                                 ZuseMenu(menu, { menu = false }) {
-                                    MenuItem("Show commits", Icons.Outlined.Commit, selected = showsCommits) {
+                                    MenuItem("Show commits", ZuseIcons.Commit, selected = showsCommits) {
                                         menu = false
                                         showsCommits = !showsCommits
                                     }
@@ -291,16 +283,16 @@ private fun PullRequestFacts(detail: PullRequestDetail) {
                 Text(PullRequestStatusLabel.of(detail))
             }
             PullRequestChip {
-                Icon(Icons.Outlined.AccountTree, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.GitBranch, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(detail.headRefName, Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+                Icon(ZuseIcons.ArrowRight, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
                 Text(detail.baseRefName, maxLines = 1)
             }
             PullRequestChip { PullRequestLineCounts(detail.additions, detail.deletions) }
             val reviewers = PullRequestReviewer.from(detail)
             PullRequestChip {
                 if (reviewers.isEmpty()) {
-                    Icon(Icons.Outlined.PersonOutline, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.ToolAgent, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("No reviewers", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy((-4).dp)) {
@@ -309,8 +301,8 @@ private fun PullRequestFacts(detail: PullRequestDetail) {
                                 PullRequestAvatar(reviewer.actor, 18.dp)
                                 val (icon, tint) =
                                     when (reviewer.verdict) {
-                                        PullRequestReviewer.Verdict.Approved -> Icons.Filled.CheckCircle to PullRequestTint.open
-                                        PullRequestReviewer.Verdict.ChangesRequested -> Icons.Filled.Error to PullRequestTint.deletion
+                                        PullRequestReviewer.Verdict.Approved -> ZuseIcons.CheckCircle to PullRequestTint.open
+                                        PullRequestReviewer.Verdict.ChangesRequested -> ZuseIcons.AlertCircle to PullRequestTint.deletion
                                         PullRequestReviewer.Verdict.Commented -> null to Color.Transparent
                                     }
                                 if (icon != null)
@@ -329,7 +321,7 @@ private fun PullRequestFacts(detail: PullRequestDetail) {
             val method = detail.autoMergeMethod
             if (method != null)
                 PullRequestChip {
-                    Icon(Icons.Outlined.Update, null, Modifier.size(13.dp), tint = PullRequestTint.open)
+                    Icon(ZuseIcons.GitStateMerged, null, Modifier.size(13.dp), tint = PullRequestTint.open)
                     Text("Auto-merge · ${(PullRequestMergeMethod.github(method) ?: PullRequestMergeMethod.Merge).shortName}")
                 }
         }
@@ -368,7 +360,7 @@ private fun PullRequestSummary(text: String, expanded: Boolean, onExpanded: (Boo
         if (folds)
             TextButton(onClick = { onExpanded(!expanded) }, contentPadding = PaddingValues(0.dp)) {
                 Text(if (expanded) "Show less" else "Show more", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+                Icon(if (expanded) ZuseIcons.AltArrowUp else ZuseIcons.AltArrowDown, null, Modifier.size(16.dp))
             }
     }
 }
@@ -387,7 +379,7 @@ private fun PullRequestChecksRow(detail: PullRequestDetail, onClick: () -> Unit)
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text("Checks", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+        Icon(ZuseIcons.AltArrowRight, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
         Spacer(Modifier.weight(1f))
         PullRequestCheckIcon(
             when {
@@ -420,7 +412,7 @@ private fun PullRequestTabs(tab: PullRequestTab, onTab: (PullRequestTab) -> Unit
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    if (option == PullRequestTab.Conversation) Icons.AutoMirrored.Outlined.Comment else Icons.Outlined.Difference,
+                    if (option == PullRequestTab.Conversation) ZuseIcons.ChatRoundLine else ZuseIcons.DiffPlusMinus,
                     null,
                     Modifier.size(18.dp),
                     tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -469,7 +461,7 @@ private fun PullRequestMergeButton(detail: PullRequestDetail, onClick: () -> Uni
                     color = color,
                     maxLines = 1,
                 )
-                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(14.dp), tint = color.copy(alpha = .8f))
+                Icon(ZuseIcons.AltArrowDown, null, Modifier.size(14.dp), tint = color.copy(alpha = .8f))
             }
         }
     }
@@ -537,7 +529,7 @@ private fun PullRequestComposer(model: PullRequestDetailModel) {
                         contentAlignment = Alignment.Center,
                     ) {
                         if (posting) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        else Icon(Icons.Outlined.ArrowUpward, "Post comment", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        else Icon(ZuseIcons.ArrowUp, "Post comment", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
         }
@@ -571,7 +563,7 @@ private fun CommentMenuBox(comment: PullRequestComment, content: @Composable () 
     Box(Modifier.combinedClickableCompat { menu = true }) {
         content()
         ZuseMenu(menu, { menu = false }, alignEnd = false) {
-            MenuItem("Copy text", Icons.Outlined.ContentCopy) {
+            MenuItem("Copy text", ZuseIcons.Copy) {
                 menu = false
                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(comment.body))
             }
@@ -607,9 +599,9 @@ private fun PullRequestReviewEvent(review: PullRequestComment) {
         ) {
             val (icon, tint) =
                 when (review.state.uppercase()) {
-                    "APPROVED" -> Icons.Filled.CheckCircle to PullRequestTint.open
-                    "CHANGES_REQUESTED" -> Icons.Filled.Feedback to PullRequestTint.deletion
-                    else -> Icons.Outlined.Visibility to MaterialTheme.colorScheme.onSurfaceVariant
+                    "APPROVED" -> ZuseIcons.CheckCircle to PullRequestTint.open
+                    "CHANGES_REQUESTED" -> ZuseIcons.PrComments to PullRequestTint.deletion
+                    else -> ZuseIcons.Eye to MaterialTheme.colorScheme.onSurfaceVariant
                 }
             Icon(icon, null, Modifier.size(16.dp), tint = tint)
             Text(
@@ -638,7 +630,7 @@ private fun PullRequestCommitEvent(commit: PullRequestCommit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Outlined.Commit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+        Icon(ZuseIcons.Commit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
         Text(commit.authorName, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         Text(commit.shortOid, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
         Text(commit.messageHeadline, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -674,7 +666,7 @@ private fun PullRequestThreadCard(thread: PullRequestReviewThread) {
             )
             if (thread.isOutdated) PullRequestTag("Outdated", MaterialTheme.colorScheme.onSurfaceVariant)
             if (thread.isResolved) PullRequestTag("Resolved", PullRequestTint.open)
-            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(if (open) ZuseIcons.AltArrowUp else ZuseIcons.AltArrowDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val root = thread.comments.firstOrNull() ?: return@PullRequestCard
         if (open) {
@@ -849,7 +841,7 @@ private fun PullRequestChecksList(detail: PullRequestDetail) {
                     }
                     Text(subtitle.joinToString(" · "), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                if (link != null) Icon(Icons.Outlined.OpenInNew, "Open run", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+                if (link != null) Icon(ZuseIcons.ArrowUpRight, "Open run", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
             }
         }
     }

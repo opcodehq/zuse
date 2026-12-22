@@ -10,9 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -77,7 +74,7 @@ private fun WhereChip(
     var open by remember { mutableStateOf(false) }
     Box {
         SetupChip(
-            if (cloud) Icons.Outlined.CloudQueue else Icons.Outlined.Computer,
+            if (cloud) ZuseIcons.Cloud else ZuseIcons.Monitor,
             if (cloud) "Cloud" else workspace.sourceLabel,
             enabled = enabled,
             label = "Run on",
@@ -86,14 +83,14 @@ private fun WhereChip(
         }
         ZuseMenu(open, { open = false }, alignEnd = false, minWidth = 220.dp) {
             if (workspace.signedIn)
-                MenuItem("Cloud", Icons.Outlined.CloudQueue, selected = cloud) {
+                MenuItem("Cloud", ZuseIcons.Cloud, selected = cloud) {
                     open = false
                     choose(true, null)
                 }
             val computers = places.filter { it.first != WorkspaceViewModel.CLOUD_PLACE }
             if (computers.isNotEmpty()) MenuDivider()
             computers.forEach { (key, name) ->
-                MenuItem(name, Icons.Outlined.Computer, selected = !cloud && key == workspace.currentPlace) {
+                MenuItem(name, ZuseIcons.Monitor, selected = !cloud && key == workspace.currentPlace) {
                     open = false
                     choose(false, key)
                 }
@@ -193,7 +190,7 @@ private fun ComputerNewChat(
             "New chat",
             leading = {
                 if (showBack)
-                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
+                    RoundIconButton(ZuseIcons.ArrowLeft, "Back to chats", onBack)
             },
         )
         if (workspace.reconnecting)
@@ -247,7 +244,7 @@ private fun ComputerNewChat(
             where()
             val projectChoice = repositoryChoices(workspace.projects).firstOrNull { it.first == projectId }
             SetupChip(
-                Icons.Outlined.FolderOpen,
+                ZuseIcons.FolderOpen,
                 projectChoice?.second
                     ?: if (workspace.connected || preview) "Choose a project"
                     else memory.repositoryName ?: "Connecting…",
@@ -260,7 +257,7 @@ private fun ComputerNewChat(
                 var open by remember { mutableStateOf(false) }
                 Box {
                     SetupChip(
-                        Icons.Outlined.CallSplit,
+                        ZuseIcons.GitBranch,
                         workInLabel(mode, branch, workspace.branches),
                         enabled = !creating,
                         label = "Work in",
@@ -297,7 +294,7 @@ private fun ComputerNewChat(
                         }
                 },
                 leadingAction = {
-                    SmallIcon(Icons.Outlined.Add, "Add files and options", { sheet = "add" }, !creating)
+                    SmallIcon(ZuseIcons.Plus, "Add files and options", { sheet = "add" }, !creating)
                     if (runtimeMode != AccessLevel.ASK)
                         Icon(
                             accessIcon(runtimeMode),
@@ -309,7 +306,7 @@ private fun ComputerNewChat(
                         )
                     if (plan)
                         Icon(
-                            Icons.Outlined.Checklist,
+                            ZuseIcons.Checklist,
                             "Plan first",
                             Modifier.size(16.dp).clickable { sheet = "add" },
                             tint = MaterialTheme.colorScheme.primary,
@@ -426,14 +423,14 @@ private fun ZuseMenuScope.WorkInItems(
     val current = branches.firstOrNull { it.current }?.name
     MenuItem(
         current?.let { "Main checkout ($it)" } ?: "Main checkout",
-        Icons.Outlined.Folder,
+        ZuseIcons.Folder,
         selected = mode == CheckoutMode.Local,
     ) {
         onMode(CheckoutMode.Local, null)
     }
     MenuItem(
         "New worktree",
-        Icons.Outlined.AccountTree,
+        ZuseIcons.GitBranch,
         detail = "Changes stay in a separate folder",
         selected = mode == CheckoutMode.Worktree,
     ) {
@@ -444,7 +441,7 @@ private fun ZuseMenuScope.WorkInItems(
         MenuDivider()
         MenuLabel("Branch")
         others.forEach {
-            MenuItem(it.name, Icons.Outlined.CallSplit, selected = mode == CheckoutMode.Branch && branch?.name == it.name) {
+            MenuItem(it.name, ZuseIcons.GitBranch, selected = mode == CheckoutMode.Branch && branch?.name == it.name) {
                 onMode(CheckoutMode.Branch, it)
             }
         }
@@ -491,7 +488,7 @@ fun SetupChip(
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Icon(
-                Icons.Outlined.ExpandMore,
+                ZuseIcons.AltArrowDown,
                 null,
                 Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -517,9 +514,9 @@ fun FileStrip(files: List<Pair<String, String>>, enabled: Boolean, onRemove: (St
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Outlined.Description, null, Modifier.size(12.dp))
+                Icon(ZuseIcons.Document, null, Modifier.size(12.dp))
                 Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                if (enabled) Icon(Icons.Outlined.Close, "Remove $name", Modifier.size(12.dp))
+                if (enabled) Icon(ZuseIcons.Close, "Remove $name", Modifier.size(12.dp))
             }
         }
     }
@@ -557,13 +554,13 @@ fun ProgressStep(title: String, detail: String?, state: StepState) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
             when (state) {
                 StepState.Done ->
-                    Icon(Icons.Outlined.CheckCircle, "Done", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 StepState.Active -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                 StepState.Failed ->
-                    Icon(Icons.Outlined.ErrorOutline, "Failed", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                    Icon(ZuseIcons.AlertCircle, "Failed", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                 StepState.Pending ->
                     Icon(
-                        Icons.Outlined.Circle,
+                        ZuseIcons.Loading,
                         "Waiting",
                         Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f),
@@ -608,15 +605,15 @@ private fun NewChatOptionsSheet(
         onDismissRequest = onClose,
         sheetMaxWidth = 560.dp,
         dragHandle = { SheetHandle() },
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            OptionRow(Icons.Outlined.AttachFile, "Add files", onClick = onFiles)
+            OptionRow(ZuseIcons.Paperclip, "Add files", onClick = onFiles)
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
             if (modes.size > 1) {
                 var open by remember { mutableStateOf(false) }
                 Box {
-                    OptionRow(Icons.Outlined.CallSplit, "Work in", workInLabel(mode, branch, branches)) { open = true }
+                    OptionRow(ZuseIcons.GitBranch, "Work in", workInLabel(mode, branch, branches)) { open = true }
                     ZuseMenu(open, { open = false }, minWidth = 240.dp) {
                         WorkInItems(mode, branch, branches, onMode)
                     }
@@ -641,7 +638,7 @@ private fun NewChatOptionsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Icon(Icons.Outlined.Checklist, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.Checklist, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Plan first", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                 Switch(plan, onPlan)
             }
@@ -667,7 +664,7 @@ private fun OptionRow(icon: ImageVector, title: String, value: String? = null, o
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 180.dp),
             )
-            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -689,14 +686,14 @@ private fun RepositorySheet(
         sheetMaxWidth = 560.dp,
         dragHandle = { SheetHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         if (adding) {
             AddProjectPane(workspace, onBack = { adding = false }) { onClose() }
             return@ModalBottomSheet
         }
         Column(Modifier.fillMaxWidth().fillMaxHeight(.72f).padding(horizontal = 16.dp)) {
-            PaneHeader("Project", actions = { SmallIcon(Icons.Outlined.Close, "Close projects", onClose) })
+            PaneHeader("Project", actions = { RoundIconButton(ZuseIcons.Close, "Close projects", onClose, size = 32.dp) })
             if (choices.size > 8) CompactField("Search", search, { search = it })
             LazyColumn(Modifier.weight(1f)) {
                 items(shown, key = { it.first }) { (id, title) ->
@@ -712,8 +709,8 @@ private fun RepositorySheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            if (id == CanonicalWorkspace.PROJECTLESS) Icons.Outlined.ChatBubbleOutline
-                            else Icons.Outlined.Folder,
+                            if (id == CanonicalWorkspace.PROJECTLESS) ZuseIcons.ChatRoundLine
+                            else ZuseIcons.Folder,
                             null,
                             Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -726,7 +723,7 @@ private fun RepositorySheet(
                             overflow = TextOverflow.MiddleEllipsis,
                         )
                         if (on)
-                            Icon(Icons.Outlined.Check, "Selected", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(ZuseIcons.Check, "Selected", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 item("add") {
@@ -740,7 +737,7 @@ private fun RepositorySheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(ZuseIcons.Plus, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Add a project", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -779,7 +776,7 @@ private fun AddProjectPane(workspace: WorkspaceViewModel, onBack: () -> Unit, on
         PaneHeader(
             "Add project",
             subtitle = workspace.sourceLabel,
-            leading = { SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to projects", onBack) },
+            leading = { RoundIconButton(ZuseIcons.ArrowLeft, "Back to projects", onBack) },
         )
         CompactField("Folder path", path, { path = it }, enabled = !busy)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -794,7 +791,7 @@ private fun AddProjectPane(workspace: WorkspaceViewModel, onBack: () -> Unit, on
             val parent = current?.trimEnd('/')?.substringBeforeLast('/', "")?.ifEmpty { if (current != "/") "/" else null }
             if (parent != null && parent != current)
                 item("parent") {
-                    FolderRow(Icons.Outlined.ArrowUpward, "Parent folder") { browse(parent) }
+                    FolderRow(ZuseIcons.ArrowUp, "Parent folder") { browse(parent) }
                 }
             items(
                 listing?.array("entries").orEmpty().filter { it.flag("isDir") },
@@ -802,7 +799,7 @@ private fun AddProjectPane(workspace: WorkspaceViewModel, onBack: () -> Unit, on
             ) { entry ->
                 val name = entry.text("name").orEmpty()
                 FolderRow(
-                    if (entry.flag("isRepo")) Icons.Outlined.Source else Icons.Outlined.Folder,
+                    if (entry.flag("isRepo")) ZuseIcons.FolderWithFiles else ZuseIcons.Folder,
                     name,
                 ) {
                     browse(current?.trimEnd('/')?.let { "$it/$name" } ?: name)
