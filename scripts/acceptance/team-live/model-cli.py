@@ -35,12 +35,39 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
+THINK_SECONDS = 2.0
 OUT = threading.Lock()
 
 
+def note(direction, frame):
+    """One line per wire frame in TEAM_LIVE_MODEL_LOG, for reading a failed run."""
+    path = os.environ.get("TEAM_LIVE_MODEL_LOG")
+    if not path:
+        return
+    kind = frame.get("type") if frame else "stdin closed"
+    detail = ""
+    if frame:
+        body = frame.get("request") or frame.get("response") or {}
+        detail = " ".join(str(part) for part in (
+            frame.get("subtype"), body.get("subtype"), body.get("tool_name"),
+            frame.get("state"), frame.get("priority"),
+            (frame.get("uuid") or frame.get("command_uuid") or frame.get("request_id")
+             or body.get("request_id") or "")[:13],
+            json.dumps((frame.get("message") or {}).get("content") or body.get("response")
+                       or frame.get("result") or "")[:160]) if part)
+    try:
+        with open(path, "a") as log:
+            log.write(f"{time.time():.3f} pid={os.getpid()} {direction} {kind} {detail}\n")
+    except OSError:
+        pass
+
+
 def emit(frame_type, **fields):
+    frame = {"type": frame_type, **fields}
     with OUT:
-        print(json.dumps({"type": frame_type, **fields}), flush=True)
+        print(json.dumps(frame), flush=True)
+    if frame_type != "stream_event":
+        note(">", frame)
 
 
 def argument(name):
@@ -142,6 +169,7 @@ class Cli:
             frame = self.inbox.get(timeout=timeout)
         except queue.Empty:
             return
+        note("<", frame)
         if frame is None:
             self.closed = True
         elif frame["type"] == "control_request":
@@ -286,7 +314,7 @@ class Cli:
             words += re.findall(r"single word: (\w+)", each)
             words += re.findall(r"code word (\w+)", each)
         if words:
-            reply = f"{' '.join(words)} (answered by {self.model})"
+            reply = f"{' '.join(dict.fromkeys(words))} (answered by {self.model})"
         if images:
             reply += f" I read {images} attached image{'s' if images != 1 else ''}."
         self.say(reply)
@@ -330,6 +358,9 @@ class Cli:
             content = message["message"]["content"]
             steered.append(content if isinstance(content, str) else "\n".join(
                 block.get("text", "") for block in content if block.get("type") == "text"))
+        if steered:
+            # The step that reads a steered message takes a model a moment.
+            self.wait(lambda: False, THINK_SECONDS)
         return steered
 
 

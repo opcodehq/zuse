@@ -14,9 +14,11 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -262,6 +264,22 @@ def gate_environment(target):
     }
 
 
+def keep_runtime_logs(done):
+    """A deleted computer takes its folder with it: keep each runtime's log
+    beside the flow logs, where a failed run is read."""
+    kept = STATE / "runtime-logs"
+    kept.mkdir(exist_ok=True)
+    while True:
+        finished = done.wait(1)
+        for log in (STATE / "computers").glob("*/runtime.log"):
+            try:
+                shutil.copyfile(log, kept / f"{log.parent.name}.log")
+            except OSError:
+                pass
+        if finished:
+            return
+
+
 def run_flow(number, env, attempts):
     name = FLOWS[number]
     result, seconds, log = "failed", 0.0, None
@@ -269,6 +287,9 @@ def run_flow(number, env, attempts):
         log = STATE / f"flow-{number}-{attempt}.log"
         print(f"── Flow {number} ({name}), attempt {attempt} of {attempts}", flush=True)
         started = time.time()
+        done = threading.Event()
+        keeper = threading.Thread(target=keep_runtime_logs, args=(done,), daemon=True)
+        keeper.start()
         with log.open("w") as out:
             process = subprocess.Popen(
                 cargo(f"shell::release_gate::{name}", "--", "--exact", "--test-threads=1", "--nocapture"),
@@ -278,6 +299,8 @@ def run_flow(number, env, attempts):
                 sys.stdout.write(line)
                 out.write(line)
             process.wait()
+        done.set()
+        keeper.join()
         seconds = time.time() - started
         text = log.read_text()
         if PASSED in text:

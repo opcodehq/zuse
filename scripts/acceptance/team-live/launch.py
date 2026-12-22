@@ -166,6 +166,7 @@ def guest_wrapper():
 set -euo pipefail
 export CLAUDE_CODE_EXECUTABLE={shlex.quote(str(HERE / "model-cli.py"))}
 export ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP=1
+export TEAM_LIVE_MODEL_LOG={shlex.quote(str(STATE / "model-wire.log"))}
 guest_args=("$@")
 while [ "$#" -gt 0 ]; do
     case "$1" in
