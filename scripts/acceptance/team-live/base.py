@@ -1,5 +1,6 @@
 """Prepare and sign the acceptance base using its installed runtime and CLI."""
 
+import base64
 import hashlib
 import json
 import os
@@ -80,3 +81,27 @@ def register(env, cloud):
     manifest = report.with_name("local-base-v2.json")
     write_json(manifest, release)
     subprocess.run([str(cloud), "register-managed-base", "--release", str(manifest)], env=env, check=True)
+    register_runtime(env, cloud, guest, runtime, key, report)
+
+
+def register_runtime(env, cloud, guest, runtime, key, report):
+    """Register the stack's own runtime as the stable release, signed with the
+    base key, so what a release advertises at bootstrap (Intern launch and the
+    rest) is on offer. Computers already run it, so none is ever updated."""
+    version = run(str(guest), "--version", env=env).decode().split()[-1]
+    signed = {"sha256": runtime["runtimeSha256"], "version": version, "architecture": "x86_64",
+              "storageFormats": [runtime["storageFormat"]]}
+    # The signature covers these keys in this order, as compact JSON.
+    payload = report.with_name("local-runtime-release.signing")
+    payload.write_bytes(b"zuse-runtime-release-v1\n"
+                        + json.dumps(signed, separators=(",", ":")).encode())
+    signature = run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(payload))
+    release = report.with_name("local-runtime-release.json")
+    write_json(release, {
+        "release": signed, "signature": base64.b64encode(signature).decode(),
+        "capabilities": runtime,
+        "bootstrapCapabilities": json.loads(run(str(guest), "bootstrap-capabilities", env=env)),
+        # No artifact is stored: nothing ever downloads this release.
+        "compressedSizeBytes": 1})
+    subprocess.run([str(cloud), "register-runtime-release", "--release", str(release),
+                    "--state", "stable"], env=env, check=True)

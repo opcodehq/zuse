@@ -13,7 +13,8 @@ is decided here from the message alone, first match wins:
 - "Run the shell command `X`": a shell call that shows as running. `sleep N`
   is not slept through: it ends when a message arrives for the turn, or after
   N seconds, so a steer or a queued message is taken up at the next step,
-  as the CLI does, without the wait. Any other command runs for real;
+  as the CLI does, without the wait. Any other command runs for real, after
+  the owner allows it when the run asks before acting;
 - "single word: X": the reply is X, followed by the model that answered and
   any "code word" a steered message asked for;
 - anything else: the fixture's reply.
@@ -308,7 +309,9 @@ class Cli:
         """Run `command` as the shell tool; returns the messages steered in while it ran."""
         tool_input = {"command": command, "description": "Scripted shell call"}
         tool_id = self.use("Bash", tool_input)
-        if self.asks and self.ask("Bash", tool_input).get("behavior") != "allow":
+        # As the CLI does, a command that only reads or waits runs unasked.
+        harmless = command.split()[0] in ("sleep", "echo", "pwd", "ls", "cat", "true", "date")
+        if self.asks and not harmless and self.ask("Bash", tool_input).get("behavior") != "allow":
             self.result_of(tool_id, "The owner did not allow this command.", failed=True)
             return []
         nap = re.fullmatch(r"sleep (\d+(?:\.\d+)?)", command.strip())

@@ -5,7 +5,7 @@ use std::{env, net::SocketAddr, sync::Arc};
 
 mod computer;
 mod release;
-pub use release::verify_registration;
+pub use release::{release_key, verify_registration};
 
 pub fn loopback_http(url: &Url) -> bool {
     url.scheme() == "http"
