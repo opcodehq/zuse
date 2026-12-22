@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 from services import run
 
@@ -46,14 +47,20 @@ def register(env, cloud):
     github_cli = json.loads(run(str(guest), "local-github-cli-receipt", env=env))
     digest = run("sha256sum", env["ZUSE_AUTH_CLAUDE_BINARY"]).decode().split()[0]
     catalog = json.loads(run(str(cloud), "print-claude-base-catalog", env=env))
-    identity = hashlib.sha256(json.dumps([runtime, github_cli, digest, catalog], sort_keys=True).encode()).hexdigest()
+    # Whether this run's computers sleep with their memory, as the provider in
+    # production does, or only with their disk (`disk`): the server sleeps
+    # them, and the runtime parks, differently. The newest base is the one new
+    # computers use, so each start of the stack registers its own.
+    memory = "ZUSE_LOCAL_COMPUTER" in env and os.environ.get("ZUSE_TEAM_LIVE_SLEEP", "memory") == "memory"
+    identity = hashlib.sha256(json.dumps([runtime, github_cli, digest, catalog, memory, time.time()],
+                                         sort_keys=True).encode()).hexdigest()
     release_id = "team-live-v2-" + identity[:16]
     release = {
         "provider": "boxd", "releaseId": release_id, "artifactId": "team-live",
         "architecture": "x86_64",
         "capabilities": {"id": "boxd", "configured": True, "managedBaseReady": True,
                          "commandAdmissionVersion": runtime["commandAdmissionVersion"],
-                         "preservesDisk": True, "preservesMemory": False, "supportsSnapshots": False,
+                         "preservesDisk": True, "preservesMemory": memory, "supportsSnapshots": False,
                          "supportsDocker": False, "sizes": [{"id": "default", "label": "Standard",
                             "vcpus": 2, "memoryMib": 2048, "diskGib": 20}]},
         "harnesses": [{"agent": "claude", "version": "2.1.228", "sha256": digest, "catalog": catalog}],
@@ -64,8 +71,9 @@ def register(env, cloud):
                      "rustRepositoryFetchVersion": 1, "rustEnvironmentRecipeVersion": 1,
                      "rustLaunchModelConfigVersion": 1, "rustLaunchAssetsVersion": 1,
                      "rustGithubCredentialsVersion": 1, "rustOrganizationExecutionVersion": 1,
-                     "rustGithubCliVersion": 1, "githubCli": github_cli,
+                     "rustGithubCliVersion": 1, "rustSlackVersion": 2, "githubCli": github_cli,
                      "rustCommandAdmissionVersion": runtime["commandAdmissionVersion"], "commandAdmission": runtime,
+                     **({"rustMemorySleepVersion": 1} if memory else {}),
                      "rustWorkloadSecretsVersion": 1, "credentialsRemoved": True, "repositories": []},
     }
     report = Path(env["ZUSE_LOCAL_BASE_REPORT"])

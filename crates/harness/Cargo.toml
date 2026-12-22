@@ -11,6 +11,8 @@ path = "src/bin/command_host.rs"
 
 [features]
 default = ["structural-search"]
+# Loopback acceptance stack only (scripts/acceptance/team-live).
+local-acceptance = []
 structural-search = ["dep:tree-sitter", "dep:tree-sitter-rust", "dep:tree-sitter-python", "dep:tree-sitter-typescript"]
 
 [dependencies]

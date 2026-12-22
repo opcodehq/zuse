@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 
 import base
 from database import DATABASE, PG, ROOT, SCHEMA, database_url
-from services import CLIENT, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
+from services import CHAT_APP, CLIENT, CREDIT_MODELS, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, b64, run
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("ZUSE_TEAM_LIVE_STATE", ROOT / ".context/live-test-1208")).resolve()
@@ -151,6 +151,13 @@ def local_environment(closure_workspaces=()):
         "STRIPE_PRICE_CLOUD_TRIAL_FEE_V1": "price_team_live_trial",
         "STRIPE_PREPAID_CREDIT_PRICE_ID": "price_team_live_minutes",
         "MACHINE_LIVE_CHECKOUT_ENABLED": "true",
+        "EXPLABS_API_KEY": "team-live-models", "ZUSE_INFERENCE_MODELS": json.dumps(CREDIT_MODELS),
+        "ZUSE_SLACK_ENABLED": "true", "SLACK_SIGNING_SECRET": CHAT_APP["signing_secret"],
+        "SLACK_CLIENT_ID": "team-live-chat-app", "SLACK_CLIENT_SECRET": "local-only",
+        # The connect flow insists on HTTPS; flows.py drives it over loopback.
+        "ZUSE_SLACK_REDIRECT_URI": API.replace("http:", "https:") + "/slack/oauth/callback",
+        # Real computers have a resident supervisor; it needs Linux's /proc.
+        **({"ZUSE_LOCAL_COMPUTER": str(HERE / "computer.py")} if sys.platform == "linux" else {}),
         "ZUSE_AUTOMATIONS_ENABLED": "true", "ZUSE_WORKSPACE_AUTOMATIONS": "1",
         "ZUSE_CLOUD_DEVICE_SIGNING_KEY_FILE": str(device_key),
         "ZUSE_CLOUD_DEVICE_ISSUER": API, "ZUSE_CLOUD_DEVICE_DATABASE_URL": DB,
@@ -166,6 +173,8 @@ def guest_wrapper():
 set -euo pipefail
 export CLAUDE_CODE_EXECUTABLE={shlex.quote(str(HERE / "model-cli.py"))}
 export ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP=1
+# A model that sends nothing is given up on after seconds, not minutes.
+export ZUSE_LOCAL_MODEL_WAIT_DIVISOR=${{ZUSE_LOCAL_MODEL_WAIT_DIVISOR:-20}}
 export TEAM_LIVE_MODEL_LOG={shlex.quote(str(STATE / "model-wire.log"))}
 guest_args=("$@")
 while [ "$#" -gt 0 ]; do

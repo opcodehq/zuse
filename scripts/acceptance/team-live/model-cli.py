@@ -79,7 +79,7 @@ def argument(name):
     return None
 
 
-def request(prompt, tool, model, images):
+def request(prompt, tool, model, images, turn=True):
     authority = os.environ["ZUSE_LOCAL_DIRECTORY_ORIGIN"].rstrip("/")
     connection = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
                   or "account-login")
@@ -88,7 +88,7 @@ def request(prompt, tool, model, images):
         scope = {"fixture-shared": "shared", "fixture-personal": "personal"}.get(marker, "absent")
         prompt += f" [{scope}]"
     payload = json.dumps({"prompt": prompt, "connection": connection, "tool": tool,
-                          "model": model, "images": images}).encode()
+                          "model": model, "images": images, "turn": turn}).encode()
     try:
         with urlopen(Request(authority + "/fixture/model", payload,
                              {"Content-Type": "application/json"}), timeout=5) as response:
@@ -286,7 +286,7 @@ class Cli:
         text = "\n".join(block.get("text", "") for block in blocks if block.get("type") == "text")
         images = sum(block.get("type") == "image" for block in blocks)
         tool = next((word for word in text.split() if word.startswith("mcp__")), None)
-        answer = request(text, tool, self.model, images)
+        answer = request(text, tool, self.model, images, self.tools)
         if "resetsAt" in answer:
             emit("rate_limit_event", rate_limit_info={
                 "status": "rejected", "rateLimitType": "five_hour", "resetsAt": answer["resetsAt"]})
@@ -358,6 +358,7 @@ class Cli:
             content = message["message"]["content"]
             steered.append(content if isinstance(content, str) else "\n".join(
                 block.get("text", "") for block in content if block.get("type") == "text"))
+            request(steered[-1], None, self.model, 0)   # what the model read is on record
         if steered:
             # The step that reads a steered message takes a model a moment.
             self.wait(lambda: False, THINK_SECONDS)

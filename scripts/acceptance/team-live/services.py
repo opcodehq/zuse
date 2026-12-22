@@ -4,6 +4,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -21,6 +22,14 @@ CLIENT = "client_team_live"
 WORKSPACE = "org_team_live"
 SOLO_WORKSPACE = "org_team_live_solo"
 PAYMENT_SECRET = "whsec_team_live"
+# The scripted credit models: one that views images, one that does not.
+CREDIT_MODELS = [
+    {"id": f"scripted-{kind}", "label": f"Scripted {kind}", "contextWindowTokens": 200000,
+     "maxOutputTokens": 8000, "inputMicrosPerMillion": 1000000, "outputMicrosPerMillion": 1000000,
+     "priceVersion": "team-live", "images": images} for kind, images in (("text", False), ("vision", True))]
+# The fixture chat-app workspace the owner connects (gate flow 10).
+CHAT_APP = {"team": "TTEAMLIVE", "user": "UALICE", "bot": "UZUSEBOT", "channel": "CTEAMLIVE",
+            "signing_secret": "team-live-chat-app"}
 
 
 def b64(value):
@@ -61,6 +70,8 @@ class Services:
         self.balance_transfers = {}
         self.plugin_codes = {}
         self.limited = set()
+        self.model_fault = {"mode": "ok", "left": 0}
+        self.posts = 0
         self.tokens = {p: secrets.token_hex(24) for p in PEOPLE}
         self.lock = threading.Lock()
         self.snapshot = self.root / "directory-state.json"
@@ -138,10 +149,94 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(content)
         elif content and self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
             body = {key: values[0] for key, values in parse_qs(content.decode()).items()}
+        if path == "/fixture-models/v1/responses" and method == "POST":
+            # Outside the lock: a stalled model must not stall the stack.
+            return self.credit_model(server, body)
         with server.lock:
             self.dispatch(server, method, path, parts, query, body, content)
             if method in ("POST", "PATCH", "PUT", "DELETE") and parts[0] != "team-live-objects":
                 server.save()
+
+    def credit_model(self, server, body):
+        """The hosted models' upstream: a Responses stream, or the fault set
+        through `/fixture/model-fault` for the next turns' requests."""
+        texts, images = [], 0
+        for item in body["input"] if isinstance(body["input"], list) else [{"content": body["input"], "role": "user"}]:
+            blocks = item.get("content") or []
+            blocks = [{"text": blocks}] if isinstance(blocks, str) else blocks
+            images += sum(block.get("type") == "input_image" for block in blocks)
+            if item.get("role") == "user":
+                texts.append("\n".join(block.get("text", "") for block in blocks))
+        prompt = texts[-1] if texts else ""
+        # A title or a summary asks without tools; faults are for turns.
+        turn = bool(body.get("tools"))
+        with server.lock:
+            fault = server.model_fault
+            mode = fault["mode"] if turn and fault["left"] > 0 else "ok"
+            if mode != "ok":
+                fault["left"] -= 1
+            server.record(service="credit-model", prompt=prompt, model=body["model"], images=images,
+                          turn=turn, fault=mode)
+        if mode == "error":
+            return self.answer(502, {"error": {"code": "upstream_error", "message": "scripted failure"}})
+        if mode == "stall":
+            # Accepted, then nothing at all, for longer than anyone waits.
+            time.sleep(60)
+            self.close_connection = True
+            return None
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            if mode == "keepalive":
+                for _ in range(120):
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    time.sleep(0.5)
+                return None
+            word = re.findall(r"single word: (\w+)", prompt)
+            reply = f"{word[-1]} (answered by {body['model']})" if word else "Scripted credit model reply"
+            if images:
+                reply += f" I read {images} attached image{'s' if images != 1 else ''}."
+            message = {"id": f"msg_{uuid4().hex}", "type": "message", "role": "assistant", "status": "completed",
+                       "content": [{"type": "output_text", "text": reply, "annotations": []}]}
+            answer = {"id": f"resp_{uuid4().hex}", "status": "completed", "model": body["model"],
+                      "output": [message], "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+            for event in (
+                    {"type": "response.created", "response": {**answer, "status": "in_progress", "output": []}},
+                    {"type": "response.output_item.added", "output_index": 0,
+                     "item": {**message, "status": "in_progress", "content": []}},
+                    {"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
+                     "item_id": message["id"], "delta": reply},
+                    {"type": "response.output_item.done", "output_index": 0, "item": message},
+                    {"type": "response.completed", "response": answer}):
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+            self.wfile.flush()
+        except OSError:
+            pass  # The caller gave up on the stream.
+        return None
+
+    def chat_app(self, server, method, body, query):
+        """The chat app's API, as far as a task started from a mention needs it."""
+        send = self.answer
+        given = {**query, **body}
+        if method == "oauth.v2.access":
+            return send(200, {"ok": True, "access_token": "chat-app-bot", "bot_user_id": CHAT_APP["bot"],
+                              # The code carries the scopes the browser was asked to grant.
+                              "scope": body.get("code"), "team": {"id": CHAT_APP["team"], "name": "Team Live"},
+                              "authed_user": {"id": CHAT_APP["user"]}})
+        server.record(service="chat-app", method=method, body=given)
+        if method in ("chat.postMessage", "chat.update"):
+            server.posts += 1
+            return send(200, {"ok": True, "channel": given.get("channel"),
+                              "ts": given.get("ts") or f"{int(time.time())}.{server.posts:06d}"})
+        if method == "users.info":
+            return send(200, {"ok": True, "user": {"id": given.get("user"), "real_name": "Alice",
+                                                   "profile": {"display_name": "alice"}}})
+        if method == "conversations.info":
+            return send(200, {"ok": True, "channel": {"id": given.get("channel"), "name": "team-live"}})
+        return send(200, {"ok": True, "messages": [], "members": [], "channels": [], "has_more": False})
 
     def dispatch(self, server, method, path, parts, query, body, content):
         send = self.answer
@@ -202,12 +297,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/fixture/model" and method == "POST":
             prompt = body["prompt"]
             key = body.get("connection", "")
-            server.record(service="model", prompt=prompt, connection=key)
+            server.record(service="model", prompt=prompt, connection=key, turn=body.get("turn", True),
+                          images=body.get("images", 0))
             if "live-limit-once" in prompt and key not in server.limited:
                 server.limited.add(key)
                 return send(429, {"resetsAt": int(time.time()) + 10})
             return send(200, {"reply": "Team Live deterministic reply",
                               "tool": body.get("tool") if "live-call-tool" in prompt else None})
+        if path == "/fixture/model-fault" and method == "POST":
+            server.model_fault = {"mode": body["mode"], "left": int(body.get("count", 1))}
+            return send(200, server.model_fault)
+        if parts[:2] == ["fixture-chat-app", "api"]:
+            return self.chat_app(server, parts[-1], body, query)
         if parts[0] == "plugin" or path.startswith("/.well-known/oauth-"):
             return self.plugin(server, path, query, body)
         if path == "/fixture/subscriptions" and method == "POST":

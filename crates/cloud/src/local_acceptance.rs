@@ -25,6 +25,13 @@ pub fn directory_origin() -> Result<Url> {
     Ok(url)
 }
 
+/// Where the stack's fixtures stand in for a hosted service: `path` on the
+/// directory origin. Every outside call of the local API goes through one of
+/// these, never to the real service.
+pub fn fixture_url(path: &str) -> Result<String> {
+    Ok(directory_origin()?.join(path)?.into())
+}
+
 fn validate_database(name: &str, raw: &str) -> Result<()> {
     let database = Url::parse(raw)?;
     let isolated_name = database.path() == "/zuse_team_live"

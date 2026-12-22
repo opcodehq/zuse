@@ -39,6 +39,14 @@
 //! 16. the model picker on a sleeping computer lists models and takes one;
 //! 17. a queued message goes with Send next exactly once, no stale revision.
 //!
+//! Flows 18-20 pull a fault switch on the stack (`faults`), so they run on
+//! the local target only and are skipped on staging:
+//! 18. the runtime is killed mid-turn: nothing is lost or delivered twice;
+//! 19. the model fails, sends nothing or sends only keepalives: tried again
+//!     once, then shown with a Retry that works;
+//! 20. an image sent to a model that cannot view images gets a reply, and so
+//!     does the message after it.
+//!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
 //! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API, and
@@ -53,6 +61,7 @@ use std::time::{Duration, Instant};
 
 mod cloud_chat;
 mod everyday;
+mod faults;
 mod intern;
 mod owner_scenarios;
 mod settings_flows;
@@ -88,9 +97,18 @@ pub(super) struct Target {
     /// The team workspace that account belongs to, and its Cloud project.
     pub(super) team_org: String,
     pub(super) team_project: String,
-    /// Whether the model list has credit models. The local stack has only
-    /// its scripted agent, so checks about credit models say so and move on.
+    /// Whether the model list has credit models. A stack without them says
+    /// so where they are checked and moves on.
     pub(super) credit_models: bool,
+    /// Whether flow 8 switches to the team workspace first. Staging keeps
+    /// running it in the workspace its account opens in.
+    #[serde(default)]
+    pub(super) team_chat: bool,
+    /// Product defects a flow is known to hit on this target, by flow number.
+    /// The flow reports a KNOWN FAILURE, never a pass; failing at another
+    /// step, or passing, fails it.
+    #[serde(default)]
+    known_failures: std::collections::BTreeMap<String, KnownFailure>,
     /// Prints a fresh access token for the owner (never logged).
     token_command: String,
     /// Restarts the API (and the gateway in it).
@@ -103,6 +121,14 @@ pub(super) struct Target {
     /// [`Gate::fault`]). Staging has none.
     #[serde(default)]
     fault_command: Option<String>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct KnownFailure {
+    /// The step that fails, as the flow words it.
+    step: String,
+    /// Where the finding is written down.
+    reference: String,
 }
 
 static TARGET: std::sync::OnceLock<Target> = std::sync::OnceLock::new();
@@ -131,7 +157,10 @@ impl Target {
                 // The local target is loopback only: it can never be pointed
                 // at a hosted server by mistake.
                 if !target.api.starts_with("http://127.0.0.1:") {
-                    return Err(format!("the local target's API {} is not loopback", target.api));
+                    return Err(format!(
+                        "the local target's API {} is not loopback",
+                        target.api
+                    ));
                 }
                 Ok(target)
             }
@@ -143,6 +172,8 @@ impl Target {
                 team_org: STAGING_TEAM_ORG.into(),
                 team_project: STAGING_TEAM_PROJECT.into(),
                 credit_models: true,
+                team_chat: false,
+                known_failures: Default::default(),
                 token_command: command("ZUSE_GATE_TOKEN_COMMAND").ok_or(
                     "ZUSE_GATE_TOKEN_COMMAND is not set; run scripts/desktop-release-gate.sh",
                 )?,
@@ -150,7 +181,9 @@ impl Target {
                 chat_event_command: command("ZUSE_GATE_SLACK_COMMAND"),
                 fault_command: None,
             }),
-            Ok(other) => Err(format!("unknown ZUSE_GATE_TARGET {other:?} (staging or local)")),
+            Ok(other) => Err(format!(
+                "unknown ZUSE_GATE_TARGET {other:?} (staging or local)"
+            )),
         }
     }
 
@@ -205,7 +238,9 @@ pub(super) fn run(
     body: impl FnOnce(&mut Gate) -> Result<(), String>,
 ) {
     let access = TARGET
-        .get_or_init(|| Target::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error))))
+        .get_or_init(|| {
+            Target::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error)))
+        })
         .clone();
     // `ZUSE_GATE_LOG=zuse_ui=info,zuse_engine=info` shows the app's own log.
     if let Ok(filter) = std::env::var("ZUSE_GATE_LOG") {
@@ -315,21 +350,41 @@ pub(super) fn run(
         });
     }
     drop(account);
-    match outcome {
-        Ok(()) => println!("{PASSED}: {flow}\n  {summary}"),
+    let known = access
+        .known_failures
+        .get(flow.split(' ').next().unwrap_or_default());
+    match (outcome, known) {
+        (Ok(()), Some(known)) => panic!(
+            "{FAILED}\nflow: {flow}\nexpected: the known failure ({}); it is fixed, so take it off the target's list\nUI state seen: the flow passed\n  {summary}",
+            known.reference
+        ),
+        (Err(failure), Some(known))
+            if failure.starts_with(FAILED)
+                && failure
+                    .lines()
+                    .any(|line| line.starts_with(&format!("expected: {}", known.step))) =>
+        {
+            println!(
+                "{KNOWN}: {flow}: {}: {}\n{failure}",
+                known.reference, known.step
+            )
+        }
+        (Ok(()), None) => println!("{PASSED}: {flow}\n  {summary}"),
         // A flow staging can't run (a feature it has off) passes with a warning.
-        Err(skipped) if skipped.starts_with(SKIPPED) => println!("{skipped}\n  {summary}"),
-        Err(failure) => panic!("{failure}"),
+        (Err(skipped), _) if skipped.starts_with(SKIPPED) => println!("{skipped}\n  {summary}"),
+        (Err(failure), _) => panic!("{failure}"),
     }
 }
 
 /// Markers scripts/desktop-release-gate.sh reads. A FAILED flow blocks the
 /// release; an INFRA failure (staging or its access down) is reported but
-/// does not; a SKIPPED flow could not run on staging.
+/// does not; a SKIPPED flow could not run on staging. A KNOWN FAILURE is a
+/// product defect already written down; only the local target lists any.
 const PASSED: &str = "DESKTOP RELEASE GATE PASSED";
 const FAILED: &str = "DESKTOP RELEASE GATE FAILED";
 const INFRA: &str = "DESKTOP RELEASE GATE INFRA FAILURE";
 const SKIPPED: &str = "DESKTOP RELEASE GATE SKIPPED";
+const KNOWN: &str = "DESKTOP RELEASE GATE KNOWN FAILURE";
 
 /// The gate could not reach staging: nothing about the app was tested.
 fn infra(flow: &str, cause: &str) -> String {
@@ -485,9 +540,7 @@ impl Gate<'_> {
                 gate.cx.update(|_, cx| {
                     let state = state.read(cx);
                     match (state.cloud_user_id(), state.cloud_access()) {
-                        (Some(user), access)
-                            if user == target().owner && access.subscribed() =>
-                        {
+                        (Some(user), access) if user == target().owner && access.subscribed() => {
                             Ok(())
                         }
                         (user, access) => Err(format!("account {user:?}, Cloud {access:?}")),
@@ -547,6 +600,19 @@ impl Gate<'_> {
                 "expectedOrganizationId": state.cloud_organization_id(),
             })
         })
+    }
+
+    /// The gate's Cloud project in the workspace in front.
+    pub(super) fn project(&mut self) -> &'static str {
+        let state = self.state.clone();
+        let team = self.cx.update(|_, cx| {
+            state.read(cx).cloud_organization_id() == Some(target().team_org.as_str())
+        });
+        if team {
+            &target().team_project
+        } else {
+            &target().project
+        }
     }
 
     /// Restart the staging API (and the gateway in it).
@@ -633,7 +699,7 @@ impl Gate<'_> {
     }
 
     /// Pull a fault switch on the stack under the app, e.g.
-    /// `fault("restart-runtime", &[workspace])`. Only a target with switches
+    /// `fault("kill-runtime", &[workspace])`. Only a target with switches
     /// (the local stack) can: elsewhere the flow is skipped, saying so.
     /// Returns what the switch printed.
     pub(super) fn fault(&mut self, switch: &str, args: &[&str]) -> Result<String, String> {
@@ -657,7 +723,11 @@ impl Gate<'_> {
         while !task.is_finished() {
             self.tick();
         }
-        match self.runtime.block_on(task).map_err(|error| error.to_string()) {
+        match self
+            .runtime
+            .block_on(task)
+            .map_err(|error| error.to_string())
+        {
             Ok(Ok(printed)) => {
                 self.note(format!("fault switch {switch} {args:?}: {printed}"));
                 Ok(printed)
@@ -811,5 +881,32 @@ fn flow_17_queue_send_next_once(cx: &mut TestAppContext) {
         "17 Queue Send next once",
         cx,
         owner_scenarios::queue_send_next_once,
+    );
+}
+
+#[gpui::test]
+fn flow_18_runtime_killed_mid_turn(cx: &mut TestAppContext) {
+    run(
+        "18 Runtime killed mid-turn",
+        cx,
+        faults::runtime_killed_mid_turn,
+    );
+}
+
+#[gpui::test]
+fn flow_19_model_stops_responding(cx: &mut TestAppContext) {
+    run(
+        "19 Model stops responding",
+        cx,
+        faults::model_stops_responding,
+    );
+}
+
+#[gpui::test]
+fn flow_20_image_on_text_only_model(cx: &mut TestAppContext) {
+    run(
+        "20 Image on a text-only model",
+        cx,
+        faults::image_on_text_only_model,
     );
 }

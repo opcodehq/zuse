@@ -574,6 +574,9 @@ const TEAM_WATCH: Duration = Duration::from_secs(120);
 
 /// Flow 8: a team computer's chat stays connected, quietly, for two minutes.
 pub(super) fn team_chat_stays_connected(gate: &mut Gate) -> Result<(), String> {
+    if target().team_chat {
+        super::team_intern::switch_to_team(gate)?;
+    }
     let state = gate.state.clone();
     let organization = gate
         .cx

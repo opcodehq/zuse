@@ -9,6 +9,8 @@ scripted model and a local process standing in for a cloud computer; it is
 never "verified" in the sense of AGENTS.md.
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -21,7 +23,7 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 HERE = Path(__file__).resolve().parent
@@ -29,7 +31,7 @@ sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
 from launch import API, BIN, DIRECTORY, PROFILE, ROOT, STATE, wait_http  # noqa: E402
-from services import WORKSPACE  # noqa: E402
+from services import CHAT_APP, WORKSPACE  # noqa: E402
 
 OWNER = "alice"
 FLOWS = {
@@ -50,12 +52,25 @@ FLOWS = {
     15: "flow_15_intern_answer_while_asleep",
     16: "flow_16_models_while_asleep",
     17: "flow_17_queue_send_next_once",
+    18: "flow_18_runtime_killed_mid_turn",
+    19: "flow_19_model_stops_responding",
+    20: "flow_20_image_on_text_only_model",
 }
-# What every pull request runs. The rest need pieces the local stack does
-# not have yet; scripts/fast-flows.sh <n> still runs any one of them.
-DEFAULT = (2, 6, 12, 13, 14, 17)
+# A flow number followed by this runs it on computers that sleep without their
+# memory: asleep, they are off, and wake from their disk.
+DISK_SLEEP = "-disk"
+# What every pull request runs.
+DEFAULT = ("2", "6", "12", "13", "14", "17")
+# Product defects a flow finds here, by flow as named on the command line: the
+# step that fails and where the finding is written down. Reported as KNOWN
+# FAILURE, never as passed; a different failure, or a pass, fails the run.
+KNOWN_FAILURES = {
+    f"15{DISK_SLEEP}": ("the sleeping Intern opens with its question card still waiting",
+                "internal-docs/reliability/cloud-intern-parity.md, ZAP-52"),
+}
 PASSED = "DESKTOP RELEASE GATE PASSED"
 SKIPPED = "DESKTOP RELEASE GATE SKIPPED"
+KNOWN = "DESKTOP RELEASE GATE KNOWN FAILURE"
 INFRA = "DESKTOP RELEASE GATE INFRA FAILURE"
 
 
@@ -171,8 +186,55 @@ def seed_scope(scope, key):
     return project
 
 
-def write_target():
+def connect_chat_app(project):
+    """Connect the fixture chat-app workspace to the owner's personal account,
+    as Settings and a browser tab do together."""
+    if must("chat app", checks.as_person(OWNER, "/v1/cloud/slack"))["connections"]:
+        return
+    begun = must("chat app connect", checks.as_person(OWNER, "/v1/cloud/slack/connect", "POST", {
+        "workspaceId": "personal", "projectId": project, "agent": "claude-code", "model": ""}))
+    # The link is HTTPS, which loopback has not: the tab goes in over HTTP.
+    link = urlsplit(begun["url"])
+    state = parse_qs(link.query)["state"][0]
+    _, headers, _ = browser(f"{API}{link.path}?{link.query}")
+    cookie = (headers.get("Set-Cookie") or "").split(";")[0]
+    status, headers, _ = browser(f"{API}/slack/oauth/authorize", {"state": state},
+                                 {"Cookie": cookie, "Origin": f"https://{link.netloc}"})
+    if status != 303:
+        raise RuntimeError(f"seeding the local stack: the chat app's sign-in answered {status}")
+    scopes = parse_qs(urlsplit(headers["Location"]).query)["scope"][0]
+    browser(f"{API}/slack/oauth/callback?state={state}&code={quote(scopes)}", headers={"Cookie": cookie})
+    pending = must("chat app", checks.as_person(OWNER, "/v1/cloud/slack"))["pending"]
+    if not pending:
+        raise RuntimeError("seeding the local stack: the chat app's sign-in never waited for the owner")
+    must("chat app confirm", checks.as_person(OWNER, "/v1/cloud/slack/confirm", "POST", {
+        "pendingId": pending[0]["pendingId"], "accept": True}))
+
+
+def chat_event(nonce, thread=None):
+    """Sign and deliver an @mention of the bot, as the chat app would; prints
+    where it was posted. The same event as desktop-release-gate/staging-access.py."""
+    now = time.time()
+    ts = f"{now:.6f}"
+    event = {"type": "app_mention", "user": CHAT_APP["user"], "channel": CHAT_APP["channel"],
+             "text": f"<@{CHAT_APP['bot']}> Release gate {nonce}: reply with one short sentence. Use no tools.",
+             "ts": ts, "event_ts": ts, **({"thread_ts": thread} if thread else {})}
+    body = json.dumps({
+        "team_id": CHAT_APP["team"], "api_app_id": "", "event": event, "type": "event_callback",
+        "event_id": f"EvGate{re.sub('[-.]', '', nonce)}", "event_time": int(now),
+        "authorizations": [{"team_id": CHAT_APP["team"], "user_id": CHAT_APP["bot"], "is_bot": True}],
+    }).encode()
+    signature = hmac.new(CHAT_APP["signing_secret"].encode(), f"v0:{int(now)}:".encode() + body, hashlib.sha256)
+    with build_opener().open(Request(f"{API}/slack/events", body, {
+            "Content-Type": "application/json", "X-Slack-Request-Timestamp": str(int(now)),
+            "X-Slack-Signature": f"v0={signature.hexdigest()}"}), timeout=20) as response:
+        response.read()
+    print(json.dumps({"channel": CHAT_APP["channel"], "ts": ts}))
+
+
+def write_target(disk_sleep):
     personal = seed_scope(None, "personal")
+    connect_chat_app(personal)
     try:
         team = seed_scope(WORKSPACE, "team")
     except RuntimeError as error:
@@ -188,9 +250,14 @@ def write_target():
         "project": personal,
         "teamOrg": WORKSPACE,
         "teamProject": team,
-        "creditModels": False,
+        "teamChat": True,
+        "creditModels": True,
+        "knownFailures": {flow.removesuffix(DISK_SLEEP): {"step": step, "reference": reference}
+                          for flow, (step, reference) in KNOWN_FAILURES.items()
+                          if flow.endswith(DISK_SLEEP) == disk_sleep},
         "tokenCommand": f"{python} {script} token",
         "restartApiCommand": f"{python} {script} restart-api",
+        "chatEventCommand": f"{python} {script} chat-event",
         "faultCommand": f"{python} {script} fault",
     }
     path = STATE / "gate-target.json"
@@ -221,11 +288,12 @@ def restart_api():
     print("restarted")
 
 
-def start_stack():
+def start_stack(disk_sleep=False):
     log = (STATE / "launch.out").open("w")
+    env = {**os.environ, "ZUSE_TEAM_LIVE_SLEEP": "disk" if disk_sleep else "memory"}
     process = subprocess.Popen([sys.executable, str(HERE / "launch.py"), "--no-build", "--api-only"],
-                               cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+                               cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                               stderr=subprocess.STDOUT, start_new_session=True)
     (STATE / "launcher.pid").write_text(str(process.pid))
     deadline = time.time() + 180
     while "Loopback API ready" not in (STATE / "launch.out").read_text():
@@ -280,12 +348,16 @@ def keep_runtime_logs(done):
             return
 
 
-def run_flow(number, env, attempts):
-    name = FLOWS[number]
+def test_of(flow):
+    return FLOWS[int(flow.removesuffix(DISK_SLEEP))]
+
+
+def run_flow(flow, env, attempts):
+    name = test_of(flow)
     result, seconds, log = "failed", 0.0, None
     for attempt in range(1, attempts + 1):
-        log = STATE / f"flow-{number}-{attempt}.log"
-        print(f"── Flow {number} ({name}), attempt {attempt} of {attempts}", flush=True)
+        log = STATE / f"flow-{flow}-{attempt}.log"
+        print(f"── Flow {flow} ({name}), attempt {attempt} of {attempts}", flush=True)
         started = time.time()
         done = threading.Event()
         keeper = threading.Thread(target=keep_runtime_logs, args=(done,), daemon=True)
@@ -305,13 +377,15 @@ def run_flow(number, env, attempts):
         text = log.read_text()
         if PASSED in text:
             result = "passed"
+        elif KNOWN in text:
+            result = "known failure"
         elif SKIPPED in text:
             result = "skipped"
         elif INFRA in text:
             result = "infra"
         else:
             result = "failed"
-        if result in ("passed", "skipped"):
+        if result in ("passed", "skipped", "known failure"):
             break
     return result, seconds, log
 
@@ -320,6 +394,8 @@ def detail(result, log):
     text = log.read_text()
     if result == "skipped":
         return next((line.split(": ", 2)[-1] for line in text.splitlines() if line.startswith(SKIPPED)), "")
+    if result == "known failure":
+        return next(line.split(": ", 2)[-1] for line in text.splitlines() if line.startswith(KNOWN))
     if result in ("failed", "infra"):
         expected = next((line[10:] for line in text.splitlines() if line.startswith("expected: ")), "see log")
         seen = next((line[15:] for line in text.splitlines() if line.startswith("UI state seen: ")), "see log")
@@ -329,7 +405,7 @@ def detail(result, log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("flows", nargs="*", type=int, metavar="FLOW")
+    parser.add_argument("flows", nargs="*", metavar="FLOW", help=f"1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP}")
     parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
     parser.add_argument("--build-only", action="store_true", help="build the test binary and stop")
     parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
@@ -338,8 +414,8 @@ def main():
     args = parser.parse_args()
     flows = args.flows or list(DEFAULT)
     for flow in flows:
-        if flow not in FLOWS:
-            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)})")
+        if flow.removesuffix(DISK_SLEEP) not in map(str, FLOWS):
+            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP})")
     STATE.mkdir(parents=True, exist_ok=True)
     timings = {}
     started = time.time()
@@ -354,32 +430,35 @@ def main():
     for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
         if not (BIN / binary).is_file():
             raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
-    mark = time.time()
-    stack = start_stack()
-    timings["stack start"] = time.time() - mark
     rows, failed = [], False
-    try:
+    timings["stack start and seed"] = 0.0
+    for disk_sleep in (False, True):
+        group = [flow for flow in flows if flow.endswith(DISK_SLEEP) == disk_sleep]
+        if not group:
+            continue
         mark = time.time()
-        target = write_target()
-        timings["seed"] = time.time() - mark
-        if args.seed_only:
-            print(target.read_text())
-            return 0
-        env = gate_environment(target)
-        for flow in flows:
-            result, seconds, log = run_flow(flow, env, args.attempts)
-            rows.append((flow, FLOWS[flow], result, seconds, detail(result, log)))
-            failed = failed or result in ("failed", "infra")
-    finally:
-        if args.keep:
-            print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
-        else:
-            stop_stack(stack)
+        stack = start_stack(disk_sleep)
+        try:
+            target = write_target(disk_sleep)
+            timings["stack start and seed"] += time.time() - mark
+            if args.seed_only:
+                print(target.read_text())
+                return 0
+            env = gate_environment(target)
+            for flow in group:
+                result, seconds, log = run_flow(flow, env, args.attempts)
+                rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
+                failed = failed or result in ("failed", "infra")
+        finally:
+            if args.keep and group[-1] == flows[-1]:
+                print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
+            else:
+                stop_stack(stack)
     total = time.time() - started
     lines = ["### Fast flows (local stack, scripted model: a script-level check, not verification)", "",
              "| Flow | Test | Result | Seconds |", "| --- | --- | --- | --- |"]
     for flow, name, result, seconds, why in rows:
-        shown = result if result == "passed" else f"**{result}**: {why}" if result != "skipped" else f"skipped: {why}"
+        shown = result if result == "passed" else f"**{result}**: {why}"
         lines.append(f"| {flow} | {name} | {shown} | {seconds:.0f} |")
     lines += ["", "| Step | Seconds |", "| --- | --- |",
               *[f"| {step} | {seconds:.0f} |" for step, seconds in timings.items()],
@@ -399,6 +478,8 @@ if __name__ == "__main__":
         token()
     elif len(sys.argv) > 1 and sys.argv[1] == "restart-api":
         restart_api()
+    elif len(sys.argv) > 1 and sys.argv[1] == "chat-event":
+        chat_event(*sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "fault":
         import faults
         raise SystemExit(faults.main(sys.argv[2:]))

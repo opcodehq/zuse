@@ -217,7 +217,7 @@ pub(super) fn team_intern(gate: &mut Gate) -> Result<(), String> {
 
 /// The sidebar's workspace switcher → the staging team; the app comes back
 /// signed in to the team with Cloud, and Interns turned on there.
-fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     let mut opened = false;
@@ -454,7 +454,7 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
 
 /// A message with an image attached (the paperclip) is sent, shows with its
 /// image, and gets a reply.
-fn image_message(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("gate-image.png");
     image::RgbImage::from_pixel(64, 64, image::Rgb([220, 30, 30]))

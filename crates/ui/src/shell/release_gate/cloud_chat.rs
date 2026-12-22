@@ -26,6 +26,16 @@ pub(super) fn reconnects_after_api_restart(gate: &mut Gate) -> Result<(), String
 /// New chat → Run on → Cloud → the staging project, then send: the steps
 /// and checks of flow 2 up to the agent's reply.
 pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversation>, String> {
+    start_cloud_chat_on(gate, None)
+}
+
+/// [`start_cloud_chat`], with `model` picked in the draft's model picker once
+/// the automatic pick has been checked.
+pub(super) fn start_cloud_chat_on(
+    gate: &mut Gate,
+    model: Option<&str>,
+) -> Result<Entity<CloudConversation>, String> {
+    let project = gate.project();
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     shell.update(gate.cx, |shell, cx| shell.open_new_session(None, cx));
@@ -41,7 +51,7 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
                 && picker
                     .projects
                     .iter()
-                    .any(|row| row["projectId"] == target().project.as_str())
+                    .any(|row| row["projectId"] == project)
             {
                 Ok(())
             } else {
@@ -50,7 +60,7 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
         },
     )?;
     let picked = pickers.update(gate.cx, |pickers, cx| {
-        pickers.gate_run_on_cloud(&target().project, cx)
+        pickers.gate_run_on_cloud(project, cx)
     });
     if let Err(seen) = picked {
         return Err(gate.failure("Run on → Cloud takes the staging project", &seen));
@@ -76,10 +86,10 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
         picker.selected_payers,
         picker.usable
     ));
-    let model = picker.model.clone().unwrap_or_default();
+    let automatic = picker.model.clone().unwrap_or_default();
     gate.expect(
         "the automatic pick is a connected agent's model, not a credit model",
-        !zuse_protocol::cloud_launch::is_credit_model(&model)
+        !zuse_protocol::cloud_launch::is_credit_model(&automatic)
             && picker
                 .selected_payers
                 .iter()
@@ -118,6 +128,19 @@ pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversati
         picker.notice.is_none(),
         format!("notice {:?}", picker.notice),
     )?;
+    if let Some(model) = model {
+        let picked = pickers.update(gate.cx, |pickers, cx| pickers.gate_pick_model(model, cx));
+        if let Err(seen) = picked {
+            return Err(gate.failure("the draft's model picker takes the model", &seen));
+        }
+        gate.tick();
+        let picker = gate.cloud_picker();
+        gate.expect(
+            &format!("the draft is ready to start on {model}"),
+            picker.ready && picker.model.as_deref() == Some(model) && picker.notice.is_none(),
+            picker.brief(),
+        )?;
+    }
 
     let composer = gate
         .cx
