@@ -97,6 +97,7 @@ impl Gate<'_> {
             &format!("the agent is running the task (its `{command}` call shows and the working line is up)"),
             Duration::from_secs(180),
             |gate| {
+                team_intern::allow_permission(gate);
                 let screen = gate.screen();
                 let running = screen
                     .tools
@@ -391,20 +392,28 @@ fn models_asleep(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<()
     let chat = chat.clone();
     // The computer menu's Sleep (it refuses a computer with a draft; the
     // composer is empty after the first message).
+    // The menu's Sleep is disabled while the computer finishes an update
+    // or another operation; a person clicks it again once it is enabled.
     chat.update(gate.cx, |view, cx| view.gate_request_sleep(cx));
     gate.tick();
+    let mut last_request = Instant::now();
     gate.wait(
         "Sleep puts the chat's computer to sleep",
         SLEEP_LIMIT,
         |gate| {
-            gate.cx.update(|_, cx| {
+            let asleep = gate.cx.update(|_, cx| {
                 let view = chat.read(cx);
                 if view.gate_asleep(cx) {
                     Ok(())
                 } else {
                     Err(view.gate_availability(cx))
                 }
-            })
+            });
+            if asleep.is_err() && last_request.elapsed() > Duration::from_secs(20) {
+                last_request = Instant::now();
+                chat.update(gate.cx, |view, cx| view.gate_request_sleep(cx));
+            }
+            asleep
         },
     )?;
     let pickers = gate

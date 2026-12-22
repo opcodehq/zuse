@@ -714,10 +714,10 @@ impl Composer {
         let resolved_primary = available_queue_primary_action(
             interaction_blocked,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             !item.attachments.is_empty(),
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         );
         let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNow);
         let primary_id = item.id.clone();
@@ -1665,10 +1665,10 @@ impl Composer {
         let action = available_queue_primary_action(
             false,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             false,
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         );
         if let Some(action @ (QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext)) = action {
             self.activate_queued_primary(id, action, false, cx);
@@ -1704,10 +1704,10 @@ impl Composer {
         let Some(action) = available_queue_primary_action(
             delivery_blocked,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             has_attachments,
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         ) else {
             return;
         };
@@ -2535,10 +2535,11 @@ impl Composer {
         cx: &gpui::App,
     ) -> Option<QueuePrimaryAction> {
         let chat_id = self.state.read(cx).selected_chat.clone()?;
-        let host_supports_actions = self.state.read(cx).chat_host_supports(
-            &chat_id,
-            zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-        );
+        let host_supports_actions = self.queue_goes_to_server(cx)
+            || self.state.read(cx).chat_host_supports(
+                &chat_id,
+                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+            );
         let sending = matches!(
             self.state
                 .read(cx)
@@ -2549,10 +2550,10 @@ impl Composer {
         available_queue_primary_action(
             item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             !item.attachments.is_empty(),
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         )
     }
 
