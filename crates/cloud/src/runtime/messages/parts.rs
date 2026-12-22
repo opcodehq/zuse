@@ -12,12 +12,19 @@ pub(in crate::runtime) enum Part {
     /// A message its computer can't take now waits, whoever sent it. Off, only
     /// a chat message an app sends to run at once does.
     Holds,
+    /// A message its computer had but no agent got survives that computer's
+    /// restart. Off, it is interrupted.
+    Redelivery,
+    /// An interrupted message runs again by itself. Off, a person retries it.
+    Retries,
 }
 impl Part {
-    const ALL: [(&str, Part); 3] = [
+    const ALL: [(&str, Part); 5] = [
         ("records", Part::Records),
         ("queued-wakes", Part::QueuedWakes),
         ("holds", Part::Holds),
+        ("redelivery", Part::Redelivery),
+        ("retries", Part::Retries),
     ];
 }
 

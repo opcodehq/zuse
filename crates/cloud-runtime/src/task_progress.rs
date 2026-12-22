@@ -38,6 +38,9 @@ pub struct Publisher {
     /// The last background-work report said work was live, so the next one
     /// must report its end even when there is nothing left to report.
     background_live: AtomicBool,
+    /// Commands a crashed process left that no agent got: they run once the
+    /// server confirms it still wants them ([`Self::confirm_carried`]).
+    unconfirmed: std::sync::Mutex<Vec<(String, String, String)>>,
 }
 impl Publisher {
     /// Open after a cold start: see [`Self::open_with`].
@@ -75,6 +78,7 @@ impl Publisher {
             fatal: AtomicBool::new(false),
             core: Arc::downgrade(core),
             background_live: AtomicBool::new(false),
+            unconfirmed: std::sync::Mutex::default(),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
@@ -84,6 +88,15 @@ impl Publisher {
         }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
+        // Commands of this computer from before it was started again, that have
+        // no end or an unsent report: this generation settles and reports them.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_adopted(command_id TEXT PRIMARY KEY);")?;
+        if start == Start::Redeliver {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute("INSERT OR IGNORE INTO zuse_task_execution_adopted SELECT command_id FROM zuse_task_execution_progress p WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND (state IN ('queued','starting','running','waiting-input') OR EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id))",params![out.workspace,out.generation,out.disk])?;
+            tx.execute("UPDATE zuse_task_execution_progress SET generation=?2 WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND command_id IN (SELECT command_id FROM zuse_task_execution_adopted)",params![out.workspace,out.generation,out.disk])?;
+            tx.commit()?;
+        }
         // An admission ACK is not proof of execution. A cold process may have
         // died with an admitted local queue entry, so retire that entry before
         // recording uncertainty; opening the preparation gate must never replay it.
@@ -122,12 +135,13 @@ impl Publisher {
         // before it stopped, so a command it admitted that no drain claimed
         // never reached an agent. It is carried, and runs once here, instead
         // of ending "outcome unknown" with no reply (ZUSE-303). A claimed
-        // command keeps the quarantine: its agent may have started it.
-        let (carried, stale): (Vec<_>, Vec<_>) = if start == Start::AfterUpdateSwap {
+        // command keeps the quarantine: its agent may have started it. The
+        // claim is durable, so after a crash the same rule holds.
+        let (carried, stale): (Vec<_>, Vec<_>) = if start.carries() {
             let mut carried = Vec::new();
             let mut lost = Vec::new();
             for row in stale {
-                if carried_across_swap(&db, core, &row)? {
+                if unstarted(&db, core, &row)? {
                     carried.push(row);
                 } else {
                     lost.push(row);
@@ -144,7 +158,10 @@ impl Publisher {
             )?;
             // Open its conversation so the first drain after preparation runs it.
             core.chat_runtime.reopen(session)?;
-            tracing::info!(%command, "Message admitted before an update swap is carried");
+            tracing::info!(%command, "Message admitted before a restart is carried");
+        }
+        if start == Start::Redeliver {
+            *out.unconfirmed.lock().unwrap() = carried;
         }
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
@@ -173,6 +190,109 @@ impl Publisher {
                 })
             }))?;
         Ok(out)
+    }
+    /// Ask the server, before any turn may start, whether it still wants what a
+    /// crashed process left unstarted. It may have ended one while this
+    /// computer was away, and offered it to the person again. One it does not
+    /// confirm in time is reported lost instead of run.
+    pub async fn confirm_carried(
+        &self,
+        authority: &Authority,
+        updates: &watch::Receiver<CloudRuntimeBootstrap>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let carried = std::mem::take(&mut *self.unconfirmed.lock().unwrap());
+        if carried.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (command, ..) in &carried {
+            self.append_report_tx(&tx, command, ExecutionState::Starting, None, None, true)?;
+        }
+        tx.commit()?;
+        let asked = async {
+            let boot = updates.borrow().clone();
+            crate::preparation::wait_startup_binding(&boot, updates.clone(), cancel).await?;
+            loop {
+                let boot = updates.borrow().clone();
+                match self.flush(authority, &boot).await {
+                    Ok(()) => return Ok(()),
+                    Err(error)
+                        if crate::supervisor::retryable(&error) || renewal_fence(&error) =>
+                    {
+                        tokio::time::sleep(Duration::from_secs(1)).await
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let answered = match tokio::time::timeout(CONFIRM_CARRIED, asked).await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "The server did not confirm the messages left before a restart");
+                false
+            }
+            Err(_) => false,
+        };
+        for row in &carried {
+            let state: String = self.connect()?.query_row(
+                "SELECT state FROM zuse_task_execution_progress WHERE command_id=?1",
+                [&row.0],
+                |r| r.get(0),
+            )?;
+            if !answered || state != "starting" {
+                tracing::warn!(command = %row.0, state, answered, "Message left before a restart does not run");
+                self.give_up(row)?;
+            }
+        }
+        Ok(())
+    }
+    /// This command must never run here. A no-op on one that already ended.
+    fn give_up(&self, (command, session, fingerprint): &(String, String, String)) -> Result<()> {
+        if let Some(core) = self.core.upgrade()
+            && core.workspace.chat(session)?.is_some()
+        {
+            core.chat_runtime
+                .quarantine(session, command, fingerprint)?;
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.append_tx(
+            &tx,
+            command,
+            ExecutionState::OutcomeUnknown,
+            None,
+            Some("runtime-process-lost"),
+        )?;
+        tx.commit()?;
+        self.changed.notify_one();
+        Ok(())
+    }
+    /// The server no longer takes reports for a command from before this
+    /// computer was started again (one it gave up then, as a server without
+    /// redelivery does). Drop them: they would hold up every later report.
+    fn disowned(&self, report: &Progress, error: &anyhow::Error) -> Result<bool> {
+        if error
+            .downcast_ref::<crate::authority::Failure>()
+            .is_none_or(|failure| failure.code != "cloud_task_progress_runtime_fenced")
+        {
+            return Ok(false);
+        }
+        let mut db = self.connect()?;
+        let row: Option<(String, String, String)> = db.query_row("SELECT p.command_id,p.session_id,p.fingerprint FROM zuse_task_execution_progress p JOIN zuse_task_execution_adopted a USING(command_id) WHERE p.command_id=?1",[&report.command_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        self.give_up(&row)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+            [&row.0],
+        )?;
+        tx.commit()?;
+        tracing::warn!(command = %row.0, "Reports dropped: the server gave this message up");
+        Ok(true)
     }
     fn connect(&self) -> Result<Connection> {
         ensure!(self.database.is_file(), "task_progress_storage_missing");
@@ -216,6 +336,10 @@ impl Publisher {
                 "task_progress_identity_conflict"
             );
             return Ok(());
+        }
+        // The next attempt at a message: the ended one lets go of its id.
+        if let Some(message) = message {
+            tx.execute("UPDATE zuse_task_execution_progress SET message_id=NULL WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND state IN ('completed','failed','cancelled','outcome-unknown')",params![self.workspace,payload.session_id,message])?;
         }
         tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![payload.command_id,self.workspace,payload.session_id,message,fingerprint,self.generation,self.disk,PROCESS.as_str()])?;
         self.append_tx(
@@ -465,6 +589,7 @@ impl Publisher {
                 .await;
             match result {
                 Ok(response) => self.acknowledged(&report, &response)?,
+                Err(error) if self.disowned(&report, &error)? => {}
                 // A fence while the runtime renews its credential (a report
                 // already carrying the previous one) is retried with the
                 // credential it holds now, like the mailbox's requests. Ending
@@ -525,13 +650,20 @@ impl Publisher {
                     &boot.runtime_credential,
                     &serde_json::to_value(&report)?,
                 )
-                .await?;
-            self.acknowledged(&report, &response)?;
+                .await;
+            match response {
+                Ok(response) => self.acknowledged(&report, &response)?,
+                Err(error) if self.disowned(&report, &error)? => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 }
 
+/// How long the first turn after a crash may wait for the server's word on
+/// messages left unstarted.
+const CONFIRM_CARRIED: Duration = Duration::from_secs(30);
 /// A run's liveness tick is every 15 s; a proof older than this means its
 /// task stopped (or never started) and the turn gets no heartbeat.
 const HEARTBEAT_FRESH_MS: i64 = zuse_protocol::cloud_task_commands::TURN_HEARTBEAT_MS;
@@ -606,16 +738,17 @@ fn renewal_fence(error: &anyhow::Error) -> bool {
         .is_some_and(|failure| {
             matches!(
                 failure.code,
-                "workspace_runtime_fenced" | "runtime_authority_fenced"
+                "workspace_runtime_fenced"
+                    | "runtime_authority_fenced"
+                    | "cloud_task_progress_runtime_fenced"
             )
         })
 }
 
-/// Whether a command the previous process admitted is carried across a
-/// planned update swap: nothing claimed it, and its admission either stands
+/// Whether a command the previous process admitted is carried into this one: nothing claimed it, and its admission either stands
 /// (queued here, acknowledged applied) or is replayed by the mailbox (its
 /// receipt has no acknowledgment yet).
-fn carried_across_swap(
+fn unstarted(
     db: &Connection,
     core: &EngineCore,
     (command, session, fingerprint): &(String, String, String),

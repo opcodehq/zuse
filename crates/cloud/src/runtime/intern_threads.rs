@@ -94,7 +94,7 @@ impl RuntimeControl {
         )
         .await?
         {
-            sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND {TURN_COMMAND} ON CONFLICT DO NOTHING"))
+            sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND e.message_id IS NOT NULL AND {TURN_COMMAND} ON CONFLICT DO NOTHING"))
                 .bind(child).bind(now).execute(&mut *tx).await?;
         }
         tx.commit().await?;

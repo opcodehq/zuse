@@ -22,6 +22,7 @@ pub(in crate::runtime) mod held;
 mod parts;
 mod promote;
 mod read;
+mod retry;
 mod state;
 pub(in crate::runtime) mod transitions;
 #[cfg(test)]

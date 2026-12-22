@@ -205,8 +205,9 @@ impl RuntimeControl {
         let message_id = required(&message, "message_id")?;
         let queue_id = required(&message, "queue_id")?;
         let command = attempt_id(message_id, message["attempt"].as_i64().unwrap_or(1));
+        let sent_as = self.sent_as(workspace, &message)?;
         let payload = self
-            .queued_run_tx(tx, workspace, session, message_id, &input)
+            .queued_run_tx(tx, workspace, session, &sent_as.message_id, &input)
             .await?;
         self.task_seal_queued_tx(
             tx,
@@ -214,11 +215,12 @@ impl RuntimeControl {
             author,
             &command,
             session,
-            message_id,
+            &sent_as.message_id,
             &payload,
             &input.attachments,
             None,
             input.source.as_ref(),
+            sent_as.cut_off,
             now,
         )
         .await?;

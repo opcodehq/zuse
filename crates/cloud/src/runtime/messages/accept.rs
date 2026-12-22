@@ -569,7 +569,7 @@ impl RuntimeControl {
     /// exception: only an Intern may wake its own threads, and it asks. The
     /// wake checks the plan and credits before it starts anything. An error
     /// leaves nothing behind.
-    async fn wake_for_message_tx(
+    pub(super) async fn wake_for_message_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,

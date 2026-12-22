@@ -232,6 +232,7 @@ impl RuntimeControl {
                 author: None,
                 source: slack.clone(),
                 runtime_binding: Some(wire::RuntimeBinding {
+                    cut_off: false,
                     version: wire::VERSION,
                     policy_revision: 1,
                     model_catalog: None,

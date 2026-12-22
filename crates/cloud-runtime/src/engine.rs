@@ -125,9 +125,19 @@ impl crate::mailbox::Executor for EngineExecutor {
                 "runtime_test_harness_disabled"
             );
         }
+        let mut run = payload.payload.clone();
+        if payload
+            .runtime_binding
+            .as_ref()
+            .is_some_and(|binding| binding.cut_off)
+            && let zuse_protocol::session_commands::SessionCommandPayload::Run { request, .. } =
+                &mut run
+        {
+            request.prompt = zuse_protocol::cloud_task_commands::mark_cut_off(&request.prompt);
+        }
         let entry = zuse_doc::SessionCommandEntry {
             id: payload.command_id.clone(),
-            payload: payload.payload.clone(),
+            payload: run,
             issued_by: format!("cloud-mailbox:{fingerprint}"),
             issued_at: created_at,
             based_on: payload.based_on.clone(),

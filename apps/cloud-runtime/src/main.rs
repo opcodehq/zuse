@@ -562,7 +562,7 @@ async fn run() -> Result<()> {
         storage.database_path(),
         &bootstrap,
         &command_key,
-        zuse_cloud_runtime::mailbox::process_start(),
+        zuse_cloud_runtime::mailbox::process_start(&bootstrap),
     )?;
     let (credentials, updates) = tokio::sync::watch::channel(bootstrap.clone());
     let retained = storage.initialized();
@@ -751,7 +751,7 @@ async fn run() -> Result<()> {
             storage.database_path(),
             &bootstrap,
             &core,
-            zuse_cloud_runtime::mailbox::process_start(),
+            zuse_cloud_runtime::mailbox::process_start(&bootstrap),
         )?)
     } else {
         None
@@ -1087,6 +1087,7 @@ async fn run() -> Result<()> {
                     cancel.clone(),
                 )?;
             }
+            if let Some(progress) = &task_progress { progress.confirm_carried(&authority, &updates, &cancel).await?; }
             core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?;
             let intent = bootstrap.launch_intent.as_ref().expect("fast start requires initial intent");
             let current = updates.borrow().clone();
@@ -1543,6 +1544,7 @@ async fn run() -> Result<()> {
         )
         .await;
         report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
+        if !core.chat_runtime.preparation_ready() && let Some(progress) = &task_progress { progress.confirm_carried(&authority, &updates, &cancel).await?; }
         if !core.chat_runtime.preparation_ready() { core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?; }
         core.chat_runtime.kick();
         early_ingress::complete(&directory, &bootstrap, &enrollment)?;
