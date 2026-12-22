@@ -210,17 +210,11 @@ pub(super) async fn exercise(
         accepted["waitingFor"],
         zuse_protocol::cloud_runtime_updates::RESTARTING
     );
-    // A client that can't show server-queued messages is still told why.
+    // The same for a client that did not ask to wait.
     let mut old_client = run(id, "network-setup-old-client", &[], false);
     old_client.wake = w::WakePolicy::ExplicitResume;
-    assert_eq!(
-        control
-            .task_command_submit(id, access, old_client, now + 1)
-            .await
-            .unwrap_err()
-            .code,
-        "runtime_repair_attention_required"
-    );
+    let code = zuse_protocol::cloud_runtime_updates::RESTARTING;
+    super::runtime_outdated::waits(control, pool, access, id, old_client, code, now + 1).await;
     let repairs: i64 =
         sqlx::query_scalar("SELECT count(*) FROM zuse_rust_runtime_repairs WHERE workspace_id=$1")
             .bind(id)

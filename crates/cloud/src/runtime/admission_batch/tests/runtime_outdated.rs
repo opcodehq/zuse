@@ -29,7 +29,7 @@ pub(super) async fn exercise(
         ("runtime-old", Some(old)),
     ] {
         computer(control, pool, access, master, plan(id), capabilities, now).await;
-        old_computer_refuses_files_and_access_changes(control, pool, access, id, now).await;
+        old_computer_keeps_files_and_access_changes_waiting(control, pool, access, id, now).await;
     }
     computer(
         control,
@@ -69,20 +69,16 @@ pub(super) async fn exercise(
     assert!(admitted(pool, "runtime-eight", "eight").await);
     let before = enqueued(pool, "runtime-eight").await;
     let nine = vec![FILE; 9];
-    let refused = control
-        .task_command_submit(
-            "runtime-eight",
-            access,
-            run("runtime-eight", "nine", &nine, false),
-            now + 1,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.code,
-        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
-    );
-    assert!(!admitted(pool, "runtime-eight", "nine").await);
+    waits(
+        control,
+        pool,
+        access,
+        "runtime-eight",
+        run("runtime-eight", "nine", &nine, false),
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE,
+        now + 1,
+    )
+    .await;
     assert_eq!(enqueued(pool, "runtime-eight").await, before);
     // A runtime that takes twenty runs twenty; the server refuses a 21st.
     let mut twenty_caps = current;
@@ -213,6 +209,42 @@ pub(super) fn run(id: &str, cid: &str, files: &[&str], full_access: bool) -> w::
     }
 }
 
+/// The message is kept and says it waits for `code`; nothing reaches the
+/// computer. It is then removed again, so the case goes on without it.
+pub(super) async fn waits(
+    control: &std::sync::Arc<RuntimeControl>,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    id: &str,
+    request: w::Request,
+    code: &str,
+    now: i64,
+) {
+    let before = enqueued(pool, id).await;
+    let cid = request.command_id.clone();
+    let accepted = control
+        .task_command_submit(id, access, request, now)
+        .await
+        .unwrap();
+    assert_eq!(accepted["durablyAdmitted"], true, "{cid}");
+    assert_eq!(accepted["waitingFor"], code, "{cid}");
+    assert_eq!(enqueued(pool, id).await, before, "{cid} reached the mailbox");
+    let remove = w::Request {
+        command_id: format!("{cid}-remove"),
+        session_id: format!("session:{id}"),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::Delete {
+            queue_id: accepted["queuedItemId"].as_str().unwrap().into(),
+            revision: 1,
+            lease_id: None,
+        },
+    };
+    control
+        .task_command_submit(id, access, remove, now)
+        .await
+        .unwrap();
+}
+
 pub(super) async fn enqueued(pool: &PgPool, id: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1")
         .bind(id)
@@ -230,7 +262,7 @@ pub(super) async fn admitted(pool: &PgPool, id: &str, cid: &str) -> bool {
         .unwrap()
 }
 
-async fn old_computer_refuses_files_and_access_changes(
+async fn old_computer_keeps_files_and_access_changes_waiting(
     control: &std::sync::Arc<RuntimeControl>,
     pool: &PgPool,
     access: &crate::access::Access,
@@ -243,25 +275,19 @@ async fn old_computer_refuses_files_and_access_changes(
         (format!("{id}-mode"), vec![], true),
         (format!("{id}-files-and-mode"), vec![FILE], true),
     ] {
-        let refused = control
-            .task_command_submit(id, access, run(id, &cid, &files, full_access), now)
-            .await
-            .unwrap_err();
         // Without in-place update support the app offers "Update computer".
-        assert_eq!(
-            refused.code,
+        waits(
+            control,
+            pool,
+            access,
+            id,
+            run(id, &cid, &files, full_access),
             zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE,
-            "{cid}"
-        );
-        assert_eq!(refused.status, axum::http::StatusCode::CONFLICT, "{cid}");
-        assert!(!admitted(pool, id, &cid).await, "{cid} left no admission");
-        assert_eq!(
-            enqueued(pool, id).await,
-            before,
-            "{cid} reached the mailbox"
-        );
+            now,
+        )
+        .await;
     }
-    // The refused access change did not stick: the plain message still runs
+    // The access change that waits did not stick: the plain message still runs
     // with the computer's bound mode and is delivered as before.
     let plain = format!("{id}-plain");
     control
