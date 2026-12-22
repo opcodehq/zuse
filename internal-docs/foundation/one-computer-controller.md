@@ -1,6 +1,6 @@
 # One controller per cloud computer
 
-Status: design, no implementation. Tracks ZUSE-306 (track B). Code references are to main `d6f30a138` (0.29.3), read on 2026-12-22. Nothing here was compiled, run or measured; numbers marked "about" are estimates from file sizes.
+Status: phase 1 (contract, record, step function) is in the code and not in use. Tracks ZUSE-306 (track B). Code references are to main `d6f30a138` (0.29.3), read on 2026-12-22. The description of today's code comes from reading it, not from measuring it; numbers marked "about" are estimates from file sizes.
 
 Paths are shortened: `rt/` is `crates/cloud/src/runtime/`, `guest/` is `crates/cloud-runtime/src/`, `infra/` is `infra/cloud/`.
 
@@ -155,6 +155,8 @@ pub async fn view(conn: &mut PgConnection, computer: &ComputerId) -> Result<Comp
 pub async fn reconcile_once(&self, now: Millis) -> Result<Option<Advanced>, ApiError>;
 ```
 
+In phase 1 `reconcile_once` claims only computers in `shadow` mode, saves the decision and performs nothing. No worker calls it.
+
 Everything else is private: the record, the step function, the policy and deadline tables, leases and effects. The deletion test passes: without this module, its logic returns to the 11 files that insert operations today.
 
 Two seams have more than one adapter and are therefore real:
@@ -164,51 +166,22 @@ Two seams have more than one adapter and are therefore real:
 
 ### 2.2 The record
 
-New table, migration `0115_computers.sql` (next free number; it must also go in the `infra/cloud/database.py` manifest, UPD-13):
+New table, migration `0115_computers.sql`. The file is the reference; in outline:
 
-```sql
-CREATE TABLE zuse_rust_computers (
-  workspace_id        text PRIMARY KEY,
-  generation          bigint NOT NULL,
-  mode                text   NOT NULL DEFAULT 'legacy',  -- legacy | shadow | controller
-  -- desired
-  desired_presence    text   NOT NULL,   -- awake | asleep | archived | deleted
-  desired_reason      text   NOT NULL,   -- message | user | idle | credit | quiet-limit | recreate | ...
-  desired_revision    bigint NOT NULL DEFAULT 1,
-  desired_base        text,              -- managed release id; differs from observed during an update
-  update_urgency      text   NOT NULL DEFAULT 'background',
-  awake_until         bigint,            -- when idle asks for sleep; NULL while work holds it
-  -- observed, only what is queried
-  machine_id          text,
-  machine_state       text   NOT NULL DEFAULT 'unknown',
-  machine_seen_at     bigint,
-  runtime_state       text   NOT NULL DEFAULT 'unknown',
-  runtime_seen_at     bigint,
-  running_sha256      text,
-  proven_sha256       text,              -- last version that passed its health proof here
-  observed            jsonb  NOT NULL DEFAULT '{}',
-  -- the one step in progress
-  step                jsonb,             -- {id, kind, args, startedAt, deadlineAt, effect}
-  -- last failure
-  failure_cause       text,
-  failure_count       integer NOT NULL DEFAULT 0,
-  failure             jsonb,             -- {stepId, code, detail, exitCode, signal, at}
-  -- scheduling and fencing
-  epoch               bigint NOT NULL DEFAULT 0,
-  lease_token         text,
-  lease_expires_at    bigint,
-  due_at              bigint NOT NULL,
-  updated_at          bigint NOT NULL,
-  CHECK (desired_presence IN ('awake','asleep','archived','deleted')),
-  CHECK (mode IN ('legacy','shadow','controller')),
-  CHECK (step IS NULL OR step ? 'deadlineAt')
-);
-CREATE INDEX zuse_rust_computers_due ON zuse_rust_computers (due_at) WHERE mode <> 'legacy';
-```
+| Part | Columns |
+|---|---|
+| Identity | `workspace_id`, `generation`, `mode` (`legacy`, `shadow`, `controller`; default `legacy`) |
+| Desired | `desired_presence`, `desired_reason`, `desired_revision`, `desired_base`, `update_urgency`, `awake_until` |
+| Observed | `observed` (JSON: machine, runtime, versions, storage, swap safety, guest abilities, each with its time where age matters) |
+| Step in progress | `step` (JSON: id, kind, version, effect, startedAt, deadlineAt) |
+| Last failure | `failure` (JSON: cause, count, firstAt, at, repaired, givenUp) |
+| Scheduling and fencing | `epoch`, `lease_token`, `lease_expires_at`, `due_at` |
 
-A second table, `zuse_rust_computer_steps`, appends one row per finished step: cause, times and epoch, kept 30 days. It answers "why did this computer do that" and never drives anything. Both tables need the grants pattern from migration 0100. The implementation must also add them to `account_deletion.rs`.
+`machine_state`, `runtime_state`, `running_sha256` and `failure_cause` are **generated from the JSON**, so a query and the controller cannot disagree.
 
-`CHECK (step ? 'deadlineAt')` makes "every in-progress state has a deadline" a database rule instead of a habit.
+A second table, `zuse_rust_computer_steps`, appends one row per finished step: cause, times and epoch, kept 30 days. It answers "why did this computer do that" and never drives anything. Both tables follow the grants pattern from migration 0100 and are removed by account deletion.
+
+Two checks turn habits into database rules: a step without a numeric `deadlineAt` cannot be stored, and neither can a computer wanted awake without an `awake_until`.
 
 **Why a new table and not more columns.** Admission locks the workspace row on every message. The reconciler's bookkeeping (lease, observations) should not contend with it. Only a visible change locks both, in the existing order: control owner, workspace, **computer**, operation, job.
 
@@ -234,14 +207,14 @@ Where the brief says awake, asleep or deleted, the code needs a fourth value. **
 
 **The runtime target is derived, not stored.** `runtime_resolution` already computes it from channel, account, architecture, base and failures. Storing it would make promoting or retiring a release a fleet-wide write that can go stale. The record stores only what cannot be derived: urgency, and the exact release named by a swap step. Promoting a release sets `due_at` on awake computers, a few at a time.
 
-**Idle is a time, not a sweep.** `awake_until` is computed by one function, `holds(work, now)`:
+**Idle is a time, not a sweep.** `awake_until` is computed by one function, `holds(work, limits, now)`:
 
 ```rust
 pub struct Work {
     pub last_activity: Millis,
-    pub turn: Option<WorkingTurn>,        // working only; waiting for a person is not here
-    pub background: Option<Background>,   // with last progress time
-    pub undelivered: bool,                // admitted messages the runtime has not taken
+    pub turn: Option<Span>,               // working only; waiting for a person is not here
+    pub background: Option<Span>,         // a Span is when it started and last made progress
+    pub undelivered_since: Option<Millis>, // oldest message the runtime has not taken
 }
 pub fn holds(work: &Work, limits: &Limits, now: Millis) -> Hold; // Until(time, reason) or None
 ```
@@ -256,56 +229,38 @@ pub fn step(desired: &Desired, observed: &Observed, now: Millis) -> Decision;
 
 pub struct Decision {
     pub step: Option<Step>,    // at most one
-    pub check_at: Millis,      // always set: when to look again if nothing happens
+    pub check_at: Millis,      // always set: when to decide again if nothing happens
     pub because: Because,      // typed, logged, compared in shadow mode
-}
-
-pub struct Observed {
-    pub generation: i64,
-    pub machine: Seen<Machine>,            // Absent, Creating, Running, Standby, Asleep, Starting, Unknown
-    pub runtime: Seen<Runtime>,            // NotStarted, Starting, Serving, Parked, Exited(Exit), Unreachable
-    pub version: Version,                  // base, running, proven, previous, staged
-    pub guest: GuestAbility,               // from capabilities, supervisor ping and base manifest
-    pub storage: Storage,                  // NotEnrolled, Enrolled, Captured(ArchiveId)
-    pub target: Option<RuntimeTarget>,     // resolved by the caller
-    pub swap_safe: SwapSafety,             // Safe, Busy(why), Unknown
-    pub in_progress: Option<InProgress>,   // step, started, deadline, effect state
-    pub failure: Option<Failure>,          // cause, count, at
-}
-pub struct Seen<T> { pub value: T, pub at: Millis }  // too old for the decision means Unknown
-
-pub enum Step {
-    Look(Subject),                     // Machine or Guest: get a fresh fact
-    Create { from: Source },           // Base or Archive
-    Wake,
-    Start { version: Sha256 },         // cold start, or resume of a parked runtime
-    Quiesce { full: bool },
-    Sleep { memory: bool },
-    PrepareLauncher,                   // old bases only
-    Swap { to: Sha256, order: StandingOrder },
-    Restore { to: Sha256 },            // previous runtime
-    Repair,                            // retire leftovers, then start the same version
-    Capture,                           // child job: archive and verify
-    Remove,                            // delete the machine
-    GiveUp { cause: Cause },           // visible stop; the machine is slept first
 }
 ```
 
-Rules are evaluated in this order; the first match wins:
+`Observed` and `Step` are in `computer/record.rs`. The steps are `Look`, `Create`, `Wake`, `Start`, `Quiesce`, `Sleep`, `PrepareLauncher`, `Swap`, `Restore`, `Repair`, `Capture`, `Remove` and `GiveUp`. Points that matter to a reader:
 
-1. **An effect with an unknown outcome:** `Look(Machine)`. Never submit a second change on top of an unknown one.
-2. **A step in progress:** wait until its deadline. At the deadline, record its timeout cause and continue below.
-3. **Desired deleted:** `Remove`. Needs no guest.
-4. **A stale fact that this decision needs:** `Look`.
-5. **An unhandled failure:** the policy table (2.5).
-6. **Desired archived:** `Quiesce`, `Capture`, `Remove`. If nothing was ever enrolled, `Remove` directly.
-7. **Desired asleep:** `Quiesce` if serving, then `Sleep`. Unanswered quiescence still sleeps (COST-11).
-8. **Desired base differs:** `Quiesce { full }`, `Sleep`, `Capture`, `Remove`, `Create { Archive }`, `Start`.
-9. **Desired awake:** `Create`, `Wake`, `Start`, whichever is missing.
-10. **Serving and a better runtime is staged and `swap_safe == Safe`:** `Swap`.
-11. **Otherwise:** nothing; `check_at` is the nearest deadline.
+- A machine is `Absent`, `Starting`, `Running`, `Standby` or `Asleep`. Not knowing is the absence of a fact, not a sixth state. The provider adapter decides which of its states count as asleep.
+- **`Look` never occupies the step slot.** It reads a fact. A guest that does not answer is a fact too (`Unreachable`).
+- A timed-out step is reported as `StepOver(cause)` with `check_at = now`. The caller records that failure and decides again, so `step` stays pure.
+- Facts are stamped. A machine fact older than 60 s is not enough to change a machine on.
 
-Because updates come after rule 9, an update can never stand between a message and its turn (START-7, UPD-01). Because there is one step slot, sleep and swap cannot overlap.
+Rules, in order:
+
+1. **A machine call with an unknown outcome:** look, after it had 90 s to settle. Never submit a second change on top of an unknown one.
+2. **A step in progress:** wait until its deadline, then it is over with its timeout cause. A step that no longer serves the goal gives way (a start, when the computer should sleep). A swap never gives way, except to deletion.
+3. **Then by goal:**
+
+| Goal | Steps |
+|---|---|
+| Deleted | `Remove`. Needs no guest. |
+| Asleep, or awake time is over, or we gave up | `Quiesce` if serving, then `Sleep`. Unanswered quiescence still sleeps (COST-11). This goal **never gives up**; it retries with backoff. |
+| Archived | `Quiesce { full }`, `Sleep`, `Capture`, `Remove`. If nothing was ever enrolled, `Remove` directly. |
+| A new base | The same, then `Create` from the archive, then `Start` |
+| Awake | `Create`, `Wake`, `Start`, whichever is missing; failures go through the policy table (2.5) |
+| Awake and serving | If a better runtime is staged and `swap_safe` is `Safe`: `PrepareLauncher` or `Swap` |
+
+A capture always starts from an asleep computer, as a child job that wakes and sleeps the machine it reads. A computer parked in memory is woken first, because its memory holds work that is not on disk as a clean stop.
+
+**One limit covers the whole way to serving.** `unmet_since` is when a computer that is wanted awake stopped serving. After 10 minutes (30 from an archive) the controller gives up, whatever mixture of causes used the time. When the runtime runs but cannot reach us the limit is 1 hour, so our own outage does not put working computers to sleep.
+
+Because updates are considered only for a computer that already serves, an update can never stand between a message and its turn (START-7, UPD-01). Because there is one step slot, sleep and swap cannot overlap.
 
 ### 2.5 Typed causes and the policy table
 
@@ -313,31 +268,35 @@ Because updates come after rule 9, an update can never stand between a message a
 
 | Cause | Evidence | Action | Limit, then |
 |---|---|---|---|
-| `BinaryCannotStart` | exit 126/127, exec error, launcher refuses the version, hash mismatch | Restore the previous version, if this version is unproven here | 1 per release per computer; 2 per release, then stop offering it |
-| `HealthProofFailed` | exited by itself twice, or silent past the proof deadline, before local proof | Same | Same |
+| `BinaryCannotStart` | exit 126/127, exec error, launcher refuses the version | Restore the previous version if there is one, even when this version was proven here (2026-11-24) | 1, then sleep and show. Phase 4 adds: 2 per release, then stop offering it. |
+| `HealthProofFailed` | exited by itself twice, or silent past the proof deadline, before local proof. A crash by its own fault (such as SIGSEGV) counts as an exit. | Restore. If this version was proven here before, `Repair` instead. | Same |
 | `ResumeUnconfirmed` | supervisor code `runtime_supervisor_resume_unconfirmed` | Look, then deliver the same start again. **Never touch the binary.** | 10 min, then sleep and show |
-| `GuestBusy` | repair, recovery or restore in progress in the supervisor | Wait and look | Step deadline |
+| `GuestBusy` | repair, recovery or restore in progress in the supervisor | Look, then the same step | 10 min |
 | `GuestFenced` | supervisor identity mismatch, runtime revoked | Look; if the generation is current, `Repair` | 1, then show |
-| `OutOfMemory` | killed, and the service cgroup's `oom_kill` count rose | Start the same version | 3 in 10 min, then sleep and show "ran out of memory" |
-| `Killed` | any other signal, or Rust panic exit 101 after proof | Start the same version | 3 in 10 min, then `Repair` once |
-| `ProviderUnavailable` | timeout, 5xx, rate limit | Same step, with backoff | Step deadline |
+| `OutOfMemory` | killed, and the service cgroup's `oom_kill` count rose | Start the same version | 3 in a row, then sleep and show "ran out of memory" |
+| `Killed` | any other signal, or Rust panic exit 101 after proof | Start the same version | 3 in a row, then `Repair` once |
+| `ProviderUnavailable` | timeout, 5xx, rate limit | Same step, with backoff | 10 min |
 | `ProviderOutcomeUnknown` | the call may have been accepted | Look; resubmit only when proven not done | 90 s settle, 10 min |
 | `ProviderRejected` | provider refused the request | Give up | At once |
-| `MachineMissing` | not found, confirmed 3 times | From archive if one is verified, else show | At once |
+| `MachineMissing` | not found | Look again. Once the machine is seen to be absent: create from a verified archive, else show. | 3 |
 | `NetworkNotReady` | setup or start could not reach a required host | Same step, with backoff. Never a repair. | 10 min, then show Retry |
-| `ServerUnreachable` | the runtime runs but cannot reach our API | Nothing on the guest; it retries itself | None. Not evidence about the binary. |
+| `ServerUnreachable` | the runtime runs but cannot reach our API | Nothing on the guest; it retries itself | 1 h, then sleep. Not evidence about the binary. |
 | `CredentialExpired` | authority refuses the stored identity | Issue a new boot grant for this generation, `Start` | 1, then show |
 | `StorageNotAttached` | storage missing, or a different incarnation | `Look(Guest)`, then start again | 3, then show. Never a new empty store. |
-| `LauncherUnproven` | old base with no verified gate | `PrepareLauncher` | 5, then "needs recreation" |
-| `QuiesceUnanswered` | no receipt in 120 s | `Sleep` anyway, unless a capture needs the receipt | At once |
-| `Unrecognized` | anything else | Same step again; log the exact code | Step deadline, then show |
+| `LauncherUnproven` | old base with no verified gate | `PrepareLauncher` | 5, then no more updates until recreation. The computer keeps working. |
+| `QuiesceUnanswered` | no receipt in 120 s | `Sleep` anyway. Before a capture, which needs the receipt: ask again. | Capture: 3, then show |
+| `Unrecognized` | anything else | Same step again; log the exact code | 10 min, then show |
+
+`launcher_runtime_hash_mismatch` is `Unrecognized`, not `BinaryCannotStart`. It says that the server's pin and the file differ, not that the file cannot run, and today's launch path does not restore for it either.
+
+A start that times out is `ResumeUnconfirmed`. Time alone is never evidence about a binary.
 
 Rules that make this safe:
 
 - **Only `BinaryCannotStart` and `HealthProofFailed` lead to `Restore`.** A unit test walks every cause and asserts this (UPD-17).
 - **`Unrecognized` never restores.** A new supervisor code read by an old server falls here, so version skew fails towards doing less.
-- **Each give-up sleeps the machine first.** No row ends with a machine left running (COST-12).
-- **The classifier is one function** from a guest report to a cause, tested with the shared fixtures. `launch_report::classify`, `launch_failure`, `provider_error` and `resume_failure_terminal` go away.
+- **Each give-up sleeps the machine first.** No row ends with a machine left running (COST-12). It stays given up until a new intent arrives, so it cannot loop.
+- **The classifier is one function** from a guest report to a cause, tested with the shared fixtures. `launch_report::classify`, `launch_failure`, `provider_error` and `resume_failure_terminal` go away in phase 3. Until then a test checks that both restore for the same codes.
 
 ### 2.6 Lease and fencing
 
@@ -347,7 +306,7 @@ Rules that make this safe:
 UPDATE zuse_rust_computers SET epoch = epoch + 1, lease_token = $1, lease_expires_at = $now + 60000
 WHERE workspace_id = (
   SELECT workspace_id FROM zuse_rust_computers
-  WHERE mode <> 'legacy' AND due_at <= $now
+  WHERE mode = 'shadow' AND due_at <= $now   -- phase 3 adds 'controller'
     AND (lease_expires_at IS NULL OR lease_expires_at <= $now)
   ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED)
 RETURNING *;
@@ -383,9 +342,10 @@ All in `computer/deadlines.rs`, as one table. Product limits keep their present 
 | Effect settle, give up | 90 s, 10 min | `EFFECT_SETTLE_MS`, `EFFECT_WAIT_LIMIT_MS`, `UNRESOLVED_CREATE_WINDOW_MS` |
 | Quiesce | 120 s | `QUIESCE_TIMEOUT_MS` |
 | Sleep submitted, then confirmed | 10 min | stale sweep |
-| Start until enrolled, first launch | 60 s per try, 10 min in total | `RELAUNCH_AFTER_MS`, `ALLOCATION_START_DEADLINE_MS` |
-| Wake until serving | 10 min | `RESUME_FAILURE_DEADLINE_MS`, stale sweep, `READINESS_WINDOW_MS` |
-| Create from archive until serving | 30 min | `LAUNCH_DEADLINE_MS` |
+| Wanted awake until serving, all steps together | 10 min | `RESUME_FAILURE_DEADLINE_MS`, `RELAUNCH_AFTER_MS`, `ALLOCATION_START_DEADLINE_MS`, stale sweep |
+| The same, from an archive | 30 min | `LAUNCH_DEADLINE_MS` |
+| The same, while the runtime runs but cannot reach us | 1 h | none |
+| Start or repair, one try | 3 min | `READINESS_WINDOW_MS` |
 | Capture | 3 h | `CAPTURE_LIMIT_MS` |
 | Swap: local proof | 60 s | second-start rule, `UPDATE_ROLLBACK_WAIT` |
 | Swap: server sees the new version | 10 min, then `Look`, never a restore | `UNCONFIRMED_AFTER` |
@@ -393,7 +353,9 @@ All in `computer/deadlines.rs`, as one table. Product limits keep their present 
 | Runtime silent | 3 min, then `Look(Guest)` | `LOST_RUNTIME_GRACE_MS` |
 | Idle | account setting | idle sweep |
 | Quiet limit | 1 h | `BACKSTOP_GRACE_MS` |
-| Working turn, background work | see decision 3; 8 h | none; `MAX_DEFAULT_MS` |
+| Working turn | 20 min without progress, 8 h in total (decision 3) | none |
+| Background work | 30 min without progress, 8 h in total | `MAX_DEFAULT_MS` |
+| Message not taken by the runtime | 1 h | none |
 
 Running-limit renewal becomes part of the `check_at` of a held computer, only where the manifest says `running_limit`.
 
@@ -403,12 +365,12 @@ Running-limit renewal becomes part of the `check_at` of a held computer, only wh
 
 | Caller | Intent | Effect |
 |---|---|---|
-| Message admitted | `NeedAwake { command }` | desired awake, `due_at = now`; same transaction as the message |
+| Message admitted | `NeedAwake { reason }` | desired awake, `due_at = now`; same transaction as the message |
 | Idle time reached | none | `awake_until` is a deadline the step function reads |
 | Pause; no credit; quiet limit | `WantAsleep { reason }` | desired asleep |
 | Archive, unarchive | `WantArchived`, `NeedAwake` | |
 | Delete | `WantDeleted` | revokes credentials in the same transaction, as today |
-| "Update computer" | `WantBase { release }` | desired base |
+| "Update computer" | `WantBase { release }` | desired base, and awake |
 | A message needs a newer runtime | `WantUpdateNow` | urgency only; the message rule is unchanged |
 | User presses Retry | `Retry` | clears the failure count |
 
@@ -428,8 +390,7 @@ The supervisor keeps its socket and its strict parser. `ping` already advertises
             "exit":{"code":null,"signal":9,"outOfMemory":true},
             "startsThisBoot":2,"localProofAt":null,"stderrCode":null},
  "swap":{"stepId":"…","to":"…","previous":"…","outcome":"restored","reason":"exited-before-proof"},
- "launcher":{"compatibility":1},
- "lastRefusal":{"code":"runtime_supervisor_resume_unconfirmed","at":1766400000000}}
+ "launcherCompatibility":1}
 ```
 
 `outOfMemory` comes from comparing the service cgroup's `memory.events` `oom_kill` before and after the child. Agent processes are in their own slice (KILL-9), so their kills are not counted. Where the cgroup is unreadable the field is absent, which means "unknown", never "no".
@@ -500,7 +461,8 @@ The strongest argument against A is that a wrong rule affects every computer at 
 pub struct StandingOrder {
     pub previous: Sha256,
     pub proof_within_ms: u32,             // 60_000
-    pub restore_on: Vec<RestoreTrigger>,  // CannotExec, LauncherRefused, ExitedBeforeProof { times: 2 }, NoProofInTime
+    pub exits_before_proof: u32,          // 2
+    pub restore_on: Vec<RestoreTrigger>,  // CannotExec, LauncherRefused, ExitedBeforeProof, NoProofInTime
 }
 ```
 
@@ -564,9 +526,11 @@ Total removed: about 7,200 lines. Added: about 5,800, of which roughly half is t
 
 ## 5. Phases
 
-One PR, phases as commits. Each can ship alone. `mode` on the record selects behaviour per computer, and moves only while no step or legacy operation is in progress. **Code that a phase replaces is deleted in the next commit, after the phase has run in production.** That is what makes each phase reversible without a schema change.
+**Phases ship as separate PRs**, merged in order. Each must run in production before the next one merges.
 
-### Phase 1. Contract, record and step function (about 1,900 added, 0 deleted)
+Each phase can ship alone. `mode` on the record selects behaviour per computer, and moves only while no step or legacy operation is in progress. **Code that a phase replaces is deleted in a follow-up PR, after the phase has run in production.** That is what makes each phase reversible without a schema change.
+
+### Phase 1. Contract, record and step function (0 deleted)
 
 - **Server:** migration 0115, `computer/` with `step`, policy, deadlines and `holds`. Nothing calls it.
 - **Protocol:** `computer_control.rs` and fixtures. Python conformance test.
@@ -576,10 +540,10 @@ One PR, phases as commits. Each can ship alone. `mode` on the record selects beh
 
 - **Server:** after each legacy transition, and when a legacy sweep acts, the module builds the record from the legacy rows, computes its decision and compares it with what the legacy code did. A difference is one log line and a counter: `because`, the legacy action, and the computer id. It runs after the legacy transaction commits, in its own short transaction. It performs no provider or guest call and writes only its own tables.
 - **Expected differences**, listed up front so they are not noise: message during a pause, sleep during a swap, a refusal treated as a provider failure, probation deaths.
-- **Exit:** 7 days in production with every other difference explained.
+- **Exit:** at least 48 hours in production **and** at least 500 observed lifecycle transitions across at least 20 computers, with every difference outside the list above explained.
 - **Rollback:** `ZUSE_COMPUTER_CONTROLLER=off`. A shadow error is logged. It cannot fail the legacy write, which has already committed.
 
-### Phase 3. Wake and sleep (about 900 added, 2,300 deleted in the follow-up commit)
+### Phase 3. Wake and sleep (about 900 added, 2,300 deleted in the follow-up PR)
 
 - **Server:** wake, start of a retained computer, quiesce, sleep, idle, credit, quiet limit and lost runtime. Uses `LegacyGuest`: today's launch command and lifecycle directive. Refusals become typed causes here, so the ZUSE-302 class is closed before any guest changes.
 - **Runtime, supervisor, base:** no change. Old runtimes see the same directives, because they are projected.
@@ -655,7 +619,7 @@ The existing tests for these stay until the code they guard is deleted, then mov
 
 ### 7.2 The pure function
 
-- **Enumerate.** Every combination of presence, machine state, runtime state, version relation, swap safety, step state and cause. That is several hundred thousand cases, which is cheap for a pure function. Assert: `check_at` is in the future or a step is returned; no change while an effect is unknown; no `Restore` without its two causes; no `Swap` unless serving and safe; nothing but `Remove` or a look once deleted.
+- **Enumerate.** Every combination of presence, machine state, runtime state, version relation, swap safety, step state and cause. That is more than a million cases, which is cheap for a pure function. Assert: `check_at` is in the future or a step is returned; no change while an effect is unknown; no `Restore` without its two causes; no `Swap` unless serving and safe; nothing but `Remove` or a look once deleted.
 - **Simulate.** A small model of a provider, a guest and two workers. Random order, lost replies, repeated deliveries, expired leases, clock jumps. Assert: it always settles; a machine is never awake past its limit; two workers never both change a machine; each admitted message ends with an awake computer or a visible reason.
 - **Replay.** One test per incident: 2026-11-24 (gate refuses), 2026-12-13 (attempt stuck in downloading), 2026-12-21 and 22 (repeated resume), and the sleep during a swap.
 
@@ -669,7 +633,7 @@ The existing tests for these stay until the code they guard is deleted, then mov
 
 Branch `swarajbachu/fast-full-tests-on-every-pr` (PR #1235) runs the real API, worker and runtime with a local database through `scripts/fast-flows.sh`. **It cannot test updates or launch failures today.** `crates/cloud/src/local_acceptance/computer.rs` starts the runtime directly through `launch_local`, and its `execute` and `upload` return `Rejected`. There is no supervisor, launcher or helper.
 
-So phase 1 also adds a mode in which the local computer runs the real `runtime-supervisor.py` with the owned layout in a temporary directory. The existing fault switches (`faults.py`: `restart-runtime`, `model`) gain these flows:
+So the pull request before phase 3 adds a mode in which the local computer runs the real `runtime-supervisor.py` with the owned layout in a temporary directory. The existing fault switches (`faults.py`: `restart-runtime`, `model`) gain these flows:
 
 1. Message during a pause: one reply, no second send.
 2. Sleep is due during a swap: the swap ends first, then the computer sleeps.
