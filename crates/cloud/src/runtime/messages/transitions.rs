@@ -33,15 +33,15 @@ pub(in crate::runtime) async fn waiting_tx(
     Ok(added.rows_affected() == 1)
 }
 
-/// A message sealed as `command` the moment it was accepted. The same message
-/// sent again under a new command takes over its waiting or removed row, so
-/// it can never run twice. False when it was already sent.
+/// A message sealed as `command` the moment it was accepted. One a person
+/// removed and sends again takes over its own row, so the conversation never
+/// has two under one id. False when it already waits or was sent.
 pub(in crate::runtime) async fn sent_at_once_tx(
     conn: &mut sqlx::PgConnection,
     row: &Row<'_>,
     command: &str,
 ) -> Result<bool, ApiError> {
-    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,held_reason=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state IN ('queued','deleted')")
+    let added = sqlx::query("INSERT INTO zuse_rust_task_command_queue AS q(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10) ON CONFLICT(workspace_id,session_id,message_id) DO UPDATE SET state='claimed',claimed_command_id=EXCLUDED.claimed_command_id,queue_id=EXCLUDED.queue_id,ciphertext=EXCLUDED.ciphertext,actor_id=EXCLUDED.actor_id,actor=EXCLUDED.actor,origin=EXCLUDED.origin,revision=q.revision+1,held_reason=NULL,cancelled_at=NULL,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=EXCLUDED.updated_at WHERE q.state='deleted'")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(command).bind(&row.ciphertext).bind(row.origin).bind(row.now).execute(conn).await?;
     Ok(added.rows_affected() == 1)
@@ -270,8 +270,8 @@ pub(in crate::runtime) async fn lost_tx(
 }
 
 /// Someone dismissed an interrupted message or sent past it. Repeating it, or
-/// naming one that needs nothing, changes nothing. False when no such
-/// interrupted message exists.
+/// naming one that needs nothing, changes nothing. False when the
+/// conversation has no such command.
 pub(in crate::runtime) async fn dismiss_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -279,9 +279,10 @@ pub(in crate::runtime) async fn dismiss_tx(
     command: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    let dismissed = sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=true,notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state='outcome-unknown'")
-        .bind(workspace).bind(session).bind(command).bind(now).execute(conn).await?;
-    Ok(dismissed.rows_affected() == 1)
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=true,notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed)")
+        .bind(workspace).bind(session).bind(command).bind(now).execute(&mut *conn).await?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3)")
+        .bind(workspace).bind(session).bind(command).fetch_one(conn).await?)
 }
 
 /// Try a failed or interrupted message again: it waits once more, under the

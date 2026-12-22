@@ -94,12 +94,18 @@ pub(super) fn reason(code: &str) -> &'static str {
 /// The code apps read for a hold (`queueError`, `waitingFor`). A wake that
 /// could not start is new to released apps; to them the computer is asleep,
 /// which they word.
-pub(super) fn queue_error(code: &'static str) -> &'static str {
-    if code.starts_with("cloud_lifecycle_") || code == "cloud_transcript_store_unavailable" {
+pub(super) fn queue_error(code: &str) -> &str {
+    if wake_failed(code) {
         QUEUE_COMPUTER_ASLEEP
     } else {
         code
     }
+}
+
+/// Whether `code` says a message's wake could not start. It has not had its
+/// wake yet, so the drain asks again.
+pub(super) fn wake_failed(code: &str) -> bool {
+    code.starts_with("cloud_lifecycle_") || code == "cloud_transcript_store_unavailable"
 }
 
 /// What keeps this computer from taking any message now, whatever it is.

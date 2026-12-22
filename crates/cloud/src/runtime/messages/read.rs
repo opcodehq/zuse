@@ -47,29 +47,16 @@ impl RuntimeControl {
             let Some(source) = message.or(attempt) else {
                 continue;
             };
-            let input: Input = match message {
-                Some(message) => self.open_queue_input(row, session, message)?,
-                None => {
-                    let command = required(source, "command_id")?;
-                    let text = self
-                        .master
-                        .open_api(
-                            &context(owner, id, session, "presentation", command),
-                            required(source, "presentation_ciphertext")?,
-                        )
-                        .map_err(ApiError::unavailable_because(
-                            "cloud_task_admission_unavailable",
-                        ))?;
-                    let shown: Value = serde_json::from_slice(&text).map_err(
-                        ApiError::unavailable_because("cloud_task_admission_unavailable"),
-                    )?;
-                    Input {
-                        attachments: serde_json::from_value(shown["attachments"].clone())
-                            .unwrap_or_default(),
-                        run_selection: serde_json::from_value(shown["runSelection"].clone())
-                            .unwrap_or_default(),
-                        ..Input::text(shown["text"].as_str().unwrap_or_default().to_owned())
-                    }
+            let opened = match message {
+                Some(message) => self.open_queue_input(row, session, message),
+                None => self.open_presentation(owner, id, session, source),
+            };
+            // One record nobody can open must not take the history with it.
+            let input = match opened {
+                Ok(input) => input,
+                Err(error) => {
+                    tracing::warn!(workspace = %id, message = %source["message_id"], code = error.code, "Message record left out: it can't be opened");
+                    continue;
                 }
             };
             let at = |row: Option<&Value>, key: &str| row.and_then(|row| row[key].as_i64());
@@ -135,5 +122,34 @@ impl RuntimeControl {
         let sent = records.iter().filter(|r| r.position.is_none()).count();
         records.drain(..sent.saturating_sub(RECENT as usize));
         Ok(records)
+    }
+
+    /// The text of a message that has only its attempt.
+    fn open_presentation(
+        &self,
+        owner: &str,
+        id: &str,
+        session: &str,
+        attempt: &Value,
+    ) -> Result<Input, ApiError> {
+        let command = required(attempt, "command_id")?;
+        let text = self
+            .master
+            .open_api(
+                &context(owner, id, session, "presentation", command),
+                required(attempt, "presentation_ciphertext")?,
+            )
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_admission_unavailable",
+            ))?;
+        let shown: Value = serde_json::from_slice(&text).map_err(
+            ApiError::unavailable_because("cloud_task_admission_unavailable"),
+        )?;
+        Ok(Input {
+            attachments: serde_json::from_value(shown["attachments"].clone()).unwrap_or_default(),
+            run_selection: serde_json::from_value(shown["runSelection"].clone())
+                .unwrap_or_default(),
+            ..Input::text(shown["text"].as_str().unwrap_or_default().to_owned())
+        })
     }
 }

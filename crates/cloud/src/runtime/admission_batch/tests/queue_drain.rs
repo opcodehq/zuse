@@ -115,7 +115,7 @@ pub(super) async fn exercise(
     a.unwrap();
     b.unwrap();
     let (cid,rev):(String,i64)=sqlx::query_as("SELECT claimed_command_id,revision FROM zuse_rust_task_command_queue WHERE queue_id='q-one'").fetch_one(pool).await.unwrap();
-    assert!(cid.starts_with("queue:"));
+    assert_eq!(cid, "mid-one:1", "the message's first attempt");
     assert_eq!(rev, 1);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM zuse_rust_task_command_execution WHERE command_id=$1",

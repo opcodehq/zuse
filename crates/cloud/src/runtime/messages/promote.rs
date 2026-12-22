@@ -12,6 +12,18 @@ const QUEUE_HELD: [&str; 3] = [QUEUE_PAUSED, QUEUE_COMPUTER_ASLEEP, QUEUE_REVIEW
 /// once its own inference starts it occupies the conversation like a run.
 const TURN_RUNNING: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND ((c.lane LIKE 'task-execution:%' AND e.state IN ('queued','starting','running','waiting-input')) OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input'))))";
 
+/// The command a waiting message's attempt is sealed as. A pass repeated over
+/// the same attempt names the same command, a retry the next one. An id too
+/// long to carry the attempt is shortened to its digest.
+pub(super) fn attempt_id(message: &str, attempt: i64) -> String {
+    let id = format!("{message}:{attempt}");
+    if id.len() <= 512 {
+        id
+    } else {
+        format!("message-{}:{attempt}", hash(message))
+    }
+}
+
 /// The drain job this pass runs for.
 struct Job<'a> {
     workspace: &'a str,
@@ -161,11 +173,27 @@ impl RuntimeControl {
                 None
             };
             job.again_tx(&mut **tx, code, now).await?;
-            // Asleep because its wake failed: keep saying so.
-            let kept = message["held_reason"].as_str().filter(|kept| {
-                code == Some(QUEUE_COMPUTER_ASLEEP) && held::reason(kept) == held::NEEDS_ATTENTION
-            });
-            transitions::hold_first_tx(&mut **tx, id, session, kept.or(code), now).await?;
+            // Asleep because this message's wake could not start: it is still
+            // owed that one wake. A computer that woke for it and went back to
+            // sleep is not woken again.
+            let owed = code == Some(QUEUE_COMPUTER_ASLEEP)
+                && message["edit_lease_hash"].is_null()
+                && message["held_reason"]
+                    .as_str()
+                    .is_some_and(held::wake_failed);
+            let code = if owed {
+                let key = required(&message, "message_id")?;
+                match self.wake_tx(tx, workspace, author, key, now).await {
+                    Ok(_) => {
+                        tracing::info!(workspace = %id, "Computer wakes for a message whose first wake failed");
+                        code
+                    }
+                    Err(refused) => Some(refused.code),
+                }
+            } else {
+                code
+            };
+            transitions::hold_first_tx(&mut **tx, id, session, code, now).await?;
             return Ok(false);
         }
         let input = self.open_queue_input(workspace, session, &message)?;
@@ -174,15 +202,7 @@ impl RuntimeControl {
             .await?;
         let message_id = required(&message, "message_id")?;
         let queue_id = required(&message, "queue_id")?;
-        // The revision is part of the identity: an edited or retried message
-        // is a new command, a repeated pass over the same one is not.
-        let command = format!(
-            "queue:{}",
-            self.master.digest_api(
-                &context(owner, id, session, "queue-revision", queue_id),
-                &message["revision"].as_i64().unwrap_or(0).to_string()
-            )
-        );
+        let command = attempt_id(message_id, message["attempt"].as_i64().unwrap_or(1));
         let payload = self
             .queued_run_tx(tx, workspace, session, message_id, &input)
             .await?;
