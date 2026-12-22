@@ -134,6 +134,26 @@ impl RuntimeControl {
                 .map_err(|_| invalid())?;
         }
         tx.commit().await?;
+        // Each Intern's conversation takes messages and answers through the
+        // server, which admits only registered sessions. The computer
+        // registers the chats in its own thread; an Intern's coordinator is
+        // registered here too, from the copy it publishes, so a reply to its
+        // first question never meets `cloud_task_session_not_registered`.
+        let coordinators: Vec<(String, Option<i64>)> = snapshots
+            .iter()
+            .map(|snapshot| snapshot.intern.coordinator_chat_id.clone())
+            .filter(|chat| !chat.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|chat| (chat, None))
+            .collect();
+        if !coordinators.is_empty()
+            && let Err(error) = self
+                .runtime_register_sessions(id, credential, &coordinators, now)
+                .await
+        {
+            tracing::warn!(workspace = %id, code = error.code, "Intern conversations not registered");
+        }
         Ok(json!({"published": snapshots.len()}))
     }
 

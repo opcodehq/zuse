@@ -782,6 +782,18 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
     .await
     .unwrap();
     let t = now();
+    // The coordinator registration path's tables, as their migrations define them.
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_policies(workspace_id text PRIMARY KEY REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE, owner_id text NOT NULL, policy_revision bigint NOT NULL, ciphertext text NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL); CREATE TABLE zuse_rust_task_command_sessions(workspace_id text NOT NULL REFERENCES zuse_rust_task_command_policies(workspace_id) ON DELETE CASCADE, session_id text NOT NULL CHECK(length(session_id) BETWEEN 1 AND 512), thread_id text NOT NULL, state text NOT NULL CHECK(state IN ('active','archived')), queue_paused boolean NOT NULL DEFAULT false, metadata_ciphertext text, created_at bigint NOT NULL, PRIMARY KEY(workspace_id,session_id)); CREATE TABLE zuse_rust_account_event_outbox(outbox_id bigserial PRIMARY KEY, owner_id text NOT NULL, kind text NOT NULL, resource_id text NOT NULL, workspace_id text, payload jsonb NOT NULL DEFAULT '{}', created_at bigint NOT NULL)")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO zuse_rust_task_command_policies VALUES('ws-bob','user-bob',1,'sealed',$1,$1)",
+    )
+    .bind(t)
+    .execute(&f.control.pool)
+    .await
+    .unwrap();
     let intern: Intern = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"zapper-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
     let mut intern = intern;
     intern.id = "z".repeat(160);
@@ -820,6 +832,15 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
         )
         .await
         .unwrap();
+    // Publishing registers the Intern's conversation, so the first answer
+    // or message to it is admitted (never cloud_task_session_not_registered).
+    let coordinator: Option<String> = sqlx::query_scalar(
+        "SELECT thread_id FROM zuse_rust_task_command_sessions WHERE workspace_id='ws-bob' AND session_id='zapper-release-0' AND state='active'",
+    )
+    .fetch_optional(&f.control.pool)
+    .await
+    .unwrap();
+    assert!(coordinator.is_some(), "the coordinator is registered");
     let read = f
         .control
         .workspace_interns("ws-bob", &bob("user-bob"))
