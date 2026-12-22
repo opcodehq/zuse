@@ -684,6 +684,12 @@ pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {
     this_computer_state(cx)?.read(cx).engine().cloned()
 }
 
+/// This computer as the controller of cloud work: what anything that outlives
+/// one call holds, so a workspace switch never leaves it on the old engine.
+pub(crate) fn local_controller(cx: &App) -> Option<crate::state::Controller> {
+    this_computer_state(cx)?.read(cx).controller()
+}
+
 /// The engine that serves a view's own computer work (imports, sources,
 /// dictation, chat links): its computer's engine, except that a cloud
 /// computer's view is served by this computer, which reaches the cloud.
@@ -894,7 +900,7 @@ mod tests {
             .unwrap();
         let _runtime = runtime.enter();
         let account = RouteTarget::Account(AccountTarget {
-            controller: engine(),
+            controller: engine().into(),
             subject: "s".into(),
             environment: "desk".into(),
             label: "Desk".into(),

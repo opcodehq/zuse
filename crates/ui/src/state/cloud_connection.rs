@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 #[derive(Clone)]
 pub struct CloudTarget {
-    pub controller: EngineHandle,
+    pub controller: Controller,
     pub subject: String,
     pub organization: Option<String>,
     pub workspace: String,
@@ -67,9 +67,8 @@ impl CloudTarget {
     /// message's edit lease still uses it; messages and their verbs go through
     /// [`crate::submit::Route`].
     pub(crate) async fn command(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let mut reply = self
-            .controller
-            .client()
+        let client = self.controller.client();
+        let mut reply = client
             .forward(
                 methods::CLOUD_RPC,
                 json!({"workspaceId":self.workspace,"expectedAccountId":self.subject,"expectedOrganizationId":self.organization,
@@ -201,7 +200,10 @@ const REOPEN_CEILING: std::time::Duration = std::time::Duration::from_secs(15);
 /// its account changed. Before, an ended watch ended the connection for
 /// good and showed "Cloud access ended" (2026-12-21).
 struct Watch {
-    controller: EngineHandle,
+    controller: Controller,
+    /// The controller's engine was replaced (a workspace switch): this
+    /// watch belongs to the engine that is gone.
+    replaced: watch::Receiver<EngineHandle>,
     method: &'static str,
     params: Value,
     current: Option<zuse_rpc::RpcSubscription>,
@@ -212,13 +214,15 @@ struct Watch {
 }
 impl Watch {
     fn new(
-        controller: EngineHandle,
+        controller: Controller,
+        replaced: watch::Receiver<EngineHandle>,
         method: &'static str,
         params: Value,
         current: zuse_rpc::RpcSubscription,
     ) -> Self {
         Self {
             controller,
+            replaced,
             method,
             params,
             current: Some(current),
@@ -233,7 +237,14 @@ impl Watch {
     async fn next(&mut self) -> Option<Value> {
         loop {
             if let Some(current) = self.current.as_mut() {
-                if let Some(value) = current.recv().await {
+                let value = tokio::select! {biased;
+                    Ok(()) = self.replaced.changed() => {
+                        self.reopen_now();
+                        continue;
+                    }
+                    value = current.recv() => value,
+                };
+                if let Some(value) = value {
                     self.attempt = 0;
                     return Some(value);
                 }
@@ -241,11 +252,16 @@ impl Watch {
                 self.ended("ended");
             }
             if let Some(at) = self.next_open {
-                tokio::time::sleep_until(at).await;
+                tokio::select! {biased;
+                    Ok(()) = self.replaced.changed() => {
+                        self.reopen_now();
+                        continue;
+                    }
+                    _ = tokio::time::sleep_until(at) => {}
+                }
             }
-            match self
-                .controller
-                .client()
+            let client = self.controller.client();
+            match client
                 .subscribe_scoped(self.method, self.params.clone())
                 .await
             {
@@ -253,10 +269,19 @@ impl Watch {
                     self.next_open = None;
                     self.current = Some(subscription);
                 }
+                // Closed under us by the replacement: open on the new one.
+                Err(RpcError::Closed) if self.replaced.has_changed().unwrap_or(false) => {}
                 Err(RpcError::Closed) => return None,
                 Err(error) => self.ended(&error.to_string()),
             }
         }
+    }
+    /// The controller has another engine: whatever the old one refused or was
+    /// being waited for no longer counts.
+    fn reopen_now(&mut self) {
+        self.current = None;
+        self.next_open = None;
+        self.attempt = 0;
     }
     fn ended(&mut self, why: &str) {
         if self.attempt % 10 == 0 {
@@ -274,6 +299,7 @@ impl Watch {
 
 impl Source {
     async fn open(target: CloudTarget) -> Result<Arc<Self>, RpcError> {
+        let replaced = target.controller.changes();
         let mut auth = target
             .controller
             .client()
@@ -308,12 +334,14 @@ impl Source {
             .await?;
         let mut auth = Watch::new(
             target.controller.clone(),
+            replaced.clone(),
             methods::CLOUD_ACCOUNT_STATUS,
             json!({}),
             auth,
         );
         let mut updates = Watch::new(
             target.controller.clone(),
+            replaced,
             methods::CLOUD_ENVIRONMENT,
             environment_params,
             updates,
@@ -425,7 +453,11 @@ impl super::remote_connection::Source for Source {
     }
     /// Account methods are forwarded to the controller.
     fn signs_in_on_this_machine(&self) -> bool {
-        self.target.controller.inner.signs_in_on_this_machine()
+        self.target
+            .controller
+            .engine()
+            .inner
+            .signs_in_on_this_machine()
     }
     fn cloud_workspace(&self) -> Option<String> {
         Some(self.target.workspace.clone())
@@ -496,7 +528,7 @@ impl super::remote_connection::Source for Source {
     }
 }
 async fn forward(
-    controller: EngineHandle,
+    controller: Controller,
     workspace: String,
     subject: String,
     organization: Option<String>,
@@ -528,7 +560,9 @@ async fn forward(
             json!({"workspaceId":workspace,"expectedAccountId":subject,"expectedOrganizationId":organization,"logicalCommandId":uuid::Uuid::new_v4().to_string(),"requestId":id,"method":method,"params":frame.params}),
         )
     };
-    let result = controller.client().forward(&method, params).await;
+    // Held until the reply ends: it arrives on this connection.
+    let client = controller.client();
+    let result = client.forward(&method, params).await;
     let mut stream = match result {
         Ok(stream) => stream,
         Err(error) => {

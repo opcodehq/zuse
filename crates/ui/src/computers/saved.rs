@@ -562,7 +562,6 @@ impl Computers {
     /// its snapshot; only [`Self::forget`] or an account removal drops it. `None`
     /// when there are too many to save. `front` is the window's chat in front.
     pub(crate) fn build_saved(&self, front: Option<ChatRef>, cx: &App) -> Option<Saved> {
-        let local_engine = self.local_engine(cx);
         let mut computers = self.saved.pending.clone();
         for remote in &self.remote {
             if remote.removed {
@@ -585,22 +584,18 @@ impl Computers {
                         .ok()
                         .map(|link| SavedRecipe::Paired { link }),
                     RouteTarget::Account(target) => {
-                        let controller = if local_engine
-                            .as_ref()
-                            .is_some_and(|engine| engine.same_connection(&target.controller))
-                        {
-                            super::LOCAL.into()
-                        } else {
-                            self.remote
-                                .iter()
-                                .find(|other| {
-                                    other.client.read(cx).engine().is_some_and(|engine| {
-                                        engine.same_connection(&target.controller)
-                                    })
-                                })?
-                                .key
-                                .clone()
-                        };
+                        let controller =
+                            if self.local.client.read(cx).is_controller(&target.controller) {
+                                super::LOCAL.into()
+                            } else {
+                                self.remote
+                                    .iter()
+                                    .find(|other| {
+                                        other.client.read(cx).is_controller(&target.controller)
+                                    })?
+                                    .key
+                                    .clone()
+                            };
                         Some(SavedRecipe::Account {
                             subject: target.subject.clone(),
                             environment: target.environment.clone(),

@@ -97,6 +97,7 @@ pub mod shell;
 pub(crate) mod site_links;
 pub mod sound;
 pub mod state;
+pub(crate) mod status_bar;
 pub(crate) mod submit;
 pub(crate) mod surface_chrome;
 pub mod syntax_cache;
@@ -111,6 +112,7 @@ pub mod tour;
 pub mod transcript;
 mod turn_activity;
 pub mod typography;
+mod uploads;
 pub mod visuals;
 pub mod voice;
 mod workflow_board;
@@ -381,9 +383,11 @@ pub fn run_app(config: UiConfig) {
             state: state.clone(),
             boot: config.boot(),
         });
+        let status_bar_state = state.clone();
         open_main_window(state, config.boot(), cx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         start_appshot_service(config.boot().data_dir, cx);
+        start_status_bar_service(&status_bar_state, cx);
         // Native menu bar — macOS gets the standard app menu (About/Services/
         // Hide/Quit ⌘Q), Edit clipboard verbs routed to the focused input, and
         // a Window menu (⌘M/⌘W). Without this, `NSApp.mainMenu` stays nil: no
@@ -484,6 +488,213 @@ fn open_notification_target(target: String, state: &gpui::Entity<state::AppState
         }
         None => {}
     }
+}
+
+fn start_status_bar_service(state: &gpui::Entity<state::AppState>, cx: &mut App) {
+    let mut actions = status_bar::init();
+    // Keep the menu bar snapshot fresh even after ⌘W closes every Shell window.
+    cx.observe(state, |state, cx| {
+        if cx.windows().is_empty() {
+            sync_status_bar_from_state(state.read(cx), cx);
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let mut pending = std::collections::VecDeque::new();
+        loop {
+            let action = match pending.pop_front() {
+                Some(action) => action,
+                None => match actions.next().await {
+                    Some(action) => action,
+                    None => break,
+                },
+            };
+            match action {
+                status_bar::StatusBarAction::CaptureAppshot => {
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        if !appshots::capture_allowed() {
+                            continue;
+                        }
+                        let (zuse_active, identity) = cx.update(|cx| {
+                            let active = cx.active_window().is_some();
+                            if active {
+                                cx.hide();
+                            }
+                            (active, current_appshot_identity(cx))
+                        });
+                        // Let the NSMenu fade out (or Zuse hide) before capturing the
+                        // frontmost window so neither overlaps the screenshot.
+                        let delay = if zuse_active {
+                            std::time::Duration::from_millis(220)
+                        } else {
+                            std::time::Duration::from_millis(100)
+                        };
+                        cx.background_executor().timer(delay).await;
+                        if !appshots::capture_allowed() {
+                            continue;
+                        }
+                        let capture = cx
+                            .background_executor()
+                            .spawn(async { appshots::capture_active_window().await })
+                            .await;
+                        // Coalesce stale CaptureAppshot repeats queued while capture was
+                        // in flight so focus changes from delivery cannot trigger a second
+                        // capture of the wrong window.
+                        while let Some(Some(next)) = actions.next().now_or_never() {
+                            if !matches!(next, status_bar::StatusBarAction::CaptureAppshot) {
+                                pending.push_back(next);
+                            }
+                        }
+                        cx.update(|cx| deliver_appshot(capture, identity, cx));
+                    }
+                }
+                status_bar::StatusBarAction::OpenIntern {
+                    window_id,
+                    computer_key,
+                    chat_id,
+                }
+                | status_bar::StatusBarAction::OpenThread {
+                    window_id,
+                    computer_key,
+                    chat_id,
+                } => {
+                    cx.update(|cx| {
+                        let target_shell = match window_id {
+                            Some(id) => cx
+                                .windows()
+                                .into_iter()
+                                .find(|window| window.window_id() == id)
+                                .and_then(|window| window.downcast::<shell::Shell>()),
+                            None => {
+                                activate_main_window(cx);
+                                cx.windows()
+                                    .into_iter()
+                                    .find_map(|window| window.downcast::<shell::Shell>())
+                            }
+                        };
+                        let Some(shell) = target_shell.or_else(|| {
+                            // If the last window was closed via ⌘W and this row belongs
+                            // to the primary computer, reopen the primary window.
+                            if cx.windows().is_empty() && computer_key.is_empty() {
+                                activate_main_window(cx);
+                                cx.windows()
+                                    .into_iter()
+                                    .find_map(|window| window.downcast::<shell::Shell>())
+                            } else {
+                                None
+                            }
+                        }) else {
+                            return;
+                        };
+                        cx.activate(true);
+                        let _ = shell.update(cx, |shell, window, cx| {
+                            window.activate_window();
+                            shell.open_intern_chat_on(&computer_key, chat_id, cx);
+                        });
+                    });
+                }
+                status_bar::StatusBarAction::OpenApp => {
+                    cx.update(|cx| {
+                        activate_main_window(cx);
+                        if let Some(shell) = cx
+                            .windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<shell::Shell>())
+                        {
+                            let _ = shell.update(cx, |_, window, _| {
+                                window.activate_window();
+                            });
+                        }
+                    });
+                }
+                status_bar::StatusBarAction::OpenSettings => {
+                    cx.update(|cx| {
+                        activate_main_window(cx);
+                        if let Some(shell) = cx
+                            .windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<shell::Shell>())
+                        {
+                            let _ = shell.update(cx, |shell, window, cx| {
+                                window.activate_window();
+                                shell.open_last_settings(cx);
+                            });
+                        }
+                    });
+                }
+                status_bar::StatusBarAction::Quit => {
+                    cx.update(app_menus::request_quit);
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// Fallback status-bar refresh when no `Shell` window is open (after ⌘W).
+/// Reads directly from the primary `AppState` so thread statuses and Intern
+/// lists stay current without reopening a window.
+fn sync_status_bar_from_state(state: &state::AppState, cx: &App) {
+    let now = chrono::Utc::now();
+    let ui_settings = settings::current(cx);
+    let interns = if state.interns_enabled(cx) {
+        let supported = state
+            .engine()
+            .is_some_and(|e| e.engine_info().supports(zuse_protocol::interns::CAPABILITY));
+        state
+            .interns
+            .iter()
+            .filter(|intern| {
+                supported && intern.status != zuse_protocol::interns::InternStatus::Archived
+            })
+            .map(|intern| {
+                let face = shell::intern_face_in_state(state, intern);
+                status_bar::StatusIntern {
+                    id: intern.id.clone(),
+                    window_id: None,
+                    computer_key: String::new(),
+                    chat_id: intern.coordinator_chat_id.clone(),
+                    name: intern.config.name.clone(),
+                    avatar: face.avatar,
+                    avatar_image: intern.config.avatar_image.clone(),
+                    mood: face.mood,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let threads = status_bar::sort_and_limit_threads(
+        state
+            .sidebar_chats(now, None)
+            .into_iter()
+            .filter(|(_, chat)| !state.is_intern_row(chat))
+            .map(|(status, chat)| {
+                let recency = chat.last_message_at.unwrap_or(chat.created_at);
+                (
+                    recency,
+                    status_bar::StatusThread {
+                        window_id: None,
+                        computer_key: String::new(),
+                        chat_id: chat.id.clone(),
+                        title: status_bar::format_thread_title(chat.title.as_deref()),
+                        status,
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let combo = ui_settings.keymap.get(settings::ShortcutId::CaptureAppshot);
+    status_bar::sync(status_bar::StatusBarSnapshot {
+        interns,
+        threads,
+        appshot_shortcut: (!combo.is_empty()).then(|| combo.to_owned()),
+        appshots_enabled: ui_settings.appshots_enabled,
+        mascot_style: zuse_viewport::intern_avatar::mascot_style(cx),
+    });
 }
 
 fn restored_main_window_bounds(cx: &App) -> (Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
@@ -661,6 +872,15 @@ fn open_main_window(
                         }
                         save_window_geometry(window, false, cx);
                         settings::flush(cx);
+                        // Refresh the status bar after this window closes so closed
+                        // cloud windows drop their rows and windowless state stays live.
+                        cx.defer(|cx| {
+                            if cx.windows().is_empty()
+                                && let Some(reopen) = cx.try_global::<ReopenState>()
+                            {
+                                sync_status_bar_from_state(reopen.state.read(cx), cx);
+                            }
+                        });
                     }
                     should_close
                 });

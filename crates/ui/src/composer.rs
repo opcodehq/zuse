@@ -65,6 +65,7 @@ use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
 use crate::submit::{Route, file_ref};
 use crate::theme::Theme;
+use crate::uploads;
 
 mod chip;
 pub(crate) mod cloud;
@@ -11787,10 +11788,10 @@ impl Composer {
                         .ok();
                     }
                     for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                        if let Err(err) = attachments::upload_attachment(
+                        if let Err(err) = uploads::upload_attachment(
                             &engine,
                             cx.background_executor(),
-                            None,
+                            uploads::Destination::Engine,
                             upload_id,
                             att,
                             Some(progress.clone()),
@@ -11798,7 +11799,7 @@ impl Composer {
                         .await
                         {
                             tracing::warn!(name = %att.name, error = %err, "local attachment stage failed");
-                            return Err("Couldn't stage the attachment locally.".to_string());
+                            return Err(format!("{} couldn't be uploaded: {err}", att.name));
                         }
                         transfers.push(zuse_protocol::session_commands::AttachmentTransfer {
                             upload_id: upload_id.clone(),
@@ -11822,24 +11823,31 @@ impl Composer {
                         })
                         .ok();
                     }
-                    for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                        match attachments::upload_attachment(
-                            &engine,
-                            cx.background_executor(),
-                            host_device_id.as_deref(),
-                            upload_id,
-                            att,
-                            Some(progress.clone()),
+                    if let Some(target) = engine.cloud_target() {
+                        attachment_paths = cloud::send_upload::upload_for_engine(
+                            &this, cx, &engine, &target, &staged, progress,
                         )
                         .await
-                        {
-                            Ok(path) => attachment_paths.push(path),
-                            Err(err) => {
-                                tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
-                                return Err(
-                                    "Couldn't upload the attachment — the device may be offline."
-                                        .to_string(),
-                                );
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, "attachment upload failed");
+                        })?;
+                    } else {
+                        for (att, upload_id) in staged.iter().zip(&upload_ids) {
+                            match uploads::upload_attachment(
+                                &engine,
+                                cx.background_executor(),
+                                uploads::Destination::device(host_device_id.as_deref()),
+                                upload_id,
+                                att,
+                                Some(progress.clone()),
+                            )
+                            .await
+                            {
+                                Ok(path) => attachment_paths.push(path),
+                                Err(err) => {
+                                    tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
+                                    return Err(format!("{} couldn't be uploaded: {err}", att.name));
+                                }
                             }
                         }
                     }

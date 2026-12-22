@@ -479,7 +479,7 @@ impl ManagedAccessCard {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                let controller = self.engine.clone();
+                let controller = self.state.read(cx).controller();
                 let label = computer["label"]
                     .as_str()
                     .unwrap_or("Linked computer")

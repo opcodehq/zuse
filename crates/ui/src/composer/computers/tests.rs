@@ -30,7 +30,7 @@ fn cloud_composer(
     composer.update(cx, |c, cx| {
         if cloud {
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -432,7 +432,7 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
     state.update(cx, |s, _| {
         s.computer_label = Some("GTM".into());
         s.open_test_cloud_computer(crate::state::CloudTarget {
-            controller,
+            controller: controller.into(),
             subject: "owner".into(),
             organization: None,
             workspace: "gtm-computer".into(),
@@ -508,7 +508,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     state.update(cx, |s, _| {
         s.computer_label = Some("seo agent".into());
         s.open_test_cloud_computer(crate::state::CloudTarget {
-            controller,
+            controller: controller.into(),
             subject: "owner".into(),
             organization: None,
             workspace: "seo-computer".into(),
@@ -535,7 +535,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     let (_server_reply, server_replies) = tokio::sync::mpsc::channel(16);
     state.update(cx, |s, _| {
         s.open_test_cloud_computer(crate::state::CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+            controller: crate::state::Controller::from_test_client(zuse_rpc::RpcClient::new(
                 server_send,
                 server_replies,
             )),
@@ -649,7 +649,7 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
         let earlier = s.user_echo("earlier", "t0".into(), asked.into(), 1);
         s.apply_transcript(vec![earlier]);
         s.open_test_cloud_computer(crate::state::CloudTarget {
-            controller,
+            controller: controller.into(),
             subject: "owner".into(),
             organization: None,
             workspace: "wiz".into(),

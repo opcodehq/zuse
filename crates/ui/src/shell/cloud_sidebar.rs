@@ -24,7 +24,7 @@ pub(super) fn cloud_row_target(
     }
     let session = row.session.clone()?;
     Some(crate::state::CloudTarget {
-        controller: crate::computers::local_engine(cx)?,
+        controller: crate::computers::local_controller(cx)?,
         subject: state.cloud_user_id()?.to_owned(),
         organization: state.cloud_organization_id().map(str::to_owned),
         workspace: row.workspace.clone(),

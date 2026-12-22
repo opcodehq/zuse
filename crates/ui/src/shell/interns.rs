@@ -3977,7 +3977,7 @@ impl Shell {
             return CloudInternChat::NotCloud;
         };
         let organization = state.cloud_organization_id().map(str::to_owned);
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return CloudInternChat::NotCloud;
         };
         let threads = state
@@ -4179,7 +4179,7 @@ impl Shell {
     /// Open an Intern's chat on its computer, bringing that computer to the
     /// front. A thread opens beside its Intern's chat
     /// ([`Shell::open_intern_thread`]).
-    pub(super) fn open_intern_chat_on(
+    pub(crate) fn open_intern_chat_on(
         &mut self,
         key: &str,
         chat_id: String,
