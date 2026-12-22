@@ -1,4 +1,5 @@
 use super::*;
+use crate::attachments;
 use gpui::{AppContext as _, TestAppContext};
 
 /// One run of the app over the data folder `root`.

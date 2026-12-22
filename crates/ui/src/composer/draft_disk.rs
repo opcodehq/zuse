@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui::{App, Context, Entity, Image, Task};
+use gpui::{App, Context, Entity, Image};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -30,7 +30,7 @@ use super::draft_store::{CarriedDraft, DraftStore, Held};
 use super::{Composer, ComposerList};
 use crate::appshots::{AccessibilitySnapshot, CapturedAppshot};
 use crate::attachments::{
-    self, AttachmentContent, MissingFile, MissingReason, StagedAttachment, format_by_extension,
+    AttachmentContent, MissingFile, MissingReason, StagedAttachment, format_by_extension,
 };
 use crate::pickers::DraftSettings;
 use crate::state::AppState;
@@ -700,17 +700,17 @@ impl DraftDisk {
 
 impl Composer {
     fn draft_home(&self, cx: &App) -> Option<String> {
-        if self.cloud.cached.is_some() {
+        if self.cloud.read_only() {
             return None;
         }
-        match &self.cloud.native {
+        match self.cloud.chat_target() {
             // A cloud chat opens before its computer does, so its drafts go
             // by the account and the computer it is on.
-            Some(task) => Some(format!(
+            Some(target) => Some(format!(
                 "cloud\n{}\n{}\n{}",
-                task.target.subject,
-                task.target.organization.as_deref().unwrap_or_default(),
-                task.target.workspace
+                target.subject,
+                target.organization.as_deref().unwrap_or_default(),
+                target.workspace
             )),
             None => home_of(&self.state, cx),
         }
@@ -1012,9 +1012,9 @@ impl Composer {
             self.draft_changed(cx);
             return;
         }
+        self.draft_changed(cx);
         let place = self.kept.places.entry(key.clone()).or_default();
         place.reading = None;
-        self.draft_changed(cx);
         let Some(found) = found else { return };
         // Another composer may have opened the same new-chat draft first. A
         // chat's own draft has one place, whoever shows it.
