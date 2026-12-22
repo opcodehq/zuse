@@ -25,6 +25,7 @@ pub mod access_policy;
 pub mod account_deletion;
 pub mod archive;
 pub mod auth;
+pub mod computer;
 pub mod computers;
 pub mod config;
 pub mod connections;

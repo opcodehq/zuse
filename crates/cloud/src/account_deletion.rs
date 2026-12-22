@@ -837,6 +837,8 @@ impl AccountDeletions {
         for table in [
             "zuse_cloud_agent_usage_sessions",
             "zuse_rust_account_event_summaries",
+            "zuse_rust_computer_steps",
+            "zuse_rust_computers",
             "zuse_rust_harness_bindings",
             "zuse_rust_harness_update_failures",
             "zuse_rust_harness_updates",
