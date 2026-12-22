@@ -43,7 +43,7 @@ impl Controller {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "image-links-fixture"))]
 impl From<EngineHandle> for Controller {
     fn from(engine: EngineHandle) -> Self {
         Self::new(engine)
