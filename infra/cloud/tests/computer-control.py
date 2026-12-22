@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / 'crates/protocol/fixtures/computer-control/v1'
-spec = importlib.util.spec_from_file_location('computer_control', ROOT / 'infra/cloud/computer-control.py')
+spec = importlib.util.spec_from_file_location('computer_control', ROOT / 'infra/cloud/runtime-supervisor.py')
 control = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
 
@@ -23,7 +23,7 @@ class ComputerControlTest(unittest.TestCase):
         for name, fixture in commands.items():
             with self.subTest(name):
                 if 'refusal' in fixture:
-                    with self.assertRaises(control.Refused) as refused:
+                    with self.assertRaises(control.Rejected) as refused:
                         control.parse_command(fixture['frame'])
                     self.assertEqual(str(refused.exception), fixture['refusal'])
                 else:

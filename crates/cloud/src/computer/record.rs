@@ -510,10 +510,6 @@ impl Record {
     }
 
     /// Starts `step`. The caller has decided on it from this record.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the driver that runs steps arrives in phase 3")
-    )]
     pub fn begin(&mut self, id: String, step: &Step, now: Millis) {
         // Looking changes nothing, so it takes no slot: it may happen while
         // a step is in progress.
@@ -553,6 +549,9 @@ impl Record {
                 given_up: true,
             });
             failure.given_up = true;
+            // How often waking failed says nothing about putting it to sleep:
+            // that is tried at once.
+            failure.count = 1;
             self.observed.in_progress = None;
             return self.settle(now);
         }

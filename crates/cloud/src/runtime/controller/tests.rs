@@ -411,6 +411,10 @@ async fn a_computer_that_does_not_come_up_is_put_to_sleep_and_tried_for_the_next
     // Eleven minutes of it.
     w.run("UPDATE zuse_rust_computers SET observed=jsonb_set(observed,'{unmetSince}',to_jsonb((observed->>'unmetSince')::bigint-660000)); UPDATE zuse_rust_task_command_execution SET state='failed'").await;
     w.turns().await;
+    assert_eq!(w.row().await["state"], "pausing");
+    // How often the wake failed does not delay the sleep.
+    w.run("UPDATE zuse_rust_computers SET failure=jsonb_set(failure,'{at}',to_jsonb((failure->>'at')::bigint-2000))").await;
+    w.turns().await;
     let row = w.row().await;
     assert_eq!(
         (&row["state"], &row["status_code"]),
@@ -466,7 +470,7 @@ async fn no_stuck_computer_stays_awake_in_controller_mode() {
         w.run(&format!("UPDATE api_cloud_workspaces SET request_config=request_config||'{{\"{MARKER}\":true}}'; DELETE FROM zuse_rust_computers; INSERT INTO zuse_rust_computers(workspace_id,generation,mode,desired_presence,desired_reason,due_at,created_at,updated_at) VALUES('ws-bob',2,'controller','asleep','rollout',0,0,0)")).await;
         for _ in 0..6 {
             // Time passes between looks, and every limit with it.
-            w.run("UPDATE zuse_rust_computers SET due_at=0,failure=CASE WHEN failure IS NULL THEN NULL ELSE failure||'{\"at\":0,\"firstAt\":0}' END,observed=CASE WHEN observed ? 'unmetSince' AND observed->>'unmetSince' IS NOT NULL THEN jsonb_set(observed,'{unmetSince}','0') ELSE observed END; UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'").await;
+            w.run("UPDATE zuse_rust_computers SET due_at=0,failure=CASE WHEN failure IS NULL THEN NULL ELSE failure||'{\"at\":0,\"firstAt\":0}' END,observed=CASE WHEN observed ? 'unmetSince' AND observed->>'unmetSince' IS NOT NULL THEN jsonb_set(observed,'{unmetSince}','0') ELSE observed END,step=CASE WHEN step IS NULL THEN NULL ELSE step||'{\"startedAt\":0,\"deadlineAt\":1}' END; UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'").await;
             runtime
                 .controller_once(&controller, &w.machine, late)
                 .await
