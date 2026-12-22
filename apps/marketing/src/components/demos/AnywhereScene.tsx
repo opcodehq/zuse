@@ -168,7 +168,7 @@ export default function AnywhereScene() {
 						<LockScreen size="satellite" stack="top">
 							<div className="za-note" data-show={s.notify || undefined}>
 								<Notification
-									icon={<img src="/app-icon.png" alt="" className="za-note-icon" />}
+									icon={<img src="/app-icon-72.webp" alt="" width={24} height={24} loading="lazy" decoding="async" className="za-note-icon" />}
 									title="Ready for review"
 									body="Upgrade to React 19 · Build and tests passing"
 								/>

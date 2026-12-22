@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	hasSavedWebsiteLanguage,
+	readSavedWebsiteLanguage,
 	suggestWebsiteLanguage,
 } from "./language-preference";
 
@@ -26,5 +27,14 @@ describe("hasSavedWebsiteLanguage", () => {
 		expect(hasSavedWebsiteLanguage("zuse-language=en-XA")).toBe(false);
 		expect(hasSavedWebsiteLanguage("zuse-language=")).toBe(false);
 		expect(hasSavedWebsiteLanguage("")).toBe(false);
+	});
+});
+
+describe("readSavedWebsiteLanguage", () => {
+	it("returns the saved website locale or null", () => {
+		expect(readSavedWebsiteLanguage("a=b; zuse-language=fr")).toBe("fr");
+		expect(readSavedWebsiteLanguage("zuse-language=zh-Hans")).toBe("zh-Hans");
+		expect(readSavedWebsiteLanguage("zuse-language=en-XA")).toBeNull();
+		expect(readSavedWebsiteLanguage("")).toBeNull();
 	});
 });

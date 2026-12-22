@@ -2,6 +2,7 @@ import {
 	isWebsiteLocale,
 	type WebsiteLocale,
 	websiteLocales,
+	websitePath,
 } from "@/i18n/registry";
 import { CHINESE_LOCALES } from "./chinese-locales";
 import { ALL_PAGE_PATHS } from "./pages";
@@ -15,6 +16,10 @@ export const CHINESE_BLOG_SLUGS = [
 	"devin-alternatives",
 	"conductor-alternative",
 	"switch-coding-agents-mid-task",
+	"best-claude-code-gui",
+	"capy-alternative",
+	"open-source-cloud-agents",
+	"opencode-vs-zuse",
 ] as const;
 
 /**
@@ -56,6 +61,18 @@ export function localizedPath(path: string, locale: WebsiteLocale): string {
 	const clean = normalize(path);
 	if (locale === "en") return clean;
 	return clean === "/" ? `/${locale}` : `/${locale}${clean}`;
+}
+
+/**
+ * Destination for the language switcher on `path`: the same page in `locale`
+ * when a translation ships, otherwise that locale's homepage so switching
+ * languages on English-only pages (such as `/blog` or `/changelog`) still works.
+ */
+export function languageSwitchHref(path: string, locale: WebsiteLocale): string {
+	const clean = normalize(path);
+	return hasLocalizedPage(clean, locale)
+		? localizedPath(clean, locale)
+		: websitePath(locale);
 }
 
 /**

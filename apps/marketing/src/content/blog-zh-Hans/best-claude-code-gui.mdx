@@ -1,0 +1,198 @@
+---
+title: "2026 年最佳 Claude Code GUI：官方桌面应用与 9 款替代品"
+seoTitle: "最佳 Claude Code GUI：官方桌面应用与替代品对比"
+description: "Claude Code GUI 对比：Anthropic 官方桌面应用、VS Code、JetBrains 与网页版，以及 Zuse、Conductor、T3 Code、Orca、Nimbalyst、Paradev、CloudCLI、Zed 和 opcode。更新日期：2026 年 12 月 9 日。"
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "conductor-alternative"]
+timeToRead: "约 14 分钟"
+authorName: "Zuse 团队"
+authorRole: "产品与工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "对比", hex: "#c9f34e" }]
+faq:
+  - q: "Claude Code 有官方 GUI 吗？"
+    a: "有。Claude 桌面应用内置了 Code 标签页，支持并行会话、Git worktree、diff 视图、终端、浏览器预览和云端会话，提供 macOS 和 Windows 版本，以及面向 Ubuntu 和 Debian 的 Linux 测试版。Anthropic 还提供 VS Code 和 JetBrains 扩展，以及位于 claude.ai/code 的网页版。"
+  - q: "Claude Code 桌面应用免费吗？"
+    a: "应用本身免费下载，但其中的 Code 标签页需要付费 Claude 套餐：Pro、Max、Ultra、Team 或 Enterprise。免费套餐不包含 Claude Code。截至 2026 年 12 月 9 日我们核对时，Pro 套餐按月计费为每月 $20，按年计费折合每月 $17。"
+  - q: "我可以用 Claude Pro 或 Max 订阅配合第三方 Claude Code GUI 吗？"
+    a: "大多数都可以：像 Zuse、Conductor、T3 Code 和 Orca 这样的 GUI 会在你的电脑上启动官方 claude CLI，而 CLI 使用的是你已登录的账号。Anthropic 的条款禁止应用自行提供 Claude.ai 登录或收集你的 Claude 凭据，因此请通过 Claude Code 本身登录，避免使用任何索要你 Claude 密码或会话 Cookie 的工具。"
+  - q: "使用 Claude Code GUI 违反 Anthropic 的条款吗？"
+    a: "Anthropic 的法律页面说明，使用自己的订阅登录未修改的 Claude Code 二进制程序是被允许的，且套餐限额按普通个人使用设计。被禁止的是第三方开发者自行提供 Claude.ai 登录，或代你通过订阅路由请求。用你自己的登录态驱动本机已安装的 claude CLI 属于第一种情况；我们不是律师，如果你的公司需要明确合规答案，请使用 API 密钥。"
+  - q: "Claude Code 桌面应用支持 Linux 吗？"
+    a: "目前处于测试阶段。Anthropic 的 Linux 版本可通过 apt 安装在 Ubuntu 22.04+ 或 Debian 12+（x86_64 或 arm64）上；Fedora 和 Arch 用户官方建议改用 CLI。Linux 应用暂不支持 Computer Use。Zuse、T3 Code、Orca、Nimbalyst、Zed 和 opcode 也都支持 Linux。"
+  - q: "Claude Code 桌面应用支持 Windows 吗？"
+    a: "支持 x64，同时也为 Windows 10 提供单独的 ARM64 安装包，并可在 WSL 2 发行版中运行会话。主流第三方 Claude Code GUI 中，Conductor 仍仅限 Mac，Paradev 的桌面应用也尚未支持 Windows。"
+  - q: "钩子（hooks）和斜杠命令在 Claude Code GUI 中能用吗？"
+    a: "大部分可以。Anthropic 桌面应用会读取与 CLI 相同的 CLAUDE.md、设置、hooks、skills 和 MCP 文件，但像 /permissions 这类需要打开交互式终端面板的命令会提示当前环境不可用。基于 Claude Code 无头模式或 Agent SDK 构建的 GUI 也有同样限制；2026 年还有多个 GitHub issue 反馈桌面应用中 hooks 未触发，因此请先测试你依赖的 hooks。"
+  - q: "最好的免费 Claude Code GUI 是什么？"
+    a: "如果你只用 Claude，Anthropic 官方桌面应用在使用 Claude Code 本就需要的订阅之外不另收费。如果你想要一款免费开源、同时还能运行 Codex 和其他智能体的应用，可以看看 T3 Code、Orca、Nimbalyst 或 Zuse（Beta 期间本地免费）。"
+  - q: "可以在手机上用 Claude Code 吗？"
+    a: "可以。iOS 和 Android 版 Claude 应用内置了用于云端会话的 Code 标签页，此外 Remote Control 允许你从手机应用或 claude.ai/code 继续操作运行在自己电脑上的会话。Remote Control 需要 Claude 订阅，不支持 API 密钥。T3 Code、Orca、Nimbalyst 和 CloudCLI 也支持在手机上访问你本机运行的智能体。"
+  - q: "Claudia 和 Crystal 怎么了？"
+    a: "Claudia 已更名为 opcode；其仓库仍有提交记录，但最后一次正式发布停留在 2025 年 8 月的 v0.2.0。Crystal 的仓库现在注明 Crystal 已更名为 Nimbalyst，一款 MIT 许可的桌面应用，支持 Claude Code、Codex 和 OpenCode。"
+---
+
+**简短回答：** 先从 Anthropic 官方应用开始。**Claude 桌面应用的 Code 标签页**可运行 Claude Code，提供并行会话、每个会话独立的 Git worktree、逐行 diff 审查、终端、浏览器预览和云端会话，支持 macOS、Windows 以及（测试版）Ubuntu 或 Debian，需要付费 Claude 套餐。如果你常驻编辑器，**VS Code 和 JetBrains 扩展**更顺手；**claude.ai/code** 则可以直接在浏览器或手机上运行云端会话。当你需要**在同一窗口中并行使用多个智能体**（在 Claude 旁边同时跑 Codex、Cursor、OpenCode）、**开源**、**Anthropic 尚未支持的 Linux 发行版**，或**从手机访问自己机器上的智能体**时，再考虑第三方 GUI。其中 [Zuse](/zh-Hans)、T3 Code、Orca 和 Conductor（仅限 Mac）最强；Nimbalyst、Paradev、CloudCLI、Zed 和 opcode 则各自补足了更细分的需求。
+
+Zuse 是我们做的，所以请把本文当作厂商写的指南，并自行点开链接核实。所有关于 Anthropic 的描述均链接至 [code.claude.com](https://code.claude.com/docs/en/overview)，所有第三方产品的描述均链接至其官网、文档或仓库。更新日期：2026 年 12 月 9 日。
+
+## Anthropic 官方的 Claude Code GUI
+
+Anthropic 目前提供四种图形化方式来使用 Claude Code，底层共享同一套引擎。其[概览文档](https://code.claude.com/docs/en/overview)说明，你仓库里的 `CLAUDE.md` 文件、配置和 MCP 服务器在四种方式下通用。
+
+### Claude 桌面应用（Code 标签页）
+
+大多数人口中的“Claude Code 桌面应用”指的就是它。安装 Claude、登录，然后点击 **Code**。应用已内置 Claude Code，无需单独安装 CLI（[概览文档](https://code.claude.com/docs/en/overview)）。Anthropic 在 2026 年 4 月[围绕并行会话对其进行了重构](https://claude.com/blog/claude-code-desktop-redesign)。
+
+根据[桌面端文档](https://code.claude.com/docs/en/desktop)，你能获得以下功能：
+
+- **并行会话**：支持侧边栏管理、分屏并排或独立窗口。开始前打开 **Worktree**，会话就会在 `.claude/worktrees/` 下获得独立的 Git worktree；你还可以配置分支前缀和 `.worktreeinclude` 文件，用于复制 `.env` 等被忽略的文件。
+- **Diff 审查**：可以在特定代码行上批注并一次性提交反馈，还带有 `/code-review` 检查结果卡片。
+- **多面板**：涵盖聊天、diff、浏览器、终端、文件、计划、任务和子智能体，macOS 上还提供 iOS Simulator 面板。
+- **预览（Preview）**：Claude 可以启动你的开发服务器，并在内置浏览器中自己检查改动效果。
+- **PR 监控**：可自动修复失败的 CI 或在就绪时合并（需要 `gh`）。
+- **SSH 会话**（远程机器）、Windows 上的 **WSL 会话**，以及关掉应用后仍会继续运行的**云端会话**。
+- **定时任务**、会话完成时的**通知**、**图片和 PDF 附件**，以及 macOS 和 Windows 上的 **Computer Use**。
+
+支持平台：macOS（通用版）、Windows x64 与 ARM64，以及测试版 Linux。[Linux 页面](https://code.claude.com/docs/en/desktop-linux)写明测试版需要 Ubuntu 22.04+ 或 Debian 12+（x86_64 或 arm64），通过 Anthropic 的 apt 仓库安装，并建议 Fedora 和 Arch 用户改用 CLI。
+
+价格：应用免费，但[桌面快速入门](https://code.claude.com/docs/en/desktop-quickstart)写明使用 Claude Code 需要 Pro、Max、Ultra、Team 或 Enterprise 套餐。2026 年 12 月 9 日 [claude.com/pricing](https://claude.com/pricing) 显示 Pro 为 $20/月（按年付为 $17/月），Max 为 $100，Ultra 为 $200；免费套餐不包含 Claude Code。需要 Claude Console（API）计费，或使用 Bedrock、Agent Platform、Foundry 的组织，必须以单独的第三方模式部署该应用。
+
+已经在终端里开始干活了？运行 `/desktop` 即可把当前会话迁入桌面应用，或在 shell 中运行 `claude --desktop --resume <session-id>`。两者均需使用 Claude 订阅登录，不支持 API 密钥（[从 CLI 迁移](https://code.claude.com/docs/en/desktop#coming-from-the-cli)）。
+
+### VS Code 与 JetBrains
+
+[VS Code 扩展](https://code.claude.com/docs/en/vs-code)（也可安装在 Cursor 中）提供可逐项接受或拒绝的内联 diff、以 Markdown 文档打开并可批注的计划、@ 提及、检查点、支持搜索的会话历史，以及在新标签页或窗口中开启的额外对话。它兼容任意付费 Claude 套餐或 Console 账号，并与 CLI 共享历史，因此 `claude --resume` 可以继续你在扩展里开始的对话。
+
+[JetBrains 插件](https://code.claude.com/docs/en/jetbrains)覆盖 IntelliJ IDEA、PyCharm、WebStorm 等 IDE，支持 diff 查看和选区共享，但需要单独安装 CLI。
+
+### claude.ai/code 与移动应用
+
+[网页版 Claude Code](https://code.claude.com/docs/en/claude-code-on-the-web) 在 Anthropic 的基础设施上运行会话，可通过浏览器、iOS/Android 版 Claude 应用的 Code 标签页、桌面应用或 `claude --cloud` 启动。它包含在 Pro、Max、Ultra 和 Team（以及 Enterprise 高级席位）中，不另收虚拟机费用，用量计入套餐额度。需要注意的限制：克隆与创建 PR 依赖 GitHub，非 GitHub 仓库只能作为打包文件发送，无法推回代码。
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) 是另一种手机访问方式：运行 `claude remote-control`（或在桌面应用、VS Code 中输入 `/remote-control`），会话会继续留在你的电脑上运行，而你可以用 Claude 手机应用或 claude.ai/code 远程操控。它需要 Claude 订阅，不支持 API 密钥、Bedrock 或自定义 `ANTHROPIC_BASE_URL`。
+
+### 终端自带的仪表板
+
+如果你想要的其实只是“一眼看到所有会话”，不妨先试试 `claude agents`。[Agent view](https://code.claude.com/docs/en/agent-view)（研究预览版）按 Needs input、Working 和 Completed 分组列出后台会话，按空格即可查看并回复，且在编辑文件前会自动将每个分派的会话移入独立的 worktree。在 shell 中运行 `claude --bg "fix the flaky test"` 就能启动一个后台任务，无需任何 GUI。
+
+## GUI 相比 CLI 多了什么，又少了什么
+
+你得到的：
+
+- **可批注的 diff 审查。** 在终端滚动历史里读多文件 diff 是大多数人放弃的地方。能直接在代码行上留言并反馈给智能体，是切换到 GUI 最大的理由。
+- **一目了然的并行会话。** 用一个侧边栏代替六个终端标签页，每个会话一个 worktree，避免两个智能体改动同一份检出。我们在[为每次对话使用独立 Git worktree](/blog/git-worktrees-for-every-chat)（英文）中解释了这为什么重要。
+- **会话历史。** 可搜索、可重命名的会话列表，不必再靠 `claude --resume` 加会话 ID 翻找。
+- **图片和文件附件。** Anthropic 自己的[功能对比表](https://code.claude.com/docs/en/desktop#feature-comparison)写明 CLI 的文件附件为“Not available”，桌面应用则支持“Images, PDFs”。直接贴一张错位页面的截图，比用文字描述快得多。
+- **通知与手机访问**，智能体卡在权限确认时你能第一时间收到提醒。
+- **预览与内置浏览器**，不必切出应用就能检查 UI 改动。
+
+你失去的（基于 Anthropic 的[桌面端暂不支持功能列表](https://code.claude.com/docs/en/desktop#whats-not-available-in-desktop)以及用户反馈）：
+
+- **交互式终端命令。** 需要弹出终端面板且没有参数形式的命令（如 `/permissions`）会提示“isn't available in this environment”，只能直接编辑 `settings.json`。[Agent SDK 文档](https://code.claude.com/docs/en/agent-sdk/slash-commands)对所有非交互式客户端也有同样说明：`/theme`、`/terminal-setup` 等命令不会被派发。大多数第三方 GUI 同样如此。
+- **脚本化调用。** 没有 `--print` 或 `--output-format`，桌面应用仅支持交互使用；`--allowedTools` 也没有按会话生效的对应项。
+- **`dontAsk` 权限模式**以及 Shift+Tab 切换模式仅限 CLI。
+- **Agent teams 和 Code Mode** 目前仅限 CLI。
+- **Hooks 有时不稳。** Anthropic 表示桌面应用在本地会话中读取与 CLI 相同的 hooks，但提醒插件 hooks 在 SSH 会话中可能不运行，WSL 会话不会加载插件。已有用户提交过 Code 标签页里 hooks 未触发的 issue，例如 [Notification hooks](https://github.com/anthropics/claude-code/issues/81788)（已关闭）和[hooks 静默未触发](https://github.com/anthropics/claude-code/issues/96496)（截至 2026 年 12 月 9 日仍为打开状态）。如果某个 hook 承担重要职责（比如拦截 `rm -rf` 或自动格式化），先在 GUI 里实测再信任它。
+- **跨端可见性。** 在终端或 VS Code 里启动的会话不会自动出现在桌面端侧边栏，除非你在桌面端 `/resume` 它们。
+
+VS Code 扩展也有自己的小限制：仅支持部分命令和 skills，且不支持 `!` bash 快捷方式（[文档](https://code.claude.com/docs/en/vs-code)）。两者的应对方式相同：顺手留一个终端窗口，应付 GUI 没暴露出来的冷门命令。
+
+## 订阅、API 密钥与 Anthropic 条款
+
+这是论坛里问得最多的问题，主要因为 Anthropic 在 2026 年收紧了规则，而外界报道又颇为混乱。
+
+**现行条款怎么写。** Anthropic 的[法律与合规页面](https://code.claude.com/docs/en/legal-and-compliance)说明，OAuth（订阅）登录“专门面向购买了 Claude Free、Pro、Max、Ultra、Team 和 Enterprise 订阅套餐的用户，用于支持 Claude Code 及其他 Anthropic 原生应用的正常使用”。构建产品的开发者（包括基于 Agent SDK 的开发者）“应使用 API 密钥认证”，Anthropic 不允许第三方开发者“在自己的应用中提供 Claude.ai 登录”，也不允许收集或中转 Claude 凭据。同一页面也明确表示，这不妨碍“终端用户使用自己的 Claude 订阅登录未修改的 Claude Code 二进制程序”。
+
+**这对 GUI 意味着什么。** 市面上的 GUI 分两类：
+
+1. **在你的电脑上启动官方 `claude` CLI 的 GUI。** Zuse、Conductor、T3 Code、Orca、Paradev 和 CloudCLI 都属于这一类。你直接登录 Claude Code 本身（通过 `claude /login` 或其浏览器流程），应用从不接触你的 Claude 密码，用量计入你自己的套餐。这正是条款明确允许的方式。
+2. **自行实现 Claude 登录**或要求你粘贴会话 Cookie 的应用。使用订阅时请避开这类工具。
+
+**Agent SDK 额度风波目前已经暂缓。** 2026 年 5 月 Anthropic 曾宣布 Agent SDK、`claude -p` 和第三方应用用量将划入单独的月度额度，但已在 6 月 15 日暂停；其[支持文章](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)在 10 月 7 日更新称，使用订阅登录时，Agent SDK 和 `claude -p` “仍从你的订阅限额中扣减”。Anthropic 表示未来如有调整会提前通知，如果你使用基于 SDK 的 GUI，建议留意该页面。
+
+我们的实用建议：自己的订阅、自己的工作、走官方 CLI。不要在团队或机器人之间共用一个订阅。如果你的公司需要毫无争议的合规方案，请用 API 密钥。关于托管场景和各家条款的更多细节，见[用现有 Claude 或 ChatGPT 套餐运行云端编程智能体](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）。我们不是你的律师。
+
+## 第三方 Claude Code GUI
+
+以下信息均核对于 2026 年 12 月 9 日，大致按适用人群广度排序。
+
+### Zuse：在任意桌面系统上把 Claude Code 与其他智能体放在一起
+
+[Zuse](/zh-Hans) 是一款 [AGPL-3.0](https://github.com/opcodehq/zuse) 许可的桌面应用，支持 macOS（Apple 芯片和 Intel）、Windows x64 以及 Linux x64 和 ARM64（[安装文档](https://docs.zuse.sh/start/install)）。它把 Claude Code 与 Codex、Cursor、OpenCode、Grok 等其他智能体放在同一工作区运行，每次对话可按需使用独立的 [Git worktree](https://docs.zuse.sh/projects/worktrees)，并内置 diff、终端和拉取请求审查（[变更与拉取请求](https://docs.zuse.sh/workspace/changes-pull-requests)）。
+
+根据[服务商文档](https://docs.zuse.sh/providers/claude-code)，Zuse 通过官方 `claude` CLI 的 stream-json 协议直接启动你本机安装的 CLI。你可以用 Claude 浏览器登录流程、`claude setup-token` 令牌或 API 密钥登录，还可以添加多个 Claude 账号，在一个快用完额度时随时切换。Plan 模式、全部三种权限模式、子智能体，以及 `.claude/skills`、`.claude/commands` 和插件中的技能与命令都会呈现出来；Claude Code 自己的 `/` 命令会原样传给 CLI。每个附件支持最大 24 MB 的图片和文件（[附件文档](https://docs.zuse.sh/composer/context-attachments)）。
+
+价格：Beta 期间本地使用免费。可选的 [Zuse Cloud](/zh-Hans/pricing) 在 Zuse 托管的计算机上运行会话：首周 $1，之后 $20/月，或 Cloud Max $50/月。Zuse 从不收取模型 Token 费用。
+
+Anthropic 官方应用领先 Zuse 的地方：Anthropic 基础设施上的免费云端会话、Computer Use、iOS Simulator 面板、定时任务，以及内置的 SSH 会话。Zuse 的 iPhone 和 Android 客户端已存在于源码中，但尚未包含在桌面发行版内（[移动端文档](https://docs.zuse.sh/mobile)）。如果你同时用多个智能体、看重开源，或使用 Fedora 等基于 RPM 的发行版，选 Zuse。
+
+### Conductor：精致，但仅限 Mac
+
+[Conductor](https://www.conductor.build) 在并行工作区中运行 Claude Code、Codex、Cursor、OpenCode 和 Muse Code，每个工作区都是独立的 Git worktree，支持检查点和 diff 审查。其 [FAQ](https://www.conductor.build/docs/faq) 说明它直接沿用你电脑上已有的 Claude Code 登录态（API 密钥或 Pro/Max）。本地应用免费，云端工作区需要付费套餐。它是闭源软件，已于 2026 年 11 月归属 Meta，其[安装文档](https://www.conductor.build/docs/installation)仍写明“暂不支持 Windows 或 Linux”。一位 HN 评论者直言它“现在和 Claude Code Desktop 几乎没有区别”。如果你用 Mac 且想在一个精致应用里驱动多个智能体，可以选它。更多信息见我们的 [Conductor 替代品指南](/zh-Hans/blog/conductor-alternative)。
+
+### T3 Code：免费、开源，覆盖桌面与手机
+
+[T3 Code](https://t3.codes)（MIT 许可，[仓库](https://github.com/pingdotgg/t3code)）可通过 macOS、Windows 和 Linux 桌面应用、网页客户端以及 iOS 和 Android 应用驱动 Claude Code、Codex、Cursor、OpenCode、Grok Build 等智能体。每个线程都可以使用独立 worktree，支持 diff 审查以及一键提交、推送和创建 PR。它不转售 Token，只驱动你本机安装的智能体。它仍较年轻（2026 年 12 月 8 日为 v0.1.15），迭代很快，部分用户觉得略显粗糙：有 HN 评论者认为它相比官方应用“bug 太多且缺功能”。如果你想要免费的多智能体应用和真正的移动端客户端，可以选它。
+
+### Orca：聊天或原生终端，支持多种智能体
+
+[Orca](https://orca.dev)（MIT 许可，[仓库](https://github.com/stablyai/orca)）在 macOS、Windows 和 Linux 上免费，并提供 iOS 和 Android 配套应用，智能体需要你时会推送提醒。它支持 Claude Code、Codex、OpenCode、Grok “以及任意其他智能体 CLI”，各自运行在独立 worktree 中，并可在聊天界面与智能体的真实终端之间随时切换。最后一点直接化解了“用 GUI 会丢 CLI 功能”的顾虑：遇到只在 TUI 里能用的命令，切回终端即可。想把 GUI 和真实终端装在同一个应用里，选 Orca。
+
+### Nimbalyst（原 Crystal）：带看板的可视化工作区
+
+[Crystal 的仓库](https://github.com/stravu/crystal)现在注明“Crystal 已更名为 Nimbalyst”。[Nimbalyst](https://nimbalyst.com) 采用 MIT 许可，个人用户在 macOS、Windows 和 Linux 上免费，并有移动端配套应用（[仓库](https://github.com/nimbalyst/nimbalyst)）。它支持 Claude Code 和 Codex（OpenCode 等处于 alpha 阶段），用看板管理并行会话并提供可选的每会话 worktree，还内置了 Markdown、图表和线框图的可视化编辑器。官方说明兼容你现有的订阅或 API 密钥。如果你画原型、写文档的比重和写代码一样高，选它。
+
+### Paradev（原 Superset）：按任务分 worktree，支持 Mac 和 Linux
+
+[Paradev](https://paradev.com)（原名 Superset，MIT 许可，[仓库](https://github.com/ParadevAI/Paradev)）可运行 Claude Code、Codex、OpenCode、Gemini CLI、Cursor Agent 和自定义 CLI，每个任务拥有独立 worktree 和分支，不代理模型调用。桌面应用支持 macOS 和 Linux，官网写明暂不支持 Windows。单人本地免费；[Pro](https://paradev.com/pricing) 为每人每月 $20，增加远程机器、自动化和移动应用。如果你需要团队套餐且不用 Windows，可以选它。
+
+### CloudCLI（claudecodeui）：自托管网页界面
+
+[CloudCLI](https://cloudcli.ai) 也叫 Claude Code UI（[仓库](https://github.com/siteboon/claudecodeui)，AGPL-3.0），是面向 Claude Code、Cursor CLI、Codex 和 OpenCode 的浏览器界面。在装有 Node 22+ 的任意机器上运行 `npx @cloudcli-ai/cloudcli`，然后用笔记本或手机打开 3001 端口即可访问。托管版单个环境 €7/月起。如果你在家里的服务器或 VPS 上跑智能体，想通过浏览器远程操控，选它。
+
+### Zed：编辑器内置智能体面板中的 Claude
+
+[Zed](https://zed.dev)（开源，支持 macOS、Windows 和 Linux）通过 Agent Client Protocol 把 Claude 作为外部智能体接入。你从 ACP 注册表安装“Claude Agent”，运行 `/login` 选择 API 密钥或 Claude Code 登录即可（[Zed 文档](https://zed.dev/docs/ai/external-agents)）。该适配器[基于 Claude Agent SDK 构建](https://github.com/zed-industries/claude-agent-acp)，支持图片、diff、终端、子智能体、自定义斜杠命令、`/mcp` 和 `/plugin`。如果你本来就用 Zed 当编辑器，直接用它就行。由于走的是 SDK 而非交互式 CLI，会有与其他非终端客户端相同的限制；当然你随时可以在 Zed 终端里直接运行 `claude`，Zed 自己在 2026 年计费风波期间也曾给出这个建议（[Zed 博客](https://zed.dev/blog/anthropic-subscription-changes)）。
+
+### opcode（原 Claudia）：当作主力前先谨慎核对
+
+[opcode](https://github.com/winfunc/opcode)（AGPL-3.0，约 22,500 颗星）是最早的 Claude Code GUI 之一，提供会话浏览、自定义智能体、用量分析、MCP 管理、检查点和 `CLAUDE.md` 编辑器，支持 macOS、Windows 和 Linux。仓库在 2026 年 11 月仍有提交，但最后一次正式发布是 [2025 年 8 月 31 日的 v0.2.0](https://github.com/winfunc/opcode/releases)，README 仍写着可执行发行版“即将发布”，因此需要自行从源码构建。它诞生在并行 worktree 和官方桌面应用的多数新特性之前，适合做用量统计，但今天我们不建议把它当作日常主力。
+
+## 对比表
+
+核对于 2026 年 12 月 9 日。“Claude 套餐登录”指可以使用 Pro/Max/Ultra 订阅运行 Claude Code，而非只能用 API 密钥。
+
+| | 平台 | 许可证 | 价格 | Claude 套餐登录 | 并行 worktree | 手机端 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude 桌面应用 | macOS、Windows、Linux 测试版（Ubuntu/Debian） | 专有 | 应用免费，需付费 Claude 套餐 | 是（必需） | 是 | Claude 应用（云端会话、Remote Control） |
+| VS Code / JetBrains | IDE 支持的平台 | 专有 | 免费，需 Claude 套餐或 Console | 是 | 是（VS Code） | 无 |
+| claude.ai/code | 浏览器、iOS、Android | 专有 | 包含在付费套餐中 | 是 | 每会话一台云端虚拟机 | 是 |
+| Zuse | macOS、Windows x64、Linux x64/ARM64 | AGPL-3.0 | 本地免费（Beta）；Cloud 首周 $1，之后 $20/月 | 是，通过 claude CLI | 是 | 源码含客户端，未随发行版发布 |
+| Conductor | 仅 macOS | 专有 | 应用免费；云端需付费套餐 | 是 | 是 | iOS |
+| T3 Code | macOS、Windows、Linux、网页 | MIT | 免费 | 是 | 是 | iOS、Android |
+| Orca | macOS、Windows、Linux | MIT | 免费 | 是 | 是 | iOS、Android |
+| Nimbalyst | macOS、Windows、Linux | MIT | 个人免费 | 是（套餐或 API 密钥） | 是，可选 | 配套应用 |
+| Paradev | macOS、Linux | MIT | 免费；Pro $20/人/月 | 是 | 是 | Pro 套餐 |
+| CloudCLI | 任意浏览器（自托管） | AGPL-3.0 | 自托管免费；云端 €7/月起 | 是 | 文档未说明 | 浏览器 / PWA |
+| Zed | macOS、Windows、Linux | 开源 | 编辑器免费 | API 密钥或 Claude Code 登录 | 文档未说明 | 无 |
+| opcode | macOS、Windows、Linux（源码构建） | AGPL-3.0 | 免费 | 使用本机 CLI 登录 | 否 | 无 |
+
+## 如何选择
+
+1. **只用 Claude，且系统是 macOS、Windows、Ubuntu 或 Debian？** 安装 Claude 桌面应用，为每个会话开启 **Worktree**。已在终端里的会话运行 `/desktop` 就能迁过来。
+2. **整天泡在 VS Code 或 JetBrains IDE 里？** 直接装扩展，不必多开一个独立应用。
+3. **想在手机上派活？** GitHub 仓库用 claude.ai/code，必须留在自己电脑上的代码用 Remote Control。
+4. **同时还用 Codex、Cursor 或 OpenCode？** 选多智能体应用：全平台看 Zuse、T3 Code 或 Orca，Mac 用户还可以看 Conductor。
+5. **用 Fedora、Arch 或其他非 Debian 系 Linux？** Anthropic 建议用 CLI；GUI 方面可选 Zuse（提供 RPM 和 DEB）、T3 Code、Orca、Nimbalyst 和 Zed。
+6. **正式切换前**，先带着你的 hooks 和自定义命令跑完一个真实任务，确认它们都会触发——这正是 GUI 与终端差异最大的地方。
+
+## 结论
+
+- **大多数只用 Claude 的用户：** 选官方桌面应用。配合你本就需要的订阅免费使用，而且出自打造 Claude Code 的同一团队。
+- **编辑器优先：** 选 VS Code 或 JetBrains 扩展；如果主力编辑器是 Zed，就用 Zed。
+- **多智能体、全平台、开源：** 选 Zuse、T3 Code 或 Orca。如果你还想要价格公开的可选托管云端计算机，选 Zuse。
+- **Mac 用户且不介意闭源：** 选 Conductor。
+- **在服务器上跑智能体、用浏览器访问：** 选 CloudCLI。
+- **无论选哪款：** 始终通过 Claude Code 本身登录，切勿把 Claude 凭据交给第三方应用。

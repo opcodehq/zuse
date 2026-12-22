@@ -1,0 +1,211 @@
+---
+title: "OpenCode vs Zuse：开源编程智能体，还是多智能体工作区？"
+seoTitle: "OpenCode vs Zuse：编程智能体与多智能体工作区对比"
+description: "OpenCode 是一款 MIT 许可的终端与桌面编程智能体，支持 75+ 模型服务商；Zuse 是一款 AGPL 工作区，可并行运行 OpenCode 及其他智能体。"
+date: "2026-12-17"
+updated: "2026-12-17"
+category: "Guide"
+related: ["free-codex-alternatives", "switch-coding-agents-mid-task", "open-source-coding-agent-orchestrators"]
+timeToRead: "约 9 分钟"
+authorName: "Zuse 团队"
+authorRole: "产品与工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "对比", hex: "#c9f34e" }]
+faq:
+  - q: "可以在 Zuse 里使用 OpenCode 吗？"
+    a: "可以。Zuse 内置了 OpenCode 集成，会在你的电脑上运行一个私有的 opencode serve 进程。你可以保留原有的 OpenCode 服务商、模型、斜杠命令和技能，同时借助 Zuse 实现并行 worktree、diff 审查以及切换到其他智能体。"
+  - q: "OpenCode 免费吗？"
+    a: "免费。OpenCode CLI 和桌面应用免费且采用 MIT 许可。你只需为模型用量付费，方式包括自带 API 密钥、连接 ChatGPT 或 GitHub Copilot 等订阅、使用 OpenCode Console 按量计费额度，或选购每月 $10 起的可选 OpenCode Go 套餐。OpenCode 还限时提供轮换的免费模型。"
+  - q: "合上笔记本后，OpenCode 能在云端继续运行吗？"
+    a: "本地 OpenCode 运行在你自己的电脑或你管理的远程服务器（如通过 SSH 或容器）上。OpenCode Console 也提供处于抢先体验阶段的隔离沙箱托管智能体（例如通过其 Slack 集成）。Zuse Cloud 则在付费套餐中提供专用 Linux 计算机，首周 $1，之后每月 $20 起。"
+  - q: "Zuse 能在 Zuse Cloud 里运行 OpenCode 吗？"
+    a: "目前还不行。Zuse Cloud 当前在 GitHub 仓库上使用 Codex、Claude 或 Grok 账号登录。OpenCode 目前在 Zuse 中仅运行于你自己的本地电脑。"
+  - q: "OpenCode 和 Zuse 的许可证有什么区别？"
+    a: "OpenCode 采用宽松的 MIT 许可证；Zuse 采用 AGPL-3.0，如果你分发修改版本或通过网络对外提供服务，必须公开你的修改。"
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import WorktreeSplit from "@/components/blog/kit/WorktreeSplit.astro";
+
+**简短回答：** 如果你想要一款快速、MIT 许可、直连数十家模型服务商的终端或桌面编程智能体，选 **OpenCode**。如果你想在一个桌面工作区里用 Git worktree 并排运行多个不同智能体、在同一会话中随时切换智能体，或在合上笔记本后让任务继续在云端计算机上运行，选 **Zuse**。
+
+两者也可以配合使用：Zuse 内置了 OpenCode 集成，用 Zuse 不必放弃 OpenCode。两款工具都是开源的。Zuse 由我们团队开发。
+
+<AnswerTiles
+	label="哪款工具更适合你"
+	tiles={[
+		{ brand: "opencode", when: "常驻终端或 SSH 环境", pick: "OpenCode" },
+		{ brand: "zuse", when: "同时运行 Claude Code、Codex 等多个智能体", pick: "Zuse" },
+		{ icon: "plug", when: "需要 75+ 模型服务商或 MIT 许可", pick: "OpenCode" },
+		{ icon: "cloud", when: "合上笔记本后任务仍需继续", pick: "Zuse" },
+	]}
+/>
+
+## 智能体 vs 工作区：核心差异
+
+**编程智能体**是一个能读取仓库、编辑文件并执行 shell 命令来完成你所描述任务的程序。
+
+**OpenCode** 本身就是一款编程智能体。安装后接上模型服务商（如 Anthropic、OpenAI、本地模型或 OpenCode 自家网关），就能在终端或其桌面应用里直接对话干活。
+
+**Zuse** 则是替你运行编程智能体的工作区。Zuse 并不取代 Claude Code、Codex、Cursor 或 OpenCode，而是启动你电脑上已经装好的智能体，为每个任务分配独立的目录和时间线，并让你在同一个窗口里审查每一处改动。
+
+正因如此，两者表面看起来有不少重叠：都有桌面应用、都支持 Git worktree、都能看 diff。但在底层，OpenCode 专注做好一款多模型智能体，而 Zuse 专注在本地机器和云端之间编排多个智能体。
+
+<TickGrid
+	label="两款工具提供的能力"
+	columns={["OpenCode", "Zuse"]}
+	rows={[
+		{ name: "交互式终端界面（TUI）", cells: ["yes", "no"] },
+		{ name: "桌面应用（Mac、Windows、Linux）", cells: ["yes", "yes"] },
+		{ name: "直连 75+ 模型服务商", cells: ["yes", "no"] },
+		{ name: "运行 Claude Code、Codex、Cursor 和 OpenCode", cells: ["no", "yes"] },
+		{ name: "在同一会话中切换不同智能体", cells: ["no", "yes"] },
+		{ name: "托管云端计算机", cells: [{ state: "part", note: "Console 沙箱" }, { state: "yes", note: "付费套餐" }] },
+		{ name: "宽松的 MIT 许可证", cells: ["yes", "no"] },
+	]}
+/>
+
+## 你可以在 Zuse 里运行 OpenCode
+
+如果你已经很喜欢 OpenCode 的模型目录或自定义端点，完全不必二选一。
+
+Zuse 内置了[原生 OpenCode 集成](https://docs.zuse.sh/providers/opencode)。当你在 Zuse 中发起一个 OpenCode 会话时，Zuse 会在你的电脑上启动一个私有的 `opencode serve` 进程，并通过 OpenCode 自带的 HTTP 和事件协议与其通信，兼容 1.x 和 2.x 服务端版本。
+
+你在 OpenCode 中配好的一切都会保留：已连接的服务商、自定义 OpenAI 兼容或本地端点（如 vLLM 或 LM Studio）、OpenCode `/` 命令，以及位于 `.opencode/skills`、`.claude/skills`、`.agents/skills` 和 `~/.config/opencode/skills` 的技能。
+
+<StepFlow
+	label="在 Zuse 中运行 OpenCode"
+	steps={[
+		{ icon: "terminal", title: "安装", text: "安装 OpenCode CLI" },
+		{ icon: "plug", title: "连接", text: "选择模型或密钥" },
+		{ icon: "branch", title: "隔离", text: "打开 Zuse worktree", lit: true },
+		{ icon: "review", title: "审查", text: "在 diff 上逐行批注" },
+	]}
+/>
+
+当你想在同一个项目里把 OpenCode 与 Claude Code、Codex 并排使用，或想把卡住的 OpenCode 对话直接交给另一个智能体接着做而不必从头再来时，通过 Zuse 运行 OpenCode 很有价值。如果你只用 OpenCode 且偏爱终端，单独使用 OpenCode 更轻快、启动更快。
+
+## 模型、服务商与订阅
+
+这是两款工具采取截然相反路线的领域。
+
+**OpenCode** 直接对接模型服务商。其[服务商目录](https://opencode.ai/docs/)支持超过 75 家服务商，包括 Anthropic、OpenAI、Google、通过 Ollama 运行的本地模型以及自定义网关。你可以在终端运行 `/connect` 添加 API 密钥，或登录 ChatGPT、GitHub Copilot 等账号。
+
+OpenCode 还通过 [OpenCode Console](https://opencode.ai/docs/console/models/) 提供自营推理服务：
+
+- **免费模型：** 限时轮换开放的 $0 模型，无需 API 密钥即可体验 OpenCode。
+- **按量计费额度：** 一个 API 密钥即可调用精选商业和开放权重模型，从预付余额中按 Token 扣费。
+- **OpenCode Go：** 固定月费套餐（Go $10/月、Go Plus $40/月，或 Go Teams 每成员 $20/月），面向精选开放权重模型，采用滚动用量限额。
+
+**Zuse** 不出售模型 Token，也不捆绑模型订阅。本地可运行 [12 种内置智能体](https://docs.zuse.sh/providers)：Claude Code、Codex、Cursor、Devin、Grok、Hermes、Kiro、Muse Code、OpenCode、Pi、Oh My Pi 和 Antigravity，加上自有的 Zuse 智能体（支持 macOS 和 Linux，使用你的 ChatGPT 或 SuperGrok 订阅），并支持任何实现 **Agent Client Protocol（ACP）** 的智能体，让应用能够对接 Gemini CLI 或 GitHub Copilot 等工具。
+
+<Callout title="在私有代码上使用免费模型前请先检查数据政策">
+
+OpenCode 的免费档模型很适合上手试用，其中部分带有地区或每日限额。有些免费模型会使用你的提示词和代码来改进模型，因此在指向私有仓库前，请务必核对每个模型的数据政策。
+
+</Callout>
+
+## 终端、桌面端与移动端
+
+你平时习惯在哪里工作，往往直接决定了选择。
+
+**OpenCode** 立足终端。运行 `opencode` 即可打开全屏终端界面（TUI），在本地 shell 或通过 SSH 登录远程 Linux 服务器都能流畅运行。它也提供 macOS、Windows 和 Linux 桌面应用，支持多标签会话、diff 查看器和内置沙箱浏览器，方便智能体查看网页应用并截图。你还可以用 `opencode pair` 把终端会话桥接到浏览器，或用 `opencode acp` 将 OpenCode 接入兼容 ACP 的编辑器。
+
+**Zuse** 围绕原生桌面应用构建，支持 macOS（Apple 芯片和 Intel）、Windows x64 以及 Linux（x64 和 ARM64）。它没有交互式终端界面，但提供面向无显示器远程机器的无头 `zuse-cli` 以及位于 `code.zuse.sh` 的网页应用。Zuse 还在 App Store 提供了 [iPhone 和 iPad 应用](https://docs.zuse.sh/mobile)，通过端到端加密连接你配对的计算机。
+
+选择 Zuse 前有三个平台注意事项：
+
+- [Windows 安装包](https://docs.zuse.sh/start/install)尚未进行代码签名，首次启动时 Windows SmartScreen 会弹出提示。
+- Linux 构建面向 Ubuntu 24.04（glibc 2.39）或更新版本，需要 WebKitGTK 4.1 和可用的 Vulkan GPU 驱动。
+- Google Play 上暂未上架 Android 应用。
+
+## 并行任务与会话中途切换
+
+在一个仓库里跑一个智能体很简单；在同一个目录里同时跑两个，它们就会互相覆盖文件。
+
+标准解法是 **Git worktree**：为同一个仓库检出第二个工作目录并切到独立分支，每个智能体在各自的目录里工作，磁盘上互不干扰。
+
+<WorktreeSplit />
+
+**OpenCode** 支持并行会话、子智能体以及 Git worktree 工具（`worktree_create`、`worktree_list`、`worktree_remove`）。由于对话由 OpenCode 自身掌控，你随时可以用 `/models` 在同一会话里切换*模型*，按需换用更便宜或更强的模型。
+
+**Zuse** 在新建任意会话时都将 worktree 作为一级选项。选定 **Worktree** 后，Zuse 会自动创建分支与目录，并可自动执行项目的初始化命令（例如 `npm ci`）。每个任务都留在侧边栏里，各自拥有独立的对话、终端和 diff。
+
+Zuse 对多智能体用户更大的优势在于**智能体交接（agent handoff）**。当 Claude Code 在任务中途撞上订阅限额时，Zuse 会显示 **Usage limit reached** 提示条。你可以切到第二个账号，或者在同一会话里换用 Codex、OpenCode 等其他智能体。新智能体会收到之前的对话、工具调用和报错记录，直接在相同的文件和分支上接着做。
+
+底层它依然是一个新会话：第二个智能体看不到第一个智能体的私有推理过程，超长对话也会被精简，但你不必从零重新解释一遍任务。详见[智能体交接的工作原理](https://docs.zuse.sh/how-to/resume-with-another-provider)。
+
+## 代码审查与权限护栏
+
+两款工具都提供了控制智能体可执行操作的方法，也支持在合并前检查 **diff**（增删代码行清单）。
+
+**OpenCode** 内置两种智能体角色：**Build**（可编辑文件并运行命令的完全访问模式）和 **Plan**（默认限制文件修改，便于改动前先研究仓库）。OpenCode 的[默认权限](https://opencode.ai/docs/permissions/#defaults)仍允许 shell 操作，除非你在 `opencode.json` 中显式添加 `ask` 或 `deny` 规则。你可以为 shell 命令、文件读取和编辑编写有序权限规则；使用 OpenCode Console 的团队还能强制实施不可被覆盖的工作区级 `policies`。在 OpenCode 桌面应用中，你可以查看 diff 并逐行批注。
+
+**Zuse** 为每个会话提供三种访问模式：Plan 模式、**Ask for approval** 和 **Full access**。其 **Diff** 面板支持查看未提交改动、整个分支或仅智能体上一轮的改动，并可逐行批注直接反馈给智能体。
+
+准备交付时，Zuse 可提交、推送并创建 GitHub 拉取请求（依赖 GitHub CLI `gh`）。开启 [Auto-fix](https://docs.zuse.sh/how-to/local-complete-pull-request) 后，Zuse 会自动把失败的 CI 检查、审查评论和合并冲突回传给智能体处理；连续跟进五次后会自动停止，且绝不会自行强推或合并。
+
+## 合上笔记本后继续运行智能体
+
+笔记本一休眠，本地智能体就会立刻暂停。
+
+**OpenCode** 运行在安装它的本地环境，因此无人值守的本地任务通常跑在 Linux 主机、通过 SSH 连接的远程服务器或你自行维护的容器里。此外，OpenCode Console 还提供处于抢先体验阶段的隔离开发沙箱托管智能体，例如其 [Slack 集成](https://opencode.ai/console/integrations/slack)。
+
+**Zuse** 在付费套餐中内置 [Zuse Cloud](https://docs.zuse.sh/how-to/cloud-start-chat)。每个云端会话都会分到一台全新的隔离 Linux 计算机（Standard 为 4 vCPU / 16 GB 内存，Large 为 8 vCPU / 32 GB），直接对接你的 GitHub 仓库。你可以合上笔记本，用手机或浏览器查看进度，甚至直接从 Slack 发起云端会话。
+
+云端计算机在安静约 10 分钟后自动休眠，收到消息时唤醒，仅对唤醒时间计费。
+
+Zuse Cloud 目前有两条明确限制：
+
+- 仓库必须托管在 GitHub 上，且本地改动需先推送，云端会话才能看到。
+- 云端会话目前仅支持使用 **Codex**、**Claude** 或 **Grok** 账号登录，尚不能在 Zuse Cloud 中运行 OpenCode。
+
+## 定价与许可证
+
+如今在自己电脑上运行这两款应用都是 $0，但它们的许可证和付费档位截然不同。
+
+| | OpenCode | Zuse |
+| --- | --- | --- |
+| 源码许可证 | MIT（[GitHub](https://github.com/anomalyco/opencode)） | AGPL-3.0（[GitHub](https://github.com/opcodehq/zuse)） |
+| 本地应用 | $0 | Beta 期间 $0 |
+| 模型用量 | 自带密钥、Console 额度或 Go（$10 至 $40/月） | 仅限自带智能体订阅或密钥 |
+| 云端执行 | 自有服务器，或 Console 沙箱 | 首周 $1，之后 $20/月（160 vCPU 小时） |
+| 更高云端档位 | 无 | Cloud Max $50/月（400 vCPU 小时），最高可扩至 4 倍 |
+
+Zuse Cloud 中的 1 个 **vCPU 小时**代表 1 颗虚拟 CPU 唤醒运行 1 小时。$20/月的 Cloud 套餐包含每月 160 vCPU 小时，相当于 Standard 机型（4 vCPU / 16 GB）唤醒 40 小时，或 Large 机型（8 vCPU / 32 GB）唤醒 20 小时。超出部分按每 vCPU 小时 $0.125 计费（Standard $0.50/小时，Large $1/小时），默认设有 $25 的月度超额上限且可自行调整。详见 [Zuse 定价](/zh-Hans/pricing)与[云端计费文档](https://docs.zuse.sh/how-to/cloud-plans-billing)。
+
+许可证差异主要在你打算修改并分发工具本身，或公司限制强传染性许可证时才重要。MIT 允许你自由构建闭源衍生品；AGPL-3.0 要求你在分发修改版或通过网络向他人提供服务时公开修改。使用其中任意一款工具编写你自己的专有软件均不受影响。
+
+## 哪些人应该选 OpenCode 而不是 Zuse
+
+满足以下任意一条，直接用 OpenCode 即可，不必上 Zuse：
+
+1. **你在终端或 SSH 里工作。** Zuse 是桌面和网页工作区，不是终端界面。
+2. **你需要 MIT 许可证。** Zuse 采用 AGPL-3.0，部分公司不允许使用。
+3. **你想要一款自带 75+ 模型服务商和内置模型计费的单一智能体。** OpenCode 开箱即支持免费模型、API 密钥、本地模型和 OpenCode Go，无需额外安装多个 CLI。
+4. **你需要内置浏览器来检查网页应用。** OpenCode 桌面应用自带隔离沙箱浏览器，便于做视觉检查。
+5. **你需要永久免费的本地价格承诺。** Zuse 本地应用目前处于 Beta 免费期，并非永久定价承诺。
+6. **你需要在 GitLab、Bitbucket 上跑云端任务，或在云端运行 OpenCode 本身。** Zuse Cloud 目前仅限 GitHub 仓库以及 Codex、Claude 或 Grok 账号。
+
+## 十分钟同时试完两款工具
+
+两款工具操作的都是普通 Git 仓库，你可以在同一个项目上零锁定试对比。先提交或暂存当前改动：
+
+1. **安装 OpenCode** 并在终端里试一个小任务：
+
+   ```bash
+   curl -fsSL https://opencode.ai/install | bash
+   cd your-project
+   opencode
+   ```
+
+   运行 `/connect` 添加服务商，或 `/models` 选择模型，让它解释一个模块或修复一个小 bug。
+
+2. 按照[安装指南](https://docs.zuse.sh/start/install)**安装 Zuse**，并打开同一个仓库。
+3. **检查 Settings → Providers & accounts。** Zuse 会检测到 OpenCode 以及你已安装的其他智能体（如 Claude Code 或 Codex）。
+4. **并排打开两个 Worktree 会话。** 如果你还安装并登录了第二个智能体（例如 Claude Code 或 Codex），一个会话跑 OpenCode、另一个跑该智能体；否则就用不同模型并排开两个 OpenCode Worktree 会话。交给它们同一个 bug 修复任务，在 **Diff** 面板里对比两份改动，留下你更满意的分支。
+
+如果你习惯守在一个终端里、喜欢 OpenCode 的轻快，继续用 OpenCode 就对了。如果你发现自己经常在多个智能体、worktree 和拉取请求之间来回切换，Zuse 能把它们收拢到同一个工作区里，同时完全不必丢下 OpenCode。

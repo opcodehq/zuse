@@ -84,13 +84,13 @@ const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
 					<!-- A few Interns sitting on the window, watching the pointer -->
 					<Perch client:visible seats="hero" />
 					<div class="glass-frame">
-						<!-- Rendered in the browser only: the demo's timestamps come from the current time -->
+						<!-- Rendered in the browser once idle: the demo's timestamps come from the current time -->
 						<div class="inner min-h-[720px]">
-							<AppDemo client:only="react" locale={locale} messages={demoMessages} />
+							<AppDemo client:idle locale={locale} messages={demoMessages} />
 						</div>
 					</div>
 					<!-- The same chat on iPhone, off the window's right edge, clear of the composer -->
-					<div class="pointer-events-none absolute top-[56px] -right-[256px] hidden w-[300px] xl:block">
+					<div aria-hidden="true" class="pointer-events-none absolute top-[56px] -right-[256px] hidden w-[300px] xl:block">
 						<HeroPhone client:visible />
 					</div>
 				</div>
