@@ -3,6 +3,7 @@ title: "Codex app on Linux and Windows: the official app, the CLI and other GUIs
 seoTitle: "Codex Desktop App for Linux and Windows: Download"
 description: "Yes: Codex runs in the ChatGPT desktop app on Windows, and in preview on Linux for Ubuntu, Debian, Fedora and Arch. Download links and install steps."
 date: "2026-12-09"
+updated: "2026-12-22"
 category: "Guide"
 related: ["switch-coding-agents-mid-task", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "git-worktrees-for-every-chat"]
 timeToRead: "11 min read"
@@ -23,6 +24,8 @@ faq:
     a: "The Linux sandbox uses bwrap. Install it with sudo apt install bubblewrap or sudo dnf install bubblewrap. On Ubuntu 24.04 you may also need to load the bwrap-userns-restrict AppArmor profile from the apparmor-profiles package."
   - q: "How do I sign in to Codex on a headless Linux server?"
     a: "Enable device code login in your ChatGPT security settings, then run codex login --device-auth, open the link on any device and enter the code. Alternatives are copying ~/.codex/auth.json from a machine that has signed in, or forwarding port 1455 over SSH."
+  - q: "Can I use the Codex desktop app or CLI over SSH?"
+    a: "Yes. On a remote Linux server, run the Codex CLI over SSH with codex login --device-auth or port forwarding on port 1455, inside tmux or zellij. For a desktop GUI backed by an SSH host, OpenAI documents Remote Connections for the desktop app, and Zuse, T3 Code, Orca and Emdash Classic all support remote machines over SSH."
   - q: "What is missing from the Linux Codex app?"
     a: "OpenAI's docs say Computer Use is not yet available on Linux, native Wayland is experimental, and mobile remote control is documented for Mac and Windows hosts. Other distributions may work but are not formally supported."
   - q: "Can I use Codex for free on Linux or Windows?"
@@ -35,7 +38,7 @@ faq:
 
 **Short answer:** Yes, there is an official Codex app for both. Since July 2026 the Codex app is part of the **ChatGPT desktop app**, which runs on macOS and Windows and, since 11 August 2026, on **Linux in preview** (Ubuntu, Debian, Fedora and Arch, x64 and ARM64). On Windows it runs natively in PowerShell with its own sandbox, so you do not need WSL. If you are on another distro, a headless server, or you want to run Codex next to Claude Code and other agents, use the **Codex CLI**, the **VS Code extension**, **Codex Cloud** in the browser, or a third-party GUI such as [Zuse](/), T3 Code, Orca or Emdash Classic that drives the CLI you already signed in to.
 
-We build Zuse, so read the third-party section as a vendor's view and follow the links. Everything about Codex links to OpenAI's docs at [learn.chatgpt.com](https://learn.chatgpt.com/docs/app) (the old developers.openai.com/codex URLs redirect there), fetched on 9 December 2026. The latest stable CLI at the time of writing is [0.175.0](https://github.com/openai/codex/releases).
+We build Zuse, so read the third-party section as a vendor's view and follow the links. Everything about Codex links to OpenAI's docs at [learn.chatgpt.com](https://learn.chatgpt.com/docs/app) (the old developers.openai.com/codex URLs redirect there), checked on 9 December 2026 (updated 22 December 2026). The latest stable CLI at the time of writing is [0.175.0](https://github.com/openai/codex/releases).
 
 ## What OpenAI ships on each platform
 
@@ -101,9 +104,9 @@ What users ran into in the [launch thread](https://community.openai.com/t/codex-
 - **Packaging requests.** Users on NixOS and other distros asked for Flatpak or AppImage.
 - **Disk use.** One open issue reports the Linux app's Codex mode [leaving behind about 24.6 GB of staging directories](https://github.com/openai/codex/issues/56860). Check `du -sh ~/.codex` if your disk fills up.
 
-## Install the Codex app on Windows
+## Install the Codex desktop app for Windows
 
-Get the [ChatGPT desktop app for Windows](https://learn.chatgpt.com/docs/windows/windows-app) from the Microsoft Store, or from a terminal:
+Get the [ChatGPT desktop app for Windows](https://learn.chatgpt.com/docs/windows/windows-app) (the official Codex desktop app for Windows) from the Microsoft Store, or from a terminal:
 
 ```powershell
 winget install --id 9PLM9XGG6VKS -s msstore
@@ -151,7 +154,24 @@ Install natively on Windows, from a new PowerShell window:
 powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
 ```
 
-`npm install -g @openai/codex` works on both. Re-running the installer updates it. To run the CLI inside WSL2 instead, run `wsl --install` from an elevated PowerShell, then use the Linux installer inside the distro, and keep repositories under `~/code` rather than `/mnt/c` for speed ([WSL docs](https://learn.chatgpt.com/docs/windows/wsl)).
+`npm install -g @openai/codex` works on both. Re-running the installer updates it.
+
+### Codex CLI in WSL2 on Windows
+
+You do not need WSL to run the Codex CLI on Windows, since it runs natively in PowerShell. If your repositories and Linux tooling already live in WSL, use **WSL2** (WSL1 stopped being supported in Codex 0.115 when the Linux sandbox moved to `bubblewrap`):
+
+1. Install WSL2 from an elevated PowerShell with `wsl --install`.
+2. Inside your WSL2 distro, install the CLI with the Linux installer (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and install `bubblewrap` (`sudo apt install bubblewrap`) so the Linux sandbox works without warnings.
+3. Keep repositories under `~/code` inside WSL rather than `/mnt/c` for speed ([WSL docs](https://learn.chatgpt.com/docs/windows/wsl)).
+4. If you also use the Windows desktop app and want to share config, auth and session history, point WSL at the Windows folder with `export CODEX_HOME="/mnt/c/Users/<windows-user>/.codex"`.
+
+### Codex desktop and CLI over SSH
+
+When your code lives on a remote Linux server or devbox, you have three options depending on whether you want a terminal or a desktop UI:
+
+- **Codex CLI over SSH.** SSH into the server and sign in with `codex login --device-auth`, forward the OAuth callback port (`ssh -L 1455:localhost:1455 user@remote`), or copy `~/.codex/auth.json` as shown below. Run Codex inside `tmux` or `zellij` so a dropped SSH connection does not kill a long turn.
+- **ChatGPT desktop app remote connections.** OpenAI documents [Remote Connections](https://learn.chatgpt.com/docs/remote-connections) for connecting the desktop app and steering remote sessions across devices.
+- **Third-party Codex desktop GUIs over SSH.** If you want a desktop window on Linux or Windows driving the Codex CLI on an SSH host, [Zuse](https://docs.zuse.sh/remote/other-computers) connects to remote computers over SSH (or via `zuse serve`), T3 Code connects over SSH, LAN, Tailscale or T3 Connect via `t3 up`, and Orca and Emdash Classic both support SSH hosts.
 
 ### Sign in with your ChatGPT plan
 
