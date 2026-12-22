@@ -13960,7 +13960,8 @@ impl Composer {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let result = delivery.send().await;
+            let executor = cx.background_executor().clone();
+            let result = delivery.send(executor).await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
             })
@@ -17417,7 +17418,7 @@ impl InputAnswerDelivery {
         }
     }
 
-    async fn send(self) -> Result<(), String> {
+    async fn send(self, executor: gpui::BackgroundExecutor) -> Result<(), String> {
         match self {
             Self::Engine(engine, params) => engine
                 .client()
@@ -17427,18 +17428,25 @@ impl InputAnswerDelivery {
                 .map_err(|error| error.to_string()),
             Self::Cloud(target, request) => {
                 let command = request["commandId"].clone();
-                let value = target
-                    .controller
-                    .client()
-                    .call_scoped(
-                        methods::CLOUD_TASK_COMMAND,
-                        serde_json::json!({"workspaceId": target.workspace,
-                            "expectedAccountId": target.subject,
-                            "expectedOrganizationId": target.organization,
-                            "request": request}),
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let params = serde_json::json!({"workspaceId": target.workspace,
+                    "expectedAccountId": target.subject,
+                    "expectedOrganizationId": target.organization,
+                    "request": request});
+                // Delivered like a message: the same command id until the
+                // server admits it, across a restart, a deploy or a new
+                // computer still registering the conversation.
+                let value = crate::cloud_delivery::deliver(
+                    || {
+                        target
+                            .controller
+                            .client()
+                            .call_scoped(methods::CLOUD_TASK_COMMAND, params.clone())
+                    },
+                    |wait| executor.timer(wait),
+                    || executor.now(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
                 let admitted = value["accountId"] == target.subject.as_str()
                     && value["organizationId"].as_str() == target.organization.as_deref()
                     && value["data"]["commandId"] == command
