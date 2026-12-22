@@ -818,7 +818,13 @@ impl World {
                 self.machine = Machine::Running;
             }
             Step::Sleep { .. } => self.power_off(Machine::Asleep),
-            Step::Remove => self.power_off(Machine::Absent),
+            Step::Remove => {
+                assert!(
+                    self.machine == Machine::Absent || self.storage != Storage::Enrolled,
+                    "removed a machine with work that is in no archive"
+                );
+                self.power_off(Machine::Absent);
+            }
             Step::Capture => {
                 assert_ne!(self.runtime, Runtime::Serving, "captured while it works");
                 self.storage = Storage::Captured;
@@ -865,7 +871,7 @@ impl World {
 /// Runs one computer through random wishes while calls fail, replies are
 /// lost and runtimes die, then lets the trouble end and checks that it
 /// arrives where it is wanted.
-fn simulate(seed: u64) {
+fn simulate(seed: u64, trail: &mut Vec<String>) {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut world = World {
         machine: Machine::Absent,
@@ -918,6 +924,17 @@ fn simulate(seed: u64) {
             last_wish = Some(wish);
         }
         let decision = step(&record.desired, &record.observed, now);
+        trail.push(format!(
+            "{:>6}s wants {:?} until {}s, there {:?}/{:?}/{:?}: {:?} {:?}",
+            (now - NOW) / 1_000,
+            record.desired.presence,
+            (record.desired.awake_until - NOW) / 1_000,
+            world.machine,
+            world.runtime,
+            world.storage,
+            decision.because,
+            decision.step,
+        ));
         if let Because::StepOver(cause) = decision.because {
             record.failed(cause, now);
             continue;
@@ -1034,9 +1051,22 @@ fn simulate(seed: u64) {
 
 #[test]
 fn whatever_fails_on_the_way_a_computer_ends_as_wanted() {
+    let mut wrong = 0;
     for seed in 1..=3_000 {
-        simulate(seed);
+        let mut trail = Vec::new();
+        let run = std::panic::AssertUnwindSafe(|| simulate(seed, &mut trail));
+        if std::panic::catch_unwind(run).is_err() {
+            wrong += 1;
+            if wrong <= 3 {
+                let from = trail.len().saturating_sub(40);
+                println!(
+                    "seed {seed}, its last decisions:\n{}",
+                    trail[from..].join("\n")
+                );
+            }
+        }
     }
+    assert_eq!(wrong, 0, "runs that ended wrong");
 }
 
 #[test]
