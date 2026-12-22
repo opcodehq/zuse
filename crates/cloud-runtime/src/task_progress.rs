@@ -989,16 +989,18 @@ mod tests {
     /// update swap replaced it. `ack`: the receipt its mailbox saved (`None`:
     /// still admitting). `claimed`: a drain marked it processed (the swap
     /// fell between drain and turn start).
-    async fn swapped_after_admission(
+    async fn restarted_after_admission(
         dir: &Path,
         ack: Option<&str>,
         claimed: bool,
+        boot: &CloudRuntimeBootstrap,
+        start: Start,
     ) -> (Arc<EngineCore>, Arc<Publisher>) {
         let core = setup(dir).await;
         let database = EngineProfile::legacy_personal(dir, "owner")
             .store_root()
             .join("docs.sqlite3");
-        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let progress = Publisher::open(&database, &self::boot(), &core).unwrap();
         let payload = payload(dir);
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
@@ -1030,9 +1032,15 @@ mod tests {
         drop(core);
         drop(progress);
         let reopened = setup(dir).await;
-        let progress =
-            Publisher::open_with(&database, &boot(), &reopened, Start::AfterUpdateSwap).unwrap();
+        let progress = Publisher::open_with(&database, boot, &reopened, start).unwrap();
         (reopened, progress)
+    }
+    async fn swapped_after_admission(
+        dir: &Path,
+        ack: Option<&str>,
+        claimed: bool,
+    ) -> (Arc<EngineCore>, Arc<Publisher>) {
+        restarted_after_admission(dir, ack, claimed, &boot(), Start::AfterUpdateSwap).await
     }
     fn progress_state(progress: &Publisher) -> String {
         progress
@@ -1042,6 +1050,149 @@ mod tests {
                 r.get(0)
             })
             .unwrap()
+    }
+    /// The next generation of the same computer, from a server that keeps what
+    /// it had.
+    fn next_boot() -> CloudRuntimeBootstrap {
+        let mut next = boot();
+        next.runtime_generation = 2;
+        next.extra.insert(
+            zuse_protocol::cloud_task_commands::REDELIVER_FIELD.into(),
+            json!(true),
+        );
+        next
+    }
+    type Answer = fn(&Value) -> (axum::http::StatusCode, Value);
+    /// A server that answers every report with `answer`.
+    async fn server(
+        answer: Answer,
+    ) -> (
+        Authority,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let kept = seen.clone();
+        let app = axum::Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/commands/progress",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let kept = kept.clone();
+                async move {
+                    kept.lock().unwrap().push(body.clone());
+                    let (status, body) = answer(&body);
+                    (status, axum::Json(body))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (authority, seen, task)
+    }
+    async fn confirmed_then_drained(core: &Arc<EngineCore>, progress: &Publisher, answer: Answer) {
+        let (authority, _, task) = server(answer).await;
+        let (_boot, updates) = watch::channel(next_boot());
+        progress
+            .confirm_carried(&authority, &updates, &CancellationToken::new())
+            .await
+            .unwrap();
+        task.abort();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+        for _ in 0..200 {
+            if !matches!(progress_state(progress).as_str(), "starting" | "running") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    fn accepted(body: &Value) -> (axum::http::StatusCode, Value) {
+        (
+            axum::http::StatusCode::OK,
+            json!({"commandId":body["commandId"],"revision":body["revision"]}),
+        )
+    }
+    /// INVARIANT MSG-9: a computer that crashed with a message no agent got
+    /// runs it once after it starts again, when the server kept it.
+    #[tokio::test]
+    async fn a_crash_before_the_claim_runs_the_message_once_when_the_server_kept_it() {
+        for ack in [Some("applied"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, progress) =
+                restarted_after_admission(dir.path(), ack, false, &next_boot(), Start::Redeliver)
+                    .await;
+            assert_eq!(progress_state(&progress), "starting", "{ack:?}");
+            confirmed_then_drained(&core, &progress, accepted).await;
+            assert_eq!(progress_state(&progress), "completed", "{ack:?}");
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-10: the server ended it while the computer was away and
+    /// may have offered it again, so it must not run here too. The same when
+    /// the server takes no report for it any more.
+    #[tokio::test]
+    async fn a_message_the_server_gave_up_never_runs_after_a_crash() {
+        let ended: Answer = |body| {
+            (
+                axum::http::StatusCode::OK,
+                json!({"commandId":body["commandId"],"revision":1,"state":"outcome-unknown","terminal":true,"superseded":true}),
+            )
+        };
+        let fenced: Answer = |_| {
+            (
+                axum::http::StatusCode::CONFLICT,
+                json!({"error":"cloud_task_progress_runtime_fenced"}),
+            )
+        };
+        for answer in [ended, fenced] {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, progress) = restarted_after_admission(
+                dir.path(),
+                Some("applied"),
+                false,
+                &next_boot(),
+                Start::Redeliver,
+            )
+            .await;
+            confirmed_then_drained(&core, &progress, answer).await;
+            assert_eq!(progress_state(&progress), "outcome-unknown");
+            let doc = core.chat_runtime.reopen("session").unwrap();
+            assert!(doc.doc().read_entries().unwrap().is_empty(), "it never ran");
+            assert!(
+                progress.next().unwrap().is_none(),
+                "nothing holds up the reports after it"
+            );
+            core.shutdown().await;
+        }
+    }
+    /// INVARIANT MSG-12: a claimed message may have run. It is reported
+    /// interrupted under the new generation, never run again by itself. Its
+    /// next attempt takes over the message id.
+    #[tokio::test]
+    async fn a_crash_after_the_claim_reports_the_message_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, progress) = restarted_after_admission(
+            dir.path(),
+            Some("applied"),
+            true,
+            &next_boot(),
+            Start::Redeliver,
+        )
+        .await;
+        assert_eq!(progress_state(&progress), "outcome-unknown");
+        let (authority, seen, task) = server(accepted).await;
+        progress.flush(&authority, &next_boot()).await.unwrap();
+        task.abort();
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last["state"], "outcome-unknown");
+        assert_eq!(last["errorCode"], "runtime-process-lost");
+        let mut again = payload(dir.path());
+        again.command_id = "message:2".into();
+        progress.register(&again, "hmac-sha256:again").unwrap();
+        core.shutdown().await;
     }
     /// INVARIANT UPD-20 (ZUSE-303, 2026-12-22: an image message sent seconds
     /// before an in-place update never ran and got no reply): the swap lands
