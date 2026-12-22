@@ -166,7 +166,12 @@ def seed_scope(scope, key):
 
 def write_target():
     personal = seed_scope(None, "personal")
-    team = seed_scope(WORKSPACE, "team")
+    try:
+        team = seed_scope(WORKSPACE, "team")
+    except RuntimeError as error:
+        # The team flows then fail naming their project; the rest still run.
+        print(f"warning: the fixture team is not ready: {error}", flush=True)
+        team = "project_team_not_seeded"
     python = shlex.quote(sys.executable)
     script = shlex.quote(str(Path(__file__).resolve()))
     target = {
