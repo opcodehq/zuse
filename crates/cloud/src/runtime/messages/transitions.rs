@@ -184,7 +184,7 @@ pub(in crate::runtime) async fn delivered_tx(
         AcknowledgmentState::Expired => ("cancelled", "command-expired"),
         AcknowledgmentState::OutcomeUnknown => ("outcome-unknown", "delivery-outcome-unknown"),
     };
-    sqlx::query(&format!("UPDATE zuse_rust_task_command_execution SET state=$3,error_code=$4,unknown_reviewed=($3='outcome-unknown'),notice_open=($3='outcome-unknown'),finished_at=$5,updated_at=$5 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$6 AND state IN {OPEN}"))
+    sqlx::query(&format!("UPDATE zuse_rust_task_command_execution SET state=$3,error_code=$4,unknown_reviewed=($3='outcome-unknown'),notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),finished_at=$5,updated_at=$5 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$6 AND state IN {OPEN}"))
         .bind(workspace).bind(&ack.command_id).bind(state).bind(code).bind(now).bind(&ack.fingerprint).execute(conn).await?;
     Ok(())
 }
@@ -226,7 +226,7 @@ pub(in crate::runtime) async fn report_tx(
         Failed => "failed",
         OutcomeUnknown => "outcome-unknown",
     };
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=($3='outcome-unknown') WHERE workspace_id=$1 AND command_id=$2")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END,started_at=CASE WHEN $3 IN ('running','waiting-input') THEN COALESCE(started_at,$8) ELSE started_at END,finished_at=CASE WHEN $10 THEN $8 END,unknown_reviewed=unknown_reviewed OR $3='outcome-unknown',notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')) WHERE workspace_id=$1 AND command_id=$2")
         .bind(workspace).bind(report.command).bind(state).bind(report.revision).bind(report.digest).bind(report.turn).bind(report.code)
         .bind(now).bind(report.unchanged).bind(report.state.terminal()).execute(conn).await?;
     Ok(state)
@@ -263,13 +263,13 @@ pub(in crate::runtime) async fn lost_tx(
                 .bind(workspace).bind(now).bind("runtime-process-lost").fetch_all(conn).await?
         }
         Lost::Stalled { command } => {
-            sqlx::query_as(&format!("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$4,finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND command_id=$3 AND state IN ('starting','running') {RETURNING}"))
+            sqlx::query_as(&format!("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$4,notice_open=(message_id IS NOT NULL),finished_at=$2,updated_at=$2 WHERE workspace_id=$1 AND command_id=$3 AND state IN ('starting','running') {RETURNING}"))
                 .bind(workspace).bind(now).bind(command).bind(FailureClass::Stalled.as_str()).fetch_all(conn).await?
         }
     })
 }
 
-/// Someone dismissed an interrupted message or sent past it. Repeating it, or
+/// Someone dismissed a failed or interrupted message. Repeating it, or
 /// naming one that needs nothing, changes nothing. False when the
 /// conversation has no such command.
 pub(in crate::runtime) async fn dismiss_tx(
@@ -279,7 +279,7 @@ pub(in crate::runtime) async fn dismiss_tx(
     command: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=true,notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state='outcome-unknown' AND (notice_open OR NOT unknown_reviewed)")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state='outcome-unknown'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
         .bind(workspace).bind(session).bind(command).bind(now).execute(&mut *conn).await?;
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3)")
         .bind(workspace).bind(session).bind(command).fetch_one(conn).await?)

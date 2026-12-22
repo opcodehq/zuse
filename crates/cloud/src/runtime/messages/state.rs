@@ -1,6 +1,6 @@
 //! What a message is doing, derived from its stored facts.
 use super::held;
-use zuse_protocol::cloud_task_commands::MessageState;
+use zuse_protocol::messages::{MessageState, held as reasons};
 
 /// The latest attempt to run a message, as stored.
 #[derive(Clone, Copy, Debug)]
@@ -42,16 +42,16 @@ pub(super) fn state_of(facts: &Facts) -> Shown {
     };
     match facts.row {
         Some("deleted") => return at(MessageState::Cancelled),
-        Some("carried") => return held("moving-to-another-computer"),
+        Some("carried") => return held(reasons::MOVING),
         Some("queued") => {
             return if facts.editing {
-                held("being-edited")
+                held(reasons::BEING_EDITED)
             } else if facts.behind {
-                held("earlier-message")
+                held(reasons::EARLIER_MESSAGE)
             } else if let Some(code) = facts.held {
                 held(held::reason(code))
             } else if facts.turn_running {
-                held("turn-running")
+                held(reasons::TURN_RUNNING)
             } else {
                 at(MessageState::Accepted)
             };

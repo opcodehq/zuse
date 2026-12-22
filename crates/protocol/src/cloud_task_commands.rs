@@ -264,61 +264,7 @@ impl Input {
         }
     }
 }
-/// `messageRecordVersion` in a history read that carries
-/// [`MessageRecord`]s as `messages`.
-pub const MESSAGE_RECORD_VERSION: u32 = 1;
-/// Where one message is. Text a reader does not know reads as `Other`, shown
-/// as sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MessageState {
-    /// The server has it and will send it.
-    Accepted,
-    /// The server has it and it waits; `heldReason` says for what.
-    Held,
-    /// The computer has it and has not started.
-    Delivered,
-    Started,
-    Finished,
-    Failed,
-    /// Removed or stopped before it did anything, or stopped by a person.
-    Cancelled,
-    /// The computer lost it part way; it may have done some of its work.
-    Interrupted,
-    #[serde(other)]
-    Other,
-}
-/// One message a person, chat app or thread sent, from the moment the server
-/// accepted it. The server is its only writer.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageRecord {
-    pub message_id: String,
-    pub session_id: String,
-    pub state: MessageState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_reason: Option<String>,
-    /// Why it failed or was interrupted: a
-    /// [`crate::failure_class::FailureClass`], never the provider's text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome_code: Option<String>,
-    pub waiting_for_person: bool,
-    pub attempt: u32,
-    pub revision: i64,
-    /// Set only while it can be moved or edited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    pub accepted_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivered_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<i64>,
-    pub input: Input,
-}
+pub use crate::messages::{MESSAGE_RECORD_VERSION, MessageRecord, MessageState};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -351,6 +297,10 @@ pub enum Action {
         input: Input,
         #[serde(default)]
         hold_for_turn_end: bool,
+        /// Into the running turn when there is one it fits. A server that
+        /// does not know this field leaves the message queued.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        join_turn: bool,
     },
     #[serde(rename_all = "camelCase")]
     Edit {
@@ -388,6 +338,12 @@ pub enum Action {
     PauseQueue { paused: bool },
     #[serde(rename_all = "camelCase")]
     ReviewUnknown { interrupted_command_id: String },
+    /// Try a failed or interrupted message again, as its next attempt.
+    #[serde(rename_all = "camelCase")]
+    Retry { message_id: String },
+    /// Stop showing a failed or interrupted message as open.
+    #[serde(rename_all = "camelCase")]
+    Dismiss { message_id: String },
     #[serde(rename_all = "camelCase")]
     BeginEdit {
         queue_id: String,

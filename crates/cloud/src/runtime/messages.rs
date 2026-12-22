@@ -15,6 +15,7 @@
 //! mailbox call it with what they learned.
 pub(in crate::runtime) use super::task_commands::{authorized_actor, context, error};
 use super::*;
+use zuse_protocol::cloud_task_commands as wire;
 
 mod accept;
 pub(in crate::runtime) mod held;
@@ -25,6 +26,6 @@ pub(in crate::runtime) mod transitions;
 #[cfg(test)]
 mod writers_lint;
 
-pub(in crate::runtime) use accept::{Accepted, input_of, is_message};
+pub(in crate::runtime) use accept::{Accepted, input_of, is_message, named};
 pub use accept::{NewMessage, Origin};
 pub const MIGRATION: &str = include_str!("../../migrations/0116_message_record.sql");

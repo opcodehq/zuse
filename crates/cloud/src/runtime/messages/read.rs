@@ -3,9 +3,31 @@ use super::*;
 use state::{Attempt, Facts, state_of};
 use zuse_protocol::cloud_task_commands::{Input, MessageRecord, MessageState};
 use zuse_protocol::failure_class::FailureClass;
+use zuse_protocol::messages::MessageReceipt;
 
 /// Messages one read returns, besides everything still waiting.
 const RECENT: i64 = 64;
+
+/// [`state_of`] the stored rows.
+fn shown(
+    message: Option<&Value>,
+    attempt: Option<&Value>,
+    behind: bool,
+    turn_running: bool,
+) -> state::Shown {
+    state_of(&Facts {
+        row: message.and_then(|message| message["state"].as_str()),
+        held: message.and_then(|message| message["held_reason"].as_str()),
+        editing: message.is_some_and(|message| message["edit_lease_hash"].is_string()),
+        behind,
+        turn_running,
+        attempt: attempt.map(|attempt| Attempt {
+            state: attempt["state"].as_str().unwrap_or_default(),
+            delivered: attempt["delivered_at"].is_i64(),
+            code: attempt["error_code"].as_str(),
+        }),
+    })
+}
 
 impl RuntimeControl {
     /// The conversation's newest messages and all its waiting ones, in the
@@ -68,21 +90,15 @@ impl RuntimeControl {
                 )
             };
             let code = attempt.and_then(|attempt| attempt["error_code"].as_str());
-            let shown = state_of(&Facts {
-                row: message.and_then(|message| message["state"].as_str()),
-                held: message.and_then(|message| message["held_reason"].as_str()),
-                editing: message.is_some_and(|message| message["edit_lease_hash"].is_string()),
-                behind: waiting.is_some_and(|message| {
+            let shown = shown(
+                message,
+                attempt,
+                waiting.is_some_and(|message| {
                     let (position, queue) = place(message);
                     first != Some((position, queue.as_deref()))
                 }),
                 turn_running,
-                attempt: attempt.map(|attempt| Attempt {
-                    state: attempt["state"].as_str().unwrap_or_default(),
-                    delivered: attempt["delivered_at"].is_i64(),
-                    code,
-                }),
-            });
+            );
             records.push(MessageRecord {
                 message_id: required(source, "message_id")?.to_owned(),
                 session_id: session.to_owned(),
@@ -99,8 +115,14 @@ impl RuntimeControl {
                 attempt: at(message, "attempt")
                     .and_then(|attempt| u32::try_from(attempt).ok())
                     .unwrap_or(1),
+                retry_cause: message
+                    .and_then(|message| message["retry_cause"].as_str())
+                    .map(str::to_owned),
+                notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true),
+                can_retry: false,
                 revision: at(message, "revision").unwrap_or(1),
                 position: at(waiting, "position"),
+                queue_id: waiting.and_then(|message| place(message).1),
                 turn_id: attempt
                     .and_then(|attempt| attempt["turn_id"].as_str())
                     .map(str::to_owned),
@@ -122,6 +144,37 @@ impl RuntimeControl {
         let sent = records.iter().filter(|r| r.position.is_none()).count();
         records.drain(..sent.saturating_sub(RECENT as usize));
         Ok(records)
+    }
+
+    /// What a request answers about the message it named by its message or
+    /// queue id.
+    pub(in crate::runtime) async fn message_receipt_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        session: &str,
+        key: &str,
+    ) -> Result<Option<MessageReceipt>, ApiError> {
+        let found: Option<(Value, Option<Value>, bool, bool)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e),
+              EXISTS(SELECT 1 FROM zuse_rust_task_command_queue b WHERE b.workspace_id=q.workspace_id AND b.session_id=q.session_id AND b.state='queued' AND (b.position,b.queue_id)<(q.position,q.queue_id)),
+              EXISTS(SELECT 1 FROM zuse_rust_task_command_execution r WHERE r.workspace_id=q.workspace_id AND r.session_id=q.session_id AND r.message_id IS NOT NULL AND r.state IN ('queued','starting','running','waiting-input'))
+             FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id
+             WHERE q.workspace_id=$1 AND q.session_id=$2 AND (q.message_id=$3 OR q.queue_id=$3) ORDER BY q.message_id=$3 DESC LIMIT 1")
+            .bind(workspace).bind(session).bind(key).fetch_optional(&mut **tx).await?;
+        let Some((message, attempt, behind, turn_running)) = found else {
+            return Ok(None);
+        };
+        let shown = shown(Some(&message), attempt.as_ref(), behind, turn_running);
+        Ok(Some(MessageReceipt {
+            message_id: required(&message, "message_id")?.to_owned(),
+            state: shown.state,
+            held_reason: shown.held.map(str::to_owned),
+            attempt: message["attempt"]
+                .as_i64()
+                .and_then(|attempt| u32::try_from(attempt).ok())
+                .unwrap_or(1),
+            revision: message["revision"].as_i64().unwrap_or(1),
+        }))
     }
 
     /// The text of a message that has only its attempt.

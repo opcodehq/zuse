@@ -25,6 +25,7 @@ fn queue(id: &str, text: &str) -> w::Request {
             message_id: id.into(),
             input: w::Input::text(text.into()),
             hold_for_turn_end: true,
+            join_turn: false,
         },
     }
 }

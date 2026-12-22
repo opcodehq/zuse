@@ -117,6 +117,11 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
                 return Err(ApiError::bad_request("cloud_task_command_identity_invalid"));
             }
         }
+        wire::Action::Retry { message_id } | wire::Action::Dismiss { message_id } => {
+            if !id(message_id) {
+                return Err(ApiError::bad_request("cloud_task_command_identity_invalid"));
+            }
+        }
         wire::Action::Queue {
             queue_id,
             message_id,
@@ -207,6 +212,7 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
             ..
         } | wire::Action::Queue { .. }
             | wire::Action::SendNow { .. }
+            | wire::Action::Retry { .. }
     );
     if !can_wake && request.wake != wire::WakePolicy::PreserveSleep {
         return Err(ApiError::bad_request("cloud_task_control_cannot_wake"));

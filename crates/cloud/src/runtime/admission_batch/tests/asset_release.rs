@@ -578,6 +578,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
                     message_id: "m:q-later".into(),
                     input,
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
                 wake: w::WakePolicy::PreserveSleep,
             },

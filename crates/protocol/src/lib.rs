@@ -13,6 +13,7 @@ pub mod chat_config;
 pub mod chat_mentions;
 pub mod chat_queue;
 pub mod cloud;
+pub mod messages;
 pub mod cloud_billing;
 pub mod cloud_catalog;
 pub mod cloud_commands;

@@ -34,6 +34,7 @@ pub(super) async fn exercise(
             message_id: "mid-one".into(),
             input: input("Final edited text"),
             hold_for_turn_end: true,
+            join_turn: false,
         },
     );
     let accepted = control
@@ -163,6 +164,7 @@ pub(super) async fn exercise(
                     message_id: "mid-steer".into(),
                     input: input("Use this additional context"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -203,6 +205,7 @@ pub(super) async fn exercise(
                     message_id: "mid-stale-steer".into(),
                     input: input("Do not steer a newer turn"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -265,6 +268,7 @@ pub(super) async fn exercise(
                     message_id: "mid-two".into(),
                     input: input("Next after interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -345,6 +349,7 @@ pub(super) async fn exercise(
                     message_id: "mid-negative".into(),
                     input: input("Must not run after rejected Interrupt"),
                     hold_for_turn_end: false,
+                    join_turn: false,
                 },
             ),
             later,
@@ -405,6 +410,7 @@ pub(super) async fn exercise(
                     message_id: "mid-goal".into(),
                     input: goal,
                     hold_for_turn_end: true,
+                    join_turn: false,
                 },
             ),
             later,
@@ -492,6 +498,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 source: Some(source.clone()),
             },
             hold_for_turn_end: false,
+            join_turn: false,
         },
     };
     let now = chrono::Utc::now().timestamp_millis();

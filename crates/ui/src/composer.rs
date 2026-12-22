@@ -12126,6 +12126,7 @@ impl Composer {
                                 queue_id: command_id.clone(),
                                 message_id: message_id.clone(),
                                 hold_for_turn_end: true,
+                                join_turn: false,
                                 input: zuse_protocol::cloud_task_commands::Input {
                                     run_selection,
                                     text: queue_text.to_string(),
