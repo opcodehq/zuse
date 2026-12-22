@@ -8,7 +8,7 @@ mod pre_upload;
 mod refused;
 mod reupload;
 mod runtime_update;
-mod send_upload;
+pub(super) mod send_upload;
 mod unknown;
 mod waiting;
 mod wake;
@@ -2001,7 +2001,7 @@ impl Composer {
             if accepted.is_none() && !hold {
                 for attachment in &staged {
                     if let Err(error) = attachments::upload_attachment(
-                        &controller,
+                        &controller.engine(),
                         cx.background_executor(),
                         None,
                         &attachment.id,
@@ -2772,7 +2772,7 @@ mod cached_tests {
         let state = cx.new(|_| crate::state::AppState::new());
         let composer = cx.new(|cx| Composer::new(state, cx));
         composer.update(cx, |c, cx| {
-            let target = crate::state::CloudTarget { controller, subject: "owner".into(), organization: None, workspace: "task".into(), initial_session: "session".into() };
+            let target = crate::state::CloudTarget { controller: controller.into(), subject: "owner".into(), organization: None, workspace: "task".into(), initial_session: "session".into() };
             c.set_cloud_task(target.clone(), json!({"agent":"codex","model":"old-model","reasoning":"low","queueRunSelectionVersion":1}), cx);
             c.set_cloud_task(target, json!({"agent":"codex","model":"gpt-6.1-sol","reasoning":"high","queueRunSelectionVersion":1}), cx);
             assert_eq!(c.pickers.read(cx).cloud_task_choice().unwrap().model.as_deref(), Some("gpt-6.1-sol"));
@@ -2803,7 +2803,7 @@ mod cached_tests {
             });
             let composer = cx.new(|cx| Composer::new(state, cx));
             composer.update(cx,|c,cx| {
-                let target=crate::state::CloudTarget{controller,subject:"queue-owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()};
+                let target=crate::state::CloudTarget{controller: controller.into(),subject:"queue-owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()};
                 c.set_cloud_task(target,json!({"agent":"grok","model":"selected-grok","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write","queueRunSelectionVersion":version}),cx);
                 c.pickers.update(cx, |p, cx| { p.set_cloud_task_sandbox(SandboxLevel::WorkspaceWrite, cx); });
                 c.input.update(cx,|input,cx|input.set_text("Keep this queued draft",cx));
@@ -2835,7 +2835,7 @@ mod cached_tests {
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         composer.update(cx, |c, cx| {
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -2888,7 +2888,7 @@ mod cached_tests {
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         composer.update(cx, |c, cx| {
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -3166,7 +3166,7 @@ mod cached_tests {
         composer.update(cx, |c, cx| {
             assert!(c.state.read(cx).configuration_blocked());
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -3219,7 +3219,7 @@ mod cached_tests {
         composer.update(cx, |c, cx| {
             assert!(c.state.read(cx).configuration_blocked());
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),

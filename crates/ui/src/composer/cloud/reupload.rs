@@ -214,7 +214,7 @@ mod tests {
     ) {
         let (composer, state, requests, replies) = composer_with_requests(cx);
         composer.update(cx, |c, cx| {
-            let engine = c.cloud.native.as_ref().unwrap().target.controller.clone();
+            let engine = c.cloud.native.as_ref().unwrap().target.controller.engine();
             c.state.update(cx, |state, _| {
                 state.set_test_engine(engine);
                 state.connection = crate::state::ConnectionStatus::Ready;

@@ -274,7 +274,8 @@ impl zuse_rpc::managed::GrantSource for Dial {
     }
 }
 async fn remember(source: &Source, origin: &str) {
-    let remember=source.target.controller.client().call_scoped(methods::REMEMBER_ACCOUNT_ROUTE,serde_json::json!({"expectedSubject":source.target.subject,"environmentId":source.target.environment,"label":source.target.label,"origin":origin}));
+    let client = source.target.controller.client();
+    let remember=client.call_scoped(methods::REMEMBER_ACCOUNT_ROUTE,serde_json::json!({"expectedSubject":source.target.subject,"environmentId":source.target.environment,"label":source.target.label,"origin":origin}));
     if !matches!(
         tokio::time::timeout(std::time::Duration::from_secs(2), remember).await,
         Ok(Ok(_))

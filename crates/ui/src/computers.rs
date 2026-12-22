@@ -900,7 +900,7 @@ mod tests {
             .unwrap();
         let _runtime = runtime.enter();
         let account = RouteTarget::Account(AccountTarget {
-            controller: engine(),
+            controller: engine().into(),
             subject: "s".into(),
             environment: "desk".into(),
             label: "Desk".into(),

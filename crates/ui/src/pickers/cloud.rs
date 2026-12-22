@@ -2244,7 +2244,7 @@ mod selection_tests {
         picker.update(cx, |picker, cx| {
             picker.bind_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "computer".into(),
@@ -2389,7 +2389,7 @@ mod selection_tests {
                 plan: false,
             };
             picker.bind_cloud_task(crate::state::CloudTarget {
-                controller, subject: "owner".into(), organization: None,
+                controller: controller.into(), subject: "owner".into(), organization: None,
                 workspace: "task".into(), initial_session: "session".into(),
             }, "boxd".into(), None, Default::default(), Some(running.clone()), cx);
             picker.cloud.catalog = Some(serde_json::from_value(json!({"providers":[{

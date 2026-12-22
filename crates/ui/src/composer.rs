@@ -17444,10 +17444,13 @@ impl InputAnswerDelivery {
                 // computer still registering the conversation.
                 let value = crate::cloud_delivery::deliver(
                     || {
-                        target
-                            .controller
-                            .client()
-                            .call_scoped(methods::CLOUD_TASK_COMMAND, params.clone())
+                        let client = target.controller.client();
+                        let params = params.clone();
+                        async move {
+                            client
+                                .call_scoped(methods::CLOUD_TASK_COMMAND, params)
+                                .await
+                        }
                     },
                     |wait| executor.timer(wait),
                     || executor.now(),
