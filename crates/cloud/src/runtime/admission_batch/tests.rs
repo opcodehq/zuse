@@ -520,6 +520,7 @@ mod conversations;
 mod agent_switch;
 
 mod launch_steer;
+mod message_record;
 
 mod runtime_outdated;
 

@@ -229,3 +229,17 @@ impl RuntimeControl {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attempt_is_named_by_its_message_and_always_fits() {
+        assert_eq!(attempt_id("message", 1), "message:1");
+        assert_ne!(attempt_id("message", 1), attempt_id("message", 2));
+        let (a, b) = ("a".repeat(512), format!("{}b", "a".repeat(511)));
+        assert!(attempt_id(&a, 1).len() <= 512);
+        assert_ne!(attempt_id(&a, 1), attempt_id(&b, 1));
+    }
+}

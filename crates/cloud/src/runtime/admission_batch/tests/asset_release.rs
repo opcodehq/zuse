@@ -83,7 +83,7 @@ impl Memory {
 
 pub(super) const WS: &str = "release-task";
 pub(super) const SESSION: &str = "session-release-task";
-const DISK: &str = "disk:release-task";
+pub(super) const DISK: &str = "disk:release-task";
 
 pub(super) fn access() -> crate::access::Access {
     crate::access::Access {

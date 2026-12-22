@@ -1,0 +1,772 @@
+//! One record per message, on PostgreSQL under the restricted role: one test
+//! per writer, what an older server does with this server's rows, and what
+//! released apps send and read.
+use super::asset_release::{DISK, Fixture, SESSION, WS, access, execute, fixture, run};
+use super::*;
+use crate::runtime::messages::{Origin, transitions as t};
+use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E, MessageRecord};
+
+/// A computer whose launch message has ended: its conversation is free.
+async fn idle() -> Fixture {
+    let f = fixture(&[]).await;
+    execute(&f.control, &launch(), &[E::Starting, E::Completed], f.now).await;
+    f
+}
+fn launch() -> String {
+    format!("launch:{WS}")
+}
+fn queue(id: &str, text: &str) -> w::Request {
+    w::Request {
+        command_id: format!("c:{id}"),
+        session_id: SESSION.into(),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::Queue {
+            queue_id: id.into(),
+            message_id: id.into(),
+            input: w::Input::text(text.into()),
+            hold_for_turn_end: true,
+        },
+    }
+}
+async fn send(f: &Fixture, request: w::Request, now: i64) -> Result<Value, ApiError> {
+    f.control
+        .task_command_submit(WS, &access(), request, now)
+        .await
+}
+async fn drain(f: &Fixture, now: i64) {
+    f.control.work_task_drain_for(WS, now).await.unwrap();
+}
+async fn history(f: &Fixture) -> Value {
+    f.control
+        .task_history(&access(), WS, SESSION, None)
+        .await
+        .unwrap()
+}
+async fn record(f: &Fixture, message: &str) -> MessageRecord {
+    let page = history(f).await;
+    assert_eq!(page["messageRecordVersion"], 1);
+    let records: Vec<MessageRecord> = serde_json::from_value(page["messages"].clone()).unwrap();
+    let mut found = records.into_iter().filter(|r| r.message_id == message);
+    let one = found.next().expect("the message has a record");
+    assert!(found.next().is_none(), "one message, one record");
+    one
+}
+async fn shown(f: &Fixture, message: &str) -> (w::MessageState, Option<String>) {
+    let record = record(f, message).await;
+    (record.state, record.held_reason)
+}
+async fn admission(f: &Fixture, message: &str) -> Value {
+    history(f).await["commandAdmissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["messageId"] == message)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+async fn stored(f: &Fixture, message: &str) -> Value {
+    sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND message_id=$2")
+        .bind(WS).bind(message).fetch_one(&f.application).await.unwrap()
+}
+async fn attempt(f: &Fixture, command: &str) -> Value {
+    sqlx::query_scalar("SELECT to_jsonb(e) FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND command_id=$2")
+        .bind(WS).bind(command).fetch_optional(&f.application).await.unwrap().unwrap_or(Value::Null)
+}
+async fn count(f: &Fixture, sql: &str) -> i64 {
+    sqlx::query_scalar(sql)
+        .bind(WS)
+        .fetch_one(&f.application)
+        .await
+        .unwrap()
+}
+async fn queue_events(f: &Fixture) -> i64 {
+    count(f, "SELECT count(*) FROM zuse_rust_account_event_outbox WHERE workspace_id=$1 AND kind='task-command-queue'").await
+}
+/// The computer asleep. Its last pause is `phase`: `paused` can wake,
+/// `quiesced` cannot yet.
+async fn sleep(f: &Fixture, op: &str, phase: &str) {
+    sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$1,1,'release-machine',$3,'pause',$4,$5,$5) ON CONFLICT(operation_id) DO UPDATE SET phase=EXCLUDED.phase")
+        .bind(op).bind(WS).bind(DISK).bind(phase).bind(f.now).execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',request_config=jsonb_set(request_config||$2,'{rustStorageEnrollment,capabilities}',request_config#>'{rustStorageEnrollment,capabilities}'||$3) WHERE workspace_id=$1")
+        .bind(WS).bind(json!({"rustLifecycleOperation":{"id":op,"action":"pause","phase":phase}}))
+        .bind(json!([zuse_protocol::cloud_lifecycle::CAPABILITY])).execute(&f.pool).await.unwrap();
+}
+async fn awake(f: &Fixture) {
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online' WHERE workspace_id=$1")
+        .bind(WS).execute(&f.pool).await.unwrap();
+}
+async fn wakes(f: &Fixture) -> i64 {
+    count(f, "SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'").await
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_waits_behind_a_turn_then_runs_as_its_first_attempt() {
+    let f = fixture(&[]).await;
+    let now = f.now;
+    // Only the launch message is there, with a record from its creation.
+    assert_eq!(
+        shown(&f, &format!("turn:{WS}")).await.0,
+        w::MessageState::Accepted
+    );
+    send(&f, queue("m1", "Next"), now).await.unwrap();
+    drain(&f, now).await;
+    assert_eq!(
+        shown(&f, "m1").await,
+        (w::MessageState::Held, Some("turn-running".into()))
+    );
+    assert_eq!(record(&f, "m1").await.position, Some(1));
+    send(&f, queue("m2", "After that"), now).await.unwrap();
+    assert_eq!(
+        shown(&f, "m2").await.1.as_deref(),
+        Some("earlier-message")
+    );
+
+    execute(&f.control, &launch(), &[E::Starting, E::Completed], now).await;
+    drain(&f, now + 40_000).await;
+    let row = stored(&f, "m1").await;
+    assert_eq!(row["state"], "claimed");
+    assert_eq!(row["claimed_command_id"], "m1:1");
+    assert_eq!(row["origin"], "app");
+    assert_eq!(shown(&f, "m1").await, (w::MessageState::Accepted, None));
+
+    execute(&f.control, "m1:1", &[], now + 40_001).await;
+    let delivered = record(&f, "m1").await;
+    assert_eq!(delivered.state, w::MessageState::Delivered);
+    assert_eq!(delivered.delivered_at, Some(now + 40_001));
+    assert_eq!((delivered.started_at, delivered.finished_at), (None, None));
+    assert_eq!(delivered.input.text, "Next");
+    assert_eq!(delivered.attempt, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_second() {
+    let f = idle().await;
+    let events = queue_events(&f).await;
+    let sent = run("run:one", &[]);
+    let accepted = send(&f, sent.clone(), f.now).await.unwrap();
+    assert!(accepted["waitingFor"].is_null() && accepted["queuedItemId"].is_null());
+    let row = stored(&f, "m:run:one").await;
+    assert_eq!(row["state"], "claimed");
+    assert_eq!(row["claimed_command_id"], "run:one");
+    assert_eq!(queue_events(&f).await, events, "it never waited in the queue");
+    assert_eq!(
+        shown(&f, "m:run:one").await,
+        (w::MessageState::Accepted, None)
+    );
+
+    // Its reply was lost and the app sends it again under a new command.
+    let mut again = sent.clone();
+    again.command_id = "run:one-again".into();
+    let known = send(&f, again, f.now + 1).await.unwrap();
+    assert_eq!(known["durablyAdmitted"], true);
+    assert_eq!(known["executionCommandId"], "run:one");
+    assert_eq!(attempt(&f, "run:one-again").await, Value::Null);
+
+    // The same id is never another message.
+    let mut other = sent;
+    other.command_id = "run:other".into();
+    if let w::Action::Submit {
+        payload: zuse_protocol::session_commands::SessionCommandPayload::Run { request, .. },
+        ..
+    } = &mut other.action
+    {
+        request.prompt = "Something else".into();
+    }
+    let refused = send(&f, other, f.now + 2).await.unwrap_err();
+    assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
+
+    execute(
+        &f.control,
+        "run:one",
+        &[E::Starting, E::Running, E::Completed],
+        f.now + 5,
+    )
+    .await;
+    let done = record(&f, "m:run:one").await;
+    assert_eq!(done.state, w::MessageState::Finished);
+    assert_eq!(
+        (done.delivered_at, done.started_at, done.finished_at),
+        (Some(f.now + 5), Some(f.now + 5), Some(f.now + 5))
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_whose_wake_fails_waits_and_wakes_the_computer_once_it_can() {
+    let f = idle().await;
+    sleep(&f, "pause", "quiesced").await;
+    let mut request = run("run:asleep", &[]);
+    request.wake = w::WakePolicy::ExplicitResume;
+    let accepted = send(&f, request, f.now).await.unwrap();
+    // Nothing of the failed send is left but the waiting message, worded for
+    // released apps as the reason they know.
+    assert_eq!(accepted["durablyAdmitted"], true);
+    assert_eq!(accepted["waitingFor"], w::QUEUE_COMPUTER_ASLEEP);
+    assert_eq!(accepted["queuedItemId"], "m:run:asleep");
+    assert_eq!(attempt(&f, "run:asleep").await, Value::Null);
+    let attention = (
+        w::MessageState::Held,
+        Some("computer-needs-attention".into()),
+    );
+    assert_eq!(shown(&f, "m:run:asleep").await, attention);
+    drain(&f, f.now + 31_000).await;
+    assert_eq!(wakes(&f).await, 0);
+    assert_eq!(shown(&f, "m:run:asleep").await, attention, "still said so");
+
+    // The computer can wake now: the message gets the one wake it is owed.
+    sleep(&f, "pause", "paused").await;
+    drain(&f, f.now + 62_000).await;
+    assert_eq!(wakes(&f).await, 1);
+    // It fell asleep again before taking it: not woken over and over.
+    sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='ready' WHERE action='resume'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sleep(&f, "pause-again", "paused").await;
+    for tick in 3..6 {
+        drain(&f, f.now + 31_000 * tick).await;
+    }
+    assert_eq!(wakes(&f).await, 1, "one wake per message");
+    assert_eq!(
+        shown(&f, "m:run:asleep").await.1.as_deref(),
+        Some("computer-asleep")
+    );
+    awake(&f).await;
+    drain(&f, f.now + 200_000).await;
+    assert_eq!(attempt(&f, "m:run:asleep:1").await["state"], "queued");
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND message_id='m:run:asleep'").await,
+        1
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_queued_message_wakes_a_sleeping_computer_once_whoever_sent_it() {
+    let f = idle().await;
+    sleep(&f, "pause", "paused").await;
+    // An agent on another computer may not wake this one by writing to it.
+    f.control
+        .task_command_submit_with(
+            WS,
+            &access(),
+            queue("from-agent", "Hello"),
+            Origin::Thread,
+            f.now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(wakes(&f).await, 0);
+    // The desktop queues without asking for a wake; a person still gets one.
+    let accepted = send(&f, queue("m1", "Later"), f.now).await.unwrap();
+    assert_eq!(accepted["wake"]["state"], "waking");
+    assert_eq!(wakes(&f).await, 1);
+    // Sent again, and another behind it: the computer is already waking.
+    assert_eq!(
+        send(&f, queue("m1", "Later"), f.now + 1).await.unwrap(),
+        accepted
+    );
+    send(&f, queue("m2", "And this"), f.now + 2).await.unwrap();
+    assert_eq!(wakes(&f).await, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_interrupted_message_never_blocks_its_conversation() {
+    let f = idle().await;
+    send(&f, run("run:lost", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:lost", &[E::Starting, E::Running], f.now).await;
+    send(&f, queue("next", "Carry on"), f.now).await.unwrap();
+    let mut tx = f.application.begin().await.unwrap();
+    let lost = t::lost_tx(
+        &mut *tx,
+        WS,
+        t::Lost::Replaced {
+            generation: 2,
+            disk: DISK,
+        },
+        f.now + 1,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(lost, [("run:lost".to_owned(), SESSION.to_owned())]);
+    assert_eq!(
+        shown(&f, "m:run:lost").await,
+        (w::MessageState::Interrupted, None)
+    );
+    // An older server and its guard read it as reviewed; released apps still
+    // offer Retry for it.
+    let row = attempt(&f, "run:lost").await;
+    assert_eq!(row["unknown_reviewed"], true);
+    assert_eq!(admission(&f, "m:run:lost").await["unknownReviewed"], false);
+
+    // What waited behind it goes, and a new message is not refused.
+    drain(&f, f.now + 40_000).await;
+    assert_eq!(attempt(&f, "next:1").await["state"], "queued");
+    send(&f, run("run:new", &[]), f.now + 40_001)
+        .await
+        .unwrap();
+
+    // 0.29.3 reviews it when a person dismisses it or sends past it, maybe
+    // twice.
+    for (n, id) in ["review-1", "review-2"].into_iter().enumerate() {
+        let review = w::Request {
+            command_id: id.into(),
+            session_id: SESSION.into(),
+            wake: w::WakePolicy::PreserveSleep,
+            action: w::Action::ReviewUnknown {
+                interrupted_command_id: "run:lost".into(),
+            },
+        };
+        let reviewed = send(&f, review, f.now + 40_002 + n as i64).await.unwrap();
+        assert_eq!(reviewed["reviewed"], true);
+        assert_eq!(admission(&f, "m:run:lost").await["unknownReviewed"], true);
+    }
+    let missing = w::Request {
+        command_id: "review-3".into(),
+        session_id: SESSION.into(),
+        wake: w::WakePolicy::PreserveSleep,
+        action: w::Action::ReviewUnknown {
+            interrupted_command_id: "never-sent".into(),
+        },
+    };
+    assert_eq!(
+        send(&f, missing, f.now + 40_005).await.unwrap_err().code,
+        "cloud_task_unknown_outcome_not_found"
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn each_way_an_attempt_ends_without_a_reply_has_its_own_state() {
+    let f = idle().await;
+    let mut conn = f.application.acquire().await.unwrap();
+    let ack = |command: &str, fingerprint: &Value, state, category: Option<&str>| {
+        zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+            command_id: command.into(),
+            lease_token: String::new(),
+            fingerprint: fingerprint.as_str().unwrap().into(),
+            state,
+            category: category.map(str::to_owned),
+            result_iv: None,
+            result_ciphertext: None,
+        }
+    };
+    use zuse_protocol::cloud_commands::AcknowledgmentState as A;
+    // Refused by the computer: failed, with its reason when it is a code.
+    send(&f, run("run:refused", &[]), f.now).await.unwrap();
+    let fingerprint = attempt(&f, "run:refused").await["fingerprint"].clone();
+    // An answer about another version of it changes nothing.
+    let stale = ack("run:refused", &json!("stale"), A::Rejected, None);
+    t::delivered_tx(&mut conn, WS, &stale, f.now).await.unwrap();
+    assert_eq!(attempt(&f, "run:refused").await["state"], "queued");
+    let refused = ack("run:refused", &fingerprint, A::Rejected, Some("Free text"));
+    t::delivered_tx(&mut conn, WS, &refused, f.now + 1)
+        .await
+        .unwrap();
+    let row = attempt(&f, "run:refused").await;
+    assert_eq!(
+        (&row["state"], &row["error_code"]),
+        (&json!("failed"), &json!("command-admission-rejected"))
+    );
+    // An ended attempt stays ended.
+    let late = ack("run:refused", &fingerprint, A::Expired, None);
+    t::delivered_tx(&mut conn, WS, &late, f.now + 2)
+        .await
+        .unwrap();
+    assert_eq!(attempt(&f, "run:refused").await["state"], "failed");
+
+    // Live, then silent for too long: failed, not interrupted.
+    send(&f, run("run:stalled", &[]), f.now).await.unwrap();
+    let stalled = t::Lost::Stalled {
+        command: "run:stalled",
+    };
+    assert!(
+        t::lost_tx(&mut conn, WS, stalled, f.now)
+            .await
+            .unwrap()
+            .is_empty(),
+        "one that never started cannot stall"
+    );
+    execute(&f.control, "run:stalled", &[E::Starting, E::Running], f.now).await;
+    let stalled = t::Lost::Stalled {
+        command: "run:stalled",
+    };
+    assert_eq!(
+        t::lost_tx(&mut conn, WS, stalled, f.now).await.unwrap().len(),
+        1
+    );
+    assert_eq!(shown(&f, "m:run:stalled").await.0, w::MessageState::Failed);
+
+    // The process is gone: only what had started is interrupted.
+    send(&f, run("run:gone", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:gone", &[E::Starting], f.now).await;
+    send(&f, run("run:waiting", &[]), f.now).await.unwrap();
+    let gone = t::lost_tx(&mut conn, WS, t::Lost::ProcessGone, f.now)
+        .await
+        .unwrap();
+    assert_eq!(gone, [("run:gone".to_owned(), SESSION.to_owned())]);
+
+    // Stopped before any computer had it, on both of its records.
+    let mut tx = f.application.begin().await.unwrap();
+    for (command, cancelled) in [("run:waiting", 1), ("run:gone", 0), ("run:waiting", 0)] {
+        assert_eq!(
+            t::cancel_tx(&mut tx, WS, t::Unsent::Stopped { command }, f.now)
+                .await
+                .unwrap(),
+            cancelled,
+            "{command}"
+        );
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        shown(&f, "m:run:waiting").await.0,
+        w::MessageState::Cancelled
+    );
+    let mailbox: String = sqlx::query_scalar(
+        "SELECT state FROM zuse_rust_mailbox_commands WHERE command_id='run:waiting'",
+    )
+    .fetch_one(&f.application)
+    .await
+    .unwrap();
+    assert_eq!(mailbox, "cancelled");
+    drop(conn);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_retried_message_is_the_same_message_and_its_next_attempt() {
+    let f = idle().await;
+    let mut conn = f.application.acquire().await.unwrap();
+    send(&f, run("run:first", &[]), f.now).await.unwrap();
+    assert!(
+        !t::retry_tx(&mut conn, WS, SESSION, "m:run:first", f.now)
+            .await
+            .unwrap(),
+        "it has not failed"
+    );
+    execute(&f.control, "run:first", &[E::Starting, E::Failed], f.now).await;
+    assert!(
+        t::retry_tx(&mut conn, WS, SESSION, "m:run:first", f.now + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !t::retry_tx(&mut conn, WS, SESSION, "m:run:first", f.now + 1)
+            .await
+            .unwrap(),
+        "one retry per failure"
+    );
+    let row = stored(&f, "m:run:first").await;
+    assert_eq!((&row["attempt"], &row["state"]), (&json!(2), &json!("queued")));
+    assert!(row["retry_cause"].is_string());
+    let first = attempt(&f, "run:first").await;
+    assert_eq!(first["state"], "failed", "the ended attempt keeps its row");
+    assert!(first["message_id"].is_null());
+
+    let mut tx = f.application.begin().await.unwrap();
+    let workspace: Value =
+        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
+            .bind(WS)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    f.control
+        .enqueue_task_drain_tx(&mut tx, &workspace, SESSION, f.now + 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drain(&f, f.now + 2).await;
+    assert_eq!(attempt(&f, "m:run:first:2").await["state"], "queued");
+    execute(
+        &f.control,
+        "m:run:first:2",
+        &[E::Starting, E::Completed],
+        f.now + 3,
+    )
+    .await;
+    let done = record(&f, "m:run:first").await;
+    assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
+    assert!(
+        !t::retry_tx(&mut conn, WS, SESSION, "m:run:first", f.now + 4)
+            .await
+            .unwrap(),
+        "a finished message never runs again"
+    );
+    drop(conn);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_waiting_message_can_be_removed_or_moved_with_its_conversation() {
+    let f = fixture(&[]).await;
+    let mut conn = f.application.acquire().await.unwrap();
+    for id in ["removed", "moved", "returned"] {
+        send(&f, queue(id, id), f.now).await.unwrap();
+    }
+    assert!(
+        t::remove_tx(&mut conn, WS, SESSION, "removed", f.now + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !t::remove_tx(&mut conn, WS, SESSION, "removed", f.now + 1)
+            .await
+            .unwrap()
+    );
+    let removed = record(&f, "removed").await;
+    assert_eq!(removed.state, w::MessageState::Cancelled);
+    assert_eq!(removed.finished_at, Some(f.now + 1));
+    // Sent again after it was removed: a new decision, one row.
+    let again = send(&f, queue("removed", "removed"), f.now + 2).await;
+    assert_eq!(
+        again.unwrap()["state"],
+        "queued",
+        "the same command still gets its first answer"
+    );
+    assert_eq!(stored(&f, "removed").await["state"], "deleted");
+
+    // The fixture has no handoff columns: they come with their own migration.
+    drop(conn);
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/0069_handoff_carried_queue.sql"
+    ))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let mut conn = f.pool.acquire().await.unwrap();
+    t::carry_tx(&mut conn, WS, SESSION, "handoff", f.now + 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f, "moved").await,
+        (
+            w::MessageState::Held,
+            Some("moving-to-another-computer".into())
+        )
+    );
+    assert_eq!(
+        t::carried_back_tx(&mut conn, WS, SESSION, "handoff", f.now + 4)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(stored(&f, "moved").await["state"], "queued");
+    t::carry_tx(&mut conn, WS, SESSION, "handoff", f.now + 5)
+        .await
+        .unwrap();
+    let mut away = t::carried_away_tx(&mut conn, WS, SESSION, "handoff", f.now + 6)
+        .await
+        .unwrap();
+    away.sort();
+    assert_eq!(away, ["moved", "returned"]);
+    drop(conn);
+    let page = history(&f).await;
+    let left: Vec<&str> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["messageId"].as_str())
+        .collect();
+    assert!(!left.contains(&"moved"), "the other computer has it: {left:?}");
+    f.close().await;
+}
+
+/// The statements the server before this one (0.29.3) runs on these tables,
+/// word for word. A rollback puts it in front of rows this server wrote.
+mod previous {
+    pub const HEAD: &str = "SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1 FOR UPDATE";
+    pub const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND (e.state IN ('queued','starting','running','waiting-input') OR (e.state='outcome-unknown' AND NOT e.unknown_reviewed)))";
+    pub const REVIEW: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)";
+    pub const EXECUTION: &str = "INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,$7,$7)";
+    pub const CLAIM: &str = "UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'";
+    pub const QUEUE: &str = "INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,'queued',$8,$9,$10,$10) ON CONFLICT DO NOTHING";
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_rolled_back_server_loses_no_message_and_a_new_one_reads_what_it_left() {
+    let f = idle().await;
+    // This server interrupted one message and holds another.
+    send(&f, run("run:lost", &[]), f.now).await.unwrap();
+    execute(&f.control, "run:lost", &[E::Starting], f.now).await;
+    let mut conn = f.application.acquire().await.unwrap();
+    t::lost_tx(&mut conn, WS, t::Lost::ProcessGone, f.now)
+        .await
+        .unwrap();
+    sleep(&f, "pause", "quiesced").await;
+    let mut held = run("run:held", &[]);
+    held.wake = w::WakePolicy::ExplicitResume;
+    send(&f, held, f.now).await.unwrap();
+
+    // The previous server: nothing to review, nothing running, and the held
+    // message is next in its queue with text it can open.
+    awake(&f).await;
+    for (sql, what) in [
+        (previous::BUSY, "nothing holds the queue"),
+        (previous::REVIEW, "nothing waits for review"),
+    ] {
+        let blocked: bool = sqlx::query_scalar(sql)
+            .bind(WS)
+            .bind(SESSION)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert!(!blocked, "{what}");
+    }
+    let head: Value = sqlx::query_scalar(previous::HEAD)
+        .bind(WS)
+        .bind(SESSION)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(head["message_id"], "m:run:held");
+    let workspace = json!({"workspace_id":WS,"account_id":access().owner_id});
+    let input = f
+        .control
+        .open_queue_input(&workspace, SESSION, &head)
+        .unwrap();
+    assert_eq!(input.text, "read the file");
+    // It promotes it with its own statements and its own command id.
+    sqlx::query(previous::EXECUTION)
+        .bind(WS).bind("queue:digest").bind(SESSION).bind("m:run:held").bind("fingerprint")
+        .bind("unread").bind(f.now + 1).execute(&mut *conn).await.unwrap();
+    let claimed = sqlx::query(previous::CLAIM)
+        .bind(WS).bind(SESSION).bind("m:run:held").bind("queue:digest").bind(f.now + 1)
+        .execute(&mut *conn).await.unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    // And it queues one of its own, without the new columns.
+    let ciphertext = f
+        .control
+        .seal_message(&access(), WS, SESSION, "old", &w::Input::text("Old".into()))
+        .unwrap();
+    sqlx::query(previous::QUEUE)
+        .bind(WS).bind(SESSION).bind("old").bind("old").bind("user-test").bind(None::<Value>)
+        .bind(9_i64).bind(false).bind(ciphertext).bind(f.now + 2)
+        .execute(&mut *conn).await.unwrap();
+    drop(conn);
+
+    // This server again: every message is there once, whoever sent it on.
+    sqlx::query("DELETE FROM zuse_rust_task_command_execution WHERE command_id='queue:digest'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&f, "m:run:held").await,
+        (w::MessageState::Accepted, None),
+        "claimed, its attempt not known"
+    );
+    assert_eq!(shown(&f, "old").await, (w::MessageState::Accepted, None));
+    assert_eq!(record(&f, "old").await.attempt, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_message_from_before_records_is_read_from_its_attempt() {
+    let f = idle().await;
+    send(&f, run("run:before", &[]), f.now).await.unwrap();
+    // What the previous server left: an execution row and no message row.
+    sqlx::query("DELETE FROM zuse_rust_task_command_queue WHERE message_id='m:run:before'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let old = record(&f, "m:run:before").await;
+    assert_eq!(old.state, w::MessageState::Accepted);
+    assert_eq!(old.input.text, "read the file");
+    // A row nobody can open is left out; the rest of the history is not.
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET ciphertext='unreadable' WHERE message_id=$1")
+        .bind(format!("turn:{WS}")).execute(&f.pool).await.unwrap();
+    let page = history(&f).await;
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    f.close().await;
+}
+
+/// Requests as released apps write them, byte for byte in shape: no `plan`,
+/// no `origin`, no new field.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn released_apps_send_and_read_what_they_always_did() {
+    let f = idle().await;
+    let selection = json!({"harness":"codex","model":"fixture","reasoning":null,"modelOptions":{},"sandbox":"workspace-write"});
+    // A plain cloud chat, and an Intern's direct run.
+    let direct = json!({"commandId":"desktop-run","sessionId":SESSION,"wake":"explicit-resume","action":{"type":"submit","messageId":"desktop-message","attachments":[],"payload":{"kind":"run","messageId":"desktop-message","request":{"prompt":"Hi","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}});
+    // The desktop's and the web app's queue: no wake. A phone's: a wake.
+    let queued = |id: &str, wake: Option<&str>| {
+        let mut request = json!({"commandId":format!("c-{id}"),"sessionId":SESSION,"action":{"type":"queue","queueId":id,"messageId":id,"holdForTurnEnd":true,"input":{"text":"Later","runSelection":selection}}});
+        if let Some(wake) = wake {
+            request["wake"] = json!(wake);
+        }
+        request
+    };
+    let post = async |request: Value| {
+        send(&f, serde_json::from_value(request).unwrap(), f.now)
+            .await
+            .unwrap()
+    };
+    let sent = post(direct).await;
+    assert_eq!(sent["commandId"], "desktop-run");
+    assert_eq!(sent["durablyAdmitted"], true);
+    for key in ["workspaceSequence", "acceptedAt", "state"] {
+        assert!(!sent[key].is_null(), "0.29.3 reads {key}: {sent}");
+    }
+    assert!(sent["waitingFor"].is_null(), "it was not queued");
+    for (id, wake) in [("desktop", None), ("phone", Some("explicit-resume"))] {
+        let answer = post(queued(id, wake)).await;
+        assert_eq!(answer["id"], id);
+        assert_eq!(answer["revision"], 1);
+        assert_eq!(answer["state"], "queued");
+    }
+    // The queue page and the admissions they render are what they were: the
+    // new record is beside them, never instead.
+    let page = f
+        .control
+        .task_command_queue(WS, &access(), SESSION)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["desktop", "phone"], "one sent at once never shows here");
+    let row = admission(&f, "desktop-message").await;
+    assert_eq!(row["commandId"], "desktop-run");
+    assert_eq!(row["executionState"], "queued");
+    assert_eq!(row["unknownReviewed"], false);
+    assert_eq!(row["text"], "Hi");
+    // Editing, removing and sending a waiting message use its first revision.
+    post(json!({"commandId":"edit","sessionId":SESSION,"action":{"type":"edit","queueId":"desktop","revision":1,"input":{"text":"Edited","runSelection":selection}}})).await;
+    post(json!({"commandId":"delete","sessionId":SESSION,"action":{"type":"delete","queueId":"phone","revision":1}})).await;
+    let now = post(json!({"commandId":"send-now","sessionId":SESSION,"action":{"type":"send-now","queueId":"desktop","revision":2}})).await;
+    assert_eq!(now["messageId"], "desktop");
+    assert_eq!(record(&f, "desktop").await.input.text, "Edited");
+    assert_eq!(stored(&f, "desktop").await["claimed_command_id"], "send-now");
+    f.close().await;
+}
+
+/// Another person's message id is never taken over or answered for.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn sending_again_answers_only_the_person_who_sent_it() {
+    let f = idle().await;
+    send(&f, queue("mine", "Mine"), f.now).await.unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET actor_id='someone-else' WHERE message_id='mine'")
+        .execute(&f.pool).await.unwrap();
+    let mut again = queue("mine", "Mine");
+    again.command_id = "again".into();
+    let refused = send(&f, again, f.now + 1).await.unwrap_err();
+    assert_eq!(refused.code, "cloud_task_queue_identity_conflict");
+    f.close().await;
+}
