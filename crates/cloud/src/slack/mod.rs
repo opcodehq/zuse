@@ -504,6 +504,11 @@ struct Event {
     generation: String,
     #[serde(default)]
     revision: String,
+    /// The sender has no linked Zuse member and Slack confirmed they are a
+    /// person in the installed workspace (not a bot, guest or someone from
+    /// another team). Checked once, then carried to every later pass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    workspace_member: bool,
     #[serde(default)]
     source: Option<zuse_protocol::slack::MessageSource>,
     #[serde(default)]

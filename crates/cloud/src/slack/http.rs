@@ -96,6 +96,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         too_large,
         generation: String::new(),
         revision: String::new(),
+        workspace_member: false,
         source: None,
         workspace: None,
         session: None,

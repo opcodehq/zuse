@@ -265,7 +265,14 @@ workspace records, independent of the member who made them.
 
 Mentions in a bound channel and replies in its registered Intern threads enter
 the existing durable Slack worker. Each sender's linked account and current
-workspace access are checked again before delivery. Requests include the
+workspace access are checked again before delivery. Anyone in the installed
+Slack workspace may message a team Intern without linking: when `users.info`
+says the sender is a full member of the installed team (not a bot, guest,
+deactivated account or Slack Connect person from another team), the request
+runs as the routed Intern's owner (`WorkspaceChat::acting_person`) through the
+owner's own admission, seat and plan checks, and keeps the sender's Slack user
+id on the job and their name in the request. Personal Interns stay their
+owner's; plain Slack tasks still need a linked member. Requests include the
 Slack display name and team/channel/thread reference
 (`slack::InternRequest`); apps parse that line and show the channel beside the
 sender instead of the ids. The worker queues the

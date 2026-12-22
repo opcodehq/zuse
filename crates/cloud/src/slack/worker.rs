@@ -325,8 +325,57 @@ impl Slack {
         }
         Ok(())
     }
+    /// An Intern request's text as people and the Intern read it: without
+    /// the app's mention, with names instead of Slack ids.
+    async fn intern_text(&self, e: &mut Event, token: &str, bot: &str) {
+        e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
+        e.text = self.readable(token, &e.team, &e.text).await;
+    }
+    /// The access an Intern request from a Slack user with no linked member
+    /// runs with: the routed team Intern's owner's, when Slack confirms the
+    /// sender is a person in the installed workspace. `Err(None)` ends the
+    /// request silently (a bot); `Err(Some(text))` says why it can't run.
+    async fn unlinked_intern_access(
+        &self,
+        e: &mut Event,
+        token: &str,
+        bot: &str,
+        phase: &str,
+        scope_owner: Option<&str>,
+    ) -> Result<Result<Access, Option<&'static str>>, ApiError> {
+        use super::interns::{Acting, SlackSender};
+        match self.slack_sender(e, token, bot).await? {
+            SlackSender::Member => {}
+            SlackSender::Ignored => return Ok(Err(None)),
+            SlackSender::Outsider => return Ok(Err(Some(super::interns::OUTSIDER))),
+        }
+        let Some(scope_owner) = scope_owner else {
+            return Ok(Err(Some(super::interns::PERSONAL)));
+        };
+        // Pick the Intern first: each one acts as its own owner.
+        if phase == "queued" {
+            self.intern_text(e, token, bot).await;
+        }
+        let routes = std::mem::take(&mut e.intern_routes);
+        if !routes.is_empty()
+            && let Some(message) = self
+                .route_mention(e, Acting::Owner(scope_owner), &routes)
+                .await?
+        {
+            self.progress(e, token, &message).await?;
+            return Ok(Err(None));
+        }
+        let workspace = e.workspace.clone().ok_or_else(unavailable)?;
+        match self.intern_owner_access(scope_owner, &workspace).await {
+            Ok(access) => Ok(Ok(access)),
+            Err(error) if error.status.is_client_error() => {
+                Ok(Err(Some(super::interns::unlinked_refusal(&error))))
+            }
+            Err(error) => Err(error),
+        }
+    }
     async fn process(&self, e: &mut Event, phase: &str, expired: bool) -> Result<(), ApiError> {
-        let install=sqlx::query("SELECT credentials,bot_user_id,generation,granted_scopes FROM zuse_rust_slack_installs WHERE team_id=$1").bind(&e.team).fetch_optional(&self.pool).await?;
+        let install=sqlx::query("SELECT credentials,bot_user_id,generation,granted_scopes,scope_owner FROM zuse_rust_slack_installs WHERE team_id=$1").bind(&e.team).fetch_optional(&self.pool).await?;
         let Some(install) = install else {
             return self.save(e, "done", 0).await;
         };
@@ -350,38 +399,59 @@ impl Slack {
         }
         let is_intern = e.intern.is_some() || !e.intern_routes.is_empty();
         let member = self.member(&e.team, &e.user).await?;
-        let Some(member) = member else {
-            // Only a Slack user we cannot map to a member is asked to connect.
-            let prompt = if is_intern {
-                super::interns::CONNECT
-            } else {
-                "Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again."
-            };
-            self.progress(e, token, prompt).await?;
-            return self.save(e, "done", 0).await;
-        };
-        if e.revision != member.revision {
-            self.progress(
-                e,
-                token,
-                "Your Slack connection changed. Send this request again with the current settings.",
-            )
-            .await?;
-            return self.save(e, "done", 0).await;
-        }
-        // Always recheck organization membership, including before result delivery.
-        let access = match self.member_access(&member).await {
-            Ok(access) => access,
-            Err(error) if error.status.is_client_error() => {
-                let text = if is_intern {
-                    super::interns::refusal(&error)
-                } else {
-                    "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
-                };
-                self.progress(e, token, text).await?;
+        let access = match &member {
+            Some(member) => {
+                if e.revision != member.revision {
+                    self.progress(
+                        e,
+                        token,
+                        "Your Slack connection changed. Send this request again with the current settings.",
+                    )
+                    .await?;
+                    return self.save(e, "done", 0).await;
+                }
+                // Always recheck organization membership, including before result delivery.
+                match self.member_access(member).await {
+                    Ok(access) => access,
+                    Err(error) if error.status.is_client_error() => {
+                        let text = if is_intern {
+                            super::interns::refusal(&error)
+                        } else {
+                            "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
+                        };
+                        self.progress(e, token, text).await?;
+                        return self.save(e, "done", 0).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // A plain request runs as the member's own account and settings,
+            // so it needs a linked member.
+            None if !is_intern => {
+                self.progress(
+                    e,
+                    token,
+                    "Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again.",
+                )
+                .await?;
                 return self.save(e, "done", 0).await;
             }
-            Err(error) => return Err(error),
+            // Anyone in the installed Slack workspace may message its team
+            // Interns, linked or not.
+            None => {
+                let scope_owner: Option<String> = install.get("scope_owner");
+                match self
+                    .unlinked_intern_access(e, token, &bot, phase, scope_owner.as_deref())
+                    .await?
+                {
+                    Ok(access) => access,
+                    Err(None) => return self.save(e, "done", 0).await,
+                    Err(Some(text)) => {
+                        self.progress(e, token, text).await?;
+                        return self.save(e, "done", 0).await;
+                    }
+                }
+            }
         };
         // Check the sender exactly as delivery will before anything is
         // created or queued, so a refused request never leaves a computer.
@@ -406,12 +476,14 @@ impl Slack {
             }
         }
         if is_intern {
-            if phase == "queued" {
-                e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
-                e.text = self.readable(token, &e.team, &e.text).await;
+            // An unlinked sender's request was already read and routed.
+            if phase == "queued" && !e.workspace_member {
+                self.intern_text(e, token, &bot).await;
             }
             return self.process_intern(e, &access, token, &bot, phase).await;
         }
+        // Only a linked member reaches a plain request.
+        let member = member.ok_or_else(unavailable)?;
         if phase == "queued" {
             self.acknowledge(e, token).await;
         }
