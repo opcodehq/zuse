@@ -180,8 +180,11 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "unavailable":
             return self.answer(502, {"error": {"code": "upstream_error", "message": "scripted failure"}})
         if mode == "stall":
-            # Accepted, then nothing at all, for longer than anyone waits.
-            time.sleep(60)
+            # Accepted, then nothing at all. The computer gives up after 90 s and
+            # the gateway after 120 s; the computer's wait is divided by 20 here
+            # (ZUSE_LOCAL_MODEL_WAIT_DIVISOR), so the gateway's is too. Holding
+            # longer would keep the account's request slots as production never does.
+            time.sleep(120 / 20)
             self.close_connection = True
             return None
         self.send_response(200)
