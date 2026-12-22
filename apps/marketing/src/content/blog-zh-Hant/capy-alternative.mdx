@@ -1,0 +1,122 @@
+---
+title: "Capy 替代品：開源與更實惠的選擇比較"
+description: "在找 Capy（capy.ai）的替代品？Capy 擅長什麼、2026 年定價，以及 Zuse、Devin、Conductor、OpenHands 和官方雲端代理的比較。更新日期：2026 年 12 月 3 日。"
+date: "2026-12-03"
+category: "Guide"
+related: ["devin-alternatives", "conductor-alternative", "best-cloud-coding-agents"]
+timeToRead: "約 10 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "比較", hex: "#c9f34e" }]
+faq:
+  - q: "Capy 開源嗎？"
+    a: "不開源。Capy 是 Scrapybara, Inc. 推出的閉源商業產品。它設有面向公開 GitHub 專案維護者的開源扶持計畫，提供額度贈送，但產品本身是專有閉源的。開源替代品包括 Zuse（AGPL-3.0）、OpenHands（MIT 核心）、T3 Code（MIT）和 Orca（MIT）。"
+  - q: "Capy 多少錢？"
+    a: "截至 2026 年 12 月 3 日，Capy 在你自己的電腦上搭配自有訂閱或金鑰使用免費。Capy Lite 首週 $1，之後 $20/月，包含 30,000 機器分鐘、250 個審查額度和 $20 模型用量。Pro 為 $100/月，Max 為 $200/月，Enterprise 為客製報價。付費方案按組織訂閱，不限成員人數。"
+  - q: "Capy 和 Devin 哪個更好？"
+    a: "兩者的目標都是能自動提拉取要求的自主代理，但定價方式不同。Capy 按組織收費，不限成員並按機器分鐘計費；Devin 提供 Free、Pro（$20/月）、Max（$200/月）以及最多 100 名成員的固定價 Teams 方案（$80/月）。Capy 支援多種模型且可在你自己的電腦上免費執行；Devin 則提供 Devin Desktop 和企業級 VPC 部署。"
+  - q: "帶雲端機器的最便宜 Capy 替代品是什麼？"
+    a: "Zuse Cloud 首週 $1（8 vCPU 小時），之後 $20/月含 160 vCPU 小時，在 4 vCPU / 16 GB 電腦上折合 40 小時。Capy Lite 價格相同且包含 Zuse 不提供的 $20 模型用量，其 30,000 機器分鐘在同規格機器上約合 125 小時。"
+  - q: "我可以用自己的 Claude 或 ChatGPT 訂閱代替 Capy 嗎？"
+    a: "Capy 本身也接受 Claude Code（Pro 或 Max）、Codex、GitHub Copilot 和 SuperGrok 訂閱。Zuse 則在雲端直接使用你的帳號執行官方 Claude Code、Codex 和 Grok 代理，並在本機支援更多代理。"
+---
+
+**簡短回答：** 如果你的團隊想要託管的「代理叢集」——由 Captain 代理拆解待辦、內建程式碼審查、打通 Slack 和 Linear、自帶雲端機器且一個方案不限席位——Capy 是很強的選擇。如果你想要**開源**、想執行**官方的 Claude Code 或 Codex CLI** 而非 Capy 自家代理，或者只是想要**個人用的雲端代理**而不需要一整套團隊平台，再看替代品。[Zuse](/zh-Hant) 是最接近的帶託管電腦的開源替代品，起步價同樣是首週 $1、之後 $20/月。Devin、Conductor、OpenHands 以及 Codex 和 Claude Code 的雲端模式，則是另外幾個客觀選項。
+
+Zuse 是我們做的，請自行核對連結。關於 Capy 的資訊均連向 [capy.ai/pricing](https://capy.ai/pricing)、[docs.capy.ai](https://docs.capy.ai) 和 [Capy 官網](https://capy.ai)。更新日期：2026 年 12 月 3 日。
+
+## Capy 擅長什麼
+
+- **大規模編排。** 「Capy Captains 是長期執行的編排代理，一個 Captain 可圍繞你的待辦編排數百個代理」（[官網](https://capy.ai)）。
+- **全團隊一份方案。** 「付費方案按組織訂閱，不限成員人數，不按席位收費」（[定價](https://capy.ai/pricing)）。
+- **在自己電腦上免費。** Free 方案可在你的本機搭配自有訂閱和金鑰執行代理，每月還含 100 個審查額度。
+- **多模型，也支援自帶訂閱。** 其 [FAQ](https://docs.capy.ai/faq) 列出了 Claude Code（Claude Pro 或 Max）、Codex、GitHub Copilot 和 SuperGrok 訂閱。使用 Capy 額度時，模型 Token 按官方標價計費，「0% 加價」。
+- **計費單位清晰的雲端機器。** 1 個機器分鐘等於 1 CPU / 4 GB 機器執行 1 分鐘，更大規格消耗更快；機型涵蓋 1 vCPU / 4 GB 到 16 vCPU / 128 GB。
+- **程式碼審查、行動端 QA 與整合。** 內建按審查額度計費的 PR 審查，Pro 及以上方案提供雲端 iPhone 和 Android 真機，並整合 GitHub、Slack、Linear 和 Vercel 等工具。
+- **企業基礎能力。** SOC 2 Type II、SSO、稽核日誌，以及按需提供的零資料保留。
+
+## Capy 定價（2026 年 12 月 3 日）
+
+| 方案 | 價格 | 每月包含 |
+| --- | --- | --- |
+| Free | $0 | 使用自己的電腦、訂閱和金鑰；100 個審查額度 |
+| Lite | 首週 $1，之後 $20/月 | 30,000 機器分鐘、250 個審查額度、$20 模型用量、最高 4 CPU / 16 GB 機器 |
+| Pro | $100/月 | 150,000 分鐘、1,250 個審查額度、$100 模型用量、最高 8 CPU / 32 GB、行動端建置與裝置 |
+| Max | $200/月 | 300,000 分鐘、2,500 個審查額度、$200 模型用量、最高 16 CPU / 64 GB |
+| Enterprise | 客製 | SOC 2 Type II、SSO、稽核日誌、SLA |
+
+按年計費可省 20%。超出包含分鐘數後，機器按每 60 機器分鐘 $0.10（以 Capy 額度結算）計費。來源：[capy.ai/pricing](https://capy.ai/pricing)。
+
+## 為什麼有人尋找 Capy 替代品
+
+1. **閉源。** 你無法稽核程式碼或自行建置，對部分團隊來說這是一票否決項。
+2. **用的是 Capy 自家代理，而非廠商 CLI。** Capy 用的是自己的代理框架，只是底層接入你選的模型。你的 Claude 或 ChatGPT 方案用來付 Token，但你執行的並不是官方的 Claude Code 或 Codex 代理。
+3. **團隊平台超出個人所需。** Captains、審查額度、自動化和組織餘額很適合團隊；但只想「合上筆電後把任務跑完」的獨立開發者，往往想要更輕量的工具。
+4. **儲存庫依賴 GitHub。** Capy 文件描述拉取要求透過 Capy GitHub App 完成。如果你用 GitLab 或 Bitbucket，選型前務必確認。
+
+## 替代品一覽
+
+### Zuse：開源、官方代理、託管電腦
+
+[Zuse](/zh-Hant) 是一個 [AGPL-3.0](https://github.com/opcodehq/zuse) 授權的工作區，可直接執行你已經在用的官方代理（如 Claude Code、Codex、Cursor、OpenCode、Grok 和 Devin），在並行會話中提供 Git worktree、diff 和拉取要求審查。桌面版本涵蓋 macOS、Windows x64 以及 Linux x64 和 ARM64，Beta 期間本機使用免費。
+
+**Zuse Cloud** 在由 Zuse 執行並計費的電腦上執行會話（[定價](/zh-Hant/pricing)）：
+
+- **Cloud：** 首週 $1（8 vCPU 小時），之後 $20/月含 160 vCPU 小時。在 Standard 4 vCPU / 16 GB 電腦上折合 40 小時，或在 Large 8 vCPU / 32 GB 電腦上折合 20 小時。
+- **Cloud Max：** $50/月含 400 vCPU 小時。
+- **不收模型費用。** Zuse 從不對模型 Token 收費。雲端會話使用你自己的帳號執行 Codex、Claude 或 Grok（[雲端設定](https://docs.zuse.sh/how-to/cloud-start-chat)）。
+
+與同價位的 Capy Lite 相比：Capy 包含 $20 模型用量和 250 個審查額度，Zuse 不包含；Zuse 在 4 vCPU / 16 GB 電腦上提供 40 小時，而 Capy 的 30,000 分鐘在其 4 vCPU / 16 GB Large 規格上約合 125 小時。Capy 擁有 Captains、內建審查和無限成員；Zuse 則面向希望執行官方代理的個人開發者。Zuse Cloud 同樣需要 GitHub，且雲端支援的代理少於本機。
+
+### Devin：自主工程師，現已推出固定價 Teams 方案
+
+Cognition 推出的 [Devin](https://devin.ai) 提供 Free（$0，輕量額度，含 Devin Desktop）、Pro（$20/月，雲端代理，可使用你的 ChatGPT 方案）、Max（$200/月）、Teams（$80/月固定價，最多 100 名成員，共用額度與 SSO）以及 Enterprise（按 ACU 計費，支援 VPC 部署）（[定價](https://devin.ai/pricing)）。它支援 GitHub、GitLab 和 Bitbucket，並可從 Slack、Teams、Linear 和 Jira 觸發。如果你需要 GitLab、Bitbucket 或 VPC 部署，Devin 比 Capy 更合適。參見 [Zuse vs Devin](/blog/zuse-vs-devin)（英文）和 [Devin 替代品](/zh-Hant/blog/devin-alternatives)。
+
+### Conductor：Mac 上的並行代理
+
+[Conductor](https://www.conductor.build) 在僅限 macOS 的並行 worktree 中執行 Claude Code、Codex、Cursor、OpenCode 和 Muse Code，付費方案提供雲端工作區（目前尚未公佈具體價格）。它於 2026 年 11 月加入 Meta。如果你想在 Mac 上以精緻體驗執行官方 CLI，可以選它。參見我們的 [Conductor 替代品指南](/zh-Hant/blog/conductor-alternative)。
+
+### OpenHands：可自託管的開源方案
+
+[OpenHands](https://github.com/OpenHands/OpenHands) 提供可在自有基礎設施上執行的 MIT 授權核心，以及託管雲服務。如果你的硬性要求是自託管代理本身，選它。參見 [OpenHands vs Zuse](/blog/openhands-vs-zuse)（英文）。
+
+### 官方雲端代理
+
+OpenAI 的 Codex 和 Anthropic 的 Claude Code 都在付費方案中提供雲端任務，Cursor 也有雲端代理。如果你只用一家模型服務供應商，這些是最省事的替代方案。目前方案和限額請檢視 [OpenAI](https://developers.openai.com/codex)、[Anthropic](https://www.anthropic.com/claude-code) 和 [Cursor 文件](https://cursor.com/docs/cloud-agent)。
+
+### 免費本機選項
+
+如果你其實並不需要 Capy 的雲端機器，[T3 Code](https://t3.codes)（MIT）和 [Orca](https://orca.dev)（MIT）都是免費開源的桌面應用程式，可在 macOS、Windows 和 Linux 上驅動你本機安裝的代理。
+
+## 比較表
+
+更新日期：2026 年 12 月 3 日。
+
+| | Capy | Zuse | Devin | Conductor |
+| --- | --- | --- | --- | --- |
+| 授權條款 | 專有 | AGPL-3.0 | 專有 | 專有 |
+| 免費方案 | 在自己電腦上免費 | 本機免費（Beta）；雲端付費 | 免費，輕量額度 | 免費本機 Mac 應用程式 |
+| 入門雲端方案 | Lite：首週 $1，之後 $20/月 | Cloud：首週 $1，之後 $20/月 | Pro $20/月 | Pro（價格未公佈） |
+| 團隊定價 | 不限成員，按組織一份方案 | Enterprise 請聯繫業務 | Teams $80/月固定價，最多 100 人 | Teams，僅限邀請 |
+| 代理 | Capy 自家代理，支援多模型 | 雲端為官方 Claude Code、Codex、Grok；本機支援更多 | Devin | Claude Code、Codex、Cursor、OpenCode、Muse Code |
+| 模型 Token | 包含部分用量，或自帶訂閱 | 使用自有帳號；Zuse 不收 Token 費 | 額度計費；Pro 可用 ChatGPT 方案 | 自帶訂閱或金鑰 |
+| Git 託管 | GitHub | GitHub（雲端） | GitHub、GitLab、Bitbucket | GitHub |
+| 桌面端 | macOS、Windows、Linux | macOS、Windows x64、Linux x64/ARM64 | Devin Desktop | 僅 macOS |
+
+## 從 Capy 遷移到 Zuse
+
+1. **合併或推送進行中的 Capy 分支。** Capy 透過其 GitHub App 建立拉取要求，因此你的改動已經在 GitHub 上。
+2. **安裝 Zuse** 並將儲存庫新增為專案。在本機，Zuse 會直接沿用你已經安裝和登入好的代理 CLI（[服務供應商設定](https://docs.zuse.sh/providers/setup)）。
+3. **重建共享指令。** Zuse 會讀取儲存庫裡的 `AGENTS.md`，雲端還可在 **Settings → Cloud computer → Machine** 中設定機器級指令和初始化指令碼（[雲端電腦](https://docs.zuse.sh/how-to/choose-cloud-provider)）。
+4. **發起一次雲端會話**：在 GitHub 儲存庫上用 Codex、Claude 或 Grok 帳號啟動 Cloud 會話，首週 $1。
+5. **用自己的審查閉環替代 Capy 審查：** 在同一會話的另一個對話分頁裡讓第二個代理做審查，並在合併前親自閱讀 diff 和檢查結果。參見[審查證據](/blog/review-the-evidence)（英文）。
+
+## 結論
+
+- **繼續用 Capy**：如果你的團隊需要 Captains、內建審查、行動端 QA 以及一張帳單不限席位。
+- **選 Zuse**：如果你想要開源、官方代理，以及 $20/月起的託管電腦。
+- **選 Devin**：如果你需要 GitLab 或 Bitbucket、固定價團隊方案，或 VPC 部署。
+- **選 Conductor**：如果你想在 Mac 上使用官方 CLI。
+
+想比較更多工具，請檢視[雲端程式開發代理目錄](/zh-Hant/cloud-coding-agents)和[2026 年最佳雲端程式開發代理](/blog/best-cloud-coding-agents)（英文）。

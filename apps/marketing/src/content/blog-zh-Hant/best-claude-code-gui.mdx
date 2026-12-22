@@ -1,0 +1,198 @@
+---
+title: "2026 年最佳 Claude Code GUI：官方桌面應用程式與 9 款替代品"
+seoTitle: "最佳 Claude Code GUI：官方桌面應用與替代品比較"
+description: "Claude Code GUI 比較：Anthropic 官方桌面應用程式、VS Code、JetBrains 與網頁版，以及 Zuse、Conductor、T3 Code、Orca、Nimbalyst、Paradev、CloudCLI、Zed 和 opcode。更新日期：2026 年 12 月 9 日。"
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "run-cloud-coding-agents-on-your-claude-chatgpt-plan", "conductor-alternative"]
+timeToRead: "約 14 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "比較", hex: "#c9f34e" }]
+faq:
+  - q: "Claude Code 有官方 GUI 嗎？"
+    a: "有。Claude 桌面應用程式內建了 Code 分頁，支援並行會話、Git worktree、diff 檢視、終端、瀏覽器預覽和雲端會話，提供 macOS 和 Windows 版本，以及面向 Ubuntu 和 Debian 的 Linux 測試版。Anthropic 還提供 VS Code 和 JetBrains 擴充功能，以及位於 claude.ai/code 的網頁版。"
+  - q: "Claude Code 桌面應用程式免費嗎？"
+    a: "應用程式本身免費下載，但其中的 Code 分頁需要付費 Claude 方案：Pro、Max、Ultra、Team 或 Enterprise。免費方案不包含 Claude Code。截至 2026 年 12 月 9 日我們核對時，Pro 方案按月計費為每月 $20，按年計費折合每月 $17。"
+  - q: "我可以用 Claude Pro 或 Max 訂閱搭配第三方 Claude Code GUI 嗎？"
+    a: "大多數都可以：像 Zuse、Conductor、T3 Code 和 Orca 這樣的 GUI 會在你的電腦上啟動官方 claude CLI，而 CLI 使用的是你已登入的帳號。Anthropic 的條款禁止應用程式自行提供 Claude.ai 登入或收集你的 Claude 憑證，因此請透過 Claude Code 本身登入，避免使用任何索要你 Claude 密碼或會話 Cookie 的工具。"
+  - q: "使用 Claude Code GUI 違反 Anthropic 的條款嗎？"
+    a: "Anthropic 的法律頁面說明，使用自己的訂閱登入未修改的 Claude Code 執行檔是被允許的，且方案限額按普通個人使用設計。被禁止的是第三方開發者自行提供 Claude.ai 登入，或代你透過訂閱路由請求。用你自己的登入狀態驅動本機已安裝的 claude CLI 屬於第一種情況；我們不是律師，如果你的公司需要明確合規答案，請使用 API 金鑰。"
+  - q: "Claude Code 桌面應用程式支援 Linux 嗎？"
+    a: "目前處於測試階段。Anthropic 的 Linux 版本可透過 apt 安裝在 Ubuntu 22.04+ 或 Debian 12+（x86_64 或 arm64）上；Fedora 和 Arch 使用者官方建議改用 CLI。Linux 應用程式暫不支援 Computer Use。Zuse、T3 Code、Orca、Nimbalyst、Zed 和 opcode 也都支援 Linux。"
+  - q: "Claude Code 桌面應用程式支援 Windows 嗎？"
+    a: "支援 x64，同時也為 Windows 10 提供單獨的 ARM64 安裝檔，並可在 WSL 2 發行版中執行會話。主流第三方 Claude Code GUI 中，Conductor 仍僅限 Mac，Paradev 的桌面應用程式也尚未支援 Windows。"
+  - q: "鉤子（hooks）和斜線指令在 Claude Code GUI 中能用嗎？"
+    a: "大部分可以。Anthropic 桌面應用程式會讀取與 CLI 相同的 CLAUDE.md、設定、hooks、skills 和 MCP 檔案，但像 /permissions 這類需要開啟互動式終端面板的指令會提示目前環境不可用。基於 Claude Code 無頭模式或 Agent SDK 建置的 GUI 也有同樣限制；2026 年還有多個 GitHub issue 回報桌面應用程式中 hooks 未觸發，因此請先測試你依賴的 hooks。"
+  - q: "最好的免費 Claude Code GUI 是什麼？"
+    a: "如果你只用 Claude，Anthropic 官方桌面應用程式在使用 Claude Code 本就需要的訂閱之外不另收費。如果你想要一款免費開源、同時還能執行 Codex 和其他代理的應用程式，可以看看 T3 Code、Orca、Nimbalyst 或 Zuse（Beta 期間本機免費）。"
+  - q: "可以在手機上用 Claude Code 嗎？"
+    a: "可以。iOS 和 Android 版 Claude 應用程式內建了用於雲端會話的 Code 分頁，此外 Remote Control 允許你從手機 App 或 claude.ai/code 繼續操作執行在自己電腦上的會話。Remote Control 需要 Claude 訂閱，不支援 API 金鑰。T3 Code、Orca、Nimbalyst 和 CloudCLI 也支援在手機上存取你本機執行的代理。"
+  - q: "Claudia 和 Crystal 怎麼了？"
+    a: "Claudia 已更名為 opcode；其儲存庫仍有提交紀錄，但最後一次正式發佈停留在 2025 年 8 月的 v0.2.0。Crystal 的儲存庫現在註明 Crystal 已更名為 Nimbalyst，一款 MIT 授權的桌面應用程式，支援 Claude Code、Codex 和 OpenCode。"
+---
+
+**簡短回答：** 先從 Anthropic 官方應用程式開始。**Claude 桌面應用程式的 Code 分頁**可執行 Claude Code，提供並行會話、每個會話獨立的 Git worktree、逐行 diff 審查、終端、瀏覽器預覽和雲端會話，支援 macOS、Windows 以及（測試版）Ubuntu 或 Debian，需要付費 Claude 方案。如果你常駐編輯器，**VS Code 和 JetBrains 擴充功能**更順手；**claude.ai/code** 則可以直接在瀏覽器或手機上執行雲端會話。當你需要**在同一視窗中並行使用多個代理**（在 Claude 旁邊同時跑 Codex、Cursor、OpenCode）、**開源**、**Anthropic 尚未支援的 Linux 發行版**，或**從手機存取自己機器上的代理**時，再考慮第三方 GUI。其中 [Zuse](/zh-Hant)、T3 Code、Orca 和 Conductor（僅限 Mac）最強；Nimbalyst、Paradev、CloudCLI、Zed 和 opcode 則各自補足了更細分的需求。
+
+Zuse 是我們做的，所以請把本文當作廠商寫的指南，並自行點開連結核實。所有關於 Anthropic 的描述均連結至 [code.claude.com](https://code.claude.com/docs/en/overview)，所有第三方產品的描述均連結至其官網、文件或儲存庫。更新日期：2026 年 12 月 9 日。
+
+## Anthropic 官方的 Claude Code GUI
+
+Anthropic 目前提供四種圖形化方式來使用 Claude Code，底層共享同一套引擎。其[概覽文件](https://code.claude.com/docs/en/overview)說明，你儲存庫裡的 `CLAUDE.md` 檔案、設定和 MCP 伺服器在四種方式下通用。
+
+### Claude 桌面應用程式（Code 分頁）
+
+大多數人口中的「Claude Code 桌面應用程式」指的就是它。安裝 Claude、登入，然後點擊 **Code**。應用程式已內建 Claude Code，無需單獨安裝 CLI（[概覽文件](https://code.claude.com/docs/en/overview)）。Anthropic 在 2026 年 4 月[圍繞並行會話對其進行了重新設計](https://claude.com/blog/claude-code-desktop-redesign)。
+
+根據[桌面端文件](https://code.claude.com/docs/en/desktop)，你能獲得以下功能：
+
+- **並行會話**：支援側邊欄管理、分割畫面並排或獨立視窗。開始前開啟 **Worktree**，會話就會在 `.claude/worktrees/` 下獲得獨立的 Git worktree；你還可以設定分支前綴和 `.worktreeinclude` 檔案，用於複製 `.env` 等被忽略的檔案。
+- **Diff 審查**：可以在特定程式碼行上批註並一次提交回饋，還帶有 `/code-review` 檢查結果卡片。
+- **多面板**：涵蓋聊天、diff、瀏覽器、終端、檔案、計畫、任務和子代理，macOS 上還提供 iOS Simulator 面板。
+- **預覽（Preview）**：Claude 可以啟動你的開發伺服器，並在內建瀏覽器中自己檢查改動效果。
+- **PR 監控**：可自動修復失敗的 CI 或在就緒時合併（需要 `gh`）。
+- **SSH 會話**（遠端機器）、Windows 上的 **WSL 會話**，以及關掉應用程式後仍會繼續執行的**雲端會話**。
+- **排程任務**、會話完成時的**通知**、**圖片和 PDF 附件**，以及 macOS 和 Windows 上的 **Computer Use**。
+
+支援平台：macOS（通用版）、Windows x64 與 ARM64，以及測試版 Linux。[Linux 頁面](https://code.claude.com/docs/en/desktop-linux)寫明測試版需要 Ubuntu 22.04+ 或 Debian 12+（x86_64 或 arm64），透過 Anthropic 的 apt 儲存庫安裝，並建議 Fedora 和 Arch 使用者改用 CLI。
+
+價格：應用程式免費，但[桌面快速入門](https://code.claude.com/docs/en/desktop-quickstart)寫明使用 Claude Code 需要 Pro、Max、Ultra、Team 或 Enterprise 方案。2026 年 12 月 9 日 [claude.com/pricing](https://claude.com/pricing) 顯示 Pro 為 $20/月（按年付為 $17/月），Max 為 $100，Ultra 為 $200；免費方案不包含 Claude Code。需要 Claude Console（API）計費，或使用 Bedrock、Agent Platform、Foundry 的組織，必須以單獨的第三方模式部署該應用程式。
+
+已經在終端裡開始工作了？執行 `/desktop` 即可把目前會話遷入桌面應用程式，或在 shell 中執行 `claude --desktop --resume <session-id>`。兩者均需使用 Claude 訂閱登入，不支援 API 金鑰（[從 CLI 遷移](https://code.claude.com/docs/en/desktop#coming-from-the-cli)）。
+
+### VS Code 與 JetBrains
+
+[VS Code 擴充功能](https://code.claude.com/docs/en/vs-code)（也可安裝在 Cursor 中）提供可逐項接受或拒絕的內嵌 diff、以 Markdown 文件開啟並可批註的計畫、@ 提及、檢查點、支援搜尋的會話歷史，以及在新分頁或視窗中開啟的額外對話。它相容任意付費 Claude 方案或 Console 帳號，並與 CLI 共享歷史，因此 `claude --resume` 可以繼續你在擴充功能裡開始的對話。
+
+[JetBrains 外掛](https://code.claude.com/docs/en/jetbrains)涵蓋 IntelliJ IDEA、PyCharm、WebStorm 等 IDE，支援 diff 檢視和選取區共享，但需要單獨安裝 CLI。
+
+### claude.ai/code 與行動 App
+
+[網頁版 Claude Code](https://code.claude.com/docs/en/claude-code-on-the-web) 在 Anthropic 的基礎設施上執行會話，可透過瀏覽器、iOS/Android 版 Claude App 的 Code 分頁、桌面應用程式或 `claude --cloud` 啟動。它包含在 Pro、Max、Ultra 和 Team（以及 Enterprise 高級席位）中，不另收虛擬機費用，用量計入方案額度。需要注意的限制：複製與建立 PR 依賴 GitHub，非 GitHub 儲存庫只能作為打包檔傳送，無法推回程式碼。
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) 是另一種手機存取方式：執行 `claude remote-control`（或在桌面應用程式、VS Code 中輸入 `/remote-control`），會話會繼續留在你的電腦上執行，而你可以用 Claude 手機 App 或 claude.ai/code 遠端操控。它需要 Claude 訂閱，不支援 API 金鑰、Bedrock 或自訂 `ANTHROPIC_BASE_URL`。
+
+### 終端自帶的儀表板
+
+如果你想要的其實只是「一眼看到所有會話」，不妨先試試 `claude agents`。[Agent view](https://code.claude.com/docs/en/agent-view)（研究預覽版）按 Needs input、Working 和 Completed 分組列出背景會話，按空白鍵即可檢視並回覆，且在編輯檔案前會自動將每個分派的會話移入獨立的 worktree。在 shell 中執行 `claude --bg "fix the flaky test"` 就能啟動一個背景任務，無需任何 GUI。
+
+## GUI 相比 CLI 多了什麼，又少了什麼
+
+你得到的：
+
+- **可批註的 diff 審查。** 在終端捲動歷史裡讀多檔案 diff 是大多數人放棄的地方。能直接在程式碼行上留言並回饋給代理，是切換到 GUI 最大的理由。
+- **一目了然的並行會話。** 用一個側邊欄代替六個終端分頁，每個會話一個 worktree，避免兩個代理改動同一份檢出。我們在[為每次對話使用獨立 Git worktree](/blog/git-worktrees-for-every-chat)（英文）中解釋了這為什麼重要。
+- **會話歷史。** 可搜尋、可重新命名的會話清單，不必再靠 `claude --resume` 加會話 ID 翻找。
+- **圖片和檔案附件。** Anthropic 自己的[功能比較表](https://code.claude.com/docs/en/desktop#feature-comparison)寫明 CLI 的檔案附件為「Not available」，桌面應用程式則支援「Images, PDFs」。直接貼一張跑版頁面的截圖，比用文字描述快得多。
+- **通知與手機存取**，代理卡在權限確認時你能第一時間收到提醒。
+- **預覽與內建瀏覽器**，不必切出應用程式就能檢查 UI 改動。
+
+你失去的（基於 Anthropic 的[桌面端暫不支援功能清單](https://code.claude.com/docs/en/desktop#whats-not-available-in-desktop)以及使用者回報）：
+
+- **互動式終端指令。** 需要彈出終端面板且沒有參數形式的指令（如 `/permissions`）會提示「isn't available in this environment」，只能直接編輯 `settings.json`。[Agent SDK 文件](https://code.claude.com/docs/en/agent-sdk/slash-commands)對所有非互動式客戶端也有同樣說明：`/theme`、`/terminal-setup` 等指令不會被派發。大多數第三方 GUI 同樣如此。
+- **指令碼呼叫。** 沒有 `--print` 或 `--output-format`，桌面應用程式僅支援互動使用；`--allowedTools` 也沒有按會話生效的對應項。
+- **`dontAsk` 權限模式**以及 Shift+Tab 切換模式僅限 CLI。
+- **Agent teams 和 Code Mode** 目前僅限 CLI。
+- **Hooks 有時不穩。** Anthropic 表示桌面應用程式在本機會話中讀取與 CLI 相同的 hooks，但提醒外掛 hooks 在 SSH 會話中可能不執行，WSL 會話不會載入外掛。已有使用者提交過 Code 分頁裡 hooks 未觸發的 issue，例如 [Notification hooks](https://github.com/anthropics/claude-code/issues/81788)（已關閉）和[hooks 靜默未觸發](https://github.com/anthropics/claude-code/issues/96496)（截至 2026 年 12 月 9 日仍為開啟狀態）。如果某個 hook 承擔重要職責（例如攔截 `rm -rf` 或自動格式化），先在 GUI 裡實測再信任它。
+- **跨端可見性。** 在終端或 VS Code 裡啟動的會話不會自動出現在桌面端側邊欄，除非你在桌面端 `/resume` 它們。
+
+VS Code 擴充功能也有自己的小限制：僅支援部分指令和 skills，且不支援 `!` bash 快捷方式（[文件](https://code.claude.com/docs/en/vs-code)）。兩者的應對方式相同：順手留一個終端視窗，應付 GUI 沒暴露出來的冷門指令。
+
+## 訂閱、API 金鑰與 Anthropic 條款
+
+這是論壇裡問得最多的問題，主要因為 Anthropic 在 2026 年收緊了規則，而外界報導又頗為混亂。
+
+**現行條款怎麼寫。** Anthropic 的[法律與合規頁面](https://code.claude.com/docs/en/legal-and-compliance)說明，OAuth（訂閱）登入「專門面向購買了 Claude Free、Pro、Max、Ultra、Team 和 Enterprise 訂閱方案的使用者，用於支援 Claude Code 及其他 Anthropic 原生應用程式的正常使用」。建置產品的開發者（包括基於 Agent SDK 的開發者）「應使用 API 金鑰驗證」，Anthropic 不允許第三方開發者「在自己的應用程式中提供 Claude.ai 登入」，也不允許收集或中轉 Claude 憑證。同一頁面也明確表示，這不妨礙「終端使用者使用自己的 Claude 訂閱登入未修改的 Claude Code 執行檔」。
+
+**這對 GUI 意味著什麼。** 市面上的 GUI 分兩類：
+
+1. **在你的電腦上啟動官方 `claude` CLI 的 GUI。** Zuse、Conductor、T3 Code、Orca、Paradev 和 CloudCLI 都屬於這一類。你直接登入 Claude Code 本身（透過 `claude /login` 或其瀏覽器流程），應用程式從不接觸你的 Claude 密碼，用量計入你自己的方案。這正是條款明確允許的方式。
+2. **自行實作 Claude 登入**或要求你貼上會話 Cookie 的應用程式。使用訂閱時請避開這類工具。
+
+**Agent SDK 額度風波目前已經暫緩。** 2026 年 5 月 Anthropic 曾宣佈 Agent SDK、`claude -p` 和第三方應用程式用量將劃入單獨的月度額度，但已在 6 月 15 日暫停；其[支援文章](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)在 10 月 7 日更新稱，使用訂閱登入時，Agent SDK 和 `claude -p` 「仍從你的訂閱限額中扣減」。Anthropic 表示未來如有調整會提前通知，如果你使用基於 SDK 的 GUI，建議留意該頁面。
+
+我們的實用建議：自己的訂閱、自己的工作、走官方 CLI。不要在團隊或機器人之間共用一個訂閱。如果你的公司需要毫無爭議的合規方案，請用 API 金鑰。關於託管場景和各家條款的更多細節，見[用現有 Claude 或 ChatGPT 方案執行雲端程式開發代理](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）。我們不是你的律師。
+
+## 第三方 Claude Code GUI
+
+以下資訊均核對於 2026 年 12 月 9 日，大致按適用族群廣度排序。
+
+### Zuse：在任意桌面系統上把 Claude Code 與其他代理放在一起
+
+[Zuse](/zh-Hant) 是一款 [AGPL-3.0](https://github.com/opcodehq/zuse) 授權的桌面應用程式，支援 macOS（Apple 晶片和 Intel）、Windows x64 以及 Linux x64 和 ARM64（[安裝文件](https://docs.zuse.sh/start/install)）。它把 Claude Code 與 Codex、Cursor、OpenCode、Grok 等其他代理放在同一工作區執行，每次對話可按需使用獨立的 [Git worktree](https://docs.zuse.sh/projects/worktrees)，並內建 diff、終端和拉取要求審查（[變更與拉取要求](https://docs.zuse.sh/workspace/changes-pull-requests)）。
+
+根據[服務供應商文件](https://docs.zuse.sh/providers/claude-code)，Zuse 透過官方 `claude` CLI 的 stream-json 協定直接啟動你本機安裝的 CLI。你可以用 Claude 瀏覽器登入流程、`claude setup-token` 權杖或 API 金鑰登入，還可以新增多個 Claude 帳號，在一個快用完額度時隨時切換。Plan 模式、全部三種權限模式、子代理，以及 `.claude/skills`、`.claude/commands` 和外掛中的技能與指令都會呈現出來；Claude Code 自己的 `/` 指令會原樣傳給 CLI。每個附件支援最大 24 MB 的圖片和檔案（[附件文件](https://docs.zuse.sh/composer/context-attachments)）。
+
+價格：Beta 期間本機使用免費。可選的 [Zuse Cloud](/zh-Hant/pricing) 在 Zuse 託管的電腦上執行會話：首週 $1，之後 $20/月，或 Cloud Max $50/月。Zuse 從不收取模型 Token 費用。
+
+Anthropic 官方應用程式領先 Zuse 的地方：Anthropic 基礎設施上的免費雲端會話、Computer Use、iOS Simulator 面板、排程任務，以及內建的 SSH 會話。Zuse 的 iPhone 和 Android 客戶端已存在於原始碼中，但尚未包含在桌面發行版內（[行動版文件](https://docs.zuse.sh/mobile)）。如果你同時用多個代理、看重開源，或使用 Fedora 等基於 RPM 的發行版，選 Zuse。
+
+### Conductor：精緻，但僅限 Mac
+
+[Conductor](https://www.conductor.build) 在並行工作區中執行 Claude Code、Codex、Cursor、OpenCode 和 Muse Code，每個工作區都是獨立的 Git worktree，支援檢查點和 diff 審查。其 [FAQ](https://www.conductor.build/docs/faq) 說明它直接沿用你電腦上已有的 Claude Code 登入狀態（API 金鑰或 Pro/Max）。本機應用程式免費，雲端工作區需要付費方案。它是閉源軟體，已於 2026 年 11 月歸屬 Meta，其[安裝文件](https://www.conductor.build/docs/installation)仍寫明「暫不支援 Windows 或 Linux」。一位 HN 評論者直言它「現在和 Claude Code Desktop 幾乎沒有區別」。如果你用 Mac 且想在一個精緻應用程式裡驅動多個代理，可以選它。更多資訊見我們的 [Conductor 替代品指南](/zh-Hant/blog/conductor-alternative)。
+
+### T3 Code：免費、開源，涵蓋桌面與手機
+
+[T3 Code](https://t3.codes)（MIT 授權，[儲存庫](https://github.com/pingdotgg/t3code)）可透過 macOS、Windows 和 Linux 桌面應用程式、網頁客戶端以及 iOS 和 Android App 驅動 Claude Code、Codex、Cursor、OpenCode、Grok Build 等代理。每個執行緒都可以使用獨立 worktree，支援 diff 審查以及一鍵提交、推送和建立 PR。它不轉售 Token，只驅動你本機安裝的代理。它仍較年輕（2026 年 12 月 8 日為 v0.1.15），迭代很快，部分使用者覺得略顯粗糙：有 HN 評論者認為它相比官方應用程式「bug 太多且缺功能」。如果你想要免費的多代理應用程式和真正的行動端客戶端，可以選它。
+
+### Orca：聊天或原生終端，支援多種代理
+
+[Orca](https://orca.dev)（MIT 授權，[儲存庫](https://github.com/stablyai/orca)）在 macOS、Windows 和 Linux 上免費，並提供 iOS 和 Android 配套 App，代理需要你時會推播提醒。它支援 Claude Code、Codex、OpenCode、Grok 「以及任意其他代理 CLI」，各自執行在獨立 worktree 中，並可在聊天介面與代理的真實終端之間隨時切換。最後一點直接化解了「用 GUI 會丟 CLI 功能」的顧慮：遇到只在 TUI 裡能用的指令，切回終端即可。想把 GUI 和真實終端裝在同一個應用程式裡，選 Orca。
+
+### Nimbalyst（原 Crystal）：帶看板的視覺化工作區
+
+[Crystal 的儲存庫](https://github.com/stravu/crystal)現在註明「Crystal 已更名為 Nimbalyst」。[Nimbalyst](https://nimbalyst.com) 採用 MIT 授權，個人使用者在 macOS、Windows 和 Linux 上免費，並有行動端配套 App（[儲存庫](https://github.com/nimbalyst/nimbalyst)）。它支援 Claude Code 和 Codex（OpenCode 等處於 alpha 階段），用看板管理並行會話並提供可選的每會話 worktree，還內建了 Markdown、圖表和線框圖的視覺化編輯器。官方說明相容你現有的訂閱或 API 金鑰。如果你畫原型、寫文件的比重和寫程式碼一樣高，選它。
+
+### Paradev（原 Superset）：按任務分 worktree，支援 Mac 和 Linux
+
+[Paradev](https://paradev.com)（原名 Superset，MIT 授權，[儲存庫](https://github.com/ParadevAI/Paradev)）可執行 Claude Code、Codex、OpenCode、Gemini CLI、Cursor Agent 和自訂 CLI，每個任務擁有獨立 worktree 和分支，不代理模型呼叫。桌面應用程式支援 macOS 和 Linux，官網寫明暫不支援 Windows。單人本機免費；[Pro](https://paradev.com/pricing) 為每人每月 $20，增加遠端機器、自動化和行動 App。如果你需要團隊方案且不用 Windows，可以選它。
+
+### CloudCLI（claudecodeui）：自託管網頁介面
+
+[CloudCLI](https://cloudcli.ai) 也叫 Claude Code UI（[儲存庫](https://github.com/siteboon/claudecodeui)，AGPL-3.0），是面向 Claude Code、Cursor CLI、Codex 和 OpenCode 的瀏覽器介面。在裝有 Node 22+ 的任意機器上執行 `npx @cloudcli-ai/cloudcli`，然後用筆電或手機開啟 3001 埠即可存取。託管版單個環境 €7/月起。如果你在家裡的伺服器或 VPS 上跑代理，想透過瀏覽器遠端操控，選它。
+
+### Zed：編輯器內建代理面板中的 Claude
+
+[Zed](https://zed.dev)（開源，支援 macOS、Windows 和 Linux）透過 Agent Client Protocol 把 Claude 作為外部代理接入。你從 ACP 註冊中心安裝「Claude Agent」，執行 `/login` 選擇 API 金鑰或 Claude Code 登入即可（[Zed 文件](https://zed.dev/docs/ai/external-agents)）。該轉接器[基於 Claude Agent SDK 建置](https://github.com/zed-industries/claude-agent-acp)，支援圖片、diff、終端、子代理、自訂斜線指令、`/mcp` 和 `/plugin`。如果你本來就用 Zed 當編輯器，直接用它就行。由於走的是 SDK 而非互動式 CLI，會有與其他非終端客戶端相同的限制；當然你隨時可以在 Zed 終端裡直接執行 `claude`，Zed 自己在 2026 年計費風波期間也曾給出這個建議（[Zed 部落格](https://zed.dev/blog/anthropic-subscription-changes)）。
+
+### opcode（原 Claudia）：當作主力前先謹慎核對
+
+[opcode](https://github.com/winfunc/opcode)（AGPL-3.0，約 22,500 顆星）是最早的 Claude Code GUI 之一，提供會話瀏覽、自訂代理、用量分析、MCP 管理、檢查點和 `CLAUDE.md` 編輯器，支援 macOS、Windows 和 Linux。儲存庫在 2026 年 11 月仍有提交，但最後一次正式發佈是 [2025 年 8 月 31 日的 v0.2.0](https://github.com/winfunc/opcode/releases)，README 仍寫著可執行發行版「即將發佈」，因此需要自行從原始碼建置。它誕生在並行 worktree 和官方桌面應用程式的多數新特性之前，適合做用量統計，但今天我們不建議把它當作日常主力。
+
+## 比較表
+
+核對於 2026 年 12 月 9 日。「Claude 方案登入」指可以使用 Pro/Max/Ultra 訂閱執行 Claude Code，而非只能用 API 金鑰。
+
+| | 平台 | 授權條款 | 價格 | Claude 方案登入 | 並行 worktree | 手機端 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude 桌面應用程式 | macOS、Windows、Linux 測試版（Ubuntu/Debian） | 專有 | 應用程式免費，需付費 Claude 方案 | 是（必需） | 是 | Claude App（雲端會話、Remote Control） |
+| VS Code / JetBrains | IDE 支援的平台 | 專有 | 免費，需 Claude 方案或 Console | 是 | 是（VS Code） | 無 |
+| claude.ai/code | 瀏覽器、iOS、Android | 專有 | 包含在付費方案中 | 是 | 每會話一台雲端虛擬機 | 是 |
+| Zuse | macOS、Windows x64、Linux x64/ARM64 | AGPL-3.0 | 本機免費（Beta）；Cloud 首週 $1，之後 $20/月 | 是，透過 claude CLI | 是 | 原始碼含客戶端，未隨發行版發佈 |
+| Conductor | 僅 macOS | 專有 | 應用程式免費；雲端需付費方案 | 是 | 是 | iOS |
+| T3 Code | macOS、Windows、Linux、網頁 | MIT | 免費 | 是 | 是 | iOS、Android |
+| Orca | macOS、Windows、Linux | MIT | 免費 | 是 | 是 | iOS、Android |
+| Nimbalyst | macOS、Windows、Linux | MIT | 個人免費 | 是（方案或 API 金鑰） | 是，可選 | 配套 App |
+| Paradev | macOS、Linux | MIT | 免費；Pro $20/人/月 | 是 | 是 | Pro 方案 |
+| CloudCLI | 任意瀏覽器（自託管） | AGPL-3.0 | 自託管免費；雲端 €7/月起 | 是 | 文件未說明 | 瀏覽器 / PWA |
+| Zed | macOS、Windows、Linux | 開源 | 編輯器免費 | API 金鑰或 Claude Code 登入 | 文件未說明 | 無 |
+| opcode | macOS、Windows、Linux（原始碼建置） | AGPL-3.0 | 免費 | 使用本機 CLI 登入 | 否 | 無 |
+
+## 如何選擇
+
+1. **只用 Claude，且系統是 macOS、Windows、Ubuntu 或 Debian？** 安裝 Claude 桌面應用程式，為每個會話開啟 **Worktree**。已在終端裡的會話執行 `/desktop` 就能遷過來。
+2. **整天泡在 VS Code 或 JetBrains IDE 裡？** 直接裝擴充功能，不必多開一個獨立應用程式。
+3. **想在手機上派活？** GitHub 儲存庫用 claude.ai/code，必須留在自己電腦上的程式碼用 Remote Control。
+4. **同時還用 Codex、Cursor 或 OpenCode？** 選多代理應用程式：全平台看 Zuse、T3 Code 或 Orca，Mac 使用者還可以看 Conductor。
+5. **用 Fedora、Arch 或其他非 Debian 系 Linux？** Anthropic 建議用 CLI；GUI 方面可選 Zuse（提供 RPM 和 DEB）、T3 Code、Orca、Nimbalyst 和 Zed。
+6. **正式切換前**，先帶著你的 hooks 和自訂指令跑完一個真實任務，確認它們都會觸發——這正是 GUI 與終端差異最大的地方。
+
+## 結論
+
+- **大多數只用 Claude 的使用者：** 選官方桌面應用程式。搭配你本就需要的訂閱免費使用，而且出自打造 Claude Code 的同一團隊。
+- **編輯器優先：** 選 VS Code 或 JetBrains 擴充功能；如果主力編輯器是 Zed，就用 Zed。
+- **多代理、全平台、開源：** 選 Zuse、T3 Code 或 Orca。如果你還想要價格公開的可選託管雲端電腦，選 Zuse。
+- **Mac 使用者且不介意閉源：** 選 Conductor。
+- **在伺服器上跑代理、用瀏覽器存取：** 選 CloudCLI。
+- **無論選哪款：** 始終透過 Claude Code 本身登入，切勿把 Claude 憑證交給第三方應用程式。

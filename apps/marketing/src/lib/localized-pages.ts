@@ -15,6 +15,10 @@ export const CHINESE_BLOG_SLUGS = [
 	"devin-alternatives",
 	"conductor-alternative",
 	"switch-coding-agents-mid-task",
+	"best-claude-code-gui",
+	"capy-alternative",
+	"open-source-cloud-agents",
+	"opencode-vs-zuse",
 ] as const;
 
 /**

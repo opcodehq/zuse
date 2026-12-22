@@ -1,0 +1,228 @@
+---
+title: "开源云端编程智能体完全指南"
+description: "什么是开源云端智能体、它们与本地编程智能体有何区别、Zuse 如何在隔离的云端工作区中运行 Claude Code 和 Codex，以及常见问题解答。"
+date: "2026-09-24"
+updated: "2026-12-02"
+category: "Guide"
+related: ["best-cloud-coding-agents", "choose-where-agents-run", "open-source-coding-agent-alternative"]
+timeToRead: "约 15 分钟"
+authorName: "Zuse 团队"
+authorRole: "产品与工程"
+authorAvatar: "/app-icon.png"
+---
+
+云端智能体（cloud agent）是一种运行在远程机器而非你笔记本上的编程智能体。它拥有独立的仓库检出、独立的终端和依赖环境，合上笔记本电脑后仍会继续工作；完成后，你只需审查一个分支或拉取请求。而**开源云端智能体**指的是协调这项工作的软件——包括工作区、沙箱编排和凭据处理——以开源许可证发布，你可以阅读代码、自行运行并按需修改。
+
+这个定义背后藏着三个彼此独立的选择：工作区可以是开源的，而模型可以是专有的；云端机器本身并不自带模型访问权限；能够创建拉取请求的智能体，依然需要仓库权限、能跑通的构建流程，以及清晰的完成标准。
+
+[Zuse](/zh-Hans) 是一个面向编程智能体的开源工作区，从一开始就以云端智能体优先的思路设计。它可以在隔离的云端工作区或你自己的电脑上运行 Claude Code、Codex 等智能体，所有改动都会回到你手里审查。本指南将讲清云端编程智能体的工作原理、本地智能体依然更适合哪些场景、为什么开源对云端智能体比对大多数开发者工具更关键，以及 Zuse 的底层设计。
+
+## 什么是云端智能体？
+
+一次云端编程任务由四个部分组成。看清这四个部分后，评估任何工具都会轻松很多。
+
+- **仓库：** 特定的代码检出和分支。在云端，这通常是从你的 Git 托管平台全新克隆下来的副本，而不是你笔记本上的本地文件。
+- **运行环境：** 机器本身、CPU 与内存、已安装的工具链、环境变量，以及测试所需的各类服务。
+- **智能体：** 读取你的指令、调用模型并在权限策略下使用工具（shell、文件编辑、浏览器）的程序。Claude Code 和 Codex 是智能体，OpenHands 的智能体和 Cursor 的智能体也是。
+- **工作区：** 你用来发起任务、跟踪对话、查看终端输出和审查 diff 的界面。
+
+“云端智能体”如今已成为一个清晰的产品品类。Cursor 把它的后台智能体改名为 [Cloud Agents](https://cursor.com/docs/cloud-agent)，GitHub 文档化了 [Copilot cloud agent](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent)，Anthropic 提供 [Claude Code 云端会话](https://code.claude.com/docs/en/claude-code-on-the-web)，OpenAI 则有 [Codex Cloud](https://learn.chatgpt.com/docs/cloud)。它们的形态一致：每个任务分配一台隔离的机器、在一个分支上工作、最后交回一个拉取请求；区别在于上面四个部分分别归谁掌控。
+
+## 云端智能体 vs 本地智能体
+
+本地智能体运行在你的电脑上，直接操作你的检出目录、已安装工具和已登录 CLI。云端智能体则运行在为该任务专门准备的机器上。两者没有绝对优劣。
+
+| | 本地智能体 | 云端智能体 |
+| --- | --- | --- |
+| 代码运行位置 | 你的电脑 | 每个任务一台远程虚拟机或沙箱 |
+| 是否需要笔记本保持唤醒 | 是 | 否 |
+| 初始状态 | 你的当前检出，含未提交文件 | 已推送分支的全新克隆 |
+| 任务间隔离方式 | 同一台机器上的独立 Git worktree | 彼此独立的机器 |
+| 并行上限 | 你的 CPU、内存和磁盘 | 你的算力预算 |
+| 凭据 | 本机 CLI 已登录的任意凭据 | 需要为远程机器单独配置 |
+| 访问本地设备和服务 | 可以 | 仅限你主动暴露的部分 |
+| 适用场景 | 真机测试、本地数据、快速迭代 | 长耗时任务、大量并行任务、离开电脑后仍需继续的工作 |
+
+实战中容易踩坑的权衡点：
+
+- **环境初始化。** 云端机器从镜像启动。如果你的仓库无法从干净克隆直接安装并构建，云端智能体第一个小时就会全耗在跟环境较劲上。先把这件事修好，对 CI 同样受益。
+- **未提交改动。** 云端智能体从 Git 托管平台克隆代码。如果修复依赖你本地还没推送的改动，云端智能体是看不到的。
+- **硬件依赖。** 需要模拟器或 USB 连接手机的原生应用改动属于本地任务。云端机器能跑单元测试，但无法证明应用能在真机上正常启动。
+- **并发压力。** 在笔记本上同时跑六个智能体，意味着六份依赖安装、六个开发服务器和发烫的机身。六台云端机器只是账单问题，不是散热问题。
+
+大多数团队最终会两者并用。判断每个任务该放哪儿的实用问题是：*这项任务在哪里能产出我合并它所需的证据？* 我们的[本地与云端选择指南](/blog/choose-where-agents-run)（英文）把这个问题整理成了一份简短清单。
+
+## 为什么开源对云端智能体更重要
+
+对于本地工具，开源是加分项；对于云端智能体，开源的分量重得多，因为它同时握着三样敏感资产：你的源代码、你的仓库写入权限，以及你的模型凭据。协调软件闭源时，你只能相信厂商对处理方式的口头描述；开源时，你可以亲自核查。
+
+### 你可以检查凭据与代码如何被处理
+
+在把仓库接入任何云端智能体之前，有几个问题值得先搞清楚：
+
+- 模型凭据存放在哪里？运行不受信任代码的机器会不会接触到长期有效的刷新令牌？
+- 智能体不经询问能做什么？所谓的“完全访问”是操作系统级沙箱，还是仅仅一个权限开关？
+- 仓库以谁的身份克隆和推送？
+- 任务结束后会保留什么数据，保存在哪里？
+
+使用 Zuse，你可以直接在[源码](https://github.com/opcodehq/zuse)里找到答案。该工作区采用 [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) 许可。原生 Rust 重写版本 [opcodehq/zuse](https://github.com/opcodehq/zuse) 同样以该许可证公开，并在仓库中记录了云端设计、验收状态和尚未解决的缺口。
+
+### 你可以运行在自己掌控的基础设施上
+
+开源让自托管成为可能，但并不意味着所有托管功能都是一条命令就能装好的。我们明确说明今天你能自己运行什么：
+
+- **在你自己的机器上运行智能体循环。** [Zuse Serve](https://docs.zuse.sh/serve) 可以把一台 Mac、Linux 或 Windows 电脑（包括你自己租用的虚拟机）变成持久环境，让你通过托管网页应用或 iPhone/Android 版 Zuse 打开它。仓库、智能体 CLI、凭据和会话状态全部留在这台机器上。在 macOS 或 Linux 上通过发行版的 `install.sh` 安装 CLI，或在 Windows 压缩包中运行 `bin\\zuse.exe`，然后登录即可。
+- **在 Zuse 托管的计算机上使用 Cloud 套餐。** [Zuse Cloud](https://docs.zuse.sh/how-to/cloud-plans-billing) 按 Zuse 提供的机器使用时长计费。在你自己电脑上跑本地会话不需要 Cloud 套餐。
+- **通过 SSH 连接任意计算机。** 桌面应用支持[通过 SSH 添加另一台计算机](https://docs.zuse.sh/remote/other-computers)，会在对方机器上安装一个仅绑定回环地址的私有 Zuse 运行时，并复用你现有的 SSH 配置。
+
+云端会话的托管控制面（账号、镜像构建、沙箱生命周期）也在同一个开源仓库里，但尚未打包成开箱即用的自托管发行版。如果在自有基础设施上运行完整控制面是硬性要求，请先查看仓库当前状态，不要想当然。
+
+### 在三个层面避免厂商锁定
+
+- **智能体层。** Zuse 内置 12 种智能体集成，外加自有 Zuse 智能体，并可运行任何 [ACP](https://docs.zuse.sh/providers/acp) 智能体。本地涵盖 [Claude Code](https://docs.zuse.sh/providers/claude-code)、[Codex](https://docs.zuse.sh/providers/codex)、[Cursor](https://docs.zuse.sh/providers/cursor)、[Grok](https://docs.zuse.sh/providers/grok) 以及[服务商页面](https://docs.zuse.sh/providers)列出的其他服务商；云端会话使用你的 Codex、Claude 或 Grok 账号登录。你可以按会话自由切换智能体。
+- **算力层。** [由 Zuse 运行并计费云端计算机](https://docs.zuse.sh/how-to/choose-cloud-provider)，无需单独对接第三方沙箱账号，只需按套餐选择 Standard 或 Large 机型。
+- **数据层。** 所有工作成果都以普通提交的形式落在你 Git 托管平台的分支上。本地会话状态和偏好保存在应用数据目录中（macOS 和 Linux 为 `~/.zuse-native`，Windows 为 `%LOCALAPPDATA%\Zuse`）。你的仓库不会以任何必须依赖 Zuse 才能读取的专有格式存储。
+
+### 自带密钥与订阅套餐
+
+Zuse 不转售模型 Token。你连接自己的 Claude 或 ChatGPT 套餐、API 密钥或兼容端点，由服务商按其自身费率直接向你计费。这样服务商控制台始终是费用和速率限制的唯一权威来源，也意味着 Zuse 不会从你消耗多少 Token 中赚取差价。我们在[自带密钥](/blog/bring-your-own-keys)（英文）中解释了背后的考量，并在[如何用现有 Claude 或 ChatGPT 套餐运行云端编程智能体](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）中给出了详细配置步骤以及各家条款说明。
+
+## Zuse 如何在隔离工作区中运行智能体
+
+本节描述 [opcodehq/zuse](https://github.com/opcodehq/zuse) 与 [docs.zuse.sh](https://docs.zuse.sh) 中的当前实现；若某项仍处于设计目标而非已上线行为，文中会明确标注。
+
+### 本地：每次会话一个独立 Git worktree
+
+在你的电脑上，每次会话都可以拥有独立的 [Git worktree](https://docs.zuse.sh/projects/worktrees)：使用 `git worktree` 创建的独立检出和独立分支，而非完整二次克隆。该会话内的所有子对话（即使切换不同智能体）共用这份检出，文件树、终端、开发服务器、diff 视图和拉取请求操作都限定在其中，不影响你主检出的分支和未提交改动。
+
+Worktree 共享仓库的对象库，因此不会为每个任务重复复制历史。当 lockfile 逐字节完全一致时，Zuse 还会从主检出链接 `node_modules`；不一致时则保持独立，方便初始化步骤安装正确的依赖图。像 `.next`、`dist` 和 `target` 这类构建产物仍按 worktree 单独存放，因此磁盘占用会随活跃任务数增加。更多细节见[为每次对话使用独立 Git worktree](/blog/git-worktrees-for-every-chat)（英文）。
+
+### 云端：每次会话一台独立机器
+
+每个[云端会话](https://docs.zuse.sh/how-to/cloud-start-chat)都运行在自己的机器上。每个账号只需初始化一次：
+
+1. **连接 GitHub。** 在你选定的仓库上安装 Zuse GitHub App，云端智能体将以你的身份提交、推送并创建拉取请求。
+2. **连接智能体。** 在 **Connect your coding agents** 下登录 Codex、Claude 或 Grok。每个账号只需连接一次，即可供所有云端会话使用。
+3. **配置机器镜像。** 初始化脚本、指令和导入的技能会自动应用到新计算机上；仓库列表或初始化脚本变更时，镜像会自动重建。
+
+完成后，在输入框选择 **Cloud** 即可为本次会话在全新分支上启动一台计算机。它不会读取你的本地检出或未提交文件。云端会话无法直接迁移到笔记本，反之亦然；要在另一端继续，推送分支后基于该分支新开一个会话即可。
+
+[由 Zuse 运行并计费这些计算机](https://docs.zuse.sh/how-to/choose-cloud-provider)。Standard 机型为 4 vCPU / 16 GB，Large 机型（Cloud Max）为 8 vCPU / 32 GB。机器在约 10 分钟无活动后自动休眠，休眠期间不计费，发消息时自动唤醒。会话界面会显示唤醒方式，例如 **Woke from memory** 或 **Restarted on wake**。恢复耗时取决于镜像大小与当时容量，因此我们不给出固定数字。
+
+机器暂停期间发出的消息会进入队列，待运行时准备好后再投递。投递状态会明确展示，避免把“已接收”误以为“已执行”。[恢复日志](/blog/cloud-agent-recovery-journal)（英文）解释了为什么区分这些状态很重要。
+
+### 凭据：统一授权，而非复制到每台机器
+
+云端智能体最值得审视的环节，是模型凭据如何进入运行不受信任代码的机器。在当前的 Zuse Cloud 中，你在 **Connect your coding agents** 下[登录 Codex、Claude 或 Grok](https://docs.zuse.sh/how-to/cloud-start-chat)。每个账号只需连接一次即可复用于所有云端会话，用量留在你的订阅中——Zuse 从不对这些 Token 收费。如果登录过期，可在 **Settings → Cloud computer → Agent accounts** 中重新连接。[用现有套餐运行智能体指南](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）列出了每个智能体支持的登录方式。
+
+### 智能体使用各自的原生协议
+
+Zuse 不靠抓取终端屏幕输出，而是通过厂商提供的原生接口驱动每个智能体：Claude Code 的结构化会话事件、Codex 的 app-server 协议，以及兼容智能体的 ACP。正因如此，Claude 的斜杠命令、Codex 审查、Plan 模式和[子智能体](/blog/sub-agent-delegation)（英文）等特性才能以结构化事件呈现在时间线里，会话也能在智能体进程停止后继续恢复。
+
+### 权限清晰明确，“完全访问”不等于沙箱
+
+无论在云端还是本地，都由两项控制决定智能体能做什么（[文档](https://docs.zuse.sh/composer/modes-permissions)）。Cursor 改用其自带 SDK 沙箱配合自动审查，Pi 则两者都不支持。
+
+- **Plan 模式**为只读模式：智能体只查看代码并提出方案，即使处于完全访问模式，所有修改类工具仍被拦截。
+- **运行时权限模式**分为三种：**Ask for approval**（读取放行，其余全部询问）、**Approve for me**（由服务商原生安全审查器决策，升级项再交给你确认，适用于兼容的 Codex、Claude 和 Grok 版本），以及 **Full access**（常规工具无需询问直接执行，但退出 Plan 模式和敏感路径仍会询问）。
+
+Full access 调用的是服务商的非受限模式。Zuse 文档明确指出它并不是沙箱。在云端，隔离边界是整台机器；在本地，边界是你电脑上的一个 worktree，因此本地默认权限的选择更为关键。
+
+云端会话还可以[请求在你的桌面电脑上运行命令](https://docs.zuse.sh/how-to/cloud-agent-local-commands)（例如访问本地服务）。每次请求都会展示具体命令和工作目录并要求批准（单次、本次会话或始终允许），云端的 Full access 不会绕过本机审批。
+
+### 原生应用
+
+目前正式发布的产品是原生 [opcodehq/zuse](https://github.com/opcodehq/zuse) 应用：一款基于 GPUI 的桌面应用（附带浏览器客户端），负责管理进程、工作区、持久化对话和智能体执行。本站与文档所描述的正是这个代码库。你可以在仓库和[文档](https://docs.zuse.sh/start)中查阅其许可证、服务商集成和云端配置。
+
+## 投递、暂停与恢复
+
+界面响应快和智能体正在干活是两回事。一条消息可能处于本地排队、已接收待投递或正在处理状态，而机器休眠时聊天记录依然可读。评估任何云端智能体时，请确认：断线重连后能否在不重复发送的前提下判断上一条消息是否已送达；机器丢失文件时会不会明确告知，而不是拿缓存记录蒙混过关；凭据被拒会不会与网络故障区分报错。
+
+Zuse 在 [0.21.0 版本](/blog/zuse-0-21-cloud-workspaces)（英文）中加入了带防重发保护的明确投递结果、针对 Codex 凭据被拒的独立报错，以及在保留缓存记录可读的同时报告运行时数据缺失。
+
+## 合并前审查每一处改动
+
+智能体交付的是 diff 加上证据。请通读整份 diff，包括配置文件、lockfile 和 CI 配置——智能体有时会通过放宽断言来“修好”失败的测试。确认究竟跑了哪些检查、在哪里跑的：类型检查、单元测试、浏览器运行和真机启动证明的是不同层面的正确性。如果有必要检查没能运行，拉取请求里应当如实说明。
+
+Zuse 把对话、终端输出、文件和 diff 放在同一处，让你能把“测试通过”这样的声明追溯到实际执行的那条命令。我们的[审查清单](/blog/review-the-evidence)（英文）记录了日常做法。让第二个智能体先审一遍 diff 有帮助，但合并决定仍应由人来做。
+
+## 并行运行智能体
+
+云端智能体让开启并行任务变得很便宜，随之而来的是瓶颈转移到了代码审查。给每个任务指定单一负责人和单一分支，在并发展开依赖任务前先定好共享接口，并先跑通一个任务从启动到合并的完整闭环，再逐步提高并发度。更多方法见[避免碰撞的并行智能体](/blog/parallel-agents-without-collisions)（英文），关于榨干包月订阅额度则见[充分利用订阅 Token](/blog/token-maxing-your-subscriptions)（英文）。
+
+## 成本构成
+
+有三笔开销很容易混为一谈，最好分开看：
+
+1. **工作区软件。** Zuse 开源，Beta 期间本地免费使用。
+2. **算力。** 云端机器需要付费。Cloud 首周 $1（8 vCPU 小时），之后 $20/月含 160 vCPU 小时；Cloud Max 为 $50/月含 400 vCPU 小时。详见[定价](/zh-Hans/pricing)与[云端套餐与计费](https://docs.zuse.sh/how-to/cloud-plans-billing)。
+3. **模型用量。** 由 Anthropic、OpenAI 或你接入的其他服务商按你的套餐或 API 密钥直接计费。自带套餐改变的是谁向你收推理费，并不代表云端算力免费。
+
+估算成本时，不妨拿一个代表性任务端到端跑一遍（包含审查）。模型侧的费用核算可参考[摸清你的 Token 开销](/blog/know-your-token-spend)（英文）。
+
+## 云端智能体生态概览
+
+以下产品与 Zuse 在不同维度存在交集。说明基于撰文时各厂商的官方文档，正式依赖前请查阅其最新文档。
+
+| 产品 | 谁运行机器 | 智能体与模型 | 源码 |
+| --- | --- | --- | --- |
+| [Cursor Cloud Agents](https://cursor.com/docs/cloud-agent) | Cursor 托管虚拟机；工具调用可运行在[你自己的机器](https://cursor.com/docs/cloud-agent/self-hosted/choose-runtime)上，而智能体循环留在 Cursor 云端 | Cursor 智能体，配合精选模型列表 | 闭源 |
+| [GitHub Copilot cloud agent](https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent) | GitHub 云端沙箱、GitHub Actions runner 或远程自定义环境 | Copilot，支持模型选择；付费套餐公测 [Claude 和 Codex 智能体](https://docs.github.com/en/copilot/concepts/agents/about-third-party-agents)。自 2026 年 10 月 28 日起，GitHub.com 和 GitHub Mobile 的新版云端体验面向付费 Copilot 套餐，Copilot Free 保留旧版 Copilot Chat 体验 | 闭源 |
+| [Claude Code 云端会话](https://code.claude.com/docs/en/claude-code-on-the-web) | Anthropic 托管，或你组织的自托管环境 | Claude Code | 闭源 |
+| [Codex Cloud](https://learn.chatgpt.com/docs/cloud) | OpenAI 托管 | Codex；需登录 ChatGPT | Codex CLI 开源；Codex Cloud 为托管服务 |
+| [Devin](https://docs.devin.ai/get-started/devin-intro) | Cognition 托管；Devin for Terminal 本地运行 | Devin；Devin Desktop 也可[通过 ACP 运行第三方智能体](https://docs.devin.ai/desktop/acp) | 闭源 |
+| [Amp](https://ampcode.com/docs/orbs) | Amp 托管 orbs、运行在自有基础设施上的[自托管 orbs](https://ampcode.com/docs/orbs/self-hosted)（2026 年 10 月 22 日推出，按 [Amp 定价](https://ampcode.com/pricing)在 Hobby、Individual 和 Teams 套餐免费），或本地 | Amp | 闭源 |
+| [OpenHands](https://github.com/OpenHands/OpenHands) | 你的笔记本、虚拟机、Docker 或 OpenHands Cloud | OpenHands 智能体、Claude Code、Codex 及其他 ACP 智能体 | MIT 核心；OpenHands Cloud 为商业服务 |
+| [Zuse](https://github.com/opcodehq/zuse) | 你的电脑、通过 Zuse Serve 连接的自有虚拟机，或 Zuse Cloud 计算机 | Claude Code、Codex、Cursor、Grok、OpenCode、Zuse 智能体等 | AGPL-3.0 |
+
+如果你已经全面标准化到某一家厂商，直接用它的官方云端智能体上手最快，而且部分产品（GitHub Copilot、Devin Desktop）现在也能运行其他智能体。Zuse 适合希望按任务挑选智能体、沿用现有订阅、并能审计掌管凭据的代码的团队。OpenHands 是最接近的开源对比对象：它偏向自托管智能体服务器和自动化，而 Zuse 偏向在同一个侧边栏里结合托管云端机器与本地 worktree 的桌面和移动工作区。如果你想重点对比 Devin，可以阅读我们的[开源 Devin 替代品指南](/blog/open-source-coding-agent-alternative)（英文）或 [Zuse vs Devin](/blog/zuse-vs-devin)（英文）。其他一对一对比包括 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)，综合盘点见[2026 年最佳云端编程智能体](/blog/best-cloud-coding-agents)（均为英文）。
+
+想看更全景的对比，请查阅我们的[云端编程智能体对比目录](/zh-Hans/cloud-coding-agents)，并列整理了数百款云端智能体、工作区和编程 CLI，每一行都附有出处链接。
+
+## 跑通你的第一个云端任务
+
+1. **选一个从干净克隆就能构建的仓库。** 如果还不行，先修好初始化脚本再交给智能体。
+2. **挑一个边界清晰、有明确验证手段的任务。** “修复重连后重复通知的问题；通过投递中断网复现；跑通 delivery 测试”远胜过“改进通知功能”。
+3. **一次性配好权限。** 连接 GitHub、授权智能体并构建镜像（[步骤](https://docs.zuse.sh/how-to/cloud-start-chat)）。分步验证：能克隆代码不代表模型接受你的凭据。
+4. **发起会话**：选择 **Cloud ·** 机器，确认第一条回复正常返回。
+5. **审查分支：** 通读 diff、核对运行过的命令，以及智能体标明无法验证的部分。
+
+等第一个任务从启动到合并顺畅跑完后，再并行开启第二个。
+
+## 常见问题
+
+### 什么是开源云端智能体？
+
+指运行在远程机器上、由开源软件负责协调的编程智能体。你可以检查工作区如何处理代码和凭据，并将其中部分组件运行在自己掌控的基础设施上。智能体背后的模型仍可能是专有的。
+
+### 云端编程智能体和本地智能体有什么区别？
+
+本地智能体在你自己的电脑上直接操作当前检出（包含未提交文件）。云端智能体为每个任务分配独立机器，从已推送分支起步，合上笔记本后仍继续运行，且不受笔记本 CPU 和内存限制。依赖本地设备或数据的任务适合本地；长耗时或高并行任务适合云端。
+
+### 可以用 Zuse 在云端运行 Claude Code 吗？
+
+可以。云端会话支持使用 Claude 订阅令牌、Anthropic API 密钥或兼容端点运行 Claude Code，也支持使用 ChatGPT 登录、OpenAI API 密钥或兼容端点运行 Codex。具体使用方式须遵守各服务商条款，详见[套餐使用指南](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）。
+
+### Zuse 免费吗？
+
+桌面应用开源，Beta 期间本地免费使用。Cloud 首周 $1，之后 $20/月，Cloud Max 为 $50/月。模型用量始终由你的模型服务商直接计费。详见[定价](/zh-Hans/pricing)。
+
+### 可以自托管 Zuse 吗？
+
+你可以使用 [Zuse Serve](https://docs.zuse.sh/serve) 在自己掌控的任意 Mac、Linux 或 Windows 机器上运行智能体，并通过托管网页应用或 iPhone/Android 版 Zuse 访问。托管云端控制面的代码位于同一仓库，但尚未打包成开箱即用的自托管安装包。
+
+### Zuse 会看到我的代码或转售 Token 吗？
+
+Zuse 不转售 Token，由你的模型服务商直接向你计费。在本地，代码留在你的电脑上，仅发送给你选择的模型服务商。在云端，你的仓库会检出在由 Zuse 为你运行的计算机上，机器镜像包含你为新会话配置的初始化环境。
+
+### Zuse 支持哪些智能体？
+
+本地支持 12 种内置集成、Zuse 智能体以及任意兼容 ACP 的智能体。云端会话支持 Codex、Claude 或 Grok。
+
+### 云端智能体会取代代码审查吗？
+
+不会。它们只是更快地产出分支和证据，反而让审查成为瓶颈。请阅读 diff、确认每条命令在哪里运行，并始终由人来做合并决定。
+
+## 从一个可审查的任务开始
+
+[下载 Zuse](/download)、阅读[配置文档](https://docs.zuse.sh)或[查看源码](https://github.com/opcodehq/zuse)。随着云端工作区持续演进，[博客](/blog)会陆续发布版本说明和工程实践文章。

@@ -1,0 +1,228 @@
+---
+title: "開源雲端程式開發代理完全指南"
+description: "什麼是開源雲端代理、它們與本機程式開發代理有何區別、Zuse 如何在隔離的雲端工作區中執行 Claude Code 和 Codex，以及常見問題解答。"
+date: "2026-09-24"
+updated: "2026-12-02"
+category: "Guide"
+related: ["best-cloud-coding-agents", "choose-where-agents-run", "open-source-coding-agent-alternative"]
+timeToRead: "約 15 分鐘"
+authorName: "Zuse 團隊"
+authorRole: "產品與工程"
+authorAvatar: "/app-icon.png"
+---
+
+雲端代理（cloud agent）是一種執行在遠端機器而非你筆電上的程式開發代理。它擁有獨立的儲存庫檢出、獨立的終端和相依環境，合上筆電後仍會繼續工作；完成後，你只需審查一個分支或拉取要求。而**開源雲端代理**指的是協調這項工作的軟體——包括工作區、沙箱編排和憑證處理——以開源授權條款發佈，你可以閱讀程式碼、自行執行並按需修改。
+
+這個定義背後藏著三個彼此獨立的選擇：工作區可以是開源的，而模型可以是專有的；雲端機器本身並不自帶模型存取權限；能夠建立拉取要求的代理，依然需要儲存庫權限、能跑通的建置流程，以及清晰的完成標準。
+
+[Zuse](/zh-Hant) 是一個面向程式開發代理的開源工作區，從一開始就以雲端代理優先的思路設計。它可以在隔離的雲端工作區或你自己的電腦上執行 Claude Code、Codex 等代理，所有改動都會回到你手裡審查。本指南將講清雲端程式開發代理的工作原理、本機代理依然更適合哪些場景、為什麼開源對雲端代理比對大多數開發者工具更關鍵，以及 Zuse 的底層設計。
+
+## 什麼是雲端代理？
+
+一次雲端程式開發任務由四個部分組成。看清這四個部分後，評估任何工具都會輕鬆很多。
+
+- **儲存庫：** 特定的程式碼檢出和分支。在雲端，這通常是從你的 Git 託管平台全新複製下來的副本，而不是你筆電上的本機檔案。
+- **執行環境：** 機器本身、CPU 與記憶體、已安裝的工具鏈、環境變數，以及測試所需的各類服務。
+- **代理：** 讀取你的指令、呼叫模型並在權限策略下使用工具（shell、檔案編輯、瀏覽器）的程式。Claude Code 和 Codex 是代理，OpenHands 的代理和 Cursor 的代理也是。
+- **工作區：** 你用來發起任務、追蹤對話、檢視終端輸出和審查 diff 的介面。
+
+「雲端代理」如今已成為一個清晰的產品品類。Cursor 把它的背景代理改名為 [Cloud Agents](https://cursor.com/docs/cloud-agent)，GitHub 文件化了 [Copilot cloud agent](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent)，Anthropic 提供 [Claude Code 雲端會話](https://code.claude.com/docs/en/claude-code-on-the-web)，OpenAI 則有 [Codex Cloud](https://learn.chatgpt.com/docs/cloud)。它們的形態一致：每個任務分配一台隔離的機器、在一個分支上工作、最後交回一個拉取要求；區別在於上面四個部分分別歸誰掌控。
+
+## 雲端代理 vs 本機代理
+
+本機代理執行在你的電腦上，直接操作你的檢出目錄、已安裝工具和已登入 CLI。雲端代理則執行在為該任務專門準備的機器上。兩者沒有絕對優劣。
+
+| | 本機代理 | 雲端代理 |
+| --- | --- | --- |
+| 程式碼執行位置 | 你的電腦 | 每個任務一台遠端虛擬機或沙箱 |
+| 是否需要筆電保持喚醒 | 是 | 否 |
+| 初始狀態 | 你的目前檢出，含未提交檔案 | 已推送分支的全新複製 |
+| 任務間隔離方式 | 同一台機器上的獨立 Git worktree | 彼此獨立的機器 |
+| 並行上限 | 你的 CPU、記憶體和磁碟 | 你的算力預算 |
+| 憑證 | 本機 CLI 已登入的任意憑證 | 需要為遠端機器單獨設定 |
+| 存取本機裝置和服務 | 可以 | 僅限你主動暴露的部分 |
+| 適用場景 | 真機測試、本機資料、快速迭代 | 長耗時任務、大量並行任務、離開電腦後仍需繼續的工作 |
+
+實戰中容易踩坑的權衡點：
+
+- **環境初始化。** 雲端機器從映像檔啟動。如果你的儲存庫無法從乾淨複製直接安裝並建置，雲端代理第一個小時就會全耗在跟環境較勁上。先把這件事修好，對 CI 同樣受益。
+- **未提交改動。** 雲端代理從 Git 託管平台複製程式碼。如果修復依賴你本機還沒推送的改動，雲端代理是看不到的。
+- **硬體依賴。** 需要模擬器或 USB 連接手機的原生 App 改動屬於本機任務。雲端機器能跑單元測試，但無法證明 App 能在真機上正常啟動。
+- **併發壓力。** 在筆電上同時跑六個代理，意味著六份相依安裝、六個開發伺服器和發燙的機身。六台雲端機器只是帳單問題，不是散熱問題。
+
+大多數團隊最終會兩者並用。判斷每個任務該放哪兒的實用問題是：*這項任務在哪裡能產出我合併它所需的證據？* 我們的[本機與雲端選擇指南](/blog/choose-where-agents-run)（英文）把這個問題整理成了一份簡短清單。
+
+## 為什麼開源對雲端代理更重要
+
+對於本機工具，開源是加分項；對於雲端代理，開源的分量重得多，因為它同時握著三樣敏感資產：你的原始碼、你的儲存庫寫入權限，以及你的模型憑證。協調軟體閉源時，你只能相信廠商對處理方式的口頭描述；開源時，你可以親自核查。
+
+### 你可以檢查憑證與程式碼如何被處理
+
+在把儲存庫接入任何雲端代理之前，有幾個問題值得先搞清楚：
+
+- 模型憑證存放在哪裡？執行不受信任程式碼的機器會不會接觸到長期有效的重新整理權杖？
+- 代理不經詢問能做什麼？所謂的「完全存取」是作業系統級沙箱，還是僅僅一個權限開關？
+- 儲存庫以誰的身份複製和推送？
+- 任務結束後會保留什麼資料，儲存在哪裡？
+
+使用 Zuse，你可以直接在[原始碼](https://github.com/opcodehq/zuse)裡找到答案。該工作區採用 [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) 授權。原生 Rust 重寫版本 [opcodehq/zuse](https://github.com/opcodehq/zuse) 同樣以該授權條款公開，並在儲存庫中記錄了雲端設計、驗收狀態和尚未解決的缺口。
+
+### 你可以執行在自己掌控的基礎設施上
+
+開源讓自託管成為可能，但並不意味著所有託管功能都是一條指令就能裝好的。我們明確說明今天你能自己執行什麼：
+
+- **在你自己的機器上執行代理迴圈。** [Zuse Serve](https://docs.zuse.sh/serve) 可以把一台 Mac、Linux 或 Windows 電腦（包括你自己租用的虛擬機）變成持久環境，讓你透過託管網頁 App 或 iPhone/Android 版 Zuse 開啟它。儲存庫、代理 CLI、憑證和會話狀態全部留在這台機器上。在 macOS 或 Linux 上透過發行版的 `install.sh` 安裝 CLI，或在 Windows 壓縮檔中執行 `bin\\zuse.exe`，然後登入即可。
+- **在 Zuse 託管的電腦上使用 Cloud 方案。** [Zuse Cloud](https://docs.zuse.sh/how-to/cloud-plans-billing) 按 Zuse 提供的機器使用時長計費。在你自己電腦上跑本機會話不需要 Cloud 方案。
+- **透過 SSH 連線任意電腦。** 桌面應用程式支援[透過 SSH 新增另一台電腦](https://docs.zuse.sh/remote/other-computers)，會在對方機器上安裝一個僅繫結迴環位址的私有 Zuse 執行階段，並沿用你現有的 SSH 設定。
+
+雲端會話的託管控制面（帳號、映像檔建置、沙箱生命週期）也在同一個開源儲存庫裡，但尚未打包成開箱即用的自託管發行版。如果在自有基礎設施上執行完整控制面是硬性要求，請先檢視儲存庫目前狀態，不要想當然。
+
+### 在三個層面避免廠商鎖定
+
+- **代理層。** Zuse 內建 12 種代理整合，外加自有 Zuse 代理，並可執行任何 [ACP](https://docs.zuse.sh/providers/acp) 代理。本機涵蓋 [Claude Code](https://docs.zuse.sh/providers/claude-code)、[Codex](https://docs.zuse.sh/providers/codex)、[Cursor](https://docs.zuse.sh/providers/cursor)、[Grok](https://docs.zuse.sh/providers/grok) 以及[服務供應商頁面](https://docs.zuse.sh/providers)列出的其他服務供應商；雲端會話使用你的 Codex、Claude 或 Grok 帳號登入。你可以按會話自由切換代理。
+- **算力層。** [由 Zuse 執行並計費雲端電腦](https://docs.zuse.sh/how-to/choose-cloud-provider)，無需單獨對接第三方沙箱帳號，只需按方案選擇 Standard 或 Large 機型。
+- **資料層。** 所有工作成果都以普通提交的形式落在你 Git 託管平台的分支上。本機會話狀態和偏好儲存在應用程式資料目錄中（macOS 和 Linux 為 `~/.zuse-native`，Windows 為 `%LOCALAPPDATA%\Zuse`）。你的儲存庫不會以任何必須依賴 Zuse 才能讀取的專有格式儲存。
+
+### 自帶金鑰與訂閱方案
+
+Zuse 不轉售模型 Token。你連線自己的 Claude 或 ChatGPT 方案、API 金鑰或相容端點，由服務供應商按其自身費率直接向你計費。這樣服務供應商控制台始終是費用和速率限制的唯一權威來源，也意味著 Zuse 不會從你消耗多少 Token 中賺取差價。我們在[自帶金鑰](/blog/bring-your-own-keys)（英文）中解釋了背後的考量，並在[如何用現有 Claude 或 ChatGPT 方案執行雲端程式開發代理](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）中給出了詳細設定步驟以及各家條款說明。
+
+## Zuse 如何在隔離工作區中執行代理
+
+本節描述 [opcodehq/zuse](https://github.com/opcodehq/zuse) 與 [docs.zuse.sh](https://docs.zuse.sh) 中的目前實作；若某項仍處於設計目標而非已上線行為，文中會明確標註。
+
+### 本機：每次會話一個獨立 Git worktree
+
+在你的電腦上，每次會話都可以擁有獨立的 [Git worktree](https://docs.zuse.sh/projects/worktrees)：使用 `git worktree` 建立的獨立檢出和獨立分支，而非完整二次複製。該會話內的所有子對話（即使切換不同代理）共用這份檢出，檔案樹、終端、開發伺服器、diff 檢視和拉取要求操作都限定在其中，不影響你主檢出的分支和未提交改動。
+
+Worktree 共用儲存庫的物件庫，因此不會為每個任務重複複製歷史。當 lockfile 逐位元組完全一致時，Zuse 還會從主檢出連結 `node_modules`；不一致時則保持獨立，方便初始化步驟安裝正確的相依圖。像 `.next`、`dist` 和 `target` 這類建置產物仍按 worktree 單獨存放，因此磁碟佔用會隨活躍任務數增加。更多細節見[為每次對話使用獨立 Git worktree](/blog/git-worktrees-for-every-chat)（英文）。
+
+### 雲端：每次會話一台獨立機器
+
+每個[雲端會話](https://docs.zuse.sh/how-to/cloud-start-chat)都執行在自己的機器上。每個帳號只需初始化一次：
+
+1. **連線 GitHub。** 在你選定的儲存庫上安裝 Zuse GitHub App，雲端代理將以你的身份提交、推送並建立拉取要求。
+2. **連線代理。** 在 **Connect your coding agents** 下登入 Codex、Claude 或 Grok。每個帳號只需連線一次，即可供所有雲端會話使用。
+3. **設定機器映像檔。** 初始化指令碼、指令和匯入的技能會自動套用到新電腦上；儲存庫清單或初始化指令碼變更時，映像檔會自動重建。
+
+完成後，在輸入框選擇 **Cloud** 即可為本次會話在全新分支上啟動一台電腦。它不會讀取你的本機檢出或未提交檔案。雲端會話無法直接遷移到筆電，反之亦然；要在另一端繼續，推送分支後基於該分支新開一個會話即可。
+
+[由 Zuse 執行並計費這些電腦](https://docs.zuse.sh/how-to/choose-cloud-provider)。Standard 機型為 4 vCPU / 16 GB，Large 機型（Cloud Max）為 8 vCPU / 32 GB。機器在約 10 分鐘無活動後自動休眠，休眠期間不計費，發訊息時自動喚醒。會話介面會顯示喚醒方式，例如 **Woke from memory** 或 **Restarted on wake**。恢復耗時取決於映像檔大小與當時容量，因此我們不給出固定數字。
+
+機器暫停期間發出的訊息會進入佇列，待執行階段準備好後再投遞。投遞狀態會明確展示，避免把「已接收」誤以為「已執行」。[恢復日誌](/blog/cloud-agent-recovery-journal)（英文）解釋了為什麼區分這些狀態很重要。
+
+### 憑證：統一授權，而非複製到每台機器
+
+雲端代理最值得審視的環節，是模型憑證如何進入執行不受信任程式碼的機器。在目前的 Zuse Cloud 中，你在 **Connect your coding agents** 下[登入 Codex、Claude 或 Grok](https://docs.zuse.sh/how-to/cloud-start-chat)。每個帳號只需連線一次即可重複用於所有雲端會話，用量留在你的訂閱中——Zuse 從不對這些 Token 收費。如果登入過期，可在 **Settings → Cloud computer → Agent accounts** 中重新連線。[用現有方案執行代理指南](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）列出了每個代理支援的登入方式。
+
+### 代理使用各自的原生協定
+
+Zuse 不靠擷取終端螢幕輸出，而是透過廠商提供的原生介面驅動每個代理：Claude Code 的結構化會話事件、Codex 的 app-server 協定，以及相容代理的 ACP。正因如此，Claude 的斜線指令、Codex 審查、Plan 模式和[子代理](/blog/sub-agent-delegation)（英文）等特性才能以結構化事件呈現在時間軸裡，會話也能在代理程序停止後繼續恢復。
+
+### 權限清晰明確，「完全存取」不等於沙箱
+
+無論在雲端還是本機，都由兩項控制決定代理能做什麼（[文件](https://docs.zuse.sh/composer/modes-permissions)）。Cursor 改用其自帶 SDK 沙箱搭配自動審查，Pi 則兩者都不支援。
+
+- **Plan 模式**為唯讀模式：代理只檢視程式碼並提出方案，即使處於完全存取模式，所有修改類工具仍被攔截。
+- **執行階段權限模式**分為三種：**Ask for approval**（讀取放行，其餘全部詢問）、**Approve for me**（由服務供應商原生安全審查器決策，升級項再交給你確認，適用於相容的 Codex、Claude 和 Grok 版本），以及 **Full access**（常規工具無需詢問直接執行，但退出 Plan 模式和敏感路徑仍會詢問）。
+
+Full access 呼叫的是服務供應商的非受限模式。Zuse 文件明確指出它並不是沙箱。在雲端，隔離邊界是整台機器；在本機，邊界是你電腦上的一個 worktree，因此本機預設權限的選擇更為關鍵。
+
+雲端會話還可以[請求在你的桌面電腦上執行指令](https://docs.zuse.sh/how-to/cloud-agent-local-commands)（例如存取本機服務）。每次請求都會展示具體指令和工作目錄並要求核准（單次、本次會話或始終允許），雲端的 Full access 不會繞過本機核准。
+
+### 原生應用程式
+
+目前正式發佈的產品是原生 [opcodehq/zuse](https://github.com/opcodehq/zuse) 應用程式：一款基於 GPUI 的桌面應用程式（附帶瀏覽器客戶端），負責管理程序、工作區、持久化對話和代理執行。本站與文件所描述的正是這個程式碼庫。你可以在儲存庫和[文件](https://docs.zuse.sh/start)中查閱其授權條款、服務供應商整合和雲端設定。
+
+## 投遞、暫停與恢復
+
+介面回應快和代理正在工作是兩回事。一條訊息可能處於本機排隊、已接收待投遞或正在處理狀態，而機器休眠時聊天紀錄依然可讀。評估任何雲端代理時，請確認：斷線重連後能否在不重複傳送的前提下判斷上一條訊息是否已送達；機器遺失檔案時會不會明確告知，而不是拿快取紀錄蒙混過關；憑證被拒會不會與網路故障區分報錯。
+
+Zuse 在 [0.21.0 版本](/blog/zuse-0-21-cloud-workspaces)（英文）中加入了帶防重發保護的明確投遞結果、針對 Codex 憑證被拒的獨立報錯，以及在保留快取紀錄可讀的同時回報執行階段資料缺失。
+
+## 合併前審查每一處改動
+
+代理交付的是 diff 加上證據。請通讀整份 diff，包括設定檔、lockfile 和 CI 設定——代理有時會透過放寬斷言來「修好」失敗的測試。確認究竟跑了哪些檢查、在哪裡跑的：型別檢查、單元測試、瀏覽器執行和真機啟動證明的是不同層面的正確性。如果有必要檢查沒能執行，拉取要求裡應當如實說明。
+
+Zuse 把對話、終端輸出、檔案和 diff 放在同一處，讓你能把「測試通過」這樣的聲明追溯到實際執行的那一條指令。我們的[審查清單](/blog/review-the-evidence)（英文）記錄了日常做法。讓第二個代理先審一遍 diff 有幫助，但合併決定仍應由人來做。
+
+## 並行執行代理
+
+雲端代理讓開啟並行任務變得很便宜，隨之而來的是瓶頸轉移到了程式碼審查。給每個任務指定單一負責人和單一分支，在併發展開相依任務前先定好共享介面，並先跑通一個任務從啟動到合併的完整閉環，再逐步提高併發度。更多方法見[避免碰撞的並行代理](/blog/parallel-agents-without-collisions)（英文），關於充分利用包月訂閱額度則見[充分利用訂閱 Token](/blog/token-maxing-your-subscriptions)（英文）。
+
+## 成本構成
+
+有三筆開銷很容易混為一談，最好分開看：
+
+1. **工作區軟體。** Zuse 開源，Beta 期間本機免費使用。
+2. **算力。** 雲端機器需要付費。Cloud 首週 $1（8 vCPU 小時），之後 $20/月含 160 vCPU 小時；Cloud Max 為 $50/月含 400 vCPU 小時。詳見[定價](/zh-Hant/pricing)與[雲端方案與計費](https://docs.zuse.sh/how-to/cloud-plans-billing)。
+3. **模型用量。** 由 Anthropic、OpenAI 或你接入的其他服務供應商按你的方案或 API 金鑰直接計費。自帶方案改變的是誰向你收推論費，並不代表雲端算力免費。
+
+估算成本時，不妨拿一個代表性任務端到端跑一遍（包含審查）。模型側的費用核算可參考[摸清你的 Token 開銷](/blog/know-your-token-spend)（英文）。
+
+## 雲端代理生態概覽
+
+以下產品與 Zuse 在不同維度存在交集。說明基於撰文時各廠商的官方文件，正式依賴前請查閱其最新文件。
+
+| 產品 | 誰執行機器 | 代理與模型 | 原始碼 |
+| --- | --- | --- | --- |
+| [Cursor Cloud Agents](https://cursor.com/docs/cloud-agent) | Cursor 託管虛擬機；工具呼叫可執行在[你自己的機器](https://cursor.com/docs/cloud-agent/self-hosted/choose-runtime)上，而代理迴圈留在 Cursor 雲端 | Cursor 代理，搭配精選模型清單 | 閉源 |
+| [GitHub Copilot cloud agent](https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent) | GitHub 雲端沙箱、GitHub Actions runner 或遠端自訂環境 | Copilot，支援模型選擇；付費方案公測 [Claude 和 Codex 代理](https://docs.github.com/en/copilot/concepts/agents/about-third-party-agents)。自 2026 年 10 月 28 日起，GitHub.com 和 GitHub Mobile 的新版雲端體驗面向付費 Copilot 方案，Copilot Free 保留舊版 Copilot Chat 體驗 | 閉源 |
+| [Claude Code 雲端會話](https://code.claude.com/docs/en/claude-code-on-the-web) | Anthropic 託管，或你組織的自託管環境 | Claude Code | 閉源 |
+| [Codex Cloud](https://learn.chatgpt.com/docs/cloud) | OpenAI 託管 | Codex；需登入 ChatGPT | Codex CLI 開源；Codex Cloud 為託管服務 |
+| [Devin](https://docs.devin.ai/get-started/devin-intro) | Cognition 託管；Devin for Terminal 本機執行 | Devin；Devin Desktop 也可[透過 ACP 執行第三方代理](https://docs.devin.ai/desktop/acp) | 閉源 |
+| [Amp](https://ampcode.com/docs/orbs) | Amp 託管 orbs、執行在自有基礎設施上的[自託管 orbs](https://ampcode.com/docs/orbs/self-hosted)（2026 年 10 月 22 日推出，按 [Amp 定價](https://ampcode.com/pricing)在 Hobby、Individual 和 Teams 方案免費），或本機 | Amp | 閉源 |
+| [OpenHands](https://github.com/OpenHands/OpenHands) | 你的筆電、虛擬機、Docker 或 OpenHands Cloud | OpenHands 代理、Claude Code、Codex 及其他 ACP 代理 | MIT 核心；OpenHands Cloud 為商業服務 |
+| [Zuse](https://github.com/opcodehq/zuse) | 你的電腦、透過 Zuse Serve 連線的自有虛擬機，或 Zuse Cloud 電腦 | Claude Code、Codex、Cursor、Grok、OpenCode、Zuse 代理等 | AGPL-3.0 |
+
+如果你已經全面標準化到某一家廠商，直接用它的官方雲端代理上手最快，而且部分產品（GitHub Copilot、Devin Desktop）現在也能執行其他代理。Zuse 適合希望按任務挑選代理、沿用現有訂閱、並能稽核掌管憑證的程式碼的團隊。OpenHands 是最接近的開源比較對象：它偏向自託管代理伺服器和自動化，而 Zuse 偏向在同一個側邊欄裡結合託管雲端機器與本機 worktree 的桌面和行動工作區。如果你想重點比較 Devin，可以閱讀我們的[開源 Devin 替代品指南](/blog/open-source-coding-agent-alternative)（英文）或 [Zuse vs Devin](/blog/zuse-vs-devin)（英文）。其他一對一比較包括 [Amp vs Zuse](/blog/amp-vs-zuse)、[Cursor Cloud Agents vs Zuse](/blog/cursor-cloud-agents-vs-zuse) 和 [OpenHands vs Zuse](/blog/openhands-vs-zuse)，綜合盤點見[2026 年最佳雲端程式開發代理](/blog/best-cloud-coding-agents)（均為英文）。
+
+想看更全景的比較，請查閱我們的[雲端程式開發代理比較目錄](/zh-Hant/cloud-coding-agents)，並列整理了數百款雲端代理、工作區和程式開發 CLI，每一列都附有出處連結。
+
+## 跑通你的第一個雲端任務
+
+1. **選一個從乾淨複製就能建置的儲存庫。** 如果還不行，先修好初始化指令碼再交給代理。
+2. **挑一個邊界清晰、有明確驗證手段的任務。** 「修復重連後重複通知的問題；透過投遞中斷網重現；跑通 delivery 測試」遠勝過「改進通知功能」。
+3. **一次性配好權限。** 連線 GitHub、授權代理並建置映像檔（[步驟](https://docs.zuse.sh/how-to/cloud-start-chat)）。分步驗證：能複製程式碼不代表模型接受你的憑證。
+4. **發起會話**：選擇 **Cloud ·** 機器，確認第一條回覆正常返回。
+5. **審查分支：** 通讀 diff、核對執行過的指令，以及代理標明無法驗證的部分。
+
+等第一個任務從啟動到合併順暢跑完後，再並行開啟第二個。
+
+## 常見問題
+
+### 什麼是開源雲端代理？
+
+指執行在遠端機器上、由開源軟體負責協調的程式開發代理。你可以檢查工作區如何處理程式碼和憑證，並將其中部分元件執行在自己掌控的基礎設施上。代理背後的模型仍可能是專有的。
+
+### 雲端程式開發代理和本機代理有什麼區別？
+
+本機代理在你自己的電腦上直接操作目前檢出（包含未提交檔案）。雲端代理為每個任務分配獨立機器，從已推送分支起步，合上筆電後仍繼續執行，且不受筆電 CPU 和記憶體限制。依賴本機裝置或資料的任務適合本機；長耗時或高並行任務適合雲端。
+
+### 可以用 Zuse 在雲端執行 Claude Code 嗎？
+
+可以。雲端會話支援使用 Claude 訂閱權杖、Anthropic API 金鑰或相容端點執行 Claude Code，也支援使用 ChatGPT 登入、OpenAI API 金鑰或相容端點執行 Codex。具體使用方式須遵守各服務供應商條款，詳見[方案使用指南](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan)（英文）。
+
+### Zuse 免費嗎？
+
+桌面應用程式開源，Beta 期間本機免費使用。Cloud 首週 $1，之後 $20/月，Cloud Max 為 $50/月。模型用量始終由你的模型服務供應商直接計費。詳見[定價](/zh-Hant/pricing)。
+
+### 可以自託管 Zuse 嗎？
+
+你可以使用 [Zuse Serve](https://docs.zuse.sh/serve) 在自己掌控的任意 Mac、Linux 或 Windows 機器上執行代理，並透過託管網頁 App 或 iPhone/Android 版 Zuse 存取。託管雲端控制面的程式碼位於同一儲存庫，但尚未打包成開箱即用的自託管安裝檔。
+
+### Zuse 會看到我的程式碼或轉售 Token 嗎？
+
+Zuse 不轉售 Token，由你的模型服務供應商直接向你計費。在本機，程式碼留在你的電腦上，僅傳送給你選擇的模型服務供應商。在雲端，你的儲存庫會檢出在由 Zuse 為你執行的電腦上，機器映像檔包含你為新會話設定的初始化環境。
+
+### Zuse 支援哪些代理？
+
+本機支援 12 種內建整合、Zuse 代理以及任意相容 ACP 的代理。雲端會話支援 Codex、Claude 或 Grok。
+
+### 雲端代理會取代程式碼審查嗎？
+
+不會。它們只是更快地產出分支和證據，反而讓審查成為瓶頸。請閱讀 diff、確認每條指令在哪裡執行，並始終由人來做合併決定。
+
+## 從一個可審查的任務開始
+
+[下載 Zuse](/download)、閱讀[設定文件](https://docs.zuse.sh)或[檢視原始碼](https://github.com/opcodehq/zuse)。隨著雲端工作區持續演進，[部落格](/blog)會陸續發佈版本說明和工程實踐文章。
