@@ -11589,7 +11589,12 @@ impl Composer {
         // A steer is queued and then taken into the running turn.
         let queue = kind != SendKind::Run;
         let steer = kind == SendKind::Steer;
+        // A cloud computer's queue is the server's: its files travel as
+        // assets beside the text and its computer writes the attachment
+        // trailer itself, so the text never carries one (it would show twice
+        // and hide the images in the sent message).
         let clean_queue_attachment_text = staged.is_empty()
+            || engine.cloud_target().is_some()
             || (engine
                 .engine_info()
                 .supports(capabilities::MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1)
