@@ -35,10 +35,12 @@ const MAX_THREAD_TITLE_CHARS: usize = 38;
 pub(crate) enum StatusBarAction {
     CaptureAppshot,
     OpenIntern {
+        window_id: Option<gpui::WindowId>,
         computer_key: String,
         chat_id: String,
     },
     OpenThread {
+        window_id: Option<gpui::WindowId>,
         computer_key: String,
         chat_id: String,
     },
@@ -51,6 +53,7 @@ pub(crate) enum StatusBarAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatusIntern {
     pub id: String,
+    pub window_id: Option<gpui::WindowId>,
     pub computer_key: String,
     pub chat_id: String,
     pub name: String,
@@ -62,10 +65,39 @@ pub(crate) struct StatusIntern {
 /// One recent/active Thread row in the status bar menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatusThread {
+    pub window_id: Option<gpui::WindowId>,
     pub computer_key: String,
     pub chat_id: String,
     pub title: String,
     pub status: ChatIndicator,
+}
+
+/// Sort thread candidates by live status urgency, then global recency
+/// (newest first), then chat id for determinism, capped to [`MAX_STATUS_THREADS`].
+pub(crate) fn sort_and_limit_threads(
+    mut candidates: Vec<(chrono::DateTime<chrono::Utc>, StatusThread)>,
+) -> Vec<StatusThread> {
+    candidates.sort_by(|(recency_a, a), (recency_b, b)| {
+        thread_priority(a.status)
+            .cmp(&thread_priority(b.status))
+            .then_with(|| recency_b.cmp(recency_a))
+            .then_with(|| a.chat_id.cmp(&b.chat_id))
+    });
+    candidates
+        .into_iter()
+        .take(MAX_STATUS_THREADS)
+        .map(|(_, thread)| thread)
+        .collect()
+}
+
+fn thread_priority(status: ChatIndicator) -> u8 {
+    match status {
+        ChatIndicator::AwaitingInput => 0,
+        ChatIndicator::Working => 1,
+        ChatIndicator::Errored => 2,
+        ChatIndicator::Completed => 3,
+        ChatIndicator::Idle => 4,
+    }
 }
 
 /// Everything the status bar menu needs to render itself without touching GPUI.
@@ -130,6 +162,7 @@ pub(crate) fn parse_key_equivalent(combo: &str) -> Option<KeyEquivalent> {
         "tab" => "\t".to_owned(),
         "backspace" => "\u{0008}".to_owned(),
         "delete" => "\u{007f}".to_owned(),
+        "insert" => "\u{f727}".to_owned(),
         "up" => "\u{f700}".to_owned(),
         "down" => "\u{f701}".to_owned(),
         "left" => "\u{f702}".to_owned(),
@@ -138,6 +171,14 @@ pub(crate) fn parse_key_equivalent(combo: &str) -> Option<KeyEquivalent> {
         "end" => "\u{f72b}".to_owned(),
         "pageup" => "\u{f72c}".to_owned(),
         "pagedown" => "\u{f72d}".to_owned(),
+        k if k.starts_with('f') => {
+            let n = k[1..].parse::<u32>().ok()?;
+            if !(1..=20).contains(&n) {
+                return None;
+            }
+            // AppKit NSF1FunctionKey (0xF704) through NSF20FunctionKey (0xF717).
+            char::from_u32(0xF704 + (n - 1))?.to_string()
+        }
         k if k.len() == 1 => k.to_ascii_lowercase(),
         _ => return None,
     };
@@ -444,15 +485,16 @@ mod macos {
     };
 
     type InternIconKey = (String, String, Option<String>, u8, bool);
+    type RowTarget = (Option<gpui::WindowId>, String, String);
 
     struct TargetState {
         tx: mpsc::UnboundedSender<StatusBarAction>,
         snapshot: RefCell<StatusBarSnapshot>,
         dirty: Cell<bool>,
         /// Intern targets matching the currently populated `NSMenuItem` tags.
-        menu_interns: RefCell<Vec<(String, String)>>,
+        menu_interns: RefCell<Vec<RowTarget>>,
         /// Thread targets matching the currently populated `NSMenuItem` tags.
-        menu_threads: RefCell<Vec<(String, String)>>,
+        menu_threads: RefCell<Vec<RowTarget>>,
         /// Cached `NSImage`s for Intern rows so opening the menu stays instant.
         intern_icon_cache: RefCell<HashMap<InternIconKey, Retained<NSImage>>>,
         /// Cached `NSImage`s for Thread status dots.
@@ -496,8 +538,9 @@ mod macos {
                     .borrow()
                     .get(index as usize)
                     .cloned();
-                if let Some((computer_key, chat_id)) = target {
+                if let Some((window_id, computer_key, chat_id)) = target {
                     let _ = self.ivars().tx.unbounded_send(StatusBarAction::OpenIntern {
+                        window_id,
                         computer_key,
                         chat_id,
                     });
@@ -519,8 +562,9 @@ mod macos {
                     .borrow()
                     .get(index as usize)
                     .cloned();
-                if let Some((computer_key, chat_id)) = target {
+                if let Some((window_id, computer_key, chat_id)) = target {
                     let _ = self.ivars().tx.unbounded_send(StatusBarAction::OpenThread {
+                        window_id,
                         computer_key,
                         chat_id,
                     });
@@ -578,17 +622,23 @@ mod macos {
             let snapshot = self.ivars().snapshot.borrow().clone();
             menu.removeAllItems();
 
-            // 1. Top quick action: Capture Appshot… with live shortcut equivalent.
+            // 1. Top quick action: Capture Appshot… gated on the Appshots setting.
             let appshot_eq = snapshot
-                .appshot_shortcut
-                .as_deref()
-                .and_then(parse_key_equivalent);
+                .appshots_enabled
+                .then(|| {
+                    snapshot
+                        .appshot_shortcut
+                        .as_deref()
+                        .and_then(parse_key_equivalent)
+                })
+                .flatten();
             let appshot_item = self.make_item(
                 mtm,
                 "Capture Appshot…",
                 sel!(captureAppshot:),
                 appshot_eq.as_ref(),
             );
+            appshot_item.setEnabled(snapshot.appshots_enabled);
             menu.addItem(&appshot_item);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
 
@@ -599,7 +649,11 @@ mod macos {
                 for (index, intern) in snapshot.interns.iter().enumerate() {
                     let item = self.make_intern_item(mtm, intern, index, snapshot.mascot_style);
                     menu.addItem(&item);
-                    intern_targets.push((intern.computer_key.clone(), intern.chat_id.clone()));
+                    intern_targets.push((
+                        intern.window_id,
+                        intern.computer_key.clone(),
+                        intern.chat_id.clone(),
+                    ));
                 }
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
@@ -612,7 +666,11 @@ mod macos {
                 for (index, thread) in snapshot.threads.iter().enumerate() {
                     let item = self.make_thread_item(mtm, thread, index);
                     menu.addItem(&item);
-                    thread_targets.push((thread.computer_key.clone(), thread.chat_id.clone()));
+                    thread_targets.push((
+                        thread.window_id,
+                        thread.computer_key.clone(),
+                        thread.chat_id.clone(),
+                    ));
                 }
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
@@ -877,7 +935,77 @@ mod tests {
             }
         );
 
+        let eq = parse_key_equivalent("ctrl-insert").expect("ctrl-insert combo");
+        assert_eq!(
+            eq,
+            KeyEquivalent {
+                key: "\u{f727}".to_owned(),
+                control: true,
+                option: false,
+                shift: false,
+                command: false,
+            }
+        );
+
+        let eq = parse_key_equivalent("ctrl-f5").expect("ctrl-f5 combo");
+        assert_eq!(
+            eq,
+            KeyEquivalent {
+                key: "\u{f708}".to_owned(),
+                control: true,
+                option: false,
+                shift: false,
+                command: false,
+            }
+        );
+
+        let eq = parse_key_equivalent("alt-f1").expect("alt-f1 combo");
+        assert_eq!(eq.key, "\u{f704}");
+        let eq = parse_key_equivalent("cmd-f20").expect("cmd-f20 combo");
+        assert_eq!(eq.key, "\u{f717}");
+
         assert!(parse_key_equivalent("not-a-valid-shortcut").is_none());
+    }
+
+    #[test]
+    fn sort_and_limit_threads_breaks_status_ties_by_global_recency() {
+        use chrono::TimeZone;
+        let t0 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let t1 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+        let t2 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 11, 0, 0).unwrap();
+        let t3 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+
+        let make = |computer: &str, id: &str, status: ChatIndicator| StatusThread {
+            window_id: None,
+            computer_key: computer.to_owned(),
+            chat_id: id.to_owned(),
+            title: id.to_owned(),
+            status,
+        };
+
+        let sorted = sort_and_limit_threads(vec![
+            (t1, make("local", "local-older-idle", ChatIndicator::Idle)),
+            (t3, make("cloud", "cloud-newest-idle", ChatIndicator::Idle)),
+            (t2, make("cloud", "cloud-working", ChatIndicator::Working)),
+            (
+                t1,
+                make("local", "local-awaiting", ChatIndicator::AwaitingInput),
+            ),
+            (t2, make("local", "local-mid-idle", ChatIndicator::Idle)),
+            (t0, make("cloud", "cloud-oldest-idle", ChatIndicator::Idle)),
+        ]);
+
+        let ids: Vec<&str> = sorted.iter().map(|t| t.chat_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "local-awaiting",
+                "cloud-working",
+                "cloud-newest-idle",
+                "local-mid-idle",
+                "local-older-idle",
+            ]
+        );
     }
 
     #[test]
