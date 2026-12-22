@@ -243,6 +243,14 @@ for it to reopen until its lease ends. When the server targets a newer
 release, the staged older one is withdrawn from the swap at once, so a
 computer goes straight to the newest release instead of restarting twice.
 
+A lease can also go to a process that no longer exists: the server's long
+poll keeps running after the swap closed its connection, and it may lease the
+next command into the void. When that lease expires the mailbox is fenced for
+the generation. The fenced lease page lists those expired leases with their
+tokens, and the runtime answers each one, with nothing in flight: it replays
+the saved receipt, or admits a command it never received and acknowledges it
+under that lease.
+
 This is a refinement of "update on wake": if the swap happens on wake, every
 update costs the user a cold agent. A swap at sleep costs them nothing. The
 trade-off is that a computer runs one more session on its old runtime.

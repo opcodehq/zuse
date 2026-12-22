@@ -212,11 +212,15 @@ async fn a_cold_start_still_quarantines_an_unacknowledged_command() {
 async fn an_older_generation_lease_is_quarantined_even_after_a_swap() {
     let dir = tempfile::tempdir().unwrap();
     let database = database(dir.path());
-    let mut old = lease("image", now_ms() + 30_000);
-    old.runtime_generation = 0;
-    Receipts::open(&database).unwrap().bind(&old).unwrap();
+    // Leased by generation 1; the computer now runs generation 2.
+    Receipts::open(&database)
+        .unwrap()
+        .bind(&lease("image", now_ms() + 30_000))
+        .unwrap();
+    let mut later = boot();
+    later.runtime_generation = 2;
     assert_eq!(
-        cold_recovery::quarantine_missing_ack(&database, &boot(), &key(), Start::AfterUpdateSwap)
+        cold_recovery::quarantine_missing_ack(&database, &later, &key(), Start::AfterUpdateSwap)
             .unwrap(),
         1
     );
@@ -244,4 +248,136 @@ async fn admission_waits_out_a_parked_boundary_within_its_lease() {
         .unwrap();
     assert_eq!(ack.state, AcknowledgmentState::Applied);
     assert_eq!(executor.admissions.load(Ordering::SeqCst), 3);
+}
+
+/// INVARIANT UPD-21 (ZUSE-303, 2026-12-22: after an image message lost at a
+/// swap, every later message in the conversation also never ran): the server
+/// granted a lease to the long poll of the process the swap had just
+/// replaced, so no process ever received it. Its expiry fenced the whole
+/// mailbox for this generation. The fenced page now names the expired lease
+/// and the runtime admits it once (it has no receipt: nothing ran) and
+/// acknowledges it under that lease, which lifts the fence. Before, the
+/// runtime only failed with `runtime_mailbox_fence_required` until the
+/// computer was relaunched.
+#[tokio::test]
+async fn a_lease_granted_to_a_replaced_process_is_admitted_and_lifts_the_fence() {
+    use axum::{Json, Router, extract::State, routing::post};
+    #[derive(Default)]
+    struct Server {
+        acks: Mutex<Vec<RuntimeAcknowledgment>>,
+        polls: AtomicUsize,
+    }
+    let lost = lease("image", now_ms() - 1_000);
+    let fenced = lost.clone();
+    let server = Arc::new(Server::default());
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/commands/lease",
+            post(move |State(server): State<Arc<Server>>| {
+                let lost = fenced.clone();
+                async move {
+                    server.polls.fetch_add(1, Ordering::SeqCst);
+                    let answered = server
+                        .acks
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|ack| ack.command_id == "image" && ack.lease_token == "lease-image");
+                    if !answered {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Json(LeasePage {
+                        swap_retry_after_ms: None,
+                        leases: Vec::new(),
+                        nonterminal_count: i64::from(!answered),
+                        mailbox_revision: 1,
+                        fence_required: !answered,
+                        expired: if answered { Vec::new() } else { vec![lost] },
+                    })
+                }
+            }),
+        )
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/commands/ack",
+            post(
+                |State(server): State<Arc<Server>>, Json(ack): Json<RuntimeAcknowledgment>| async move {
+                    server.acks.lock().unwrap().push(ack);
+                    Json(json!({"ok":true}))
+                },
+            ),
+        )
+        .with_state(server.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let database = database(dir.path());
+    let executor = Arc::new(Recording::default());
+    let mailbox = Arc::new(mailbox(&database, executor.clone(), Start::Cold));
+    let (_boot, watched) = watch::channel(boot());
+    let cancel = CancellationToken::new();
+    let running = {
+        let (mailbox, cancel) = (mailbox.clone(), cancel.clone());
+        tokio::spawn(async move { mailbox.run(authority, watched, cancel).await })
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while server.polls.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the mailbox keeps polling once the fence lifts");
+    assert!(
+        !running.is_finished(),
+        "the mailbox did not fail on the fence"
+    );
+    assert_eq!(
+        executor.admissions.load(Ordering::SeqCst),
+        1,
+        "admitted once"
+    );
+    assert_eq!(executor.quarantines.load(Ordering::SeqCst), 0);
+    let acks = server.acks.lock().unwrap().clone();
+    assert_eq!(acks.len(), 1, "acknowledged once");
+    assert_eq!(acks[0].state, AcknowledgmentState::Applied);
+    assert_eq!(acks[0].lease_token, "lease-image");
+    cancel.cancel();
+    running.await.unwrap().unwrap();
+}
+
+/// A fenced lease this process did receive and answer replays its saved
+/// acknowledgment; it is never admitted again.
+#[tokio::test]
+async fn an_expired_lease_with_a_receipt_replays_its_acknowledgment() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = database(dir.path());
+    let executor = Arc::new(Recording::default());
+    let mailbox = mailbox(&database, executor.clone(), Start::Cold);
+    mailbox
+        .apply(&lease("image", now_ms() + 30_000))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expired = lease("image", now_ms() - 1_000);
+    expired.lease_token = "lease-again".into();
+    let mut answered = std::collections::BTreeSet::new();
+    assert!(
+        mailbox
+            .reclaim_expired(&[expired.clone()], &mut answered)
+            .await
+            .unwrap()
+    );
+    assert_eq!(executor.admissions.load(Ordering::SeqCst), 1);
+    let ack = saved(&database, "image").unwrap();
+    assert_eq!(ack.state, AcknowledgmentState::Applied);
+    assert_eq!(ack.lease_token, "lease-again");
+    // Once per run: a fence that outlives the answer is a real fence.
+    assert!(
+        !mailbox
+            .reclaim_expired(&[expired], &mut answered)
+            .await
+            .unwrap()
+    );
 }

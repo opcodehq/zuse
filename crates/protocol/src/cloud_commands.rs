@@ -293,6 +293,13 @@ pub struct LeasePage {
     pub nonterminal_count: i64,
     pub mailbox_revision: i64,
     pub fence_required: bool,
+    /// With `fence_required`: this computer's leases that expired unanswered
+    /// (a lease the server granted to a poll whose process was already gone,
+    /// for example across an in-place update swap). The runtime answers each
+    /// from its receipt, or admits one it never received, so one lost lease
+    /// cannot hold every later command (ZUSE-303).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expired: Vec<RuntimeLease>,
 }
 
 #[cfg(test)]

@@ -734,6 +734,7 @@ impl Mailbox {
         }
 
         let mut pacer = pacing::Pacer::new(self.push.clone());
+        let mut reclaimed = std::collections::BTreeSet::new();
         loop {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -783,6 +784,9 @@ impl Mailbox {
                 Err(error) => return Err(error),
             };
             if page.fence_required {
+                if self.reclaim_expired(&page.expired, &mut reclaimed).await? {
+                    continue;
+                }
                 bail!("runtime_mailbox_fence_required");
             }
             self.swap_token.lock().unwrap().take();
@@ -795,6 +799,44 @@ impl Mailbox {
                 let _ = self.apply(&lease).await?;
             }
         }
+    }
+    /// Answer this computer's leases that expired unanswered, which fence
+    /// the whole mailbox. A lease with a receipt replays its acknowledgment.
+    /// A lease without one never reached this process (the server granted it
+    /// to a poll whose process was gone, as across an in-place update swap):
+    /// nothing ran, so it is admitted now under its identity. Call only with
+    /// no admission in flight. Returns whether any lease was answered.
+    async fn reclaim_expired(
+        &self,
+        expired: &[RuntimeLease],
+        answered_before: &mut std::collections::BTreeSet<String>,
+    ) -> Result<bool> {
+        let mut answered = false;
+        for lease in expired {
+            // Each lease is answered once per run; a fence that outlives its
+            // answer is a real fence.
+            if !answered_before.insert(lease.command.command_id.clone())
+                || lease.command.workspace_id != self.workspace
+                || lease.runtime_generation != self.generation
+                || lease.provider_sandbox_id != self.sandbox
+                || lease.storage_incarnation_id != self.incarnation
+            {
+                continue;
+            }
+            if let Some(mut ack) = self.receipts.bind(lease)? {
+                ack.lease_token = lease.lease_token.clone();
+                self.receipts.save(&ack)?;
+            } else {
+                tracing::info!(
+                    command = %lease.command.command_id,
+                    kind = %lease.command.kind,
+                    "Message leased to a poll this process never received; admitting it now"
+                );
+                self.admit_lease(lease, false).await?;
+            }
+            answered = true;
+        }
+        Ok(answered)
     }
     async fn interrupt_admission(&self, lease: &RuntimeLease) -> Result<RuntimeAcknowledgment> {
         // Reuse a committed receipt if admission won the race. Otherwise the
@@ -837,6 +879,7 @@ impl Mailbox {
         let mut pending: FuturesUnordered<BoxFuture<'_, Result<String>>> = FuturesUnordered::new();
         let mut preparing: BTreeMap<String, (String, CancellationToken)> = BTreeMap::new();
         let mut pacer = pacing::Pacer::new(self.push.clone());
+        let mut reclaimed = std::collections::BTreeSet::new();
         loop {
             while let Some(Some(done)) = pending.next().now_or_never() {
                 preparing.remove(&done?);
@@ -935,6 +978,15 @@ impl Mailbox {
                 "runtime_mailbox_page_unbounded"
             );
             if page.fence_required {
+                // Answer expired leases only with nothing in flight here, so
+                // a lease without a receipt is one this process never saw.
+                if !pending.is_empty() {
+                    crate::supervisor::wait(&cancel, 1).await;
+                    continue;
+                }
+                if self.reclaim_expired(&page.expired, &mut reclaimed).await? {
+                    continue;
+                }
                 bail!("runtime_mailbox_fence_required");
             }
             for lease in page.leases {

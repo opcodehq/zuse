@@ -5263,6 +5263,21 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         .unwrap();
     assert!(expired.fence_required);
     assert!(expired.leases.is_empty());
+    // ZUSE-303: the fenced page names each expired lease with its token, so
+    // the runtime can answer one it never received instead of staying fenced.
+    let mut named: Vec<(String, String)> = expired
+        .expired
+        .iter()
+        .map(|lease| (lease.command.command_id.clone(), lease.lease_token.clone()))
+        .collect();
+    named.sort();
+    assert_eq!(
+        named,
+        vec![
+            ("command-b".to_owned(), second.leases[0].lease_token.clone()),
+            ("command-c".to_owned(), lease.leases[1].lease_token.clone()),
+        ]
+    );
     // Expired lease with a definitive receipt may finish; it must not be reissued by a live generation.
     let late = RuntimeAcknowledgment {
         command_id: "command-b".into(),

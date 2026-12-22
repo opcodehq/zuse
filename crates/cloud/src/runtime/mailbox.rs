@@ -608,6 +608,28 @@ impl RuntimeControl {
                 });
             }
         }
+        // A fenced mailbox names this computer's unanswered expired leases so
+        // the runtime can answer them; otherwise one lease granted to a poll
+        // whose process was gone (an in-place update swap) fences every later
+        // command until the computer is relaunched (ZUSE-303).
+        let mut expired = Vec::new();
+        if fence_required {
+            let rows=sqlx::query("SELECT envelope,workspace_sequence,lease_token,lease_deadline FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state='lease-expired-awaiting-fence' AND lease_token IS NOT NULL AND runtime_generation=$2 AND provider_sandbox_id=$3 AND storage_incarnation_id=$4 ORDER BY workspace_sequence LIMIT 16")
+                .bind(id).bind(generation).bind(sandbox).bind(&request.storage_incarnation_id).fetch_all(&mut *tx).await?;
+            for row in rows {
+                expired.push(RuntimeLease {
+                    command: serde_json::from_value(row.get("envelope")).map_err(
+                        ApiError::unavailable_because("cloud_mailbox_envelope_invalid"),
+                    )?,
+                    workspace_sequence: row.get("workspace_sequence"),
+                    lease_token: row.get("lease_token"),
+                    lease_deadline: row.get::<Option<i64>, _>("lease_deadline").unwrap_or(now),
+                    runtime_generation: generation,
+                    provider_sandbox_id: sandbox.into(),
+                    storage_incarnation_id: request.storage_incarnation_id.clone(),
+                });
+            }
+        }
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
@@ -620,6 +642,7 @@ impl RuntimeControl {
             nonterminal_count: count,
             mailbox_revision: revision,
             fence_required,
+            expired,
         })
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="command_ack"))]

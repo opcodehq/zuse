@@ -2577,6 +2577,7 @@ fn command_sender(lease: &zuse_protocol::cloud_commands::RuntimeLease) -> Option
 fn unnamed_command_senders(page: &zuse_protocol::cloud_commands::LeasePage) -> Vec<String> {
     page.leases
         .iter()
+        .chain(&page.expired)
         .filter(|lease| lease.command.author.is_none())
         .filter_map(command_sender)
         .collect()
@@ -2585,7 +2586,7 @@ fn name_command_senders(
     page: &mut zuse_protocol::cloud_commands::LeasePage,
     author_of: impl Fn(&str) -> Option<Value>,
 ) {
-    for lease in &mut page.leases {
+    for lease in page.leases.iter_mut().chain(page.expired.iter_mut()) {
         if lease.command.author.is_none()
             && let Some(author) = command_sender(lease).and_then(|subject| author_of(&subject))
         {
