@@ -67,13 +67,6 @@ pub struct Desired {
     pub base: Option<String>,
 }
 
-impl Desired {
-    /// Whether it is wanted awake at this moment.
-    pub fn awake(&self, now: Millis) -> bool {
-        self.presence == Presence::Awake && now < self.awake_until
-    }
-}
-
 /// A fact and when it was true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen<T> {
@@ -165,8 +158,17 @@ pub struct Observed {
     pub guest: GuestAbility,
     pub storage: Storage,
     pub swap_safe: SwapSafety,
+    /// When our own records (enrollment, archives) were last read.
+    pub storage_at: Option<Millis>,
+    /// Something was tried that may have let a runtime work: there may be work that
+    /// `storage` does not tell of. Cleared by reading our records once the
+    /// machine is off.
+    pub maybe_working: bool,
     /// Since when the computer is wanted awake and does not serve.
     pub unmet_since: Option<Millis>,
+    /// When somebody asked for it, until it serves them. Such a wish ends by
+    /// being met or given up, never as idle time.
+    pub wished_at: Option<Millis>,
     #[serde(skip)]
     pub in_progress: Option<InProgress>,
     #[serde(skip)]
@@ -177,6 +179,9 @@ pub struct Observed {
 pub enum Subject {
     Machine,
     Guest,
+    /// What our own database says: is there work, is it archived, and how is
+    /// the child job that archives it.
+    Records,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -426,7 +431,17 @@ impl Record {
                 o.version.staged = staged;
             }
             Sighting::SwapSafety(safety) => o.swap_safe = safety,
-            Sighting::Storage(storage) => o.storage = storage,
+            Sighting::Storage(storage) => {
+                o.storage = storage;
+                o.storage_at = Some(now);
+                // A runtime on a running machine may still enroll after this.
+                if matches!(
+                    o.machine.map(|seen| seen.value),
+                    Some(Machine::Asleep | Machine::Absent)
+                ) {
+                    o.maybe_working = false;
+                }
+            }
             Sighting::Guest(ability) => o.guest = ability,
             Sighting::Base(base) => o.version.base = Some(base),
             Sighting::Work { work, idle } => {
@@ -516,8 +531,16 @@ impl Record {
             o.guest = GuestAbility::default();
             o.swap_safe = SwapSafety::Unknown;
         }
+        // A machine that runs may start its runtime by itself.
+        if matches!(
+            step,
+            Step::Create { .. } | Step::Wake | Step::Start { .. } | Step::Repair
+        ) {
+            self.observed.maybe_working = true;
+        }
         if let Step::GiveUp { cause } = step {
             self.desired.presence = Presence::Asleep;
+            self.observed.wished_at = None;
             let failure = self.observed.failure.get_or_insert(Failure {
                 cause: *cause,
                 count: 1,
@@ -558,7 +581,7 @@ impl Record {
             }
             o.in_progress = None;
         }
-        let awake = self.desired.awake(now);
+        let awake = o.wanted_awake(&self.desired, now);
         let serving = matches!(
             o.runtime,
             Some(Seen {
@@ -572,6 +595,12 @@ impl Record {
                 .is_some_and(|f| f.cause != Cause::LauncherUnproven)
             {
                 o.failure = None;
+            }
+            // From here on its work holds it, starting now: the time it took
+            // to get here is not time it was used.
+            if o.on_wanted_base(&self.desired) && o.wished_at.take().is_some() {
+                self.desired.awake_until =
+                    self.desired.awake_until.max(now + deadlines::AWAKE_GRACE);
             }
         }
         if !awake || serving {
@@ -591,19 +620,26 @@ impl Record {
             Intent::NeedAwake { .. } | Intent::Retry => {
                 // A new wish starts with a clean slate; one that only
                 // repeats a wish being worked on does not reset its limits.
-                let fresh = !self.desired.awake(now) || *intent == Intent::Retry;
+                let fresh =
+                    !self.observed.wanted_awake(&self.desired, now) || *intent == Intent::Retry;
                 self.desired.presence = Presence::Awake;
                 self.desired.awake_until =
                     self.desired.awake_until.max(now + deadlines::AWAKE_GRACE);
                 if fresh {
                     self.observed.failure = None;
                     self.observed.unmet_since = None;
+                    self.observed.wished_at = None;
                 }
+                self.observed.wished_at.get_or_insert(now);
             }
-            Intent::WantAsleep { .. } => self.desired.presence = Presence::Asleep,
-            Intent::WantArchived => self.desired.presence = Presence::Archived,
-            Intent::WantDeleted => self.desired.presence = Presence::Deleted,
+            Intent::WantAsleep { .. } => self.no_longer_awake(Presence::Asleep),
+            Intent::WantArchived => self.no_longer_awake(Presence::Archived),
+            Intent::WantDeleted => self.no_longer_awake(Presence::Deleted),
             Intent::WantBase { release } => {
+                if self.desired.base.as_ref() != Some(release) {
+                    self.observed.wished_at = None;
+                }
+                self.observed.wished_at.get_or_insert(now);
                 self.desired.base = Some(release.clone());
                 self.desired.presence = Presence::Awake;
                 self.desired.awake_until =
@@ -616,9 +652,26 @@ impl Record {
         self.settle(now);
         true
     }
+    fn no_longer_awake(&mut self, presence: Presence) {
+        self.desired.presence = presence;
+        self.observed.wished_at = None;
+    }
 }
 
 impl Observed {
+    /// Whether the computer is wanted awake at this moment: until its idle
+    /// time, and for as long as somebody still waits for it.
+    pub fn wanted_awake(&self, desired: &Desired, now: Millis) -> bool {
+        desired.presence == Presence::Awake
+            && (now < desired.awake_until || self.wished_at.is_some())
+    }
+    /// Whether it runs on the base that was chosen for it, if one was.
+    pub(super) fn on_wanted_base(&self, desired: &Desired) -> bool {
+        match (&desired.base, &self.version.base) {
+            (Some(wanted), Some(has)) => wanted == has,
+            _ => true,
+        }
+    }
     /// Whether the installed version has been seen serving on this computer.
     pub fn proven_here(&self) -> bool {
         self.version.installed.is_some() && self.version.installed == self.version.proven

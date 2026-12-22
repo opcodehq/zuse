@@ -29,6 +29,9 @@ pub(super) const RESTORED_WITHIN: Millis = 30 * MINUTE;
 /// The same, when the runtime runs but cannot reach us: our outage must not
 /// put working computers to sleep after ten minutes.
 pub(super) const UNREACHABLE_WITHIN: Millis = HOUR;
+/// From wanting a new base to a runtime that serves on it: the capture, and
+/// everything around it.
+pub(super) const REBUILT_WITHIN: Millis = 4 * HOUR;
 /// Retries wait at most this long.
 pub(super) const BACKOFF_MAX: Millis = 5 * MINUTE;
 /// The longest a healthy awake computer goes without a check.

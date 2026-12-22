@@ -168,13 +168,14 @@ fn every_case(mut check: impl FnMut(&Desired, &Observed, Decision)) {
                         for storage in [Storage::NotEnrolled, Storage::Enrolled, Storage::Captured]
                         {
                             o.storage = storage;
-                            for (swap_safe, launcher_proven) in [
-                                (SwapSafety::Safe, true),
-                                (SwapSafety::Safe, false),
-                                (SwapSafety::Busy, true),
-                                (SwapSafety::Unknown, true),
+                            for (swap_safe, launcher_proven, maybe_working) in [
+                                (SwapSafety::Safe, true, false),
+                                (SwapSafety::Safe, false, false),
+                                (SwapSafety::Busy, true, false),
+                                (SwapSafety::Unknown, true, true),
                             ] {
                                 o.swap_safe = swap_safe;
+                                o.maybe_working = maybe_working;
                                 o.guest.launcher_proven = launcher_proven;
                                 for unmet in [None, Some(NOW - 11 * MINUTE)] {
                                     o.unmet_since = unmet;
@@ -287,7 +288,7 @@ fn an_update_waits_for_a_serving_computer_and_a_safe_moment() {
             return;
         };
         swapped += 1;
-        assert!(desired.awake(NOW));
+        assert!(o.wanted_awake(desired, NOW));
         assert_eq!(o.machine.map(|seen| seen.value), Some(Machine::Running));
         assert_eq!(
             o.runtime,
@@ -357,11 +358,13 @@ fn a_machine_with_work_that_is_not_captured_is_only_removed_by_delete() {
     every_case(|desired, o, decision| {
         if decision.step == Some(Step::Remove) && desired.presence != Presence::Deleted {
             assert_ne!(o.storage, Storage::Enrolled, "{desired:?} {o:?}");
+            assert!(!o.maybe_working, "{desired:?} {o:?}");
         }
         if let Some(Step::Create { from }) = decision.step {
             // A computer with work never comes back empty.
             assert_eq!(from == Source::Archive, o.storage == Storage::Captured);
             assert_ne!(o.storage, Storage::Enrolled);
+            assert!(!o.maybe_working);
         }
     });
 }
@@ -693,6 +696,95 @@ fn an_outage_of_ours_does_not_put_a_working_computer_to_sleep() {
     assert_eq!(story.next().step, Some(Step::Sleep { memory: false }));
 }
 
+/// Found by the simulation (seed 8): a capture may take longer than the hour
+/// a new wish holds. The wish ran out as if the computer were idle, and the
+/// message that asked for it was dropped without a word.
+#[test]
+fn a_wish_does_not_run_out_while_the_computer_is_being_rebuilt() {
+    let mut story = Story::asleep_after_an_update();
+    story.record.observed.version.base = Some("base-1".into());
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::NotStarted,
+        version: Some(NEW),
+    });
+    story.saw(Sighting::Machine(Machine::Asleep));
+    assert!(story.record.intend(
+        &Intent::WantBase {
+            release: "base-2".into()
+        },
+        NOW
+    ));
+    assert_eq!(story.next().step, Some(Step::Capture));
+    // The capture takes two hours.
+    story.now += 120 * MINUTE;
+    assert!(story.now > story.record.desired.awake_until);
+    let decision = story.next();
+    assert_eq!(decision.because, Because::Waiting(StepKind::Capture));
+    assert_eq!(decision.step, Some(Step::Look(Subject::Records)));
+    story.saw(Sighting::Storage(Storage::Captured));
+    story.saw(Sighting::Machine(Machine::Asleep));
+    assert_eq!(story.next().step, Some(Step::Remove));
+    story.now += 1;
+    story.saw(Sighting::Machine(Machine::Absent));
+    assert_eq!(
+        story.next().step,
+        Some(Step::Create {
+            from: Source::Archive
+        })
+    );
+    story.now += 1;
+    story.saw(Sighting::Machine(Machine::Running));
+    story.now += 1;
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::Serving,
+        version: None,
+    });
+    // It serves, and is not put to sleep for the time the capture took.
+    assert_eq!(story.next().because, Because::Met);
+    assert!(story.record.desired.awake_until >= story.now + deadlines::AWAKE_GRACE);
+
+    // A wish that cannot be met ends too, with a reason.
+    let mut story = Story::asleep_after_an_update();
+    story.record.observed.version.base = Some("base-1".into());
+    assert!(story.record.intend(
+        &Intent::WantBase {
+            release: "base-2".into()
+        },
+        NOW
+    ));
+    story.now += deadlines::REBUILT_WITHIN;
+    assert!(matches!(story.next().step, Some(Step::GiveUp { .. })));
+}
+
+/// Found by the simulation: the answer to a start was lost, so the record
+/// still said that everything was in the archive, and the machine that had
+/// worked since was removed.
+#[test]
+fn a_machine_whose_start_was_never_answered_is_not_removed_unasked() {
+    let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Storage(Storage::Captured));
+    story.next();
+    story.saw(Sighting::Machine(Machine::Running));
+    story.now += 1;
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::NotStarted,
+        version: None,
+    });
+    assert!(matches!(story.next().step, Some(Step::Start { .. })));
+    // No answer, and the chat is archived.
+    assert!(story.record.intend(&Intent::WantArchived, story.now));
+    let after = story.until_a_step(&Runtime::NotStarted);
+    assert_eq!(after, Step::Sleep { memory: false });
+    story.now += 1;
+    story.saw(Sighting::Machine(Machine::Asleep));
+    story.now += MINUTE;
+    story.saw(Sighting::Machine(Machine::Asleep));
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Records)));
+    // Our records know of the work: it is captured before anything else.
+    story.saw(Sighting::Storage(Storage::Enrolled));
+    assert_eq!(story.next().step, Some(Step::Capture));
+}
+
 // ------------------------------------------------------------ classifier
 
 #[test]
@@ -969,6 +1061,21 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
                 }
                 continue;
             }
+            Step::Look(Subject::Records) => {
+                if trouble && dice.one_in(4) {
+                    continue;
+                }
+                saw(&mut record, Sighting::Storage(world.storage), now);
+                // No child job, and no archive: it never started.
+                if let Some(step) = &record.observed.in_progress
+                    && step.kind == StepKind::Capture
+                {
+                    let id = step.id.clone();
+                    let cause = Cause::ProviderUnavailable;
+                    saw(&mut record, Sighting::StepFailed { id, cause }, now);
+                }
+                continue;
+            }
             Step::Look(Subject::Guest) => {
                 let runtime = if world.machine == Machine::Running {
                     world.runtime.clone()
@@ -1052,7 +1159,11 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
 #[test]
 fn whatever_fails_on_the_way_a_computer_ends_as_wanted() {
     let mut wrong = 0;
-    for seed in 1..=3_000 {
+    let seeds = std::env::var("ZUSE_SIMULATED_COMPUTERS")
+        .ok()
+        .and_then(|seeds| seeds.parse().ok())
+        .unwrap_or(3_000u64);
+    for seed in 1..=seeds {
         let mut trail = Vec::new();
         let run = std::panic::AssertUnwindSafe(|| simulate(seed, &mut trail));
         if std::panic::catch_unwind(run).is_err() {

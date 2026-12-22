@@ -88,10 +88,11 @@ impl At<'_> {
             Presence::Deleted => Goal::Deleted,
             _ if gave_up => Goal::Asleep,
             Presence::Archived => Goal::Archived,
-            Presence::Awake if self.desired.awake(self.now) => {
-                match (&self.desired.base, &self.o.version.base) {
-                    (Some(wanted), Some(has)) if wanted != has => Goal::NewBase,
-                    _ => Goal::Awake,
+            Presence::Awake if self.o.wanted_awake(self.desired, self.now) => {
+                if self.o.on_wanted_base(self.desired) {
+                    Goal::Awake
+                } else {
+                    Goal::NewBase
                 }
             }
             _ => Goal::Asleep,
@@ -122,6 +123,7 @@ impl At<'_> {
         let seen = match subject {
             Subject::Machine => self.o.machine.map(|seen| seen.at),
             Subject::Guest => self.o.runtime.as_ref().map(|seen| seen.at),
+            Subject::Records => self.o.storage_at,
         };
         let since = self
             .o
@@ -191,8 +193,8 @@ impl At<'_> {
         let because = Because::Waiting(step.kind);
         Some(match step.kind {
             _ if machine_step => self.look(Subject::Machine, step.deadline_at, because),
-            // The child job reports on its own.
-            StepKind::Capture => self.wait(step.deadline_at, because),
+            // The child job reports on its own, and that report can be lost.
+            StepKind::Capture => self.look(Subject::Records, step.deadline_at, because),
             _ => self.look(Subject::Guest, step.deadline_at, because),
         })
     }
@@ -265,7 +267,10 @@ impl At<'_> {
 
     fn archived(&self) -> Decision {
         let because = Because::Wanted(Presence::Archived);
-        if self.machine() == Some(Machine::Absent) && self.o.storage != Storage::Enrolled {
+        if self.machine() == Some(Machine::Absent)
+            && self.o.storage != Storage::Enrolled
+            && !self.o.maybe_working
+        {
             return self.at_rest();
         }
         if self.o.storage == Storage::Enrolled {
@@ -292,6 +297,12 @@ impl At<'_> {
         }
         match self.fresh_machine() {
             None => self.look(Subject::Machine, Millis::MAX, Because::NotKnown),
+            // A start whose answer was lost may have done work since. It is
+            // safe to ask only once nothing can run any more.
+            Some(Machine::Asleep | Machine::Absent) if self.o.maybe_working => {
+                self.look(Subject::Records, Millis::MAX, Because::NotKnown)
+            }
+            Some(_) if self.o.maybe_working => self.act(Step::Sleep { memory: false }, because),
             Some(_) => self.act(Step::Remove, because),
         }
     }
@@ -404,6 +415,9 @@ impl At<'_> {
         }
     }
     fn create(&self, because: Because) -> Decision {
+        if self.o.maybe_working {
+            return self.look(Subject::Records, Millis::MAX, Because::NotKnown);
+        }
         match self.o.storage {
             Storage::NotEnrolled => self.act(Step::Create { from: Source::Base }, because),
             Storage::Captured => self.act(
@@ -443,6 +457,11 @@ impl At<'_> {
             .unmet_since
             .map_or(Millis::MAX, |since| since.saturating_add(within))
     }
+    fn rebuild_overdue(&self) -> bool {
+        self.o
+            .wished_at
+            .is_some_and(|at| self.now - at >= deadlines::REBUILT_WITHIN)
+    }
     /// What the last failure asks for, or `None` to go on as usual.
     fn handled(&self) -> Option<Decision> {
         let failure = self
@@ -451,6 +470,7 @@ impl At<'_> {
             .filter(|f| f.cause != Cause::LauncherUnproven);
         let limit = match self.goal() {
             Goal::Awake => self.give_up_at(),
+            Goal::NewBase if self.rebuild_overdue() => self.now,
             _ => failure.map_or(Millis::MAX, |f| f.first_at + deadlines::RESTORED_WITHIN),
         };
         if self.now >= limit {
