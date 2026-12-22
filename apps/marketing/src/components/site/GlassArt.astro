@@ -186,12 +186,16 @@ void main() {
 			const w = Math.max(1, canvas.clientWidth);
 			const h = Math.max(1, canvas.clientHeight);
 			const scale = Math.min(1, 960 / w);
-			canvas.width = Math.max(1, Math.round(w * scale));
-			canvas.height = Math.max(1, Math.round(h * scale));
+			const nextW = Math.max(1, Math.round(w * scale));
+			const nextH = Math.max(1, Math.round(h * scale));
+			if (canvas.width === nextW && canvas.height === nextH) return false;
+			canvas.width = nextW;
+			canvas.height = nextH;
 			gl.viewport(0, 0, canvas.width, canvas.height);
+			return true;
 		};
 		resize();
-		new ResizeObserver(resize).observe(canvas);
+		gl.viewport(0, 0, canvas.width, canvas.height);
 
 		const target = { x: 0.5, y: 0.5 };
 		const mouse = { x: 0.5, y: 0.5 };
@@ -230,6 +234,10 @@ void main() {
 			if (now - lastDraw >= 33) renderFrame(now);
 			if (!reduced) frame = requestAnimationFrame(draw);
 		};
+
+		new ResizeObserver(() => {
+			if (resize()) renderFrame(performance.now());
+		}).observe(canvas);
 
 		if (!reduced) {
 			new IntersectionObserver(([entry]) => {
