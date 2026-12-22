@@ -124,6 +124,7 @@ pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
 mod discord_link;
 mod intern_avatar;
+pub(crate) use intern_avatar::intern_face_in as intern_face_in_state;
 mod intern_forms;
 mod intern_thread_strip;
 mod interns;
@@ -7640,7 +7641,7 @@ impl Shell {
     /// Generic entry points (⌘, / Ctrl+,, the footer gear, the palette,
     /// `/settings`) reopen the section last viewed. Links that name a
     /// section go through [`Self::open_settings`] instead.
-    fn open_last_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_last_settings(&mut self, cx: &mut Context<Self>) {
         let section = self
             .settings
             .settings_section
@@ -17220,6 +17221,84 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Keep the macOS menu bar extra in sync with listed Interns, recent
+    /// Threads, the Appshot shortcut, and mascot style. `status_bar::sync` is a
+    /// no-op when unchanged.
+    fn sync_status_bar(&self, window: &Window, cx: &App) {
+        // Only the active window (or any window when Zuse is unfocused) publishes,
+        // preventing a background workspace window from clobbering the front one.
+        if !window.is_window_active() && cx.active_window().is_some() {
+            return;
+        }
+        let now = Utc::now();
+        let window_id = Some(window.window_handle().window_id());
+        let interns = if self.state.read(cx).interns_enabled(cx) {
+            let (listed, _) = self.interns_tab_lists(cx);
+            listed
+                .into_iter()
+                .map(|(computer_key, intern)| {
+                    let state = self
+                        .computers
+                        .client_of(&computer_key)
+                        .map(|client| client.read(cx))
+                        .unwrap_or_else(|| self.state.read(cx));
+                    let face = intern_avatar::intern_face_in(state, &intern);
+                    crate::status_bar::StatusIntern {
+                        avatar: face.avatar,
+                        avatar_image: intern.config.avatar_image.clone(),
+                        mood: face.mood,
+                        id: intern.id,
+                        window_id,
+                        computer_key,
+                        chat_id: intern.coordinator_chat_id,
+                        name: intern.config.name,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Collect recent & active non-intern top-level threads across computers,
+        // breaking status ties by global recency rather than computer order.
+        let mut threads: Vec<(chrono::DateTime<Utc>, crate::status_bar::StatusThread)> = Vec::new();
+        for on in self.row_computers(cx) {
+            let state = on.source.client(cx);
+            let state = state.read(cx);
+            for (status, chat) in self.computer_sidebar_chats(&on, state, now, None, cx) {
+                if state.is_intern_row(chat) {
+                    continue;
+                }
+                let recency = chat.last_message_at.unwrap_or(chat.created_at);
+                threads.push((
+                    recency,
+                    crate::status_bar::StatusThread {
+                        window_id,
+                        computer_key: on.key.clone(),
+                        chat_id: chat.id.clone(),
+                        title: crate::status_bar::format_thread_title(chat.title.as_deref()),
+                        status,
+                    },
+                ));
+            }
+        }
+        let threads = crate::status_bar::sort_and_limit_threads(threads);
+
+        let combo = self
+            .settings
+            .keymap
+            .get(crate::settings::ShortcutId::CaptureAppshot);
+        crate::status_bar::sync(crate::status_bar::StatusBarSnapshot {
+            interns,
+            threads,
+            appshot_shortcut: (!combo.is_empty()).then(|| combo.to_owned()),
+            appshots_enabled: self.settings.appshots_enabled,
+            mascot_style: zuse_viewport::intern_avatar::mascot_style(cx),
+        });
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
@@ -17233,6 +17312,7 @@ impl Render for Shell {
         self.reconcile_intern_experiment(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
+        self.sync_status_bar(window, cx);
         #[cfg(debug_assertions)]
         one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);

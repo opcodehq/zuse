@@ -242,7 +242,7 @@ wry = { version = "0.56", default-features = false, features = ["os-webview", "d
 raw-window-handle = "0.6"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3.2", features = ["NSAppearance", "NSApplication", "NSHapticFeedback", "NSBitmapImageRep", "NSImage", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSAppearance", "NSApplication", "NSButton", "NSControl", "NSHapticFeedback", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }
 objc2-foundation = "0.3.2"
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKNavigationDelegate", "WKNavigationAction", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo"] }
 core-foundation = "0.10"

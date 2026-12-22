@@ -85,7 +85,7 @@ impl Shell {
 }
 
 /// [`Shell::intern_face`] for an Intern on the computer whose state is `state`.
-pub(super) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
+pub(crate) fn intern_face_in(state: &AppState, intern: &Intern) -> InternFace {
     let now = chrono::Utc::now();
     let status = |chat: &str| {
         state
