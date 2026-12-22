@@ -344,7 +344,9 @@ async fn put_part(
         .body(sealed)
         .send()
         .await
-        .map_err(|_| super::super::CloudUnreachable("Cloud attachment storage could not be reached."))?;
+        .map_err(|_| {
+            super::super::CloudUnreachable("Cloud attachment storage could not be reached.")
+        })?;
     let status = response.status();
     ensure!(
         status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED,
@@ -401,7 +403,9 @@ async fn read_direct(api: &CloudApi, value: &Value, offset: usize) -> Result<Val
         .timeout(PART_TIMEOUT)
         .send()
         .await
-        .map_err(|_| super::super::CloudUnreachable("Cloud attachment storage could not be reached."))?;
+        .map_err(|_| {
+            super::super::CloudUnreachable("Cloud attachment storage could not be reached.")
+        })?;
     ensure!(
         response.status().is_success()
             && response
@@ -409,10 +413,9 @@ async fn read_direct(api: &CloudApi, value: &Value, offset: usize) -> Result<Val
                 .is_none_or(|n| n <= (wire::PART_BYTES + wire::PART_TAG_BYTES) as u64),
         "Cloud attachment is unavailable."
     );
-    let sealed = response
-        .bytes()
-        .await
-        .map_err(|_| super::super::CloudUnreachable("Cloud attachment storage could not be reached."))?;
+    let sealed = response.bytes().await.map_err(|_| {
+        super::super::CloudUnreachable("Cloud attachment storage could not be reached.")
+    })?;
     let plain = Zeroizing::new(
         wire::cipher::open(&key, &asset.asset_id, seq, size, &sealed)
             .filter(|plain| plain.len() == wire::part_len(size, seq))

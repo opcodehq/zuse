@@ -290,9 +290,9 @@ pub(crate) use cloud_availability::{
 };
 pub(crate) use cloud_computer_changes::CloudComputersChanged;
 pub use cloud_connection::CloudTarget;
-pub use controller::Controller;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
+pub use controller::Controller;
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
 pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};

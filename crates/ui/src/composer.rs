@@ -62,8 +62,8 @@ use crate::motion;
 use crate::pickers::Pickers;
 use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
-use crate::uploads;
 use crate::theme::Theme;
+use crate::uploads;
 
 mod chip;
 pub(crate) mod cloud;

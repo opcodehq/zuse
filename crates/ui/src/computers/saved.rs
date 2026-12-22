@@ -584,22 +584,18 @@ impl Computers {
                         .ok()
                         .map(|link| SavedRecipe::Paired { link }),
                     RouteTarget::Account(target) => {
-                        let controller = if self
-                            .local
-                            .client
-                            .read(cx)
-                            .is_controller(&target.controller)
-                        {
-                            super::LOCAL.into()
-                        } else {
-                            self.remote
-                                .iter()
-                                .find(|other| {
-                                    other.client.read(cx).is_controller(&target.controller)
-                                })?
-                                .key
-                                .clone()
-                        };
+                        let controller =
+                            if self.local.client.read(cx).is_controller(&target.controller) {
+                                super::LOCAL.into()
+                            } else {
+                                self.remote
+                                    .iter()
+                                    .find(|other| {
+                                        other.client.read(cx).is_controller(&target.controller)
+                                    })?
+                                    .key
+                                    .clone()
+                            };
                         Some(SavedRecipe::Account {
                             subject: target.subject.clone(),
                             environment: target.environment.clone(),

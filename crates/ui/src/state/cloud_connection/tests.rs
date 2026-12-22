@@ -77,7 +77,9 @@ async fn native_cloud_tools_share_workspace_authority_and_end_on_account_change(
         calls: Default::default(),
     });
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(root.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            root.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -130,7 +132,9 @@ async fn cloud_delete_uses_bound_controller_lifecycle_and_rejects_other_sessions
         calls: Default::default(),
     });
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(root.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            root.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -181,7 +185,9 @@ async fn an_archived_thread_stops_its_reconnect_loop() {
         }
     }
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(Archived))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Archived,
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -232,9 +238,9 @@ async fn a_connect_follows_the_controllers_retries() {
         .await
         .unwrap();
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(Retrying(
-            tokio::sync::Mutex::new(Some(receiver)),
-        )))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Retrying(tokio::sync::Mutex::new(Some(receiver))),
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -356,7 +362,9 @@ async fn two_links_share_one_connection_across_a_restart() {
         replacements: Default::default(),
     });
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -458,9 +466,9 @@ fn a_retry_from_a_thread_without_a_runtime_reaches_the_controller() {
     let source = runtime
         .block_on(async move {
             Source::open(CloudTarget {
-                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
-                    Counting(send),
-                ))),
+                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+                    Arc::new(Counting(send)),
+                )),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "workspace-one".into(),
@@ -555,7 +563,9 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
         retries: Default::default(),
     });
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -654,7 +664,9 @@ async fn a_first_connection_follows_the_controller_when_the_identity_check_fails
         retries: Default::default(),
     });
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -703,7 +715,9 @@ async fn a_first_connection_ends_on_the_controllers_stop() {
         }
     }
     let target = CloudTarget {
-        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(Stopped))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Stopped,
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),

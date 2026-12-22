@@ -891,7 +891,10 @@ mod tests {
                         if self.full {
                             json!({"id":id,"err":"No space left on the computer"})
                         } else {
-                            match Computer(self.world.clone()).handle(name, inner.clone()).await? {
+                            match Computer(self.world.clone())
+                                .handle(name, inner.clone())
+                                .await?
+                            {
                                 zuse_rpc::RpcReply::Value(value) => json!({"id":id,"ok":value}),
                                 _ => unreachable!(),
                             }
@@ -1003,7 +1006,10 @@ mod tests {
         assert!(world.admitted.lock().unwrap().is_empty());
         composer.read_with(cx, |c, cx| {
             let failure = c.failure.as_deref().unwrap();
-            assert!(failure.contains("no room for more files") && !failure.contains("offline"), "{failure}");
+            assert!(
+                failure.contains("no room for more files") && !failure.contains("offline"),
+                "{failure}"
+            );
             assert_eq!(c.input.read(cx).text(), "look");
             assert_eq!(c.staged()[0].id, image.id);
         });

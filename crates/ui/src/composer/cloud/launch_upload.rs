@@ -44,11 +44,11 @@ mod tests {
     use super::*;
     use crate::uploads::{ATTEMPTS, CHUNK_TIMEOUT, backoff};
     use futures::FutureExt as _;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use zuse_protocol::cloud_assets::CHUNK_BYTES;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     fn file(name: &str, len: usize) -> StagedAttachment {
         StagedAttachment::from_file(name, vec![7u8; len])
@@ -145,7 +145,10 @@ mod tests {
             std::task::Poll::Ready(Ok(()))
         ));
         let (chunk, commit) = (methods::UPLOAD_CHUNK, methods::UPLOAD_COMMIT);
-        assert_eq!(*calls.borrow(), [chunk, chunk, commit, chunk, chunk, commit]);
+        assert_eq!(
+            *calls.borrow(),
+            [chunk, chunk, commit, chunk, chunk, commit]
+        );
         assert_eq!(progress.assets(&files).len(), 1);
         assert_eq!(progress.percent(), 100);
     }

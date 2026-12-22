@@ -451,7 +451,11 @@ impl super::remote_connection::Source for Source {
     }
     /// Account methods are forwarded to the controller.
     fn signs_in_on_this_machine(&self) -> bool {
-        self.target.controller.engine().inner.signs_in_on_this_machine()
+        self.target
+            .controller
+            .engine()
+            .inner
+            .signs_in_on_this_machine()
     }
     fn cloud_workspace(&self) -> Option<String> {
         Some(self.target.workspace.clone())
