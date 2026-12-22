@@ -84,7 +84,7 @@ jobs:
             if [ -n "$candidate" ] && [ -x "$candidate" ]; then go_bin=$candidate; break; fi
           done
           if [ -z "$go_bin" ]; then
-            echo "::error::Install Go 1.26+ on this Mac (for example: brew install go)"
+            echo "::error::Install Go 1.27+ on this Mac (for example: brew install go)"
             exit 1
           fi
           echo "ZUSE_GO_BIN=$go_bin" >> "$GITHUB_ENV"
