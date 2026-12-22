@@ -5,6 +5,28 @@ use serde::{Deserialize, Serialize};
 pub enum Command {
     #[serde(rename = "switch-workspace")]
     SwitchWorkspace,
+    #[serde(rename = "switch-workspace-1")]
+    SwitchWorkspace1,
+    #[serde(rename = "switch-workspace-2")]
+    SwitchWorkspace2,
+    #[serde(rename = "switch-workspace-3")]
+    SwitchWorkspace3,
+    #[serde(rename = "switch-workspace-4")]
+    SwitchWorkspace4,
+    #[serde(rename = "switch-workspace-5")]
+    SwitchWorkspace5,
+    #[serde(rename = "switch-workspace-6")]
+    SwitchWorkspace6,
+    #[serde(rename = "switch-workspace-7")]
+    SwitchWorkspace7,
+    #[serde(rename = "switch-workspace-8")]
+    SwitchWorkspace8,
+    #[serde(rename = "switch-workspace-9")]
+    SwitchWorkspace9,
+    #[serde(rename = "next-workspace")]
+    NextWorkspace,
+    #[serde(rename = "prev-workspace")]
+    PrevWorkspace,
     #[serde(rename = "new-chat")]
     NewChat,
     #[serde(rename = "new-chat-without-project")]
@@ -115,8 +137,19 @@ pub enum Command {
     EditorAnnotate,
 }
 impl Command {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 66] = [
         Self::SwitchWorkspace,
+        Self::SwitchWorkspace1,
+        Self::SwitchWorkspace2,
+        Self::SwitchWorkspace3,
+        Self::SwitchWorkspace4,
+        Self::SwitchWorkspace5,
+        Self::SwitchWorkspace6,
+        Self::SwitchWorkspace7,
+        Self::SwitchWorkspace8,
+        Self::SwitchWorkspace9,
+        Self::NextWorkspace,
+        Self::PrevWorkspace,
         Self::NewChat,
         Self::NewChatWithoutProject,
         Self::OpenProject,
@@ -172,6 +205,22 @@ impl Command {
         Self::EditorSave,
         Self::EditorAnnotate,
     ];
+    /// The commands that switch to the first nine workspaces, in list order.
+    pub const WORKSPACES: [Self; 9] = [
+        Self::SwitchWorkspace1,
+        Self::SwitchWorkspace2,
+        Self::SwitchWorkspace3,
+        Self::SwitchWorkspace4,
+        Self::SwitchWorkspace5,
+        Self::SwitchWorkspace6,
+        Self::SwitchWorkspace7,
+        Self::SwitchWorkspace8,
+        Self::SwitchWorkspace9,
+    ];
+    /// The place in the workspace list a "Switch to workspace N" opens.
+    pub fn workspace_slot(self) -> Option<usize> {
+        Self::WORKSPACES.iter().position(|command| *command == self)
+    }
     pub fn default_combo(self) -> &'static str {
         self.default_combo_on(cfg!(target_os = "macos"))
     }
@@ -185,6 +234,30 @@ impl Command {
             Self::ToggleTaskList if mac => "ctrl-t",
             Self::ToggleTaskList => "mod-shift-t",
             Self::SwitchWorkspace => "mod-alt-w",
+            // Cmd+Option on macOS; elsewhere Alt alone, because Ctrl+Alt is
+            // AltGr and types characters on many layouts.
+            Self::SwitchWorkspace1 if mac => "mod-alt-1",
+            Self::SwitchWorkspace1 => "alt-1",
+            Self::SwitchWorkspace2 if mac => "mod-alt-2",
+            Self::SwitchWorkspace2 => "alt-2",
+            Self::SwitchWorkspace3 if mac => "mod-alt-3",
+            Self::SwitchWorkspace3 => "alt-3",
+            Self::SwitchWorkspace4 if mac => "mod-alt-4",
+            Self::SwitchWorkspace4 => "alt-4",
+            Self::SwitchWorkspace5 if mac => "mod-alt-5",
+            Self::SwitchWorkspace5 => "alt-5",
+            Self::SwitchWorkspace6 if mac => "mod-alt-6",
+            Self::SwitchWorkspace6 => "alt-6",
+            Self::SwitchWorkspace7 if mac => "mod-alt-7",
+            Self::SwitchWorkspace7 => "alt-7",
+            Self::SwitchWorkspace8 if mac => "mod-alt-8",
+            Self::SwitchWorkspace8 => "alt-8",
+            Self::SwitchWorkspace9 if mac => "mod-alt-9",
+            Self::SwitchWorkspace9 => "alt-9",
+            Self::NextWorkspace if mac => "mod-alt-down",
+            Self::NextWorkspace => "alt-down",
+            Self::PrevWorkspace if mac => "mod-alt-up",
+            Self::PrevWorkspace => "alt-up",
             Self::NewChat => "mod-n",
             Self::NewChatWithoutProject => "mod-alt-n",
             Self::OpenProject => "mod-o",
@@ -242,6 +315,17 @@ impl Command {
     pub fn label(self) -> &'static str {
         match self {
             Self::SwitchWorkspace => "Switch workspace",
+            Self::SwitchWorkspace1 => "Switch to workspace 1",
+            Self::SwitchWorkspace2 => "Switch to workspace 2",
+            Self::SwitchWorkspace3 => "Switch to workspace 3",
+            Self::SwitchWorkspace4 => "Switch to workspace 4",
+            Self::SwitchWorkspace5 => "Switch to workspace 5",
+            Self::SwitchWorkspace6 => "Switch to workspace 6",
+            Self::SwitchWorkspace7 => "Switch to workspace 7",
+            Self::SwitchWorkspace8 => "Switch to workspace 8",
+            Self::SwitchWorkspace9 => "Switch to workspace 9",
+            Self::NextWorkspace => "Next workspace",
+            Self::PrevWorkspace => "Previous workspace",
             Self::NewChat => "New chat",
             Self::NewChatWithoutProject => "New chat without a project",
             Self::OpenProject => "Open project",

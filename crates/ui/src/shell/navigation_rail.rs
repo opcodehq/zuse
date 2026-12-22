@@ -590,8 +590,9 @@ impl Shell {
         for on in self.row_computers(cx) {
             rows.push(self.render_intern_sidebar_rows(&on, theme, cx));
         }
-        // Clicked before any list arrived: say so rather than look empty.
-        if self.awaiting_intern(cx) {
+        // Clicked before a workspace's first list ever arrived: say so
+        // rather than look empty. One seen before shows what it had.
+        if self.awaiting_intern(cx) && !self.state.read(cx).interns_seen() {
             rows.push(
                 div()
                     .debug_selector(|| "interns-loading".into())

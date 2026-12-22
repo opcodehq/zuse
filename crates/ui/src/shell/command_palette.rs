@@ -254,13 +254,31 @@ enum Command {
     Settings,
     Theme(AppearanceMode),
     ArchiveThread,
+    /// Opens another workspace: its id, name and place in the switcher.
+    Workspace {
+        id: String,
+        name: String,
+        slot: usize,
+    },
+    NextWorkspace,
+    PrevWorkspace,
     /// Replays the guided tour of the app.
     Tour,
 }
 
 impl Command {
-    fn label(&self) -> &'static str {
+    fn label(&self) -> SharedString {
         match self {
+            Self::Workspace { name, .. } => format!("Switch to workspace {name}").into(),
+            Self::NextWorkspace => settings::keybindings::Command::NextWorkspace.label().into(),
+            Self::PrevWorkspace => settings::keybindings::Command::PrevWorkspace.label().into(),
+            other => other.fixed_label().into(),
+        }
+    }
+
+    fn fixed_label(&self) -> &'static str {
+        match self {
+            Self::Workspace { .. } | Self::NextWorkspace | Self::PrevWorkspace => "",
             Self::NewChat => "New chat",
             Self::NewProject => "New project",
             Self::Settings => "Open settings",
@@ -280,6 +298,7 @@ impl Command {
             Self::Theme(mode) => mode.icon(),
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
             Self::Tour => icons::MAGIC_STICK_3,
+            Self::Workspace { .. } | Self::NextWorkspace | Self::PrevWorkspace => icons::FOLDER,
         }
     }
 }
@@ -366,7 +385,15 @@ fn matches_query(query: &str, text: &str) -> bool {
 }
 
 /// `can_archive`: a focused, unarchived chat exists for Archive thread.
-fn commands_for(query: &str, is_dark: bool, can_archive: bool) -> Vec<Command> {
+///
+/// `workspaces`: the ones that can be switched to.
+fn commands_for(
+    query: &str,
+    is_dark: bool,
+    can_archive: bool,
+    workspaces: Vec<Command>,
+) -> Vec<Command> {
+    let step = !workspaces.is_empty() && !query.trim().is_empty();
     [
         Command::NewChat,
         Command::NewProject,
@@ -379,9 +406,15 @@ fn commands_for(query: &str, is_dark: bool, can_archive: bool) -> Vec<Command> {
     ]
     .into_iter()
     .chain(can_archive.then_some(Command::ArchiveThread))
+    .chain(workspaces)
+    .chain(
+        step.then_some([Command::NextWorkspace, Command::PrevWorkspace])
+            .into_iter()
+            .flatten(),
+    )
     // Found by searching ("tour"), never in the default list.
     .chain((!query.trim().is_empty()).then_some(Command::Tour))
-    .filter(|command| matches_query(query, command.label()))
+    .filter(|command| matches_query(query, &command.label()))
     .collect()
 }
 
@@ -658,6 +691,23 @@ impl Shell {
         }));
     }
 
+    /// The workspaces the palette can switch to: every one but this.
+    fn palette_workspaces(&self, cx: &App) -> Vec<Command> {
+        let Some(card) = &self.workspace_card else {
+            return Vec::new();
+        };
+        let card = card.read(cx);
+        let open = card
+            .scope()
+            .map(|(_, organization)| organization.unwrap_or_else(|| "personal".into()));
+        card.choices()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (id, _))| Some(id) != open.as_ref())
+            .map(|(slot, (id, name))| Command::Workspace { id, name, slot })
+            .collect()
+    }
+
     /// The open palette's sections for its tab and query.
     fn palette_sections(&self, cx: &App) -> Vec<PaletteSection> {
         let Some(palette) = &self.command_palette else {
@@ -665,12 +715,18 @@ impl Shell {
         };
         let query = palette.search.read(cx).text().trim().to_lowercase();
         let can_archive = self.state.read(cx).archivable_selected_chat().is_some();
+        let workspaces = self.palette_workspaces(cx);
         let commands = |section| {
             PaletteSection::new(
                 section,
-                commands_for(&query, Theme::of(cx).appearance.is_dark(), can_archive)
-                    .into_iter()
-                    .map(RowKind::Command),
+                commands_for(
+                    &query,
+                    Theme::of(cx).appearance.is_dark(),
+                    can_archive,
+                    workspaces.clone(),
+                )
+                .into_iter()
+                .map(RowKind::Command),
             )
         };
         let threads = |limit| {
@@ -950,18 +1006,24 @@ impl Shell {
     ) {
         use zuse_analytics::desktop::{Event, PaletteAction};
         let action = match &row.kind {
-            RowKind::Command(Command::NewChat) => PaletteAction::NewChat,
-            RowKind::Command(Command::NewProject) => PaletteAction::NewProject,
-            RowKind::Command(Command::Settings) => PaletteAction::Settings,
-            RowKind::Command(Command::Theme(_)) => PaletteAction::Theme,
-            RowKind::Command(Command::ArchiveThread) => PaletteAction::ArchiveThread,
-            RowKind::Command(Command::Tour) => PaletteAction::Tour,
-            RowKind::Chat(_) | RowKind::ComputerChat(_) => PaletteAction::Chat,
-            RowKind::File { is_dir: true, .. } => PaletteAction::Folder,
-            RowKind::File { .. } => PaletteAction::File,
-            RowKind::Content(_) => PaletteAction::Content,
+            RowKind::Command(Command::NewChat) => Some(PaletteAction::NewChat),
+            RowKind::Command(Command::NewProject) => Some(PaletteAction::NewProject),
+            RowKind::Command(Command::Settings) => Some(PaletteAction::Settings),
+            RowKind::Command(Command::Theme(_)) => Some(PaletteAction::Theme),
+            RowKind::Command(Command::ArchiveThread) => Some(PaletteAction::ArchiveThread),
+            RowKind::Command(Command::Tour) => Some(PaletteAction::Tour),
+            // Not in the analytics vocabulary.
+            RowKind::Command(
+                Command::Workspace { .. } | Command::NextWorkspace | Command::PrevWorkspace,
+            ) => None,
+            RowKind::Chat(_) | RowKind::ComputerChat(_) => Some(PaletteAction::Chat),
+            RowKind::File { is_dir: true, .. } => Some(PaletteAction::Folder),
+            RowKind::File { .. } => Some(PaletteAction::File),
+            RowKind::Content(_) => Some(PaletteAction::Content),
         };
-        self.desktop_event(Event::PaletteActionInvoked { action }, cx);
+        if let Some(action) = action {
+            self.desktop_event(Event::PaletteActionInvoked { action }, cx);
+        }
         if let RowKind::Command(Command::Theme(mode)) = row.kind {
             // Keep the palette open so this ordinary action updates to its next state.
             crate::appearance::set_mode(mode, cx);
@@ -975,6 +1037,18 @@ impl Shell {
             RowKind::Command(Command::Settings) => self.open_last_settings(cx),
             RowKind::Command(Command::Theme(_)) => unreachable!(),
             RowKind::Command(Command::ArchiveThread) => self.archive_selected_chat(cx),
+            RowKind::Command(Command::Workspace { id, .. }) => {
+                if let Some(card) = &self.workspace_card {
+                    card.update(cx, |card, cx| card.select_workspace(id, cx));
+                }
+            }
+            RowKind::Command(command @ (Command::NextWorkspace | Command::PrevWorkspace)) => {
+                if let Some(card) = &self.workspace_card {
+                    card.update(cx, |card, cx| {
+                        card.step_workspace(command == Command::NextWorkspace, cx)
+                    });
+                }
+            }
             RowKind::Command(Command::Tour) => self.start_tour(false, cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
             RowKind::ComputerChat(target) => self.open_computer_chat(target, cx),
@@ -1032,6 +1106,15 @@ impl Shell {
             Command::NewProject => ShortcutId::NewProject,
             Command::Settings => return Some(crate::settings::badge_combo("mod-,")),
             Command::ArchiveThread => ShortcutId::ArchiveSession,
+            Command::Workspace { slot, .. } => {
+                ShortcutId::Desktop(*settings::keybindings::Command::WORKSPACES.get(*slot)?)
+            }
+            Command::NextWorkspace => {
+                ShortcutId::Desktop(settings::keybindings::Command::NextWorkspace)
+            }
+            Command::PrevWorkspace => {
+                ShortcutId::Desktop(settings::keybindings::Command::PrevWorkspace)
+            }
             Command::Theme(_) | Command::Tour => return None,
         };
         let combo = self.settings.keymap.get(id);
@@ -1061,7 +1144,7 @@ impl Shell {
                     .id(("command-action", ix))
                     .rounded(px(popover::PALETTE_ITEM_RADIUS))
                     .role(gpui::Role::Button)
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .min_h(px(30.0))
                     .py(px(4.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1074,7 +1157,7 @@ impl Shell {
                             .text_color(theme.text_muted),
                     )
                     .child(div().flex_1().min_w_0().child(popover::search_highlight(
-                        label.into(),
+                        label,
                         Some(query),
                         theme,
                     )))
