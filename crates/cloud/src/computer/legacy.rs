@@ -122,7 +122,7 @@ impl Rows {
         };
         // Somebody waits for a wake, a first start or a rebuild.
         if record.desired.presence == Presence::Awake {
-            record.observed.wished_at = self.wished_at();
+            record.observed.wished_at = self.wished_at(now);
         }
         record.settle(now);
         let doing = self.doing();
@@ -201,7 +201,7 @@ impl Rows {
         Doing::Nothing
     }
 
-    fn wished_at(&self) -> Option<Millis> {
+    fn wished_at(&self, now: Millis) -> Option<Millis> {
         let waking = self.operation_active() && self.operation["action"] == "resume";
         [
             self.launch_at,
@@ -209,9 +209,10 @@ impl Rows {
                 .then(|| self.operation["created_at"].as_i64())
                 .flatten(),
             self.commands["queuedAt"].as_i64(),
+            // The row does not say when it was asked for; the last change to
+            // the computer is the closest.
             self.rebuilding()
-                .then(|| self.config()["rustRecreation"]["createdAt"].as_i64())
-                .flatten(),
+                .then(|| self.workspace["updated_at"].as_i64().unwrap_or(now)),
             self.is("state", &["queued", "provisioning", "setup"])
                 .then(|| self.workspace["created_at"].as_i64())
                 .flatten()
