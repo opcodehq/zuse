@@ -118,10 +118,7 @@ async fn a_message_waits_behind_a_turn_then_runs_as_its_first_attempt() {
     );
     assert_eq!(record(&f, "m1").await.position, Some(1));
     send(&f, queue("m2", "After that"), now).await.unwrap();
-    assert_eq!(
-        shown(&f, "m2").await.1.as_deref(),
-        Some("earlier-message")
-    );
+    assert_eq!(shown(&f, "m2").await.1.as_deref(), Some("earlier-message"));
 
     execute(&f.control, &launch(), &[E::Starting, E::Completed], now).await;
     drain(&f, now + 40_000).await;
@@ -152,7 +149,11 @@ async fn a_message_sent_at_once_has_a_record_and_the_same_one_again_is_not_a_sec
     let row = stored(&f, "m:run:one").await;
     assert_eq!(row["state"], "claimed");
     assert_eq!(row["claimed_command_id"], "run:one");
-    assert_eq!(queue_events(&f).await, events, "it never waited in the queue");
+    assert_eq!(
+        queue_events(&f).await,
+        events,
+        "it never waited in the queue"
+    );
     assert_eq!(
         shown(&f, "m:run:one").await,
         (w::MessageState::Accepted, None)
@@ -311,9 +312,7 @@ async fn an_interrupted_message_never_blocks_its_conversation() {
     // What waited behind it goes, and a new message is not refused.
     drain(&f, f.now + 40_000).await;
     assert_eq!(attempt(&f, "next:1").await["state"], "queued");
-    send(&f, run("run:new", &[]), f.now + 40_001)
-        .await
-        .unwrap();
+    send(&f, run("run:new", &[]), f.now + 40_001).await.unwrap();
 
     // 0.29.3 reviews it when a person dismisses it or sends past it, maybe
     // twice.
@@ -402,7 +401,10 @@ async fn each_way_an_attempt_ends_without_a_reply_has_its_own_state() {
         command: "run:stalled",
     };
     assert_eq!(
-        t::lost_tx(&mut conn, WS, stalled, f.now).await.unwrap().len(),
+        t::lost_tx(&mut conn, WS, stalled, f.now)
+            .await
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(shown(&f, "m:run:stalled").await.0, w::MessageState::Failed);
@@ -468,7 +470,10 @@ async fn a_retried_message_is_the_same_message_and_its_next_attempt() {
         "one retry per failure"
     );
     let row = stored(&f, "m:run:first").await;
-    assert_eq!((&row["attempt"], &row["state"]), (&json!(2), &json!("queued")));
+    assert_eq!(
+        (&row["attempt"], &row["state"]),
+        (&json!(2), &json!("queued"))
+    );
     assert!(row["retry_cause"].is_string());
     let first = attempt(&f, "run:first").await;
     assert_eq!(first["state"], "failed", "the ended attempt keeps its row");
@@ -579,7 +584,10 @@ async fn a_waiting_message_can_be_removed_or_moved_with_its_conversation() {
         .iter()
         .filter_map(|m| m["messageId"].as_str())
         .collect();
-    assert!(!left.contains(&"moved"), "the other computer has it: {left:?}");
+    assert!(
+        !left.contains(&"moved"),
+        "the other computer has it: {left:?}"
+    );
     f.close().await;
 }
 
@@ -640,11 +648,25 @@ async fn a_rolled_back_server_loses_no_message_and_a_new_one_reads_what_it_left(
     assert_eq!(input.text, "read the file");
     // It promotes it with its own statements and its own command id.
     sqlx::query(previous::EXECUTION)
-        .bind(WS).bind("queue:digest").bind(SESSION).bind("m:run:held").bind("fingerprint")
-        .bind("unread").bind(f.now + 1).execute(&mut *conn).await.unwrap();
+        .bind(WS)
+        .bind("queue:digest")
+        .bind(SESSION)
+        .bind("m:run:held")
+        .bind("fingerprint")
+        .bind("unread")
+        .bind(f.now + 1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     let claimed = sqlx::query(previous::CLAIM)
-        .bind(WS).bind(SESSION).bind("m:run:held").bind("queue:digest").bind(f.now + 1)
-        .execute(&mut *conn).await.unwrap();
+        .bind(WS)
+        .bind(SESSION)
+        .bind("m:run:held")
+        .bind("queue:digest")
+        .bind(f.now + 1)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     assert_eq!(claimed.rows_affected(), 1);
     // And it queues one of its own, without the new columns.
     let ciphertext = f
@@ -652,9 +674,19 @@ async fn a_rolled_back_server_loses_no_message_and_a_new_one_reads_what_it_left(
         .seal_message(&access(), WS, SESSION, "old", &w::Input::text("Old".into()))
         .unwrap();
     sqlx::query(previous::QUEUE)
-        .bind(WS).bind(SESSION).bind("old").bind("old").bind("user-test").bind(None::<Value>)
-        .bind(9_i64).bind(false).bind(ciphertext).bind(f.now + 2)
-        .execute(&mut *conn).await.unwrap();
+        .bind(WS)
+        .bind(SESSION)
+        .bind("old")
+        .bind("old")
+        .bind("user-test")
+        .bind(None::<Value>)
+        .bind(9_i64)
+        .bind(false)
+        .bind(ciphertext)
+        .bind(f.now + 2)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     drop(conn);
 
     // This server again: every message is there once, whoever sent it on.
@@ -686,8 +718,13 @@ async fn a_message_from_before_records_is_read_from_its_attempt() {
     assert_eq!(old.state, w::MessageState::Accepted);
     assert_eq!(old.input.text, "read the file");
     // A row nobody can open is left out; the rest of the history is not.
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET ciphertext='unreadable' WHERE message_id=$1")
-        .bind(format!("turn:{WS}")).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_queue SET ciphertext='unreadable' WHERE message_id=$1",
+    )
+    .bind(format!("turn:{WS}"))
+    .execute(&f.pool)
+    .await
+    .unwrap();
     let page = history(&f).await;
     assert_eq!(page["messages"].as_array().unwrap().len(), 1);
     f.close().await;
@@ -741,7 +778,11 @@ async fn released_apps_send_and_read_what_they_always_did() {
         .iter()
         .filter_map(|item| item["id"].as_str())
         .collect();
-    assert_eq!(ids, ["desktop", "phone"], "one sent at once never shows here");
+    assert_eq!(
+        ids,
+        ["desktop", "phone"],
+        "one sent at once never shows here"
+    );
     let row = admission(&f, "desktop-message").await;
     assert_eq!(row["commandId"], "desktop-run");
     assert_eq!(row["executionState"], "queued");
@@ -753,7 +794,10 @@ async fn released_apps_send_and_read_what_they_always_did() {
     let now = post(json!({"commandId":"send-now","sessionId":SESSION,"action":{"type":"send-now","queueId":"desktop","revision":2}})).await;
     assert_eq!(now["messageId"], "desktop");
     assert_eq!(record(&f, "desktop").await.input.text, "Edited");
-    assert_eq!(stored(&f, "desktop").await["claimed_command_id"], "send-now");
+    assert_eq!(
+        stored(&f, "desktop").await["claimed_command_id"],
+        "send-now"
+    );
     f.close().await;
 }
 
@@ -763,8 +807,12 @@ async fn released_apps_send_and_read_what_they_always_did() {
 async fn sending_again_answers_only_the_person_who_sent_it() {
     let f = idle().await;
     send(&f, queue("mine", "Mine"), f.now).await.unwrap();
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET actor_id='someone-else' WHERE message_id='mine'")
-        .execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_queue SET actor_id='someone-else' WHERE message_id='mine'",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
     let mut again = queue("mine", "Mine");
     again.command_id = "again".into();
     let refused = send(&f, again, f.now + 1).await.unwrap_err();

@@ -195,9 +195,9 @@ impl RuntimeControl {
             .map_err(ApiError::unavailable_because(
                 "cloud_task_admission_unavailable",
             ))?;
-        let shown: Value = serde_json::from_slice(&text).map_err(
-            ApiError::unavailable_because("cloud_task_admission_unavailable"),
-        )?;
+        let shown: Value = serde_json::from_slice(&text).map_err(ApiError::unavailable_because(
+            "cloud_task_admission_unavailable",
+        ))?;
         Ok(Input {
             attachments: serde_json::from_value(shown["attachments"].clone()).unwrap_or_default(),
             run_selection: serde_json::from_value(shown["runSelection"].clone())

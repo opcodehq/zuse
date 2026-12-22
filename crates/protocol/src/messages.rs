@@ -216,10 +216,7 @@ pub const REFUSALS: &[(&str, RefusalReason)] = {
         ("agent_connection_personal_only", NotAllowed),
         ("cloud_task_session_not_registered", ConversationUnavailable),
         ("cloud_workspace_unavailable", ConversationUnavailable),
-        (
-            crate::cloud_handoff::IN_PROGRESS,
-            ConversationUnavailable,
-        ),
+        (crate::cloud_handoff::IN_PROGRESS, ConversationUnavailable),
         (crate::cloud_handoff::CHAT_MOVED, ConversationUnavailable),
         ("cloud_task_model_not_installed", ModelNotOffered),
         ("cloud_task_model_required", ModelNotOffered),

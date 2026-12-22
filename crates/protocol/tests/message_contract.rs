@@ -24,9 +24,10 @@ fn without_nulls(value: Value) -> Value {
     }
 }
 fn input() -> Input {
-    let selection: RunSelection =
-        serde_json::from_value(fixture("requests.json")["run"]["action"]["input"]["runSelection"].clone())
-            .unwrap();
+    let selection: RunSelection = serde_json::from_value(
+        fixture("requests.json")["run"]["action"]["input"]["runSelection"].clone(),
+    )
+    .unwrap();
     Input {
         run_selection: Some(selection),
         ..Input::text("Fix the build".into())
@@ -47,7 +48,10 @@ fn a_message_is_one_request_whatever_was_asked_for() {
         ("queue", Intent::Queue),
         ("join-turn", Intent::JoinTurn),
     ] {
-        assert_request(name, message_request("session-1", "message-1", input(), intent));
+        assert_request(
+            name,
+            message_request("session-1", "message-1", input(), intent),
+        );
     }
 }
 
@@ -63,7 +67,12 @@ fn an_act_names_its_message_as_the_server_knows_it() {
         ("move", Verb::Move { to_index: 0 }),
         ("send-now", Verb::SendNow),
         ("steer-now", Verb::JoinTurn),
-        ("edit", Verb::Edit { input: Box::new(input()) }),
+        (
+            "edit",
+            Verb::Edit {
+                input: Box::new(input()),
+            },
+        ),
     ] {
         assert_request(name, act_request("click-1", &record, verb));
     }
@@ -77,7 +86,10 @@ fn a_reply_reads_from_every_server() {
     let reply = |name: &str| -> SendReply {
         serde_json::from_value(fixture("replies.json")[name].clone()).unwrap()
     };
-    assert_eq!(reply("accepted").message.unwrap().state, MessageState::Accepted);
+    assert_eq!(
+        reply("accepted").message.unwrap().state,
+        MessageState::Accepted
+    );
     assert_eq!(
         reply("held").message.unwrap().held_reason.as_deref(),
         Some(held::COMPUTER_UPDATING)
@@ -92,7 +104,10 @@ fn a_reply_reads_from_every_server() {
 fn a_history_read_carries_records_and_settings() {
     let page = fixture("history.json");
     assert_eq!(page["messageRecordVersion"], MESSAGE_RECORD_VERSION);
-    assert_eq!(page["conversationSettingsVersion"], CONVERSATION_SETTINGS_VERSION);
+    assert_eq!(
+        page["conversationSettingsVersion"],
+        CONVERSATION_SETTINGS_VERSION
+    );
     let messages: Vec<MessageRecord> = serde_json::from_value(page["messages"].clone()).unwrap();
     assert_eq!(
         messages.iter().map(|m| m.state).collect::<Vec<_>>(),
