@@ -1888,17 +1888,16 @@ mod tests {
             // The server's admission of a message from a cloud computer's
             // composer (a cloud chat's or a cloud Intern's, one path): a
             // foreground run asks it to wake a sleeping computer.
-            if method == methods::CLOUD_TASK_COMMAND {
-                let request = params["request"].clone();
+            if method == methods::SUBMIT_MESSAGE {
+                let message = serde_json::from_value(params.clone()).unwrap();
+                let request = json!(zuse_protocol::submit::message_request(&message));
                 if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
                     self.wakes.fetch_add(1, SeqCst);
                 }
-                self.admitted.lock().unwrap().push(request.clone());
-                return Ok(zuse_rpc::RpcReply::Value(json!({
-                    "accountId": params["expectedAccountId"],
-                    "organizationId": params["expectedOrganizationId"],
-                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
-                })));
+                self.admitted.lock().unwrap().push(request);
+                return Ok(zuse_rpc::RpcReply::Value(
+                    crate::composer::cloud::test_chat::taken(&params),
+                ));
             }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),

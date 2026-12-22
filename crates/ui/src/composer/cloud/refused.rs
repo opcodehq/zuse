@@ -449,42 +449,35 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_chat::Chat;
     use super::*;
 
     fn png(name: &str) -> StagedAttachment {
         crate::attachments::stage_png_bytes(name.to_owned(), vec![7; 4_400_000])
     }
 
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-    }
-
-    fn composer(cx: &mut gpui::TestAppContext) -> (Entity<AppState>, Entity<Composer>) {
-        let (composer, state, _requests, _replies) =
-            super::super::runtime_update::tests::composer_with_requests(cx);
-        (state, composer)
-    }
-
     const TEXT: &str = "you see how good these onboarding is?";
 
+    fn message(take: DraftTake) -> Sent {
+        let message = serde_json::from_value(json!({
+            "id":"msg-1","conversation":{"chatId":"session"},"text":take.text(),"intent":"run"
+        }))
+        .unwrap();
+        Sent { message, take }
+    }
     fn sent(c: &mut Composer, cx: &mut Context<Composer>) {
-        let request = json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
-        c.keep_cloud_files(
-            &request,
-            DraftTake::detached(
-                TEXT.into(),
-                (0..8).map(|i| png(&format!("shot-{i}.png"))).collect(),
-            ),
-        );
+        let files = (0..8).map(|i| png(&format!("shot-{i}.png"))).collect();
+        c.keep_cloud_files(message(DraftTake::detached(TEXT.into(), files)));
         c.push_cloud_echo("session", "msg-1", TEXT, cx);
     }
 
     fn refused_rows(code: &str) -> Value {
-        json!([{"commandId":"cmd-1","messageId":"msg-1","executionState":"failed",
+        json!([{"commandId":"msg-1","messageId":"msg-1","executionState":"failed",
             "errorCode":code,"createdAt":5,"text":TEXT}])
+    }
+
+    fn history(rows: Value) -> Value {
+        json!({ "commandAdmissions": rows })
     }
 
     fn text(c: &Composer, cx: &App) -> String {
@@ -493,14 +486,12 @@ mod tests {
 
     #[gpui::test]
     fn a_refused_message_merges_with_what_was_typed(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
+        let composer = Chat::new(cx).composer;
         composer.update(cx, |c, cx| {
             sent(c, cx);
             c.input
                 .update(cx, |input, cx| input.set_text("and the settings page", cx));
-            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
+            c.apply_cloud_admissions(&history(refused_rows("cloud_command_assets_too_large")), cx);
             assert_eq!(text(c, cx), format!("{TEXT}\n\nand the settings page"));
             // Discard: what came back leaves; what was typed stays.
             c.discard_cloud_refused(cx);
@@ -515,10 +506,8 @@ mod tests {
     /// this app still holds the message or only the server's row does.
     #[gpui::test]
     fn a_refused_message_brings_its_annotation_back(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
         for held in [true, false] {
-            let (_state, composer) = composer(cx);
+            let composer = Chat::new(cx).composer;
             composer.update(cx, |c, cx| {
                 let note = crate::context_items::chat_annotation("session", "Quoted", "Fix it");
                 let newer = crate::context_items::chat_annotation("session", "Other", "Later");
@@ -526,16 +515,14 @@ mod tests {
                 if held {
                     let mut take = DraftTake::detached(TEXT.into(), files(2, 1024));
                     take.contexts.push(note.clone());
-                    let request =
-                        json!({"commandId":"cmd-1","action":{"type":"submit","messageId":"msg-1"}});
-                    c.keep_cloud_files(&request, take);
+                    c.keep_cloud_files(message(take));
                 }
                 c.push_cloud_echo("session", "msg-1", &prompt, cx);
                 c.stage_context(newer.clone(), cx);
                 let mut rows = refused_rows("cloud_command_model_changed");
                 rows[0]["text"] = json!(prompt);
                 for _ in 0..2 {
-                    c.apply_cloud_admissions(&rows, cx);
+                    c.apply_cloud_admissions(&history(rows.clone()), cx);
                 }
                 assert_eq!(text(c, cx), TEXT);
                 let staged = c.staged_contexts(cx);
@@ -550,9 +537,7 @@ mod tests {
 
     #[gpui::test]
     fn split_sends_batches_that_fit_with_the_text_first(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (_state, composer) = composer(cx);
+        let composer = Chat::new(cx).composer;
         composer.update(cx, |c, cx| {
             let target = c.native_cloud_target().cloned().unwrap();
             let mut config = json!({"agent":"codex","model":"gpt-6.1-sol",
@@ -560,26 +545,20 @@ mod tests {
             config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] = json!(20);
             c.set_cloud_task(target, config, cx);
             sent(c, cx);
-            c.apply_cloud_admissions(&refused_rows("cloud_command_assets_too_large"), cx);
+            c.apply_cloud_admissions(&history(refused_rows("cloud_command_assets_too_large")), cx);
+            let limit = c.refused_limit().unwrap();
+            let parts = batches(limit, c.staged().to_vec());
+            assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4]);
+            assert!(parts.iter().all(|part| total(part) <= limit.bytes));
             c.split_cloud_refused(cx);
             assert!(c.staged().is_empty(), "every file went");
             assert_eq!(text(c, cx), "");
             assert!(c.cloud_refused_tray(cx).is_none());
             assert!(!c.cloud_refused_note(cx));
-            let first = c
-                .cloud
-                .pending_native
-                .clone()
-                .expect("the first batch goes");
-            assert_eq!(first["action"]["payload"]["request"]["prompt"], TEXT);
-            assert_eq!(c.cloud.native_take.as_ref().unwrap().files().len(), 4);
-            let later: Vec<_> = c.cloud.outbox.later.iter().collect();
-            assert_eq!(later.len(), 1, "the rest waits behind it");
-            assert_eq!(later[0].take.files().len(), 4);
-            assert_eq!(later[0].take.text(), "");
-            assert!(
-                total(later[0].take.files())
-                    <= zuse_protocol::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
+            assert_eq!(
+                c.cloud.sending.count(),
+                2,
+                "the rest waits behind the first"
             );
         });
     }

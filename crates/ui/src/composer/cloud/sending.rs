@@ -47,6 +47,10 @@ impl State {
     pub(super) fn sending(&self) -> bool {
         self.on_the_way.iter().any(|message| !message.queued)
     }
+    #[cfg(test)]
+    pub(super) fn count(&self) -> usize {
+        self.on_the_way.len()
+    }
     fn forget(&mut self, id: &str) {
         self.on_the_way.retain(|message| message.id != id);
     }
@@ -63,7 +67,7 @@ pub(in crate::composer) struct Origin {
 impl Composer {
     /// Send, queue or steer a cloud chat's message, as a chat on this device
     /// does. `false` when this is no cloud chat.
-    pub(super) fn send_cloud_task(
+    pub(in crate::composer) fn send_cloud_task(
         &mut self,
         text: String,
         queue: bool,

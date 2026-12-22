@@ -1,0 +1,209 @@
+//! A cloud chat whose engine the test plays: what the app asks of it lands in
+//! a channel, in order, and the test answers.
+use super::*;
+use zuse_protocol::submit::{Outgoing, OutgoingState, Submission as Message};
+
+/// What the engine answers once the conversation has message `params`.
+pub(crate) fn taken(params: &Value) -> Value {
+    answered(
+        params,
+        OutgoingState::Accepted {
+            queue_id: None,
+            revision: None,
+            command_id: None,
+            waiting_for: None,
+        },
+    )
+}
+pub(crate) fn answered(params: &Value, state: OutgoingState) -> Value {
+    json!(Outgoing {
+        submission: serde_json::from_value(params.clone()).expect("a message"),
+        created_at: 1,
+        state,
+    })
+}
+
+pub(in crate::composer) struct Chat {
+    pub(in crate::composer) composer: Entity<Composer>,
+    pub(in crate::composer) state: Entity<AppState>,
+    requests: tokio::sync::mpsc::Receiver<String>,
+    replies: tokio::sync::mpsc::Sender<String>,
+    runtime: &'static tokio::runtime::Runtime,
+    _entered: tokio::runtime::EnterGuard<'static>,
+}
+
+impl Chat {
+    pub(in crate::composer) fn new(cx: &mut gpui::TestAppContext) -> Self {
+        Self::with(
+            json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access",
+                "queueRunSelectionVersion":1}),
+            cx,
+        )
+    }
+    pub(in crate::composer) fn with(config: Value, cx: &mut gpui::TestAppContext) -> Self {
+        let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
+        let entered = runtime.enter();
+        let (send, requests) = tokio::sync::mpsc::channel(64);
+        let (replies, answers) = tokio::sync::mpsc::channel(64);
+        let send = crate::composer::computers::answering_primary_claims(send, replies.clone());
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, answers));
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            // A cloud conversation's selected chat is its session.
+            state.selected_chat = Some("session".into());
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            let target = crate::state::CloudTarget {
+                controller: controller.into(),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            c.set_cloud_task(target, config, cx);
+        });
+        Self {
+            composer,
+            state,
+            requests,
+            replies,
+            runtime,
+            _entered: entered,
+        }
+    }
+    pub(in crate::composer) fn settle(&self, cx: &mut gpui::TestAppContext) {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            self.runtime
+                .block_on(async { tokio::task::yield_now().await });
+        }
+        cx.run_until_parked();
+    }
+    pub(in crate::composer) fn wait(&self, by: Duration, cx: &mut gpui::TestAppContext) {
+        cx.executor().advance_clock(by);
+        self.settle(cx);
+    }
+    /// The next thing asked of the engine, if any.
+    pub(in crate::composer) fn next(&mut self, cx: &mut gpui::TestAppContext) -> Option<Value> {
+        self.settle(cx);
+        self.requests
+            .try_recv()
+            .ok()
+            .map(|line| serde_json::from_str(line.trim()).expect("request frame"))
+    }
+    pub(in crate::composer) fn answer(
+        &self,
+        request: &Value,
+        ok: Value,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let frame = json!({"id":request["id"],"ok":ok});
+        self.runtime
+            .block_on(self.replies.send(format!("{frame}\n")))
+            .unwrap();
+        self.settle(cx);
+    }
+    /// The first item of the stream `request` opened.
+    pub(in crate::composer) fn stream(
+        &self,
+        request: &Value,
+        item: Value,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for frame in [
+            json!({"id":request["id"],"ok":{"stream":true}}),
+            json!({"id":request["id"],"item":item}),
+        ] {
+            self.runtime
+                .block_on(self.replies.send(format!("{frame}\n")))
+                .unwrap();
+        }
+        self.settle(cx);
+    }
+    /// Type `text` and press Send (`queue`: behind the running turn).
+    pub(in crate::composer) fn send(&self, text: &str, queue: bool, cx: &mut gpui::TestAppContext) {
+        self.composer.update(cx, |c, cx| {
+            c.input.update(cx, |input, cx| input.set_text(text, cx));
+            assert!(c.send_cloud_task(text.into(), queue, cx));
+        });
+    }
+    /// The next message handed to the engine: the request and what it carries.
+    pub(in crate::composer) fn handed_over(
+        &mut self,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Value, Message) {
+        let request = self.next(cx).expect("a message is handed over");
+        assert_eq!(request["method"], methods::SUBMIT_MESSAGE);
+        let message = serde_json::from_value(request["params"].clone()).expect("a message");
+        (request, message)
+    }
+    /// The conversation takes the message `request` carries.
+    pub(in crate::composer) fn take(&self, request: &Value, cx: &mut gpui::TestAppContext) {
+        self.answer(request, taken(&request["params"]), cx);
+    }
+    /// It is not sent; the app then has to drop it from the engine, or the
+    /// engine could still send what is back in the draft.
+    pub(in crate::composer) fn fail(
+        &mut self,
+        request: &Value,
+        state: OutgoingState,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        self.answer(request, answered(&request["params"], state), cx);
+        let act = self.next(cx).expect("the message is dropped");
+        assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+        assert_eq!(act["params"]["verb"], "dismiss");
+        assert_eq!(act["params"]["messageId"], request["params"]["id"]);
+        self.answer(&act, json!({}), cx);
+    }
+    pub(in crate::composer) fn refuse(
+        &mut self,
+        request: &Value,
+        reason: &str,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reason = reason.to_owned();
+        self.fail(request, OutgoingState::Refused { reason }, cx);
+    }
+    /// The messages in the chat that its transcript doesn't have yet.
+    pub(in crate::composer) fn echoed(
+        &self,
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<(String, String)> {
+        self.state.read_with(cx, |state, _| {
+            state
+                .pending_echoes()
+                .iter()
+                .filter_map(|entry| match &entry.parts[..] {
+                    [zuse_model::MessagePart::Text { text, .. }] => {
+                        Some((entry.id.clone(), text.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+    pub(in crate::composer) fn queued(&self, cx: &mut gpui::TestAppContext) -> Vec<String> {
+        self.state.read_with(cx, |state, _| {
+            state.queue.iter().map(|row| row.text.clone()).collect()
+        })
+    }
+    pub(in crate::composer) fn draft(&self, cx: &mut gpui::TestAppContext) -> String {
+        self.composer
+            .read_with(cx, |c, cx| c.input.read(cx).text().to_string())
+    }
+    pub(in crate::composer) fn failure(&self, cx: &mut gpui::TestAppContext) -> Option<String> {
+        self.composer.read_with(cx, |c, _| {
+            c.failure.as_ref().map(|failure| failure.to_string())
+        })
+    }
+}

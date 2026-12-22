@@ -309,10 +309,9 @@ pub(in crate::composer) struct WaitingCopy {
 
 #[cfg(test)]
 mod tests {
-    use super::super::runtime_update::tests::{
-        composer_with_requests, echoed, next, reply, runtime, settle,
-    };
+    use super::super::test_chat::{Chat, answered};
     use super::*;
+    use zuse_protocol::submit::OutgoingState;
 
     /// The server queues a message that has to wait for its computer: the app
     /// holds nothing, the queued row replaces the bubble, and the status comes
@@ -321,49 +320,26 @@ mod tests {
     fn a_message_waiting_for_its_computer_lives_in_the_servers_queue(
         cx: &mut gpui::TestAppContext,
     ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, state, mut requests, replies) = composer_with_requests(cx);
+        let mut chat = Chat::new(cx);
+        let (composer, state) = (chat.composer.clone(), chat.state.clone());
+        chat.send("Fix the build", false, cx);
+        let (request, sent) = chat.handed_over(cx);
+        let message = sent.id;
+        let held = OutgoingState::Accepted {
+            queue_id: Some(message.clone()),
+            revision: Some(1),
+            command_id: Some(message.clone()),
+            waiting_for: Some(RUNTIME_UPDATING.into()),
+        };
+        chat.answer(&request, answered(&request["params"], held), cx);
         composer.update(cx, |c, cx| {
-            c.input
-                .update(cx, |input, cx| input.set_text("Fix the build", cx));
-            assert!(c.send_cloud_task("Fix the build".into(), false, cx));
-        });
-        settle(cx, &runtime);
-        let request = next(&mut requests).expect("the message is sent");
-        assert_eq!(request["method"], methods::CLOUD_TASK_COMMAND);
-        assert_eq!(
-            request["params"][zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING],
-            true,
-            "it asks the server to queue it rather than refuse it"
-        );
-        let message = request["params"]["request"]["action"]["messageId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        reply(
-            &runtime,
-            &replies,
-            json!({"id":request["id"],"ok":{"accountId":"owner","organizationId":null,
-                "data":{"commandId":request["params"]["request"]["commandId"],"durablyAdmitted":true,
-                    "id":message,"messageId":message,"revision":1,"state":"queued",
-                    "waitingFor":RUNTIME_UPDATING}}}),
-        );
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            assert!(c.cloud.pending_native.is_none());
+            assert_eq!(c.cloud.sending.count(), 0);
             assert!(c.cloud.admitted_native.is_none(), "not a running turn");
             assert!(c.cloud.runtime.phase.is_none(), "nothing held in the app");
             assert!(c.failure.is_none());
             assert_eq!(c.input.read(cx).text(), "");
-            // A new message goes to the server too, not into an app hold.
-            assert!(!c.cloud_runtime_update_holds());
         });
-        assert_eq!(
-            echoed(&state, cx).len(),
-            1,
-            "its bubble stays until its row arrives"
-        );
+        assert_eq!(chat.queued(cx), ["Fix the build"], "waiting, in the queue");
         // The server's queue arrives with its reason: the row replaces the
         // bubble and the status reads from the queue.
         state.update(cx, |state, _| {
@@ -379,7 +355,7 @@ mod tests {
                 delivery_gate: None,
             }]);
         });
-        assert!(echoed(&state, cx).is_empty());
+        assert!(chat.echoed(cx).is_empty());
         composer.read_with(cx, |c, cx| {
             assert_eq!(c.cloud_queue_waiting(cx), Some(Waiting::Update));
             assert!(!c.cloud_queue_needs_update_computer(cx));
@@ -419,10 +395,18 @@ mod tests {
 
     #[test]
     fn a_waiting_message_switches_to_server_files_with_its_settings_intact() {
-        let request = json!({"commandId":"c","sessionId":"s","action":{"type":"submit","messageId":"m",
-            "payload":{"kind":"run","messageId":"m","request":{"prompt":"look","harness":"codex","model":"fixture",
-            "reasoning":"high","modelOptions":{"speed":"fast"},"cwd":".","sandbox":"danger-full-access","autoApprove":true,
-            "attachments":["/home/zuse/.zuse-data/uploads/a-shot.png"]}}}});
+        let message: Submission = serde_json::from_value(json!({
+            "id":"m","conversation":{"chatId":"s"},"text":"look","intent":"run",
+            "files":[{"path":"/home/zuse/.zuse-data/uploads/a-shot.png"}],
+            "settings":{"harness":"codex","model":"fixture","reasoning":"high",
+                "modelOptions":{"speed":"fast"},"sandbox":"danger-full-access"}
+        }))
+        .unwrap();
+        let taken = Taken {
+            queue_id: Some("m".into()),
+            revision: Some(1),
+            ..Default::default()
+        };
         let asset = zuse_protocol::cloud_assets::Asset {
             asset_id: "asset_a".into(),
             mime_type: "image/png".into(),
@@ -430,14 +414,7 @@ mod tests {
             size_bytes: 3,
             sha256: "digest".into(),
         };
-        let edit = edit_to_server_files(
-            &request,
-            &json!({"id":"m","revision":1,"state":"queued"}),
-            std::slice::from_ref(&asset),
-        )
-        .unwrap();
-        let parsed: zuse_protocol::cloud_task_commands::Request =
-            serde_json::from_value(edit.clone()).unwrap();
+        let parsed = edit_to_server_files(&message, &taken, vec![asset.clone()]).unwrap();
         let zuse_protocol::cloud_task_commands::Action::Edit {
             queue_id,
             revision,

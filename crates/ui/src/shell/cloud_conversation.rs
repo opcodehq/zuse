@@ -2557,12 +2557,12 @@ mod tests {
                         },
                     ))
                 }
-                methods::CLOUD_TASK_COMMAND => {
+                methods::SUBMIT_MESSAGE => {
                     self.requests.lock().unwrap().push(params.clone());
                     self.admit.acquire().await.unwrap().forget();
                     self.awake.store(true, std::sync::atomic::Ordering::SeqCst);
                     Ok(zuse_rpc::RpcReply::Value(
-                        json!({"accountId":"owner","organizationId":null,"data":{"commandId":params["request"]["commandId"],"durablyAdmitted":true}}),
+                        crate::composer::cloud::test_chat::taken(&params),
                     ))
                 }
                 methods::CLOUD_RPC => {
@@ -2646,8 +2646,9 @@ mod tests {
             let requests = service.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(
-                requests[0]["request"]["wake"], "explicit-resume",
-                "real foreground Send must wake despite blocked transport"
+                (&requests[0]["text"], &requests[0]["intent"]),
+                (&json!("Continue retained work"), &json!("run")),
+                "Send hands the message over despite blocked transport"
             );
         }
         view.update(cx, |view, cx| {

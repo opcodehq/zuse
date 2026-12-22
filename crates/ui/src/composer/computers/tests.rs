@@ -266,23 +266,19 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         &replies,
         |label, params| match label {
             "ClaimComputerPrimary" => Err("this computer's connector is off"),
-            methods::CLOUD_TASK_COMMAND => Ok(json!({"accountId":"owner","organizationId":null,
-                "data":{"commandId":params["request"]["commandId"],"durablyAdmitted":true}})),
+            methods::SUBMIT_MESSAGE => Ok(crate::composer::cloud::test_chat::taken(params)),
             _ => account(label, params),
         },
     );
     let order: Vec<&str> = asked
         .iter()
         .filter_map(|r| r["method"].as_str())
-        .filter(|m| matches!(*m, "ClaimComputerPrimary" | methods::CLOUD_TASK_COMMAND))
+        .filter(|m| matches!(*m, "ClaimComputerPrimary" | methods::SUBMIT_MESSAGE))
         .collect();
-    assert_eq!(
-        order,
-        vec![methods::CLOUD_TASK_COMMAND, "ClaimComputerPrimary"]
-    );
+    assert_eq!(order, vec![methods::SUBMIT_MESSAGE, "ClaimComputerPrimary"]);
     let command = asked
         .iter()
-        .find(|r| r["method"] == methods::CLOUD_TASK_COMMAND)
+        .find(|r| r["method"] == methods::SUBMIT_MESSAGE)
         .unwrap();
     let claim = asked
         .iter()
@@ -290,13 +286,10 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         .unwrap();
     assert_eq!(claim["params"]["workspaceId"], "task");
     assert_eq!(claim["params"]["chatId"], "session");
-    assert_eq!(
-        claim["params"]["commandId"],
-        command["params"]["request"]["commandId"]
-    );
+    assert_eq!(claim["params"]["commandId"], command["params"]["id"]);
     composer.read_with(cx, |c, _| {
         assert!(
-            !c.cloud_send_unconfirmed(),
+            c.failure.is_none(),
             "the refused claim left the send admitted"
         )
     });
@@ -313,15 +306,11 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
         &mut requests,
         &replies,
         |label, params| match label {
-            methods::CLOUD_TASK_COMMAND => Err("cloud_task_rejected"),
+            methods::SUBMIT_MESSAGE => Err("cloud_task_rejected"),
             _ => account(label, params),
         },
     );
-    assert!(
-        asked
-            .iter()
-            .any(|r| r["method"] == methods::CLOUD_TASK_COMMAND)
-    );
+    assert!(asked.iter().any(|r| r["method"] == methods::SUBMIT_MESSAGE));
     assert!(!asked.iter().any(|r| r["method"] == "ClaimComputerPrimary"));
 }
 

@@ -192,8 +192,83 @@ impl Composer {
                     )),
             );
         }
-        // Nothing held here: the server's queue says what it waits for.
         // The server's queue says what it waits for.
         self.cloud_queue_waiting_row(theme, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_chat::Chat;
+    use super::*;
+
+    fn recreation(state: &str) -> Value {
+        json!({"accountId":"owner","organizationId":null,"workspaceId":"task",
+            "computerRecreation":{"operationId":"op","state":state}})
+    }
+    /// A chat whose queued messages need Update computer, which was pressed.
+    fn updating(cx: &mut gpui::TestAppContext) -> (Chat, Value) {
+        let mut chat = Chat::new(cx);
+        chat.state.update(cx, |state, _| {
+            state.cloud_queue_error = Some((
+                "session".into(),
+                zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE.into(),
+            ));
+        });
+        chat.composer
+            .update(cx, |c, cx| c.update_cloud_computer(cx));
+        let start = chat.next(cx).expect("recreation is requested");
+        assert_eq!(start["method"], methods::CLOUD_COMPUTER_RECREATION);
+        (chat, start)
+    }
+
+    #[gpui::test]
+    fn update_computer_recreates_onto_the_latest_base_and_follows_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (mut chat, start) = updating(cx);
+        assert_eq!(start["params"]["action"], "start");
+        assert_eq!(start["params"]["targetRelease"], "latest");
+        assert_eq!(start["params"]["workspaceId"], "task");
+        assert!(uuid::Uuid::parse_str(start["params"]["idempotencyKey"].as_str().unwrap()).is_ok());
+        let events = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&chat.composer, move |_, event, _| {
+                if matches!(event, ComposerEvent::CloudComputerRecreating { .. }) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        chat.answer(&start, recreation("quiescing"), cx);
+        assert_eq!(events.get(), 1, "the conversation follows the recreation");
+        for state in ["restoring", "ready"] {
+            assert!(
+                chat.composer
+                    .read_with(cx, |c, _| c.cloud_computer_recreating())
+            );
+            chat.wait(RECREATION_POLL, cx);
+            let check = chat.next(cx).expect("followed until ready");
+            assert_eq!(check["params"]["action"], "status");
+            assert_eq!(check["params"]["operationId"], "op");
+            chat.answer(&check, recreation(state), cx);
+        }
+        chat.wait(RECREATION_POLL * 3, cx);
+        assert!(chat.next(cx).is_none());
+        chat.composer
+            .read_with(cx, |c, _| assert!(c.cloud.runtime.phase.is_none()));
+    }
+
+    #[gpui::test]
+    fn an_update_that_fails_offers_update_computer_again(cx: &mut gpui::TestAppContext) {
+        let (mut chat, start) = updating(cx);
+        chat.answer(&start, recreation("quiescing"), cx);
+        chat.wait(RECREATION_POLL, cx);
+        let check = chat.next(cx).expect("followed");
+        chat.answer(&check, recreation("attention-required"), cx);
+        chat.composer.read_with(cx, |c, cx| {
+            assert!(matches!(c.cloud.runtime.phase, Some(Phase::Failed(_))));
+            assert!(c.cloud_queue_needs_update_computer(cx));
+        });
     }
 }

@@ -9491,31 +9491,6 @@ mod tests {
         state.queue.iter().map(|row| row.id.as_str()).collect()
     }
 
-    /// A message the server refused stays in the queue, marked not sent,
-    /// through every frame, until the user retries or removes it.
-    #[test]
-    fn a_queued_message_the_server_refused_stays_as_not_sent() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        state.set_optimistic_queued("session", "q1", OptimisticState::Failed("not sent".into()));
-        state.apply_queue(vec![]);
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert!(matches!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(OptimisticState::Failed(_))
-        ));
-        // Retry: sending again, same row.
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert_eq!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(&OptimisticState::Sending)
-        );
-        state.drop_optimistic_queued("session", "q1");
-        assert!(state.queue.is_empty());
-    }
-
     /// A row removed here doesn't come back from a frame read before the
     /// removal.
     #[test]
