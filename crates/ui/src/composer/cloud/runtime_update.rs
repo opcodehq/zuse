@@ -210,6 +210,16 @@ mod tests {
     fn updating(cx: &mut gpui::TestAppContext) -> (Chat, Value) {
         let mut chat = Chat::new(cx);
         chat.state.update(cx, |state, _| {
+            state.apply_queue(vec![zuse_doc::QueuedMessage {
+                id: "waits".into(),
+                text: "Fix the build".into(),
+                attachments: vec![],
+                hold_for_turn_end: true,
+                issued_by: "cloud-authority".into(),
+                issued_at: 0,
+                edited_at: None,
+                delivery_gate: None,
+            }]);
             state.cloud_queue_error = Some((
                 "session".into(),
                 zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE.into(),

@@ -2044,8 +2044,11 @@ mod cached_tests {
         let config = |model: &str| json!({"agent":"codex","model":model,"reasoning":"high","queueRunSelectionVersion":1});
         let mut chat = Chat::with(config("old-model"), cx);
         chat.composer.update(cx, |c, cx| {
-            let target = c.native_cloud_target().cloned().unwrap();
-            c.set_cloud_task(target, config("gpt-6.1-sol"), cx);
+            // The conversation's record: someone sent with another model.
+            let record = json!({"registeredConversations":[{"id":"session","deviceId":"d",
+                "archived":false,"createdAt":"2026-12-01T00:00:00Z","config":{"harness":"codex",
+                "model":"gpt-6.1-sol","reasoning":"high","sandbox":"workspace-write"}}]});
+            c.observe_cloud_settings(&record, None, cx);
             let choice = c.pickers.read(cx).cloud_task_choice().unwrap();
             assert_eq!(choice.model.as_deref(), Some("gpt-6.1-sol"));
             assert!(c.send_cloud_task_as("keep going".into(), true, false, cx));
@@ -2121,6 +2124,55 @@ mod cached_tests {
             let failure = chat.failure(cx).unwrap();
             assert!(failure.contains(why), "{failure}");
         }
+    }
+
+    /// One view, one state: a chat on this computer and one on a cloud
+    /// computer look the same at every step, sent or not.
+    #[gpui::test]
+    fn a_message_looks_the_same_in_a_local_and_a_cloud_chat(cx: &mut gpui::TestAppContext) {
+        type Step = (String, Vec<String>, bool);
+        fn screen(chat: &Chat, cx: &mut gpui::TestAppContext) -> Step {
+            let shown = chat.echoed(cx).into_iter().map(|(_, text)| text).collect();
+            let failure = chat.failure(cx).is_some_and(|why| why.contains("No room."));
+            (chat.draft(cx), shown, failure)
+        }
+        let mut seen: Vec<[Step; 4]> = Vec::new();
+        for cloud in [false, true] {
+            let method = if cloud {
+                methods::SUBMIT_MESSAGE
+            } else {
+                methods::QUEUE_COMMAND
+            };
+            let open = |cx: &mut gpui::TestAppContext| {
+                if cloud {
+                    Chat::new(cx)
+                } else {
+                    Chat::local(cx)
+                }
+            };
+            let mut chat = open(cx);
+            chat.send("Look at this", false, cx);
+            let sent = screen(&chat, cx);
+            let request = chat.asked(method, cx);
+            if cloud {
+                chat.take(&request, cx);
+            } else {
+                chat.answer(&request, json!({"commandId":"c"}), cx);
+            }
+            let taken = screen(&chat, cx);
+            let mut chat = open(cx);
+            chat.send("Look at this", false, cx);
+            let on_the_way = screen(&chat, cx);
+            let request = chat.asked(method, cx);
+            chat.error(&request, "No room.", cx);
+            seen.push([sent, taken, on_the_way, screen(&chat, cx)]);
+        }
+        assert_eq!(seen[0], seen[1]);
+        let [sent, taken, _, refused] = &seen[1];
+        let shown = vec!["Look at this".to_owned()];
+        assert_eq!(*sent, (String::new(), shown.clone(), false));
+        assert_eq!(*taken, (String::new(), shown, false));
+        assert_eq!(*refused, ("Look at this".to_owned(), vec![], true));
     }
 
     #[gpui::test]
@@ -2232,8 +2284,10 @@ mod cached_tests {
         while let Some(request) = chat.next(cx) {
             if request["method"] == methods::SUBMIT_MESSAGE {
                 handed.push(request["params"]["text"].clone());
+                chat.take(&request, cx);
+            } else {
+                chat.answer(&request, json!({}), cx);
             }
-            chat.answer(&request, json!({}), cx);
         }
         assert_eq!(handed, [json!(prompt("Second", &second))]);
         assert_eq!(chat.draft(cx), "Third");

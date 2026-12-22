@@ -26,6 +26,7 @@ pub(crate) fn answered(params: &Value, state: OutgoingState) -> Value {
 pub(in crate::composer) struct Chat {
     pub(in crate::composer) composer: Entity<Composer>,
     pub(in crate::composer) state: Entity<AppState>,
+    engine: crate::state::EngineHandle,
     requests: tokio::sync::mpsc::Receiver<String>,
     replies: tokio::sync::mpsc::Sender<String>,
     /// The read of what an earlier run of the app left unsent.
@@ -43,6 +44,45 @@ impl Chat {
         )
     }
     pub(in crate::composer) fn with(config: Value, cx: &mut gpui::TestAppContext) -> Self {
+        let mut chat = Self::unbound(cx, |_, _| {});
+        chat.composer.update(cx, |c, cx| {
+            let target = crate::state::CloudTarget {
+                controller: chat.engine.clone().into(),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "task".into(),
+                initial_session: "session".into(),
+            };
+            c.set_cloud_task(target, config, cx);
+        });
+        let earlier = chat.next(cx).expect("an earlier run's messages are read");
+        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
+        chat.earlier = earlier;
+        chat
+    }
+    /// The same chat on this computer's own engine.
+    pub(in crate::composer) fn local(cx: &mut gpui::TestAppContext) -> Self {
+        Self::unbound(cx, |state, engine| {
+            state.local_device_id = Some("here".into());
+            state.chats = vec![
+                serde_json::from_value(json!({
+                    "id":"session","deviceId":"here","archived":false,"cwd":"/repo",
+                    "createdAt":"2026-12-01T00:00:00Z",
+                    "config":{"harness":"codex","model":"gpt-6.1-sol","reasoning":null,
+                        "modelOptions":{},"sandbox":"danger-full-access"}
+                }))
+                .unwrap(),
+            ];
+            state.set_test_engine(engine);
+            state.connection = crate::state::ConnectionStatus::Ready;
+            state.confirm_configuration_for_test();
+        })
+    }
+    fn unbound(
+        cx: &mut gpui::TestAppContext,
+        open: impl FnOnce(&mut AppState, crate::state::EngineHandle),
+    ) -> Self {
+        cx.update(|cx| cx.set_global(Theme::dark()));
         let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -53,39 +93,27 @@ impl Chat {
         let (send, requests) = tokio::sync::mpsc::channel(64);
         let (replies, answers) = tokio::sync::mpsc::channel(64);
         let send = crate::composer::computers::answering_primary_claims(send, replies.clone());
-        let controller =
+        let engine =
             crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, answers));
         let state = cx.new(|_| {
             let mut state = crate::state::AppState::new();
             state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
             // A cloud conversation's selected chat is its session.
             state.selected_chat = Some("session".into());
+            open(&mut state, engine.clone());
             state
         });
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
-        composer.update(cx, |c, cx| {
-            let target = crate::state::CloudTarget {
-                controller: controller.into(),
-                subject: "owner".into(),
-                organization: None,
-                workspace: "task".into(),
-                initial_session: "session".into(),
-            };
-            c.set_cloud_task(target, config, cx);
-        });
-        let mut chat = Self {
+        Self {
             composer,
             state,
             requests,
             replies,
             runtime,
             earlier: Value::Null,
+            engine,
             _entered: entered,
-        };
-        let earlier = chat.next(cx).expect("an earlier run's messages are read");
-        assert_eq!(earlier["method"], methods::WATCH_MESSAGES);
-        chat.earlier = earlier;
-        chat
+        }
     }
     pub(in crate::composer) fn settle(&self, cx: &mut gpui::TestAppContext) {
         for _ in 0..8 {
@@ -140,7 +168,7 @@ impl Chat {
     pub(in crate::composer) fn send(&self, text: &str, queue: bool, cx: &mut gpui::TestAppContext) {
         self.composer.update(cx, |c, cx| {
             c.input.update(cx, |input, cx| input.set_text(text, cx));
-            assert!(c.send_cloud_task(text.into(), queue, cx));
+            assert!(c.send(text.into(), queue, false, false, cx));
         });
     }
     /// The next message handed to the engine: the request and what it carries.
@@ -152,6 +180,28 @@ impl Chat {
         assert_eq!(request["method"], methods::SUBMIT_MESSAGE);
         let message = serde_json::from_value(request["params"].clone()).expect("a message");
         (request, message)
+    }
+    /// Answer nothing until `method` is asked for.
+    pub(in crate::composer) fn asked(
+        &mut self,
+        method: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> Value {
+        std::iter::from_fn(|| self.next(cx))
+            .find(|request| request["method"] == method)
+            .unwrap_or_else(|| panic!("{method} was never asked for"))
+    }
+    pub(in crate::composer) fn error(
+        &self,
+        request: &Value,
+        error: &str,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let frame = json!({"id":request["id"],"err":error});
+        self.runtime
+            .block_on(self.replies.send(format!("{frame}\n")))
+            .unwrap();
+        self.settle(cx);
     }
     /// The conversation takes the message `request` carries.
     pub(in crate::composer) fn take(&self, request: &Value, cx: &mut gpui::TestAppContext) {
