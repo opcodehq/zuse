@@ -3882,19 +3882,27 @@ impl EngineRpc {
                     .interns
                     .clone()
                     .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
-                let rx = interns.watch();
-                let stream = futures::stream::unfold(
-                    (interns, rx, true),
-                    |(interns, mut rx, first)| async move {
-                        if !first {
-                            rx.changed().await.ok()?;
-                        }
-                        rx.borrow_and_update();
-                        let value = serde_json::to_value(interns.list().ok()?).ok()?;
-                        Some((value, (interns, rx, false)))
-                    },
-                );
-                Ok(RpcReply::Stream(stream.boxed()))
+                let mut rx = interns.watch();
+                rx.borrow_and_update();
+                // Read the first snapshot before answering, so a list that can't be read is
+                // an error the caller sees, not a stream that ends with nothing in it.
+                let first = serde_json::to_value(
+                    interns
+                        .list()
+                        .map_err(|e| RpcError::Failed(format!("Interns unavailable: {e}")))?,
+                )
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let rest = futures::stream::unfold((interns, rx), |(interns, mut rx)| async move {
+                    rx.changed().await.ok()?;
+                    rx.borrow_and_update();
+                    let value = serde_json::to_value(interns.list().ok()?).ok()?;
+                    Some((value, (interns, rx)))
+                });
+                Ok(RpcReply::Stream(
+                    futures::stream::once(async move { first })
+                        .chain(rest)
+                        .boxed(),
+                ))
             }
             methods::SET_INTERN_REACTION => {
                 let reaction = serde_json::from_value(params)

@@ -57,9 +57,9 @@ struct ChatsListView: View {
   /// them (`ChatList.homeRows`), and they sit in the computer's project on the same repository.
   private var chatRows: [ChatListRow] {
     let excluded = Set(
-      (workspace.listedSessions + workspace.listedArchivedSessions).map(\.id).filter {
-        workspace.internKeepsChat($0)
-      })
+      (workspace.listedSessions + workspace.listedArchivedSessions).filter {
+        workspace.internKeepsChat($0.id, threadId: $0.threadId)
+      }.map(\.id))
     return ChatList.homeRows(
       projects: workspace.listedProjects,
       sessions: workspace.listedSessions, archivedSessions: workspace.listedArchivedSessions,
