@@ -180,7 +180,7 @@ void main() {
 
 		const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
 		const renderer = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? "") : "";
-		const isSoftware = /swiftshader|llvmpipe|software|mesa|microsoft basic render/i.test(renderer);
+		const isSoftware = /swiftshader|llvmpipe|softpipe|swrast|software|microsoft basic render/i.test(renderer);
 
 		const resize = () => {
 			const w = Math.max(1, canvas.clientWidth);
