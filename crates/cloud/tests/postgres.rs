@@ -5214,6 +5214,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         storage_incarnation_id: "original-storage".into(),
         wait_ms: None,
         after_revision: None,
+        settings_after: None,
     };
     let lease = control
         .command_lease("ws-bob", credential, &lease_request, now)

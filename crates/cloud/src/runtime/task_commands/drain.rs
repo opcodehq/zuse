@@ -64,12 +64,20 @@ impl RuntimeControl {
             .transpose()
             .map_err(|_| error("cloud_task_queue_selection_invalid"))?;
         let config = selected_config.as_ref().unwrap_or(saved_config);
+        // A message that names no settings runs on the conversation's, access
+        // and plan mode included.
+        let follows = input.run_selection.is_none() && self.message_parts.on(crate::runtime::messages::Part::Settings);
+        let plan = input
+            .run_selection
+            .as_ref()
+            .map_or(follows && saved_config["plan"] == true, |v| v.plan == Some(true));
         let (policy, _) = self.task_policy_tx(tx, row).await?;
         let (default_sandbox, _) = launch_sandbox(&policy.runtime_mode);
         let sandbox = input
             .run_selection
             .as_ref()
             .map(|v| serde_json::to_value(v.sandbox).unwrap_or(Value::Null))
+            .or_else(|| follows.then(|| saved_config["sandbox"].clone()))
             .unwrap_or(json!(default_sandbox));
         let auto = sandbox == "danger-full-access";
         let mut prompt = input.text.clone();
@@ -87,7 +95,7 @@ impl RuntimeControl {
         }
         // Files uploaded straight to the computer run as their paths there;
         // the computer checks each is one of its own uploads.
-        serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"plan":input.run_selection.as_ref().and_then(|v| v.plan).unwrap_or(false),"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
+        serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"plan":plan,"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
     }
     pub(in crate::runtime) fn open_queue_input(
         &self,

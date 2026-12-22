@@ -120,6 +120,12 @@ fn config(model: &InternModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
     })
 }
 impl Interns {
+    /// The access an Intern's own conversation has, whatever anyone picked:
+    /// its access policy decides what it may do, and it never plans instead.
+    pub fn set_access(config: &mut ChatConfig) {
+        config.sandbox = SandboxLevel::Auto;
+        config.plan = false;
+    }
     pub(crate) fn coordinator_config(
         intern: &Intern,
         workspace: &WorkspaceHost,
@@ -356,10 +362,8 @@ fn reconcile_with_pending(
         let mut selected = workspace
             .chat_config(&intern.coordinator_chat_id)
             .unwrap_or(config(&intern.config.coordinator_model, None)?);
-        // Match the coordinator RPC and desktop picker on resume, including
-        // older non-plan chats saved before automatic review was the default.
-        selected.plan = false;
-        selected.sandbox = SandboxLevel::Auto;
+        // Also older chats, saved before automatic review was the default.
+        Interns::set_access(&mut selected);
         if workspace.chat_config(&intern.coordinator_chat_id).as_ref() != Some(&selected) {
             workspace.set_chat_config(&intern.coordinator_chat_id, &selected)?;
         }

@@ -357,7 +357,7 @@ impl RuntimeControl {
             None
         };
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        let (row, admissions, messages, conversations, queue_paused, mut result) = {
+        let (row, admissions, messages, settings, conversations, queue_paused, mut result) = {
             let mut tx = self.pool.begin().await?;
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .execute(&mut *tx)
@@ -450,6 +450,7 @@ impl RuntimeControl {
                 .await?
                 .filter(|saved| saved.admitted)
                 .map(|saved| saved.config);
+            let settings = self.settings_view_tx(&mut tx, &row, session).await?;
             let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
 
             let orig_before = before;
@@ -579,7 +580,15 @@ impl RuntimeControl {
                 }
             };
             tx.commit().await?;
-            (row, admissions, messages, conversations, queue_paused, body)
+            (
+                row,
+                admissions,
+                messages,
+                settings,
+                conversations,
+                queue_paused,
+                body,
+            )
         };
 
         let workspace_view = if options.include_workspace {
@@ -617,6 +626,11 @@ impl RuntimeControl {
                 result["messages"] = json!(messages);
                 result["messageRecordVersion"] =
                     json!(zuse_protocol::messages::MESSAGE_RECORD_VERSION);
+            }
+            if let Some(settings) = settings {
+                result["conversationSettings"] = json!(settings);
+                result["conversationSettingsVersion"] =
+                    json!(zuse_protocol::messages::CONVERSATION_SETTINGS_VERSION);
             }
             result["registeredConversations"] = json!(conversations);
             result["queuePaused"] = json!(queue_paused);

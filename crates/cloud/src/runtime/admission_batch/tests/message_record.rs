@@ -943,6 +943,7 @@ async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::Runt
         storage_incarnation_id: DISK.into(),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     f.control
         .command_lease(WS, "runtime-fixture", &request, now)

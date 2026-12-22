@@ -295,6 +295,7 @@ async fn a_lease_granted_to_a_replaced_process_is_admitted_and_lifts_the_fence()
                         mailbox_revision: 1,
                         fence_required: !answered,
                         expired: if answered { Vec::new() } else { vec![lost] },
+        settings: Vec::new(),
                     })
                 }
             }),

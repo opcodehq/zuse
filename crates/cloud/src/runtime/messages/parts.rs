@@ -17,14 +17,19 @@ pub(in crate::runtime) enum Part {
     Redelivery,
     /// An interrupted message runs again by itself. Off, a person retries it.
     Retries,
+    /// The server owns a conversation's settings: picks, their revision, and
+    /// the computer kept up to date. Off, a message's access mode is the whole
+    /// computer's again and picks go to the computer.
+    Settings,
 }
 impl Part {
-    const ALL: [(&str, Part); 5] = [
+    const ALL: [(&str, Part); 6] = [
         ("records", Part::Records),
         ("queued-wakes", Part::QueuedWakes),
         ("holds", Part::Holds),
         ("redelivery", Part::Redelivery),
         ("retries", Part::Retries),
+        ("settings", Part::Settings),
     ];
 }
 

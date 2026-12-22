@@ -282,6 +282,10 @@ pub struct LeaseRequest {
     pub wait_ms: Option<u32>,
     #[serde(default)]
     pub after_revision: Option<i64>,
+    /// The newest conversation settings this process has applied; 0 when it
+    /// starts. A runtime that keeps none leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_after: Option<i64>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -300,6 +304,10 @@ pub struct LeasePage {
     /// cannot hold every later command (ZUSE-303).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expired: Vec<RuntimeLease>,
+    /// Conversation settings changed after `settingsAfter`, oldest first. The
+    /// computer applies them before the leases of the same page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<crate::messages::SettingsView>,
 }
 
 #[cfg(test)]

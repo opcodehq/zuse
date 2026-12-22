@@ -7,7 +7,7 @@ use sqlx::Row;
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
 pub(in crate::runtime) mod agents;
-mod catalogs;
+pub(in crate::runtime) mod catalogs;
 pub(super) mod dispatch;
 mod drain;
 pub(super) mod initial;
@@ -16,7 +16,7 @@ mod progress;
 mod queue;
 mod read;
 mod sessions;
-pub(in crate::runtime) use sessions::{launch_config, launch_sandbox};
+pub(in crate::runtime) use sessions::{launch_config, launch_sandbox, session_config};
 mod usage_resume;
 pub(in crate::runtime) mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");
@@ -25,7 +25,7 @@ pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_adm
 /// mode follows the latest message; model catalogs can extend additively.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Policy {
+pub(in crate::runtime) struct Policy {
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
@@ -59,6 +59,31 @@ pub(crate) fn drop_device_model_options(options: &mut serde_json::Map<String, Va
     for name in DEVICE_MODEL_OPTIONS {
         options.remove(name);
     }
+}
+/// Whether this computer offers a model with these choices: the same answer
+/// for a message and for a pick.
+pub(in crate::runtime) fn require_model<'a>(
+    catalog: &'a zuse_protocol::cloud_catalog::CloudAgentModels,
+    selected: &str,
+    reasoning: Option<zuse_protocol::ReasoningLevel>,
+    options: &serde_json::Map<String, Value>,
+) -> Result<&'a zuse_protocol::Model, ApiError> {
+    let model = catalog
+        .resolve_model(selected)
+        .ok_or_else(|| error("cloud_task_model_not_installed"))?;
+    if reasoning.is_some_and(|r| !model.reasoning_levels.contains(&r)) {
+        return Err(error("cloud_task_model_reasoning_invalid"));
+    }
+    if let Some(name) = invalid_model_option(model, options) {
+        tracing::warn!(
+            agent = ?catalog.id,
+            model = %model.id,
+            option = %name,
+            "A model option the cloud catalog does not offer was refused"
+        );
+        return Err(error("cloud_task_model_option_invalid"));
+    }
+    Ok(model)
 }
 fn invalid_model_option<'a>(
     model: &zuse_protocol::Model,

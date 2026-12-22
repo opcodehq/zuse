@@ -96,7 +96,7 @@ pub(in crate::runtime) fn launch_sandbox(
 impl RuntimeControl {
     /// A registered conversation's sealed metadata: its title and the agent
     /// settings its latest message ran with (admission keeps them current).
-    fn task_session_metadata(&self, row: &Value, session: &Value) -> Result<Value, ApiError> {
+    pub(in crate::runtime) fn task_session_metadata(&self, row: &Value, session: &Value) -> Result<Value, ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
         let sid = required(session, "session_id")?;
@@ -113,7 +113,7 @@ impl RuntimeControl {
             "cloud_task_session_unavailable",
         ))
     }
-    fn seal_session_metadata(
+    pub(in crate::runtime) fn seal_session_metadata(
         &self,
         owner: &str,
         id: &str,
@@ -139,7 +139,7 @@ impl RuntimeControl {
     }
     /// Record a new Intern's coordinator before its computer registers it, so
     /// messages to it are kept. `false` for any other conversation.
-    pub(super) async fn expect_coordinator_tx(
+    pub(in crate::runtime) async fn expect_coordinator_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,

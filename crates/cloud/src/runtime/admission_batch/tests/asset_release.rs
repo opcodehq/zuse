@@ -150,6 +150,7 @@ pub(super) async fn execute(
         storage_incarnation_id: DISK.into(),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     let lease = control
         .command_lease(WS, "runtime-fixture", &request, now)
@@ -720,6 +721,7 @@ async fn leased(control: &RuntimeControl, now: i64) -> Vec<String> {
         storage_incarnation_id: DISK.into(),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     control
         .command_lease(WS, "runtime-fixture", &request, now)

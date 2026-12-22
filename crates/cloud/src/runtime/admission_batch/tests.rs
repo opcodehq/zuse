@@ -62,7 +62,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0102_runtime_canary.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
         include_str!("../../../migrations/0089_member_agent_connections.sql"),
-        include_str!("../../../migrations/0116_message_record.sql"),
+        crate::runtime::messages::MIGRATION,
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

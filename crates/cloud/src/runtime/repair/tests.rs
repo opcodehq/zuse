@@ -699,6 +699,7 @@ async fn run_repair_fixture(real: bool, stage: &str) {
                 storage_incarnation_id: "disk".into(),
                 wait_ms: None,
                 after_revision: None,
+                settings_after: None,
             },
             now + 8001,
         )

@@ -9,9 +9,11 @@ mod binding;
 pub use binding::TaskContext;
 mod handoff_rpc;
 mod preparation_rpc;
+mod settings;
 pub use crate::rpc_guard::CanonicalTaskRpc;
 pub use handoff_rpc::{Checkout, HandoffRpc};
 pub use preparation_rpc::PreparationRpc;
+pub use settings::SettingsRpc;
 
 pub struct EngineExecutor {
     pub core: Arc<EngineCore>,
@@ -156,7 +158,14 @@ impl crate::mailbox::Executor for EngineExecutor {
         call: &zuse_protocol::intern_relay::Call,
         _fingerprint: &str,
     ) -> Result<zuse_protocol::intern_relay::Reply> {
-        crate::mailbox::run_intern_call(&*self.core.rpc_service(), call).await
+        let mut rpc = self.core.rpc_service();
+        if let Some(context) = &self.task_context {
+            rpc = context.sends_picks_on(rpc, self.core.clone());
+        }
+        crate::mailbox::run_intern_call(&*rpc, call).await
+    }
+    async fn apply_settings(&self, view: &zuse_protocol::messages::SettingsView) -> Result<bool> {
+        self.write_settings(view).await
     }
     async fn admitted(
         &self,

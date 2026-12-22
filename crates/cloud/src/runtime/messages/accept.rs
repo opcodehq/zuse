@@ -164,7 +164,8 @@ impl RuntimeControl {
                 row,
                 sender,
                 &request.session_id,
-                Settings::of(selection),
+                selection,
+                now,
             )
             .await?;
         }
@@ -514,7 +515,8 @@ impl RuntimeControl {
                 row,
                 sender,
                 &request.session_id,
-                Settings::of(selection),
+                selection,
+                now,
             )
             .await?;
         }
@@ -621,82 +623,6 @@ impl RuntimeControl {
                 Err(error("cloud_lifecycle_transition_unavailable"))
             }
         }
-    }
-
-    /// The conversation's settings follow the message that was just accepted,
-    /// and only then: a message promoted later never brings back what it was
-    /// queued with. Settings this computer does not offer are not recorded.
-    pub(in crate::runtime) async fn record_settings_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Value,
-        sender: &crate::access::Access,
-        session: &str,
-        settings: Settings,
-    ) -> Result<(), ApiError> {
-        let (policy, _) = self.task_policy_tx(tx, row).await?;
-        if !policy
-            .catalog_for(&settings.harness)
-            .is_ok_and(|catalog| catalog.resolve_model(&settings.model).is_some())
-        {
-            return Ok(());
-        }
-        let id = required(row, "workspace_id")?;
-        let previous: Option<String> = sqlx::query_scalar("SELECT metadata_ciphertext FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2")
-            .bind(id).bind(session).fetch_one(&mut **tx).await?;
-        let sealed_as = context(&sender.owner_id, id, session, "session", "metadata");
-        let mut metadata = match &previous {
-            Some(previous) => {
-                let text = self.master.open_api(&sealed_as, previous).map_err(
-                    ApiError::unavailable_because("cloud_task_session_unavailable"),
-                )?;
-                serde_json::from_slice::<Value>(&text).map_err(ApiError::unavailable_because(
-                    "cloud_task_session_unavailable",
-                ))?
-            }
-            None => json!({}),
-        };
-        if !metadata.is_object() {
-            return Err(ApiError::unavailable("cloud_task_session_unavailable"));
-        }
-        let config = settings.config();
-        if metadata["config"] == config {
-            return Ok(());
-        }
-        metadata["config"] = config;
-        let sealed = self
-            .master
-            .seal_api(&sealed_as, &metadata.to_string())
-            .map_err(ApiError::unavailable_because(
-                "cloud_task_command_encryption_failed",
-            ))?;
-        sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3 WHERE workspace_id=$1 AND session_id=$2")
-            .bind(id).bind(session).bind(sealed).execute(&mut **tx).await?;
-        Ok(())
-    }
-}
-
-/// A conversation's agent settings as its record keeps them.
-pub(in crate::runtime) struct Settings {
-    harness: zuse_protocol::HarnessId,
-    model: String,
-    rest: Value,
-}
-impl Settings {
-    fn of(selection: &wire::RunSelection) -> Self {
-        let mut options = selection.model_options.clone();
-        super::super::task_commands::drop_device_model_options(&mut options);
-        Self {
-            harness: selection.harness,
-            model: selection.model.clone(),
-            rest: json!({"reasoning":selection.reasoning,"modelOptions":options,"sandbox":selection.sandbox,"plan":selection.plan.unwrap_or(false)}),
-        }
-    }
-    fn config(self) -> Value {
-        let mut config = self.rest;
-        config["harness"] = json!(self.harness);
-        config["model"] = json!(self.model);
-        config
     }
 }
 
