@@ -6,6 +6,10 @@
 #   scripts/fast-flows.sh            # the flows every pull request runs
 #   scripts/fast-flows.sh 2 6 12     # these flows
 #   ZUSE_GATE_ATTEMPTS=2 scripts/fast-flows.sh
+#   scripts/fast-flows.sh --build-only                       # build, run nothing
+#   ZUSE_FAST_FLOWS_NO_BUILD=1 scripts/fast-flows.sh --no-build 2   # already built
+#
+# ZUSE_TEAM_LIVE_PROFILE picks the cargo profile (default dev; CI uses ci).
 #
 # Needs cargo, python3, openssl, git, the GitHub CLI and PostgreSQL's server
 # tools (initdb, pg_ctl, psql). State (database, logs, computers) goes under
@@ -23,11 +27,13 @@ for bin in /usr/lib/postgresql/*/bin; do
   [ -x "$bin/initdb" ] && PATH="$bin:$PATH"
 done
 export PATH
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+export ZUSE_TEAM_LIVE_PROFILE=${ZUSE_TEAM_LIVE_PROFILE:-dev}
 mkdir -p "$ZUSE_TEAM_LIVE_STATE"
 if [ "${ZUSE_FAST_FLOWS_NO_BUILD:-0}" != 1 ]; then
   echo "Building the stack (API, worker, runtime, CLI)…"
   SECONDS=0
-  cargo build --locked -p zuse-cloud-api -p zuse-cli -p zuse-cloud-guest \
+  cargo build --locked --profile "$ZUSE_TEAM_LIVE_PROFILE" -p zuse-cloud-api -p zuse-cli -p zuse-cloud-guest \
     --features zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance,zuse-cloud-guest/local-acceptance
   echo "Stack built in ${SECONDS}s"
 fi

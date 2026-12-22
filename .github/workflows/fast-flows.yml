@@ -1,0 +1,111 @@
+name: Fast flows
+
+# The desktop gate's everyday flows against a loopback stack: the real API,
+# workers and cloud runtime as local processes on a local database, fixture
+# services and a scripted model. It tells a pull request within minutes that
+# a new cloud chat, an Intern's kickoff and question, a model change, a
+# steer, an answer while asleep and Send next still work end to end in the
+# headless desktop.
+#
+# A pass is a script-level check. It never replaces the staging gate
+# (desktop-release-gate.yml) or the real-app walk-through: provider machines,
+# base images, in-place runtime updates on a real computer, real model
+# providers and real Slack are not in this stack. See
+# scripts/acceptance/team-live/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      flows:
+        description: Flows to run, space separated (default the pull request set)
+        type: string
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - crates/**
+      - apps/**
+      - infra/cloud/**
+      - scripts/acceptance/**
+      - scripts/fast-flows.sh
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/fast-flows.yml
+  pull_request:
+    paths:
+      - crates/**
+      - apps/**
+      - infra/cloud/**
+      - scripts/acceptance/**
+      - scripts/fast-flows.sh
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/fast-flows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-flows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  flows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+      HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
+      ZUSE_CLOUD: '1'
+      ZUSE_TEAM_LIVE_PROFILE: ci
+      ZUSE_TEAM_LIVE_STATE: ${{ runner.temp }}/fast-flows
+    steps:
+      - name: Free runner disk space
+        run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - uses: actions/checkout@v4
+      - run: python3 scripts/cargo_dev.py --github-env
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Configure the Linux test linker
+        run: bash scripts/ci-linux-linker.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
+          prefix-key: v2-ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
+          cache-directories: .context/ci-source-cache.json
+      - name: Restore unchanged source timestamps
+        run: python3 scripts/ci_source_cache.py restore
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-debs
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-build-essential-cmake-clang-lld-libclang-dev-pkg-config-libssl-dev-libfontconfig-dev-libfreetype-dev-libxcb1-dev-libxcb-shape0-dev-libxcb-xfixes0-dev-libxkbcommon-dev-libxkbcommon-x11-dev-libwayland-dev-libvulkan-dev-libasound2-dev-libwebkit2gtk-4.1-dev-libjson-glib-dev
+      - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
+      # Build and run are separate steps so each one's wall time shows.
+      - name: Build the stack and the gate's tests
+        run: scripts/fast-flows.sh --build-only
+      - name: Run the flows on the loopback stack
+        env:
+          ZUSE_FAST_FLOWS_NO_BUILD: '1'
+          FLOWS: ${{ inputs.flows }}
+        run: |
+          # shellcheck disable=SC2086
+          scripts/fast-flows.sh --no-build $FLOWS
+      - name: Keep the stack's logs when a flow fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-flows-logs
+          path: |
+            ${{ runner.temp }}/fast-flows/*.log
+            ${{ runner.temp }}/fast-flows/launch.out
+            ${{ runner.temp }}/fast-flows/computers/*/runtime.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Record source fingerprints for the build cache
+        if: always()
+        run: python3 scripts/ci_source_cache.py save

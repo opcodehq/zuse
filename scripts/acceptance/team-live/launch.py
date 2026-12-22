@@ -30,9 +30,12 @@ PORT = int(os.environ.get("ZUSE_TEAM_LIVE_PORT", "18540"))
 API = f"http://127.0.0.1:{PORT}"
 DIRECTORY = f"http://127.0.0.1:{PORT + 1}"
 DB = database_url(DATABASE) + f"&options=-csearch_path%3D{SCHEMA}"
-CLI = TARGET / "debug/zuse-cli"
-CLOUD = TARGET / "debug/zuse-cloud-api"
-GUEST = TARGET / "debug/zuse-cloud-runtime"
+# The cargo profile the stack is built with (CI builds with `ci`).
+PROFILE = os.environ.get("ZUSE_TEAM_LIVE_PROFILE", "dev")
+BIN = TARGET / ("debug" if PROFILE == "dev" else PROFILE)
+CLI = BIN / "zuse-cli"
+CLOUD = BIN / "zuse-cloud-api"
+GUEST = BIN / "zuse-cloud-runtime"
 
 
 def json_http(url, body=None, headers=None):
@@ -44,7 +47,7 @@ def json_http(url, body=None, headers=None):
 
 def build(build_browser):
     build_env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
-    subprocess.run(["cargo", "build", "--locked", "-p", "zuse-cloud-api",
+    subprocess.run(["cargo", "build", "--locked", "--profile", PROFILE, "-p", "zuse-cloud-api",
                     "-p", "zuse-cli", "-p", "zuse-cloud-guest",
                     "--features", "zuse-cloud-api/local-acceptance,zuse-cli/local-acceptance,zuse-cloud-guest/local-acceptance"],
                    env=build_env, cwd=ROOT, check=True)

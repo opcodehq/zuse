@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
-from launch import API, DIRECTORY, ROOT, STATE, TARGET, wait_http  # noqa: E402
+from launch import API, BIN, DIRECTORY, PROFILE, ROOT, STATE, wait_http  # noqa: E402
 from services import WORKSPACE  # noqa: E402
 
 OWNER = "alice"
@@ -89,6 +89,11 @@ def connect_github(scope):
             OWNER, f"/v1/cloud/github/status?operationId={operation}", scope=scope))
     catalog = must("GitHub", checks.as_person(OWNER, "/v1/cloud/github", scope=scope))
     if catalog.get("connectionState") == "connected":
+        # A further workspace attaches the installation the owner's GitHub
+        # identity already proved; no second sign-in to GitHub.
+        if not catalog.get("installations"):
+            must("GitHub installation", checks.as_person(
+                OWNER, "/v1/cloud/github/existing", "POST", {"installationId": 9}, scope=scope))
         return
     begun = must("GitHub connect", checks.as_person(OWNER, "/v1/cloud/github/install", "POST", {}, scope=scope))
     operation = begun["operationId"]
@@ -238,7 +243,7 @@ def stop_stack(process):
 
 
 def cargo(*extra):
-    return ["cargo", "test", "--locked", "-p", "zuse-ui",
+    return ["cargo", "test", "--locked", "--profile", PROFILE, "-p", "zuse-ui",
             "--features", "release-gate,zuse-engine/local-acceptance", "--lib", *extra]
 
 
@@ -303,6 +308,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("flows", nargs="*", type=int, metavar="FLOW")
     parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
+    parser.add_argument("--build-only", action="store_true", help="build the test binary and stop")
     parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
     parser.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
     parser.add_argument("--seed-only", action="store_true", help="start the stack, seed it and stop")
@@ -312,13 +318,22 @@ def main():
         if flow not in FLOWS:
             parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)})")
     STATE.mkdir(parents=True, exist_ok=True)
-    for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
-        if not (TARGET / "debug" / binary).is_file():
-            raise SystemExit(f"{TARGET / 'debug' / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
     timings = {}
     started = time.time()
+    if not args.no_build:
+        # Before the stack starts, and with the caller's own network settings.
+        print("Building the gate's tests…", flush=True)
+        subprocess.run(cargo("--no-run"), cwd=ROOT, check=True)
+        timings["test build"] = time.time() - started
+        print(f"Tests built in {timings['test build']:.0f}s", flush=True)
+    if args.build_only:
+        return 0
+    for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
+        if not (BIN / binary).is_file():
+            raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
+    mark = time.time()
     stack = start_stack()
-    timings["stack start"] = time.time() - started
+    timings["stack start"] = time.time() - mark
     rows, failed = [], False
     try:
         mark = time.time()
@@ -328,10 +343,6 @@ def main():
             print(target.read_text())
             return 0
         env = gate_environment(target)
-        if not args.no_build:
-            mark = time.time()
-            subprocess.run(cargo("--no-run"), cwd=ROOT, env=env, check=True)
-            timings["test build"] = time.time() - mark
         for flow in flows:
             result, seconds, log = run_flow(flow, env, args.attempts)
             rows.append((flow, FLOWS[flow], result, seconds, detail(result, log)))
