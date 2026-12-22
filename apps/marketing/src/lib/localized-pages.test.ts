@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanPathname, localesFor, localizedHref, splitLocalizedPath } from "./localized-pages";
+import { cleanPathname, languageSwitchHref, localesFor, localizedHref, splitLocalizedPath } from "./localized-pages";
 
 describe("localized pages", () => {
 	it("turns static build URLs into the page path", () => {
@@ -14,5 +14,13 @@ describe("localized pages", () => {
 		expect(localesFor("/product/cloud")).toEqual(["en", "fr", "de", "zh-Hans", "zh-Hant", "ja", "ko"]);
 		expect(localizedHref("/use-cases/bug-fixing#faq", "ja")).toBe("/ja/use-cases/bug-fixing#faq");
 		expect(localizedHref("/blog/clean-up-agent-worktrees", "fr")).toBe("/blog/clean-up-agent-worktrees");
+	});
+
+	it("switches to the translated page when available or that locale's home otherwise", () => {
+		expect(languageSwitchHref("/pricing", "ja")).toBe("/ja/pricing");
+		expect(languageSwitchHref("/blog/t3-code-alternative", "zh-Hans")).toBe("/zh-Hans/blog/t3-code-alternative");
+		expect(languageSwitchHref("/blog/t3-code-alternative", "fr")).toBe("/fr");
+		expect(languageSwitchHref("/blog", "de")).toBe("/de");
+		expect(languageSwitchHref("/blog", "en")).toBe("/blog");
 	});
 });

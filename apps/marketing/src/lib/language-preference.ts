@@ -19,11 +19,19 @@ export function suggestWebsiteLanguage(
 	return isWebsiteLocale(detected) && detected !== "en" ? detected : null;
 }
 
-export function hasSavedWebsiteLanguage(cookieHeader: string): boolean {
-	return cookieHeader.split(";").some((part) => {
+export function readSavedWebsiteLanguage(
+	cookieHeader: string,
+): WebsiteLocale | null {
+	for (const part of cookieHeader.split(";")) {
 		const [name, value] = part.trim().split("=");
-		return name === LANGUAGE_COOKIE && !!value && isWebsiteLocale(value);
-	});
+		if (name === LANGUAGE_COOKIE && value && isWebsiteLocale(value))
+			return value;
+	}
+	return null;
+}
+
+export function hasSavedWebsiteLanguage(cookieHeader: string): boolean {
+	return readSavedWebsiteLanguage(cookieHeader) !== null;
 }
 
 /** Resolves a saved cookie, otherwise the browser or country hint. Used by `/en`. */
