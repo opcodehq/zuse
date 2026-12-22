@@ -587,4 +587,16 @@ impl Composer {
         self.pick_intern_option(0, cx);
         Ok(format!("picked the first option {option:?}"))
     }
+
+    /// Click "Allow once" on a tool permission card, as a person does when
+    /// the agent asks to run a command. False when no such card is open.
+    pub(crate) fn gate_allow_permission(&mut self, cx: &mut Context<Self>) -> bool {
+        let asks = self
+            .gate_question()
+            .is_some_and(|(_, options)| options.iter().any(|option| option == "Allow once"));
+        if asks {
+            self.answer_permission("Allow once", cx);
+        }
+        asks
+    }
 }
