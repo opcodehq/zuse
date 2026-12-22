@@ -77,6 +77,9 @@ pub(super) struct Reading {
     /// Its first start or a restore, which has no operation of its own.
     pub first_start: bool,
     pub jobs_waiting: bool,
+    /// A person decides what happens next, and the operation that stopped
+    /// still owns the machine.
+    pub held: bool,
 }
 
 /// The older code's own reasons to sleep a computer. They are its decisions,
@@ -154,11 +157,18 @@ impl Rows {
             effect_accepted: self.effect() == Some("accepted"),
             effect_lost: self.effect().is_some_and(|state| state != "accepted"),
             first_start: !self.operation_active(),
+            held: self.held(),
             jobs_waiting: self.jobs.as_array().is_some_and(|jobs| !jobs.is_empty()),
             record,
         }
     }
 
+    fn held(&self) -> bool {
+        let config = self.config();
+        let recovery = &config["rustMemoryTransportRecovery"]["operationId"];
+        config["rustRecreation"]["phase"] == "attention-required"
+            || (recovery.is_string() && *recovery == config["rustLifecycleOperation"]["id"])
+    }
     /// How the provider call of the operation in progress stands.
     fn effect(&self) -> Option<&str> {
         let key = match self.operation["action"].as_str()? {

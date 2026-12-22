@@ -110,6 +110,9 @@ fn plan(reading: &Reading, decision: &Decision) -> Hand {
     };
     // Waiting before the next try: the wait is the decision.
     let holding_off = decision.step.is_none() && failed.is_some();
+    if reading.held {
+        return Hand::Rest;
+    }
     match reading.doing {
         Doing::Nothing => match would {
             Doing::Sleeping => Hand::Sleep(failed),
@@ -133,7 +136,16 @@ fn plan(reading: &Reading, decision: &Decision) -> Hand {
             Doing::Sleeping => Hand::Sleep(failed),
             _ => Hand::Rest,
         },
-        Doing::Waking | Doing::Starting if reading.first_start => Hand::Continue,
+        // Its operation is unfinished and nothing is left that would finish
+        // it. Whatever is wanted next starts from a sleeping machine.
+        Doing::Waking | Doing::Starting | Doing::Sleeping
+            if !reading.jobs_waiting && !holding_off && !reading.first_start =>
+        {
+            Hand::Sleep(None)
+        }
+        Doing::Waking | Doing::Starting if reading.first_start && reading.jobs_waiting => {
+            Hand::Continue
+        }
         Doing::Waking | Doing::Starting => match (&decision.step, would) {
             (Some(Step::GiveUp { cause }), _) => Hand::Sleep(Some(*cause)),
             (_, Doing::Sleeping) => Hand::Sleep(failed),

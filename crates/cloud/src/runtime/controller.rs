@@ -29,6 +29,8 @@ const WORKERS: usize = 8;
 const LOOK: Duration = Duration::from_secs(1);
 /// A computer in controller mode this long past its due time is an error.
 const LATE_MS: i64 = 5 * 60_000;
+/// Between two looks at a call whose outcome is unknown.
+const UNKNOWN_LOOK_MS: i64 = 5_000;
 /// Backing up an archived computer that may not be backed up here: not a
 /// failure, looked at again after this.
 const NOT_ALLOWED_RETRY_MS: i64 = 6 * 60 * 60_000;
@@ -78,7 +80,10 @@ impl RuntimeControl {
             workers.spawn(async move {
                 let controller = runtime.computer_controller();
                 loop {
-                    match runtime.controller_once(&controller, &*registry, clock).await {
+                    match runtime
+                        .controller_once(&controller, &*registry, clock)
+                        .await
+                    {
                         Ok(true) => continue,
                         Ok(false) => {}
                         Err(error) => {
@@ -120,20 +125,7 @@ impl RuntimeControl {
         let Some(turn) = controller.take(clock()).await? else {
             return Ok(false);
         };
-        let work = self.carry_out(controller, adapters, &turn, clock);
-        tokio::pin!(work);
-        let result = loop {
-            tokio::select! {
-                result = &mut work => break result,
-                () = tokio::time::sleep(Duration::from_secs(20)) => {
-                    // A lost lease does not stop a provider call half way;
-                    // the job's own lease keeps others off the operation.
-                    if !controller.renew(&turn, clock()).await.unwrap_or(false) {
-                        tracing::debug!(computer = turn.computer(), "Computer lease not renewed");
-                    }
-                }
-            }
-        };
+        let result = self.holding(controller, adapters, &turn, clock).await;
         let outcome = result.unwrap_or_else(|error| {
             if overtaken(error.code) {
                 Outcome::Void
@@ -156,6 +148,30 @@ impl RuntimeControl {
         Ok(true)
     }
 
+    /// Carries the turn out and keeps its lease meanwhile.
+    async fn holding(
+        &self,
+        controller: &Controller,
+        adapters: &dyn Adapters,
+        turn: &Turn,
+        clock: fn() -> i64,
+    ) -> Result<Outcome, ApiError> {
+        let work = self.carry_out(controller, adapters, turn, clock);
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                () = tokio::time::sleep(Duration::from_secs(20)) => {
+                    // A lost lease does not stop a provider call half way;
+                    // the job's own lease keeps others off the operation.
+                    if !controller.renew(turn, clock()).await.unwrap_or(false) {
+                        tracing::debug!(computer = turn.computer(), "Computer lease not renewed");
+                    }
+                }
+            }
+        }
+    }
+
     async fn carry_out(
         &self,
         controller: &Controller,
@@ -167,7 +183,11 @@ impl RuntimeControl {
             Hand::Rest => Ok(Outcome::Idle(turn.decision.check_at)),
             Hand::Continue => self.continue_operation(adapters, turn, clock).await,
             Hand::Capture => {
-                if self.begin_recovery(turn.computer(), clock()).await?.is_none() {
+                if self
+                    .begin_recovery(turn.computer(), clock())
+                    .await?
+                    .is_none()
+                {
                     return Ok(Outcome::Idle(clock() + NOT_ALLOWED_RETRY_MS));
                 }
                 Ok(Outcome::Moved)
@@ -211,13 +231,19 @@ impl RuntimeControl {
                 sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=COALESCE(last_error_code,'cloud_lifecycle_timed_out'),lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE resource_id=$1 AND payload->>'operationId'=$2 AND state IN ('pending','running')")
                     .bind(id).bind(operation).bind(now).execute(&mut *tx).await?;
                 let code = code.unwrap_or_else(|| "cloud_lifecycle_timed_out".to_owned());
-                tracing::warn!(computer = id, ?cause, code, "Computer could not be brought up; putting it to sleep");
+                tracing::warn!(
+                    computer = id,
+                    ?cause,
+                    code,
+                    "Computer could not be brought up; putting it to sleep"
+                );
                 if code == lifecycle::MACHINE_MISSING {
                     tx.commit().await?;
                     self.settle_missing_machine(id, operation, now).await?;
                     return Ok(Outcome::Moved);
                 }
-                let resume = operation.filter(|_| config["rustLifecycleOperation"]["action"] == "resume");
+                let resume =
+                    operation.filter(|_| config["rustLifecycleOperation"]["action"] == "resume");
                 lifecycle::settle_to_sleep(
                     &mut tx,
                     &row,
@@ -233,8 +259,15 @@ impl RuntimeControl {
                 self.start_task_wake_tx(&mut tx, &row, &step, now).await?;
             }
             Hand::Repair => {
-                self.start_runtime_repair_tx(&mut tx, &row, generation, "computer-controller", &step, now)
-                    .await?;
+                self.start_runtime_repair_tx(
+                    &mut tx,
+                    &row,
+                    generation,
+                    "computer-controller",
+                    &step,
+                    now,
+                )
+                .await?;
             }
             Hand::Again => {
                 // The next step inspects the machine before it asks again.
@@ -275,14 +308,16 @@ impl RuntimeControl {
             if let Some((operation, at)) = due {
                 if at <= now {
                     if let Err(error) = self.recreation_step(&operation, now).await {
-                        self.recreation_attention(&operation, error.code, now).await?;
+                        self.recreation_attention(&operation, error.code, now)
+                            .await?;
                     }
                     return Ok(Outcome::Moved);
                 }
                 recreation_due = Some(at);
             }
         }
-        let Some(job) = jobs::claim_for(&self.pool, &KINDS, id, own, now, JOB_LEASE_MS).await? else {
+        let Some(job) = jobs::claim_for(&self.pool, &KINDS, id, own, now, JOB_LEASE_MS).await?
+        else {
             let next = jobs::next_due(&self.pool, &KINDS, id).await?;
             let at = [next, recreation_due]
                 .into_iter()
@@ -309,7 +344,12 @@ impl RuntimeControl {
                 _ => self.repair_claimed(&adapter, &job, now).await,
             };
             if let Err(error) = done {
-                tracing::info!(computer = id, kind = job.kind, code = error.code, "Computer operation step failed; it tries again by itself");
+                tracing::info!(
+                    computer = id,
+                    kind = job.kind,
+                    code = error.code,
+                    "Computer operation step failed; it tries again by itself"
+                );
             }
             return Ok(Outcome::Moved);
         }
@@ -324,6 +364,14 @@ impl RuntimeControl {
                 }
                 self.show_lifecycle_error(&job, error.code).await?;
             }
+        }
+        // What came of the call is not known. The step stays in progress, and
+        // only a look taken after the call has settled judges it.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == "cloud_provider_outcome_unknown")
+        {
+            return Ok(Outcome::Idle(clock() + UNKNOWN_LOOK_MS));
         }
         result.map(|()| Outcome::Moved)
     }
