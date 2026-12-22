@@ -512,6 +512,9 @@ fn image_message(gate: &mut Gate) -> Result<(), String> {
     Ok(())
 }
 
+/// The message [`change_model`] sends once the picker has the new model.
+pub(super) const AFTER_MODEL_CHANGE: &str = "Reply with the single word: switched";
+
 /// The model picker changes the Intern's model, and the next message runs.
 pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
     let shell = gate.shell.clone();
@@ -578,7 +581,7 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
         },
     )?;
     let before = gate.screen().assistant.join("\n");
-    let how = gate.send("Reply with the single word: switched")?;
+    let how = gate.send(AFTER_MODEL_CHANGE)?;
     gate.note(format!("sent after the model change: {how}"));
     let reply = gate.replied("the Intern answers on the new model", &before)?;
     gate.note(format!(

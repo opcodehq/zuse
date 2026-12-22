@@ -272,6 +272,12 @@ impl Pickers {
         }
     }
 
+    /// The composer's model chip as shown: its label and the model behind it.
+    pub(crate) fn gate_chip(&self, cx: &App) -> (Option<String>, Option<String>) {
+        let selection = self.selection(cx);
+        (selection.label(), selection.model_id.map(str::to_owned))
+    }
+
     /// The model picker's rows as it lists them: `(model id, selected)`.
     pub(crate) fn gate_model_rows(&self, cx: &App) -> Vec<(String, bool)> {
         let selected = self.selection(cx).model_id.map(str::to_owned);

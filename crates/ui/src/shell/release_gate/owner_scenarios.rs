@@ -2,8 +2,13 @@
 //! Intern, each a scenario that broke on staging or in production.
 //!
 //! 12. A cloud chat replies; the model picker takes another model; the next
-//!     message runs, and the chat records the new model for its turn.
-//! 13. The same on a personal cloud Intern, after its kickoff and question.
+//!     message runs on it. Each place the model lives is checked, and a
+//!     failure names the one that disagreed: the composer's chip, the
+//!     dispatch record the computer put on the message, the server's record
+//!     of the conversation after its history is read again, and the chip
+//!     again once the chat's tab is closed and the chat opened from its row.
+//! 13. The same on a personal cloud Intern, after its kickoff and question:
+//!     the chip, the dispatch record, and its computer's row for the chat.
 //! 14. A message steered (Cmd/Ctrl+Enter) into a running turn is delivered
 //!     into that turn: never left queued, never "Not delivered".
 //! 15. An Intern's question waits while its computer goes to sleep; the card
@@ -11,7 +16,7 @@
 //!     Intern replies.
 //! 16. With a cloud chat's computer asleep, the model picker lists its models
 //!     (never an endless "Checking available agents…"), takes another one,
-//!     and the next message runs on it.
+//!     and the next message runs on it, checked as in flow 12.
 //! 17. On a cloud Intern, a message queued behind a running turn goes with
 //!     Send next exactly once, with no stale-revision notice.
 //!
@@ -19,6 +24,12 @@
 //! choices unavailable", "Couldn't send" or "The queue changed", and the
 //! working line must never read Not delivered, Not sent or Refused. Each
 //! flow deletes what it made (chat computer or Intern), however it ends.
+//!
+//! Where a chat's model lives differs by surface. An Intern's computer keeps
+//! it on the chat's row, and every turn runs with that row. A plain cloud
+//! chat's computer keeps the settings the chat was created with: a pick
+//! rides the next message, and the server's record of the conversation
+//! follows it, which is what seeds the composer when the chat opens again.
 use super::cloud_chat;
 use super::everyday::{self, Screen};
 use super::intern;
@@ -51,9 +62,17 @@ fn same_model(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!("/{b}")) || b.ends_with(&format!("/{a}"))
 }
 
+/// Whether a store's `model` is the `picked` one.
+fn is_model(model: &Option<String>, picked: &str) -> bool {
+    model
+        .as_deref()
+        .is_some_and(|model| same_model(model, picked))
+}
+
 impl Gate<'_> {
-    /// The conversation in front and the model its computer records for it
-    /// (the chat's run configuration, which each turn runs with).
+    /// The conversation in front and the model on its computer's row for it.
+    /// An Intern's turns run with that row; a plain cloud chat's row keeps
+    /// the model the chat was created with (see the module notes).
     fn chat_model(&mut self) -> (Option<String>, Option<String>) {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
@@ -66,6 +85,76 @@ impl Gate<'_> {
                 .and_then(|row| row.config.as_ref())
                 .and_then(|config| config.model.clone());
             (chat, model)
+        })
+    }
+
+    /// The model chip of the composer in front, as shown: its label and the
+    /// model behind it.
+    fn chip(&mut self) -> (Option<String>, Option<String>) {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .conversation_composer(cx)
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .gate_chip(cx)
+        })
+    }
+
+    /// Fail unless the model chip in front shows `picked`.
+    fn chip_shows(&mut self, picked: &str, when: &str) -> Result<(), String> {
+        let (label, model) = self.chip();
+        self.expect(
+            &format!("the composer's model chip shows the picked model {when}"),
+            is_model(&model, picked),
+            format!(
+                "store: the composer's model chip; it shows {label:?} (model {model:?}); picked {picked:?}"
+            ),
+        )
+    }
+
+    /// What the computer put on the latest message reading `text` when it
+    /// dispatched it: the agent and model its turn ran on, and the ones
+    /// before when they differ (the conversation shows that switch above
+    /// the message). `Err` says what the conversation holds instead.
+    fn dispatched(
+        &mut self,
+        text: &str,
+    ) -> Result<(zuse_model::AgentIdentity, Option<zuse_model::AgentIdentity>), String> {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            let state = shell.read(cx).conversation_state(cx);
+            let state = state.read(cx);
+            let message = state
+                .transcript
+                .iter()
+                .rev()
+                .find(|entry| {
+                    entry.role == zuse_model::MessageRole::User
+                        && entry.parts.iter().any(|part| match part {
+                            zuse_model::MessagePart::Text { text: sent, .. } => sent.contains(text),
+                            _ => false,
+                        })
+                })
+                .ok_or_else(|| format!("the conversation shows no message reading {text:?}"))?;
+            message
+                .parts
+                .iter()
+                .find_map(|part| match part {
+                    zuse_model::MessagePart::AgentContext {
+                        agent,
+                        previous_agent,
+                        ..
+                    } => Some((agent.clone(), previous_agent.clone())),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "the message {text:?} carries no record of the model it was dispatched on"
+                    )
+                })
         })
     }
 
@@ -150,45 +239,271 @@ fn delete_intern(gate: &mut Gate, id: &str) -> Result<(), String> {
 /// computer, keeping the body's failure first.
 fn on_cloud_chat(
     gate: &mut Gate,
-    body: impl FnOnce(&mut Gate, &Entity<CloudConversation>) -> Result<(), String>,
+    body: impl FnOnce(&mut Gate, Entity<CloudConversation>) -> Result<(), String>,
 ) -> Result<(), String> {
     let chat = cloud_chat::start_cloud_chat(gate)?;
-    let checked = body(gate, &chat);
-    let deleted = cloud_chat::delete_cloud_chat(gate, &chat);
+    // The body owns the view: a flow that closes the chat's tab lets go of
+    // it, as the app does.
+    let workspace = gate
+        .cx
+        .update(|_, cx| chat.read(cx).target.workspace.clone());
+    let checked = body(gate, chat);
+    let deleted = cloud_chat::delete_computer(gate, &workspace);
     checked.and(deleted)
 }
 
-/// The picker takes another model, the next message gets a reply with no
-/// refusal, and the chat records the new model for that turn.
-fn model_change(gate: &mut Gate) -> Result<(), String> {
-    let (chat, before) = gate.chat_model();
+/// The picker takes another model and the next message gets a reply with
+/// no refusal. Then every place the model lives must agree with the pick:
+/// the composer's chip, the computer's dispatch record on the message, and
+/// the store that owns the model on this surface. `cloud` is the plain cloud
+/// chat in front; `None` is an Intern, whose computer's row owns its model.
+fn model_change(gate: &mut Gate, cloud: Option<Entity<CloudConversation>>) -> Result<(), String> {
+    let (chat, row_before) = gate.chat_model();
+    let chip_before = gate.chip();
+    let saved_before = cloud
+        .as_ref()
+        .map(|view| gate.cx.update(|_, cx| view.read(cx).gate_models()));
     gate.note(format!(
-        "chat {chat:?} records model {before:?} before the change"
+        "before the change: chat {chat:?}; chip {chip_before:?}; its computer's row {row_before:?}; chat settings and server's record {saved_before:?}"
     ));
     let next = team_intern::change_model(gate)?;
     gate.delivered("the message after the model change")?;
-    let recorded = gate.wait_clean(
-        "the turn after the change ran on the new model (the chat records it)",
+    gate.chip_shows(&next, "after the reply")?;
+    ran_on(gate, &next)?;
+    let Some(view) = cloud else {
+        let recorded = gate.wait_clean(
+            "the Intern's computer records the new model on the chat's row",
+            Duration::from_secs(60),
+            |gate| {
+                let (chat, model) = gate.chat_model();
+                if is_model(&model, &next) {
+                    Ok(model)
+                } else {
+                    Err(format!(
+                        "store: the computer's row for chat {chat:?}; it holds model {model:?}; picked {next:?}; before the change {row_before:?}"
+                    ))
+                }
+            },
+        )?;
+        gate.note(format!(
+            "the computer's row holds {recorded:?} for the new turn"
+        ));
+        return Ok(());
+    };
+    let (_, row) = gate.chat_model();
+    gate.note(format!(
+        "its computer's row holds {row:?} (a plain cloud chat's computer keeps the model the chat was created with; not checked)"
+    ));
+    reread_history(gate, &view, "after the reply")?;
+    saved_model(gate, &view, &next, "after the reply")?;
+    let reopened = reopen(gate, view)?;
+    saved_model(gate, &reopened, &next, "in the reopened chat")?;
+    // A later read or the computer's own list must not put the old one back.
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let (label, model) = gate.chip();
+        if !is_model(&model, &next) {
+            return Err(gate.failure(
+                "the reopened chat's model chip keeps the picked model",
+                &format!(
+                    "store: the composer's model chip; it went back to {label:?} (model {model:?}); picked {next:?}"
+                ),
+            ));
+        }
+        gate.tick();
+    }
+    gate.note("the reopened chat's chip kept the picked model for 10s");
+    Ok(())
+}
+
+/// The turn after the change ran on the picked model, by the record its
+/// computer put on the message when it dispatched it (never the picker's
+/// own draft).
+fn ran_on(gate: &mut Gate, picked: &str) -> Result<(), String> {
+    let (agent, previous) = gate.wait_clean(
+        "the message after the change carries its computer's dispatch record",
+        Duration::from_secs(60),
+        |gate| gate.dispatched(team_intern::AFTER_MODEL_CHANGE),
+    )?;
+    gate.expect(
+        "the turn after the change ran on the picked model (its computer's dispatch record)",
+        is_model(&agent.model, picked),
+        format!(
+            "store: the dispatch record on the message (the conversation's transcript); it names {agent:?}, switched from {previous:?}; picked {picked:?}"
+        ),
+    )?;
+    gate.note(format!(
+        "dispatched on {agent:?}; the conversation shows the switch above the message: {} (from {previous:?})",
+        previous.is_some()
+    ));
+    Ok(())
+}
+
+/// Read the chat's saved history again, as opening it does, and wait for
+/// the answer to be applied: it carries the server's record of the
+/// conversation and seeds the composer again.
+fn reread_history(
+    gate: &mut Gate,
+    view: &Entity<CloudConversation>,
+    when: &str,
+) -> Result<(), String> {
+    view.update(gate.cx, |view, cx| view.gate_reread_history(cx));
+    history_read(gate, view, when)
+}
+
+fn history_read(
+    gate: &mut Gate,
+    view: &Entity<CloudConversation>,
+    when: &str,
+) -> Result<(), String> {
+    let view = view.clone();
+    gate.wait_clean(
+        &format!("the chat's saved history is read from the server {when}"),
+        Duration::from_secs(120),
+        |gate| {
+            gate.cx.update(|_, cx| {
+                let view = view.read(cx);
+                if view.gate_history_settled() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "no fresh history applied yet; error {:?}; {}",
+                        view.gate_error(),
+                        view.gate_availability(cx)
+                    ))
+                }
+            })
+        },
+    )
+}
+
+/// A plain cloud chat's saved model, once its history has been read: the
+/// server's record of the conversation holds the pick, the chat's settings
+/// read from that record hold it, and the chip they seed shows it. `view`
+/// is the conversation in front.
+fn saved_model(
+    gate: &mut Gate,
+    view: &Entity<CloudConversation>,
+    picked: &str,
+    when: &str,
+) -> Result<(), String> {
+    let (settings, server, error) = gate.cx.update(|_, cx| {
+        let view = view.read(cx);
+        let (settings, server) = view.gate_models();
+        (settings, server, view.gate_error())
+    });
+    gate.expect(
+        &format!("the server's record of the conversation holds the picked model {when}"),
+        is_model(&server, picked),
+        format!(
+            "store: the server's record of the conversation (registeredConversations in the history read); it holds model {server:?}; picked {picked:?}; the chat's settings hold {settings:?}; history error {error:?}"
+        ),
+    )?;
+    gate.expect(
+        &format!("the chat's settings, read from that record, hold the picked model {when}"),
+        is_model(&settings, picked),
+        format!(
+            "store: the chat's settings (its config, which seeds the composer); they hold model {settings:?}; picked {picked:?}; the server's record holds {server:?}; history error {error:?}"
+        ),
+    )?;
+    gate.chip_shows(picked, when)
+}
+
+/// Leave the chat and come back, as a person does: its tab's close button,
+/// then its sidebar row. The view is let go with the tab, so the chat opens
+/// in a new one, seeded only from what is saved.
+fn reopen(
+    gate: &mut Gate,
+    view: Entity<CloudConversation>,
+) -> Result<Entity<CloudConversation>, String> {
+    let shell = gate.shell.clone();
+    let target = gate.cx.update(|_, cx| view.read(cx).target.clone());
+    let closed_view = view.entity_id();
+    let front = |gate: &mut Gate| {
+        gate.cx
+            .update(|_, cx| shell.read(cx).chat(cx).front.cloud().cloned())
+    };
+    // The close button waits while the account scope settles, as it does
+    // for a person; press it again then.
+    let mut pressed = Instant::now() - Duration::from_secs(60);
+    gate.wait_clean(
+        "the chat's tab closes and the chat leaves the front",
         Duration::from_secs(60),
         |gate| {
-            let (chat, model) = gate.chat_model();
-            match model {
-                Some(model) if same_model(&model, &next) => Ok(model),
-                model => Err(format!(
-                    "chat {chat:?} records model {model:?}; picked {next:?}; before the change {before:?}"
-                )),
+            if front(gate).as_ref() != Some(&view) {
+                return Ok(());
             }
+            if pressed.elapsed() > Duration::from_secs(5) {
+                pressed = Instant::now();
+                shell.update(gate.cx, |shell, cx| {
+                    shell.close_strip_tab(&target.initial_session, cx)
+                });
+            }
+            Err(format!(
+                "conversation {} is still in front; its strip shows tabs {:?}",
+                target.initial_session,
+                gate.cx
+                    .update(|_, cx| shell.read(cx).front_strip(cx).map(|front| front.strip.open))
+            ))
         },
     )?;
-    gate.note(format!("the chat records {recorded:?} for the new turn"));
-    Ok(())
+    drop(view);
+    gate.tick();
+    let mut opened = Instant::now() - Duration::from_secs(60);
+    let reopened = gate.wait_clean(
+        "the chat opens again from its sidebar row",
+        Duration::from_secs(120),
+        |gate| {
+            if let Some(view) = front(gate) {
+                let session = gate
+                    .cx
+                    .update(|_, cx| view.read(cx).target.initial_session.clone());
+                return if session == target.initial_session {
+                    Ok(view)
+                } else {
+                    Err(format!(
+                        "the row opened conversation {session}, not {}",
+                        target.initial_session
+                    ))
+                };
+            }
+            let listed = gate.cx.update(|_, cx| {
+                shell
+                    .read(cx)
+                    .cloud_sidebar_row(&target.workspace, cx)
+                    .is_some()
+            });
+            if listed && opened.elapsed() > Duration::from_secs(10) {
+                opened = Instant::now();
+                shell.update(gate.cx, |shell, cx| {
+                    shell.open_cloud_workspace(&target.workspace, cx)
+                });
+            }
+            Err(format!(
+                "the chat is not in front; its sidebar row is listed: {listed}"
+            ))
+        },
+    )?;
+    let new_view = reopened.entity_id() != closed_view;
+    gate.note(format!(
+        "reopened conversation {} in a new view: {new_view}",
+        target.initial_session
+    ));
+    if new_view {
+        // Opening reads the saved history by itself.
+        history_read(gate, &reopened, "in the reopened chat")?;
+    } else {
+        // The app kept the view (its turn was still settling): read again.
+        reread_history(gate, &reopened, "in the reopened chat")?;
+    }
+    Ok(reopened)
 }
 
 /// Flow 12.
 pub(super) fn cloud_chat_model_change(gate: &mut Gate) -> Result<(), String> {
-    on_cloud_chat(gate, |gate, _| {
+    on_cloud_chat(gate, |gate, chat| {
         gate.delivered("the first reply")?;
-        model_change(gate)
+        model_change(gate, Some(chat))
     })
 }
 
@@ -197,7 +512,7 @@ pub(super) fn intern_model_change(gate: &mut Gate) -> Result<(), String> {
     let id = intern::create(gate, INTERN_PURPOSE)?;
     let checked = everyday::kickoff(gate, &id)
         .and_then(|()| gate.delivered("the kickoff and the answered question"))
-        .and_then(|()| model_change(gate));
+        .and_then(|()| model_change(gate, None));
     let deleted = delete_intern(gate, &id);
     checked.and(deleted)
 }
@@ -388,8 +703,7 @@ pub(super) fn models_while_asleep(gate: &mut Gate) -> Result<(), String> {
     on_cloud_chat(gate, models_asleep)
 }
 
-fn models_asleep(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), String> {
-    let chat = chat.clone();
+fn models_asleep(gate: &mut Gate, chat: Entity<CloudConversation>) -> Result<(), String> {
     // The computer menu's Sleep (it refuses a computer with a draft; the
     // composer is empty after the first message).
     // The menu's Sleep is disabled while the computer finishes an update
@@ -448,7 +762,7 @@ fn models_asleep(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<()
         "{} models listed; computer still asleep: {asleep}",
         rows.len()
     ));
-    model_change(gate)
+    model_change(gate, Some(chat))
 }
 
 /// Flow 17, on a personal cloud Intern: a cloud chat delivers a message

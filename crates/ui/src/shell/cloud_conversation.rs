@@ -1892,6 +1892,28 @@ impl CloudConversation {
             availability.lifecycle, availability.tools, availability.failure
         )
     }
+    /// Read the saved history again, as opening the chat does: the answer
+    /// carries the server's record of this conversation.
+    pub(super) fn gate_reread_history(&mut self, cx: &mut Context<Self>) {
+        self.refresh_history(cx);
+    }
+    /// A fresh history read has been applied and none is running or owed.
+    pub(super) fn gate_history_settled(&self) -> bool {
+        self.history.fresh_received && self.history_read.is_none() && !self.read_again
+    }
+    /// The model in this chat's settings, which seed its composer, and the
+    /// model in the server's record of the conversation as the last history
+    /// read listed it (`registeredConversations`).
+    pub(super) fn gate_models(&self) -> (Option<String>, Option<String>) {
+        let settings = self.config["model"].as_str().map(str::to_owned);
+        let server = self
+            .registered
+            .iter()
+            .find(|chat| chat.id == self.target.initial_session)
+            .and_then(|chat| chat.config.as_ref())
+            .and_then(|config| config.model.clone());
+        (settings, server)
+    }
 }
 
 impl CloudConversation {
