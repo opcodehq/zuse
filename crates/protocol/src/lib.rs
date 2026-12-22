@@ -103,6 +103,7 @@ pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub mod message_attachments;
+pub mod message_budget;
 
 pub mod browser_drafts;
 pub mod browser_link;
@@ -134,6 +135,7 @@ pub mod keybindings;
 pub mod list_delta;
 pub mod simulators;
 pub mod slack;
+pub mod submit;
 
 pub mod computer_tasks;
 pub mod workspace_automation;

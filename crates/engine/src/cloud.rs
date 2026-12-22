@@ -310,6 +310,53 @@ impl TaskRejection {
     }
 }
 
+/// What a message's failed request means for the message.
+pub(crate) enum MessageFailure {
+    /// Final: nothing was admitted. A sentence to show.
+    Refused(String),
+    /// Its computer takes it once it has updated.
+    ComputerUpdating,
+    /// A server from before message records wants a lost message reviewed.
+    ReviewFirst,
+    /// It may or may not have been admitted; the same request is safe.
+    NoAnswer,
+}
+/// Anything not known to be final reads as unanswered: sending the same
+/// request again never makes a second message.
+pub(crate) fn message_failure(error: &anyhow::Error) -> MessageFailure {
+    use zuse_protocol::cloud_runtime_updates::{CODEX_UPDATING, RUNTIME_UPDATING};
+    if error
+        .downcast_ref::<unknown_outcome::UnknownOutcome>()
+        .is_some()
+    {
+        return MessageFailure::ReviewFirst;
+    }
+    if let Some(TaskRejection(message)) = error.downcast_ref::<TaskRejection>() {
+        return match *message {
+            RUNTIME_UPDATING | CODEX_UPDATING => MessageFailure::ComputerUpdating,
+            code if runtime_update::rejection(code).is_some() => MessageFailure::Refused(
+                "This computer needs an update before it can take this message. Update the computer, then send it again."
+                    .into(),
+            ),
+            message => MessageFailure::Refused(message.into()),
+        };
+    }
+    match error.downcast_ref::<CloudHttpFailure>() {
+        Some(CloudHttpFailure(status, code))
+            if status.is_client_error()
+                && !matches!(status.as_u16(), 401 | 408 | 429)
+                // It registers the conversation a moment after it starts.
+                && code.as_deref() != Some("cloud_task_session_not_registered") =>
+        {
+            MessageFailure::Refused(task_commands::action_failure_message(
+                code.as_deref().unwrap_or_default(),
+                &failure_log::reason(error),
+            ))
+        }
+        _ => MessageFailure::NoAnswer,
+    }
+}
+
 /// What a rejected cloud message or attachment means for the user.
 fn task_rejection(code: &str) -> Option<&'static str> {
     Some(match code {

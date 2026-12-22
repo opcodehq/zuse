@@ -19,6 +19,8 @@ pub(super) struct Manager {
 struct Mode {
     v2: bool,
     queue_selection_version: u32,
+    /// Whether it keeps a record of every message (0: it doesn't).
+    record_version: u32,
     /// Most files one message may carry on this server.
     attachment_limit: usize,
 }
@@ -29,6 +31,7 @@ impl Mode {
                 && metadata["commandAdmissionVersion"] == wire::VERSION,
             queue_selection_version: metadata["queueRunSelectionVersion"].as_u64().unwrap_or(0)
                 as u32,
+            record_version: metadata["messageRecordVersion"].as_u64().unwrap_or(0) as u32,
             attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
                 &metadata[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
             ),
@@ -815,6 +818,129 @@ pub(super) fn computer_file_call(name: &str, p: &Value) -> bool {
         _ => false,
     }
 }
+/// How a computer's server takes commands, read at most every ten seconds.
+async fn mode(
+    api: &CloudApi,
+    auth: &Auth,
+    token: &str,
+    account: &str,
+    organization: Option<&str>,
+    workspace: &str,
+) -> Result<Mode> {
+    let key = (
+        account.to_owned(),
+        organization.map(str::to_owned),
+        workspace.to_owned(),
+    );
+    if let Some(mode) = api.task_commands.cached(&key) {
+        return Ok(mode);
+    }
+    let metadata = api
+        .request_scoped(
+            token,
+            &["v1", "cloud", "workspaces", workspace],
+            None,
+            organization,
+            &[],
+        )
+        .await?;
+    scoped(auth, account, organization)?;
+    let metadata = metadata.get("workspace").unwrap_or(&metadata);
+    let mode = Mode::from_metadata(metadata);
+    ensure!(
+        mode.v2
+            || metadata["commandDeliveryMode"].is_null()
+            || metadata["commandDeliveryMode"] == "mailbox-v1",
+        "Cloud command mode is unsupported. Reopen this computer."
+    );
+    api.task_commands.remember(key, mode);
+    Ok(mode)
+}
+impl CloudApi {
+    /// The message records `place`'s server keeps; 0 from before it kept any.
+    pub(crate) async fn message_record_version(
+        &self,
+        auth: &Auth,
+        place: &zuse_protocol::submit::CloudPlace,
+    ) -> Result<u32> {
+        let organization = place.organization_id.as_deref();
+        let token = auth.access_token().await?;
+        scoped(auth, &place.account_id, organization)?;
+        let mode = mode(
+            self,
+            auth,
+            &token,
+            &place.account_id,
+            organization,
+            &place.workspace_id,
+        )
+        .await?;
+        if !mode.v2 {
+            return Err(super::TaskRejection(
+                "This computer does not support server-admitted commands. Reopen its current configuration.",
+            )
+            .into());
+        }
+        Ok(mode.record_version)
+    }
+    /// A conversation as its server keeps it, with its recent messages.
+    pub(crate) async fn message_history(
+        &self,
+        auth: &Auth,
+        place: &zuse_protocol::submit::CloudPlace,
+        session: &str,
+    ) -> Result<Value> {
+        let organization = place.organization_id.as_deref();
+        let token = auth.access_token().await?;
+        scoped(auth, &place.account_id, organization)?;
+        self.request_scoped(
+            &token,
+            &[
+                "v1",
+                "cloud",
+                "workspaces",
+                &place.workspace_id,
+                "sessions",
+                session,
+                "task-history",
+            ],
+            None,
+            organization,
+            &[],
+        )
+        .await
+    }
+}
+/// One change to a waiting message, answered as a chat on this device does.
+pub(crate) async fn act(
+    api: Arc<CloudApi>,
+    auth: Auth,
+    place: &zuse_protocol::submit::CloudPlace,
+    method: &str,
+    params: Value,
+) -> Result<Value, zuse_rpc::RpcError> {
+    use futures::StreamExt;
+    let reply = maybe_forward(
+        api,
+        auth,
+        place.account_id.clone(),
+        place.organization_id.clone(),
+        place.workspace_id.clone(),
+        method,
+        params,
+        0,
+    )
+    .await?;
+    match reply {
+        Some(zuse_rpc::RpcReply::Value(value)) => Ok(value),
+        Some(zuse_rpc::RpcReply::Stream(mut stream)) => {
+            Ok(stream.next().await.unwrap_or_default()["ok"].take())
+        }
+        _ => Err(zuse_rpc::RpcError::Failed(
+            "This computer can't change waiting messages.".into(),
+        )),
+    }
+}
 /// Called before acquiring an execution environment. A sleeping guest stays asleep.
 pub(super) async fn maybe_forward(
     api: Arc<CloudApi>,
@@ -856,15 +982,7 @@ pub(super) async fn maybe_forward(
     let run=async {
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
-        let mode_key=(account.clone(),organization.clone(),workspace.clone());
-        let Mode{v2,queue_selection_version,attachment_limit}=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
-            let metadata=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace],None,organization.as_deref(),&[]).await?;
-            scoped(&auth,&account,organization.as_deref())?;
-            let metadata=metadata.get("workspace").unwrap_or(&metadata);
-            let mode=Mode::from_metadata(metadata);
-            ensure!(mode.v2||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
-            api.task_commands.remember(mode_key,mode);mode
-        };
+        let Mode{v2,queue_selection_version,attachment_limit,..}=mode(&api,&auth,&token,&account,organization.as_deref(),&workspace).await?;
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
             tracing::info!(
@@ -1092,7 +1210,7 @@ fn retry_starting_steer(
 /// The sentence for a failed cloud action. `error` is the server's code (or
 /// the error text when it gave none); `reason` is the stable reason the
 /// sentence always ends with, so a shown or copied failure says what failed.
-fn action_failure_message(error: &str, reason: &str) -> String {
+pub(super) fn action_failure_message(error: &str, reason: &str) -> String {
     let with_reason = |message: &str| {
         if reason.is_empty() || message.contains(reason) {
             message.to_owned()
