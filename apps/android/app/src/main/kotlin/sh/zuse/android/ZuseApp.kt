@@ -12,9 +12,6 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.layout.*
 import androidx.compose.material3.adaptive.navigation.*
@@ -32,7 +29,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -310,6 +306,42 @@ fun PaneHeader(
     }
 }
 
+/** A chat's header: a round back button, the title on the left, and its buttons grouped on the right. */
+@Composable
+fun ChatHeader(
+    title: String,
+    subtitle: String? = null,
+    below: (@Composable () -> Unit)? = null,
+    leading: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Column(Modifier.weight(1f).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)) {
+            Text(
+                title,
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            below?.invoke()
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), content = actions)
+    }
+}
+
 @Composable
 internal fun ChatsPane(
     workspace: WorkspaceViewModel,
@@ -356,16 +388,16 @@ internal fun ChatsPane(
                     leading = { WorkspaceSwitcher(workspace) },
                     actions = {
                         Box {
-                            SmallIcon(Icons.Outlined.MoreHoriz, "Chats menu", { actions = true })
+                            RoundIconButton(ZuseIcons.MoreHorizontal, "Chats menu", { actions = true })
                             ZuseMenu(actions, { actions = false }) {
-                                MenuItem("New chat", Icons.Outlined.Edit, onClick = onNewChat)
+                                MenuItem("New chat", ZuseIcons.PenNewSquare, onClick = onNewChat)
                                 MenuDivider()
                                 MenuItem(
                                     "Computers",
-                                    Icons.Outlined.Computer,
+                                    ZuseIcons.Monitor,
                                     onClick = onComputers,
                                 )
-                                MenuItem("Settings", Icons.Outlined.Settings, onClick = onSettings)
+                                MenuItem("Settings", ZuseIcons.Settings, onClick = onSettings)
                             }
                         }
                     },
@@ -386,7 +418,7 @@ internal fun ChatsPane(
                             ZuseMenu(viewMenu, { viewMenu = false }, alignEnd = false) {
                                 MenuItem(
                                     "All chats",
-                                    Icons.Outlined.ChatBubbleOutline,
+                                    ZuseIcons.ChatRoundLine,
                                     selected = archive == ArchiveFilter.Active && project == null,
                                 ) {
                                     workspace.archiveFilter = ArchiveFilter.Active
@@ -394,7 +426,7 @@ internal fun ChatsPane(
                                 }
                                 MenuItem(
                                     "Archived",
-                                    Icons.Outlined.Archive,
+                                    ZuseIcons.ArchiveMinimalistic,
                                     selected = archive == ArchiveFilter.Archived,
                                 ) {
                                     workspace.archiveFilter = ArchiveFilter.Archived
@@ -410,7 +442,7 @@ internal fun ChatsPane(
                                     .forEach { name ->
                                         MenuItem(
                                             name,
-                                            Icons.Outlined.FolderOpen,
+                                            ZuseIcons.FolderOpen,
                                             selected = project == name,
                                         ) {
                                             project = name
@@ -562,7 +594,7 @@ private fun WorkspaceSwitcher(workspace: WorkspaceViewModel) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.size(16.dp))
         }
         ZuseMenu(open, { open = false }, alignEnd = false) {
             workspace.accountWorkspaces.forEach { row ->
@@ -603,18 +635,18 @@ private fun PlaceSwitcher(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Icon(Icons.Outlined.ExpandMore, null, Modifier.padding(start = 2.dp).size(18.dp))
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.padding(start = 2.dp).size(18.dp))
         }
         ZuseMenu(open, { open = false }) {
-            MenuItem("All computers", Icons.Outlined.Devices, selected = filter == null) {
+            MenuItem("All computers", ZuseIcons.Monitor, selected = filter == null) {
                 workspace.placeFilter = null
             }
             MenuDivider()
             places.forEach { (key, name) ->
                 MenuItem(
                     name,
-                    if (key == WorkspaceViewModel.CLOUD_PLACE) Icons.Outlined.CloudQueue
-                    else Icons.Outlined.Laptop,
+                    if (key == WorkspaceViewModel.CLOUD_PLACE) ZuseIcons.Cloud
+                    else ZuseIcons.Laptop,
                     selected = key == filter,
                 ) {
                     workspace.placeFilter = key
@@ -632,7 +664,7 @@ private fun HomeBanner(workspace: WorkspaceViewModel) {
     QuietBanner(
         if (unreachable.size == 1) "Can’t reach ${unreachable.first()}"
         else "Can’t reach ${unreachable.size} computers",
-        icon = Icons.Outlined.CloudOff,
+        icon = ZuseIcons.WifiOff,
         action = "Retry",
         onAction = { workspace.refreshHome() },
     )
@@ -700,7 +732,7 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Outlined.FolderOpen,
+            ZuseIcons.FolderOpen,
             null,
             Modifier.size(22.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -715,7 +747,7 @@ private fun ProjectHeader(title: String, place: String?, folded: Boolean, toggle
             overflow = TextOverflow.Ellipsis,
         )
         Icon(
-            if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+            if (folded) ZuseIcons.AltArrowRight else ZuseIcons.AltArrowDown,
             null,
             Modifier.padding(start = 6.dp).size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -769,7 +801,7 @@ internal fun ChatListRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Outlined.CallSplit,
+            ZuseIcons.GitBranch,
             null,
             Modifier.size(22.dp).padding(3.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -799,8 +831,8 @@ internal fun ChatListRow(
                     )
             )
         Icon(
-            if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) Icons.Outlined.CloudQueue
-            else Icons.Outlined.Computer,
+            if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) ZuseIcons.Cloud
+            else ZuseIcons.Monitor,
             if (row.placeKey == WorkspaceViewModel.CLOUD_PLACE) "Zuse Cloud"
             else "Runs on your computer",
             Modifier.padding(horizontal = 6.dp).size(14.dp),
@@ -850,7 +882,7 @@ private fun CloudChatListRow(workspace: WorkspaceViewModel, row: ChatRow, select
             )
         ZuseMenu(menu, { menu = false }) {
             if (pending != null)
-                MenuItem("Retry ${pending.title.lowercase()} request", Icons.Outlined.Refresh) {
+                MenuItem("Retry ${pending.title.lowercase()} request", ZuseIcons.Refresh) {
                     menu = false
                     request(pending)
                 }
@@ -859,10 +891,10 @@ private fun CloudChatListRow(workspace: WorkspaceViewModel, row: ChatRow, select
                     MenuItem(
                         action.title,
                         when (action) {
-                            CloudWorkspaceAction.Pause -> Icons.Outlined.Pause
-                            CloudWorkspaceAction.Resume -> Icons.Outlined.PowerSettingsNew
-                            CloudWorkspaceAction.Archive -> Icons.Outlined.Archive
-                            CloudWorkspaceAction.Unarchive -> Icons.Outlined.Unarchive
+                            CloudWorkspaceAction.Pause -> ZuseIcons.Pause
+                            CloudWorkspaceAction.Resume -> ZuseIcons.ActionPlay
+                            CloudWorkspaceAction.Archive -> ZuseIcons.ArchiveMinimalistic
+                            CloudWorkspaceAction.Unarchive -> ZuseIcons.ArchiveUpMinimalistic
                         },
                         destructive = action == CloudWorkspaceAction.Archive,
                     ) {
@@ -873,27 +905,18 @@ private fun CloudChatListRow(workspace: WorkspaceViewModel, row: ChatRow, select
         }
     }
     confirming?.let { action ->
-        AlertDialog(
-            onDismissRequest = { confirming = null },
-            title = { Text(if (action == CloudWorkspaceAction.Archive) "Archive cloud workspace?" else "Pause cloud workspace?") },
-            text = {
-                Text(
-                    if (action == CloudWorkspaceAction.Archive)
-                        "The workspace will stop and move to Archived. Available archives can be restored later."
-                    else "Active agent and terminal work may be interrupted. You can wake this workspace later."
-                )
+        ZuseConfirm(
+            if (action == CloudWorkspaceAction.Archive) "Archive cloud workspace?" else "Pause cloud workspace?",
+            if (action == CloudWorkspaceAction.Archive)
+                "The workspace will stop and move to Archived. Available archives can be restored later."
+            else "Active agent and terminal work may be interrupted. You can wake this workspace later.",
+            action.title,
+            onConfirm = {
+                confirming = null
+                chat?.let { workspace.requestCloudAction(it, action) }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirming = null
-                        chat?.let { workspace.requestCloudAction(it, action) }
-                    }
-                ) {
-                    Text(action.title, color = if (action == CloudWorkspaceAction.Archive) MaterialTheme.colorScheme.error else Color.Unspecified)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
+            onDismiss = { confirming = null },
+            destructive = action == CloudWorkspaceAction.Archive,
         )
     }
 }
@@ -910,7 +933,7 @@ private fun ConnectEmptyState(onPair: () -> Unit, onSignIn: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.Outlined.Laptop,
+                ZuseIcons.Laptop,
                 null,
                 Modifier.size(28.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -992,61 +1015,37 @@ private fun ConversationPane(
     val chat = workspace.pagerChat
     var actions by remember { mutableStateOf(false) }
     var pages by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
     var renaming by remember(session?.id) { mutableStateOf(false) }
     var archiving by remember(session?.id) { mutableStateOf(false) }
     var chatTitle by remember(session?.id) { mutableStateOf(session?.title.orEmpty()) }
     if (session != null && renaming)
-        AlertDialog(
-            onDismissRequest = { if (!workspace.chatActionBusy) renaming = false },
-            title = { Text("Rename chat") },
-            text = {
-                OutlinedTextField(
-                    chatTitle,
-                    { chatTitle = it },
-                    label = { Text("Chat title") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled =
-                        !workspace.chatActionBusy &&
-                            chatTitle.isNotBlank() &&
-                            chatTitle.length <= 500,
-                    onClick = { workspace.renameChat(session, chatTitle) { renaming = false } },
-                ) {
-                    Text("Save name")
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !workspace.chatActionBusy, onClick = { renaming = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
+        ZuseConfirm(
+            "Rename chat",
+            null,
+            "Save",
+            onConfirm = { workspace.renameChat(session, chatTitle) { renaming = false } },
+            onDismiss = { renaming = false },
+            destructive = false,
+            busy = workspace.chatActionBusy,
+            confirmEnabled = chatTitle.isNotBlank() && chatTitle.length <= 500,
+        ) {
+            GroupedField(chatTitle, { chatTitle = it }, "Chat title")
+        }
     if (session != null && archiving)
-        AlertDialog(
-            onDismissRequest = { if (!workspace.chatActionBusy) archiving = false },
-            title = { Text("Archive chat?") },
-            text = { Text("You can restore this chat from Archived chats in Settings.") },
-            confirmButton = {
-                TextButton(
-                    enabled = !workspace.chatActionBusy,
-                    onClick = {
-                        workspace.setChatArchived(session, true) {
-                            archiving = false
-                            onBack()
-                        }
-                    },
-                ) {
-                    Text("Archive")
+        ZuseConfirm(
+            "Archive chat",
+            "You can restore it from Archived chats in Settings.",
+            "Archive",
+            onConfirm = {
+                workspace.setChatArchived(session, true) {
+                    archiving = false
+                    onBack()
                 }
             },
-            dismissButton = {
-                TextButton(enabled = !workspace.chatActionBusy, onClick = { archiving = false }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { archiving = false },
+            destructive = false,
+            busy = workspace.chatActionBusy,
         )
     // A finished turn may have renamed the chat; refresh the list behind it quietly.
     LaunchedEffect(workspace.activeTurnId == null) {
@@ -1065,25 +1064,27 @@ private fun ConversationPane(
     // A thread opened on its Intern's stack goes back to the Intern.
     BackHandler(workspace.interns.returnsTo != null) { workspace.interns.back() }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
-        PaneHeader(
-            session?.title ?: "Zuse",
-            if (session != null)
-                listOfNotNull(
-                        workspace.composerContext,
-                        session.branch,
-                        if (BuildConfig.DEBUG && workspace.status.startsWith("Preview"))
-                            "Sample data"
-                        else null,
-                    )
-                    .joinToString(" · ")
-                    .ifEmpty { null }
-            else null,
+        ChatHeader(
+            title = session?.title?.ifBlank { null } ?: if (session != null) "Chat" else "Zuse",
+            subtitle =
+                if (session != null)
+                    listOfNotNull(
+                            workspace.composerContext,
+                            session.branch,
+                            if (BuildConfig.DEBUG && workspace.status.startsWith("Preview"))
+                                "Sample data"
+                            else null,
+                        )
+                        .joinToString(" · ")
+                        .ifEmpty { null }
+                else null,
             below =
                 if (chat != null) {
                     {
                         Box {
                             val deck = workspace.panes.deck(chat.id)
-                            ChatPageDots(deck.pageIds.size, deck.focusIndex) { pages = true }
+                            if (deck.pageIds.size > 2)
+                                ChatPageDots(deck.pageIds.size, deck.focusIndex) { pages = true }
                             ChatPagesMenu(workspace, chat, pages) { pages = false }
                         }
                     }
@@ -1091,84 +1092,92 @@ private fun ConversationPane(
             leading = {
                 val under = workspace.interns.returnsTo
                 if (under != null)
-                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to ${under.title}", { workspace.interns.back() })
+                    RoundIconButton(ZuseIcons.ArrowLeft, "Back to ${under.title}", { workspace.interns.back() })
                 else if (showBack)
-                    SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack)
+                    RoundIconButton(ZuseIcons.ArrowLeft, "Back to chats", onBack)
             },
-            actions = {
-                if (overview != null)
-                    SmallIcon(
-                        Icons.Outlined.VerticalSplit,
-                        if (overview) "Hide overview" else "Show overview",
-                        toggleOverview,
-                    )
-                Box {
-                    SmallIcon(Icons.Outlined.MoreHoriz, "Chat actions", { actions = true })
-                    ZuseMenu(actions, { actions = false }) {
-                        MenuItem(
-                            "New chat",
-                            Icons.Outlined.Edit,
-                            enabled =
-                                workspace.connected ||
-                                    workspace.signedIn ||
-                                    (BuildConfig.DEBUG && session?.id == "preview-session"),
-                            onClick = onNewChat,
-                        )
-                        if (chat != null)
-                            MenuItem(
-                                "Review changes",
-                                Icons.Outlined.Difference,
-                                enabled = workspace.connected,
-                                onClick = {
-                                    workspace.panes.open(chat.id, ChatPaneKind.Changes, title = "Changes")
-                                },
-                            )
-                        if (workspace.source != null)
-                            MenuItem(
-                                "Reconnect",
-                                Icons.Outlined.Refresh,
-                                detail = workspace.sourceLabel,
-                                onClick = workspace::reconnect,
-                            )
-                        if (session != null && workspace.canManageChats) {
-                            MenuDivider()
-                            MenuItem(
-                                "Rename chat",
-                                Icons.Outlined.DriveFileRenameOutline,
-                                enabled = !workspace.chatActionBusy,
-                            ) {
+        ) {
+            if (overview != null)
+                RoundIconButton(
+                    ZuseIcons.SplitColumns,
+                    if (overview) "Hide overview" else "Show overview",
+                    toggleOverview,
+                )
+            JoinedButtons {
+                if (chat != null) JoinedIconButton(ZuseIcons.Plus, "Open a pane", Joined.Start, { opening = true })
+                JoinedIconButton(
+                    ZuseIcons.MoreHorizontal,
+                    "Chat actions",
+                    if (chat != null) Joined.End else Joined.Alone,
+                    { actions = true },
+                )
+            }
+        }
+        if (opening && chat != null) OpenPaneSheet(workspace, chat) { opening = false }
+        if (actions)
+            ZuseSheet(session?.title?.ifBlank { null } ?: "Chat", { actions = false }) {
+                val close = { actions = false }
+                GroupedSection {
+                    GroupedRow(
+                        "New chat",
+                        ZuseIcons.PenNewSquare,
+                        enabled =
+                            workspace.connected ||
+                                workspace.signedIn ||
+                                (BuildConfig.DEBUG && session?.id == "preview-session"),
+                    ) {
+                        close()
+                        onNewChat()
+                    }
+                    if (chat != null)
+                        GroupedRow("Changes", ZuseIcons.DiffPlusMinus, chevron = true, enabled = workspace.connected) {
+                            close()
+                            workspace.panes.open(chat.id, ChatPaneKind.Changes, title = "Changes")
+                        }
+                    if (workspace.source != null)
+                        GroupedRow("Reconnect", ZuseIcons.Refresh, value = workspace.sourceLabel) {
+                            close()
+                            workspace.reconnect()
+                        }
+                }
+                if (session != null) {
+                    val clipboard = LocalClipboardManager.current
+                    GroupedSection {
+                        if (workspace.canManageChats)
+                            GroupedRow("Rename", ZuseIcons.Pen, enabled = !workspace.chatActionBusy) {
+                                close()
                                 chatTitle = session.title
                                 renaming = true
                             }
-                            MenuItem(
-                                "Archive chat",
-                                Icons.Outlined.Archive,
-                                destructive = true,
-                                enabled = !workspace.chatActionBusy,
-                            ) {
-                                archiving = true
-                            }
-                        }
-                        val level = access
-                        if (session != null && level != null) {
-                            MenuDivider()
-                            MenuLabel("Permissions · new messages run under this")
-                            AccessLevel.choices(session.providerId).forEach { choice ->
-                                MenuItem(
-                                    AccessLevel.label(choice),
-                                    accessIcon(choice),
-                                    selected = choice == level,
-                                    enabled = workspace.connected,
-                                ) {
-                                    access = choice
-                                    workspace.setAccess(choice, session)
-                                }
-                            }
+                        GroupedRow("Copy title", ZuseIcons.Copy) {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.title))
+                            close()
                         }
                     }
                 }
-            },
-        )
+                val level = access
+                if (session != null && level != null)
+                    GroupedSection("Permissions", "How the agent acts on changes. New messages run under the level you choose.") {
+                        AccessLevel.choices(session.providerId).forEach { choice ->
+                            GroupedRow(
+                                AccessLevel.label(choice),
+                                accessIcon(choice),
+                                selected = choice == level,
+                                enabled = workspace.connected,
+                            ) {
+                                access = choice
+                                workspace.setAccess(choice, session)
+                            }
+                        }
+                    }
+                if (session != null && workspace.canManageChats)
+                    GroupedSection {
+                        GroupedRow("Archive", ZuseIcons.ArchiveMinimalistic, enabled = !workspace.chatActionBusy) {
+                            close()
+                            archiving = true
+                        }
+                    }
+            }
         if (workspace.reconnecting)
             QuietBanner(
                 "Reconnecting to ${workspace.sourceLabel}…",
@@ -1490,7 +1499,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.ArrowDownward, "Scroll to latest message", Modifier.size(18.dp))
+                            Icon(ZuseIcons.ArrowDown, "Scroll to latest message", Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1536,7 +1545,7 @@ private fun TurnFooterRow(footer: TurnFooter, openChanges: (() -> Unit)?) {
                     modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
-                        if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        if (copied) ZuseIcons.Check else ZuseIcons.Copy,
                         if (copied) "Copied" else "Copy reply",
                         Modifier.size(13.dp),
                         tint = muted.copy(alpha = .7f),
@@ -1552,7 +1561,7 @@ private fun TurnFooterRow(footer: TurnFooter, openChanges: (() -> Unit)?) {
                     },
                     modifier = Modifier.size(30.dp),
                 ) {
-                    Icon(Icons.Outlined.Share, "Share reply", Modifier.size(13.dp), tint = muted.copy(alpha = .7f))
+                    Icon(ZuseIcons.Upload, "Share reply", Modifier.size(13.dp), tint = muted.copy(alpha = .7f))
                 }
             }
             val time =
@@ -1596,7 +1605,7 @@ private fun TurnChangesCard(footer: TurnFooter, open: (() -> Unit)?) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Outlined.Description, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.Document, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     title,
                     Modifier.weight(1f, fill = false),
@@ -1609,7 +1618,7 @@ private fun TurnChangesCard(footer: TurnFooter, open: (() -> Unit)?) {
                 if (open != null) {
                     if (many) Spacer(Modifier.weight(1f))
                     Icon(
-                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        ZuseIcons.AltArrowRight,
                         null,
                         Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -1716,20 +1725,22 @@ private fun PendingRow(workspace: WorkspaceViewModel, item: PendingMessage) {
                 if (rejected != null) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row {
-            if (rejected != null || item.attempted)
-                TextButton(
-                    onClick = { workspace.flushOutbox(item.id) },
-                    enabled = workspace.synced && !workspace.sending,
-                ) {
-                    Text(if (rejected != null) "Try again" else "Retry same message")
-                }
-            TextButton(
-                onClick = { workspace.removePending(item.id) },
+        JoinedButtons(Modifier.padding(top = 6.dp)) {
+            val retries = rejected != null || item.attempted
+            JoinedButton(
+                "Remove",
+                if (retries) Joined.Start else Joined.Alone,
+                { workspace.removePending(item.id) },
                 enabled = !workspace.sending,
-            ) {
-                Text("Remove")
-            }
+            )
+            if (retries)
+                JoinedButton(
+                    if (rejected != null) "Try again" else "Retry same message",
+                    Joined.End,
+                    { workspace.flushOutbox(item.id) },
+                    tone = ButtonTone.Primary,
+                    enabled = workspace.synced && !workspace.sending,
+                )
         }
     }
 }
@@ -1770,7 +1781,7 @@ private fun ArchiveFilterButton(archive: ArchiveFilter, onArchive: (ArchiveFilte
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             Icon(
-                Icons.Outlined.FilterList,
+                ZuseIcons.SortVertical,
                 null,
                 Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1780,21 +1791,21 @@ private fun ArchiveFilterButton(archive: ArchiveFilter, onArchive: (ArchiveFilte
             MenuLabel("Show")
             MenuItem(
                 "Active",
-                Icons.Outlined.ChatBubbleOutline,
+                ZuseIcons.ChatRoundLine,
                 selected = archive == ArchiveFilter.Active,
             ) {
                 onArchive(ArchiveFilter.Active)
             }
             MenuItem(
                 "Archived",
-                Icons.Outlined.Archive,
+                ZuseIcons.ArchiveMinimalistic,
                 selected = archive == ArchiveFilter.Archived,
             ) {
                 onArchive(ArchiveFilter.Archived)
             }
             MenuItem(
                 "All chats",
-                Icons.Outlined.AllInbox,
+                ZuseIcons.List,
                 selected = archive == ArchiveFilter.All,
             ) {
                 onArchive(ArchiveFilter.All)
@@ -1823,7 +1834,7 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                Icons.Outlined.Archive,
+                ZuseIcons.ArchiveMinimalistic,
                 null,
                 Modifier.size(15.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f),
@@ -1855,19 +1866,19 @@ private fun ArchivedChatRow(workspace: WorkspaceViewModel, row: ChatRow, tagged:
                 )
         }
         ZuseMenu(menu, { menu = false }) {
-            MenuItem("Restore and open", Icons.Outlined.Unarchive) {
+            MenuItem("Restore and open", ZuseIcons.ArchiveUpMinimalistic) {
                 workspace.restoreChat(row, open = true)
             }
-            MenuItem("Restore", Icons.Outlined.Restore) { workspace.restoreChat(row, open = false) }
+            MenuItem("Restore", ZuseIcons.ArchiveUpMinimalistic) { workspace.restoreChat(row, open = false) }
         }
     }
 }
 
 fun accessIcon(level: String): androidx.compose.ui.graphics.vector.ImageVector =
     when (level) {
-        AccessLevel.AUTOMATIC -> Icons.Outlined.Verified
-        AccessLevel.FULL -> Icons.Outlined.Bolt
-        else -> Icons.Outlined.PanTool
+        AccessLevel.AUTOMATIC -> ZuseIcons.AccessAuto
+        AccessLevel.FULL -> ZuseIcons.AccessFull
+        else -> ZuseIcons.AccessAsk
     }
 
 /** A new cloud chat's first message, sent with the request that started it. */

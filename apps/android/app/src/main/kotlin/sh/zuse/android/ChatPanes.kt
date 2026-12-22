@@ -13,10 +13,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.automirrored.outlined.MergeType
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -62,19 +58,19 @@ val ChatPaneKind.defaultTitle: String
 val ChatPaneKind.icon: ImageVector
     get() =
         when (this) {
-            ChatPaneKind.Session -> Icons.Outlined.ChatBubbleOutline
-            ChatPaneKind.Threads -> Icons.Outlined.Forum
+            ChatPaneKind.Session -> ZuseIcons.ChatRoundLine
+            ChatPaneKind.Threads -> ZuseIcons.ChatRoundLine
             ChatPaneKind.PullRequests,
-            ChatPaneKind.PullRequest -> Icons.AutoMirrored.Outlined.MergeType
-            ChatPaneKind.Issues -> Icons.Outlined.Adjust
-            ChatPaneKind.Terminal -> Icons.Outlined.Terminal
-            ChatPaneKind.Files -> Icons.Outlined.FolderOpen
+            ChatPaneKind.PullRequest -> ZuseIcons.PullRequest
+            ChatPaneKind.Issues -> ZuseIcons.Issue
+            ChatPaneKind.Terminal -> ZuseIcons.Terminal
+            ChatPaneKind.Files -> ZuseIcons.FolderOpen
             ChatPaneKind.Docs,
-            ChatPaneKind.Document -> Icons.Outlined.Description
-            ChatPaneKind.Overview -> Icons.Outlined.Bolt
-            ChatPaneKind.Changes -> Icons.Outlined.Difference
-            ChatPaneKind.File -> Icons.AutoMirrored.Outlined.Article
-            ChatPaneKind.Subagent -> Icons.Outlined.Groups
+            ChatPaneKind.Document -> ZuseIcons.Document
+            ChatPaneKind.Overview -> ZuseIcons.ToolIntern
+            ChatPaneKind.Changes -> ZuseIcons.DiffPlusMinus
+            ChatPaneKind.File -> ZuseIcons.Document
+            ChatPaneKind.Subagent -> ZuseIcons.SummaryAgents
         }
 
 /** Everything a chat's panes need from the chat page that hosts them. */
@@ -399,7 +395,7 @@ private fun paneScale(magnification: Float?, overview: Boolean, small: Float): F
 /** The name and icon under a card in the overview. The picker has none. */
 private fun paneLabel(page: ChatPanePage, chat: Session): Pair<String, ImageVector>? =
     when (page) {
-        ChatPanePage.Main -> chat.title.ifBlank { "Chat" } to Icons.Outlined.ChatBubbleOutline
+        ChatPanePage.Main -> chat.title.ifBlank { "Chat" } to ZuseIcons.ChatRoundLine
         is ChatPanePage.Pane -> page.pane.title.ifBlank { page.pane.kind.defaultTitle } to page.pane.kind.icon
         ChatPanePage.Selection -> null
     }
@@ -560,19 +556,19 @@ fun ChatPagesMenu(workspace: WorkspaceViewModel, chat: Session, expanded: Boolea
         deck.pages.forEach { page ->
             val (title, icon) =
                 when (page) {
-                    ChatPanePage.Main -> (chat.title.ifBlank { "Chat" }) to Icons.Outlined.ChatBubbleOutline
+                    ChatPanePage.Main -> (chat.title.ifBlank { "Chat" }) to ZuseIcons.ChatRoundLine
                     is ChatPanePage.Pane -> page.pane.title.ifBlank { page.pane.kind.defaultTitle } to page.pane.kind.icon
-                    ChatPanePage.Selection -> "Open a pane…" to Icons.Outlined.Add
+                    ChatPanePage.Selection -> "Open a pane…" to ZuseIcons.Plus
                 }
             MenuItem(title, icon, selected = page.id == deck.focus) { store.focus(chat.id, page.id) }
         }
         if (deck.pages.size > 1) {
             MenuDivider()
-            MenuItem("All panes", Icons.Outlined.GridView) { store.setOverview(chat.id, true) }
+            MenuItem("All panes", ZuseIcons.AutomationTemplates) { store.setOverview(chat.id, true) }
         }
         deck.focusedPane?.let { pane ->
             MenuDivider()
-            MenuItem("Close ${pane.title.ifBlank { pane.kind.defaultTitle }}", Icons.Outlined.Close) {
+            MenuItem("Close ${pane.title.ifBlank { pane.kind.defaultTitle }}", ZuseIcons.Close) {
                 store.close(chat.id, pane.id)
             }
         }
@@ -581,15 +577,14 @@ fun ChatPagesMenu(workspace: WorkspaceViewModel, chat: Session, expanded: Boolea
 
 // MARK: Picker
 
-/** The last page: the panes this chat can open. */
+/** What a chat can open beside it, and the shells it already has (to reuse before adding one). */
 @Composable
-private fun PaneSelection(scope: ChatPaneScope) {
+private fun paneChoices(scope: ChatPaneScope, load: Boolean): Pair<List<ChatPaneTile>, List<TerminalSessionInfo>> {
     val workspace = scope.workspace
-    // Shells this chat already has, refreshed whenever the picker comes into view.
     var terminals by remember(scope.chatId) { mutableStateOf<List<TerminalSessionInfo>>(emptyList()) }
     val client = workspace.paneClient.takeIf { workspace.connected }
-    LaunchedEffect(client, scope.store.deck(scope.chatId).focus) {
-        if (scope.store.deck(scope.chatId).focus != ChatPaneDeck.SELECTION) return@LaunchedEffect
+    LaunchedEffect(client, load) {
+        if (!load) return@LaunchedEffect
         terminals =
             client?.let { runCatching { TerminalClient(it).list(scope.chatId) }.getOrNull() } ?: emptyList()
     }
@@ -604,6 +599,103 @@ private fun PaneSelection(scope: ChatPaneScope) {
         }
         ChatPaneProviders.tiles.forEach { addAll(it(scope)) }
     }
+    return tiles to terminals
+}
+
+/**
+ * The header's + sheet: every pane this chat can open, sessions first, with the panes already open
+ * listed so one can be brought forward.
+ */
+@Composable
+fun OpenPaneSheet(workspace: WorkspaceViewModel, chat: Session, onDismiss: () -> Unit) {
+    val scope = remember(workspace, chat.id) { ChatPaneScope(workspace, chat) }
+    val (tiles, terminals) = paneChoices(scope, true)
+    var query by remember { mutableStateOf("") }
+    fun shown(title: String) = query.isBlank() || title.contains(query.trim(), ignoreCase = true)
+    val deck = scope.store.deck(chat.id)
+    val internChat = workspace.interns.keepsChat(chat.id)
+    val adding = chat.id in scope.store.addingSession
+    ZuseSheet("Open", onDismiss) {
+        val searchable =
+            tiles.isNotEmpty() || scope.closedSessions.isNotEmpty() || (workspace.addsSessions && !internChat)
+        if (searchable) SheetSearchField(query, { query = it })
+        val opened = deck.pages.filterIsInstance<ChatPanePage.Pane>().filter {
+            shown(it.pane.title.ifBlank { it.pane.kind.defaultTitle })
+        }
+        if (opened.isNotEmpty())
+            GroupedSection("Open now") {
+                opened.forEach { page ->
+                    GroupedRow(
+                        page.pane.title.ifBlank { page.pane.kind.defaultTitle },
+                        page.pane.kind.icon,
+                        selected = page.id == deck.focus,
+                    ) {
+                        scope.store.focus(chat.id, page.id)
+                        onDismiss()
+                    }
+                }
+            }
+        val newSession = workspace.addsSessions && !internChat && shown("New session")
+        val sessions = scope.closedSessions.filter { shown(it.title.ifBlank { "New chat" }) }
+        if (newSession || sessions.isNotEmpty())
+            GroupedSection {
+                if (newSession)
+                    GroupedRow("New session", ZuseIcons.Plus, accent = true, busy = adding, enabled = !adding) {
+                        scope.newSession()
+                        onDismiss()
+                    }
+                sessions.forEach { session ->
+                    GroupedRow(session.title.ifBlank { "New chat" }, ChatPaneKind.Session.icon) {
+                        scope.open(ChatPaneKind.Session, session.id, session.title)
+                        onDismiss()
+                    }
+                }
+            }
+        val choices = tiles.filter { shown(it.title) }
+        if (choices.isNotEmpty())
+            GroupedSection {
+                choices.forEach { tile ->
+                    GroupedRow(tile.title, tile.kind.icon, value = tile.count?.toString(), chevron = true) {
+                        openTile(scope, tile, terminals)
+                        onDismiss()
+                    }
+                }
+            }
+        val allPanes = deck.pages.size > 2 && shown("All panes")
+        if (query.isNotBlank() && opened.isEmpty() && !newSession && sessions.isEmpty() && choices.isEmpty() && !allPanes)
+            Text(
+                "Nothing called “${query.trim()}”.",
+                Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        if (allPanes)
+            GroupedSection {
+                GroupedRow("All panes", ZuseIcons.AutomationTemplates, chevron = true) {
+                    scope.store.setOverview(chat.id, true)
+                    onDismiss()
+                }
+            }
+        if (tiles.isEmpty() && !workspace.connected)
+            Text(
+                "Connect to your computer to open terminals and files beside this chat.",
+                Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+    }
+}
+
+/** The last page: the panes this chat can open. */
+@Composable
+private fun PaneSelection(scope: ChatPaneScope) {
+    val workspace = scope.workspace
+    val internChat = workspace.interns.keepsChat(scope.chatId)
+    // Shells this chat already has, refreshed whenever the picker comes into view.
+    val (tiles, terminals) =
+        paneChoices(scope, scope.store.deck(scope.chatId).focus == ChatPaneDeck.SELECTION)
     LazyColumn(
         Modifier.fillMaxSize().widthIn(max = 560.dp),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
@@ -614,7 +706,7 @@ private fun PaneSelection(scope: ChatPaneScope) {
             item("new-session") {
                 val adding = scope.chatId in scope.store.addingSession
                 PaneTile(
-                    Icons.Outlined.Add,
+                    ZuseIcons.Plus,
                     "New session",
                     accent = true,
                     busy = adding,
@@ -714,7 +806,7 @@ private fun PaneTile(
 
 /** A pane's title row: what it is, its own actions, and a close button. */
 @Composable
-fun PaneTitleBar(pane: ChatPane, onClose: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+fun PaneTitleBar(pane: ChatPane, onClose: () -> Unit, action: (@Composable () -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().height(52.dp).padding(start = 18.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -728,19 +820,14 @@ fun PaneTitleBar(pane: ChatPane, onClose: () -> Unit, actions: @Composable RowSc
             maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis,
         )
-        actions()
-        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-            Box(
-                Modifier.size(30.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.Close,
-                    "Close ${pane.title.ifBlank { pane.kind.defaultTitle }}",
-                    Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        JoinedButtons {
+            action?.invoke()
+            JoinedIconButton(
+                ZuseIcons.Close,
+                "Close ${pane.title.ifBlank { pane.kind.defaultTitle }}",
+                if (action != null) Joined.End else Joined.Alone,
+                onClose,
+            )
         }
     }
 }
@@ -750,11 +837,15 @@ fun PaneTitleBar(pane: ChatPane, onClose: () -> Unit, actions: @Composable RowSc
 private fun ChatPaneContent(scope: ChatPaneScope, pane: ChatPane) {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     Column(Modifier.fillMaxSize()) {
-        PaneTitleBar(pane, { scope.close(pane.id) }) {
-            val link = pane.target
-            if (pane.kind == ChatPaneKind.PullRequest && link != null)
-                SmallIcon(Icons.Outlined.OpenInBrowser, "Open on GitHub", { runCatching { uri.openUri(link) } })
-        }
+        val link = pane.target.takeIf { pane.kind == ChatPaneKind.PullRequest }
+        PaneTitleBar(
+            pane,
+            { scope.close(pane.id) },
+            action =
+                link?.let {
+                    { JoinedIconButton(ZuseIcons.ArrowUpRight, "Open on GitHub", Joined.Start, { runCatching { uri.openUri(it) } }) }
+                },
+        )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val target = pane.target
             val provided = ChatPaneProviders.content[pane.kind]

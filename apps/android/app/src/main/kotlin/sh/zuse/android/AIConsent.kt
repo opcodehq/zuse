@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -116,7 +114,7 @@ fun AIConsentHost(openUri: (Uri) -> Unit) {
                 skipPartiallyExpanded = true,
                 confirmValueChange = { it != SheetValue.Hidden },
             ),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { SheetHandle() },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
@@ -128,7 +126,7 @@ fun AIConsentHost(openUri: (Uri) -> Unit) {
                     .padding(top = 20.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(30.dp))
+                Icon(ZuseIcons.MagicStick3, null, Modifier.size(30.dp))
                 Text(
                     AIConsentText.title,
                     Modifier.semantics { heading() },
@@ -153,36 +151,22 @@ fun AIConsentHost(openUri: (Uri) -> Unit) {
                     )
                 }
             }
-            Column(
-                Modifier.padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = { finish(true) },
+            JoinedButtons(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 16.dp)) {
+                JoinedButton(
+                    "Don’t allow",
+                    Joined.Start,
+                    { finish(false) },
+                    Modifier.weight(1f).heightIn(min = 50.dp),
                     enabled = !answered,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    shape = CircleShape,
-                    colors =
-                        ButtonDefaults.buttonColors(
-                            containerColor = brandFill,
-                            contentColor = Color(0xFF17220B),
-                        ),
-                ) {
-                    Text("Allow", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                }
-                OutlinedButton(
-                    onClick = { finish(false) },
+                )
+                JoinedButton(
+                    "Allow",
+                    Joined.End,
+                    { finish(true) },
+                    Modifier.weight(1f).heightIn(min = 50.dp),
+                    tone = ButtonTone.Primary,
                     enabled = !answered,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    shape = CircleShape,
-                    border = BorderStroke(.5.dp, MaterialTheme.colorScheme.outline),
-                    colors =
-                        ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                ) {
-                    Text("Don’t allow", fontSize = 16.sp)
-                }
+                )
             }
         }
     }
@@ -233,17 +217,16 @@ internal fun PrivacyPage(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Group {
-        NavRow(Icons.Outlined.PanTool, "Privacy policy", chevron = false) {
+        NavRow(ZuseIcons.AutomationSecurity, "Privacy policy", chevron = false) {
             openUri(ZusePages.privacy)
         }
-        InsetDivider()
-        NavRow(Icons.Outlined.Description, "Terms of service", chevron = false) {
+        NavRow(ZuseIcons.Document, "Terms of service", chevron = false) {
             openUri(ZusePages.terms)
         }
     }
     if (workspace.signedIn)
         Group {
-            NavRow(Icons.Outlined.Delete, "Delete account", destructive = true, onClick = deleteAccount)
+            NavRow(ZuseIcons.TrashBinMinimalistic, "Delete account", destructive = true, onClick = deleteAccount)
         }
 }
 
@@ -259,50 +242,37 @@ internal fun DeleteAccountPage(workspace: WorkspaceViewModel) {
     )
     SectionHeader("What is deleted")
     Group {
-        SettingsRow(Icons.Outlined.CloudQueue, "Cloud chats and computers", "Including code that hasn’t been pushed.", chevron = false)
-        InsetDivider()
-        SettingsRow(Icons.Outlined.CreditCard, "Your subscription", "Ends right away. Remaining time and credits are lost.", chevron = false)
-        InsetDivider()
-        SettingsRow(Icons.Outlined.AccountCircle, "Sign-in and connections", "Your account, linked computers, GitHub, Slack and other apps.", chevron = false)
+        SettingsRow(ZuseIcons.Cloud, "Cloud chats and computers", "Including code that hasn’t been pushed.", chevron = false)
+        SettingsRow(ZuseIcons.HardDrive, "Your subscription", "Ends right away. Remaining time and credits are lost.", chevron = false)
+        SettingsRow(ZuseIcons.ToolAgent, "Sign-in and connections", "Your account, linked computers, GitHub, Slack and other apps.", chevron = false)
     }
     SectionHeader("What stays")
     Group {
-        SettingsRow(Icons.Outlined.Laptop, "Your own computers", "Projects and chats on them aren’t touched.", chevron = false)
-        InsetDivider()
-        SettingsRow(Icons.Outlined.ReceiptLong, "Payment records", "Receipts and usage, kept for tax.", chevron = false)
+        SettingsRow(ZuseIcons.Laptop, "Your own computers", "Projects and chats on them aren’t touched.", chevron = false)
+        SettingsRow(ZuseIcons.Document, "Payment records", "Receipts and usage, kept for tax.", chevron = false)
     }
-    Button(
-        onClick = { confirming = true },
+    JoinedButton(
+        "Delete account",
+        Joined.Alone,
+        { confirming = true },
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        tone = ButtonTone.Destructive,
         enabled = !deleting && workspace.signedIn,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-        colors =
-            ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.error,
-            ),
-    ) {
-        Text(if (deleting) "Deleting…" else "Delete account")
-    }
+        busy = deleting,
+    )
     workspace.accountDeletionFailure?.let {
         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     if (confirming)
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("Delete your account?") },
-            text = { Text("Everything in it is deleted for good.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirming = false
-                        workspace.deleteAccount()
-                    }
-                ) {
-                    Text("Delete account", color = MaterialTheme.colorScheme.error)
-                }
+        ZuseConfirm(
+            "Delete your account?",
+            "Everything in it is deleted for good.",
+            "Delete account",
+            onConfirm = {
+                confirming = false
+                workspace.deleteAccount()
             },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+            onDismiss = { confirming = false },
         )
 }
 
@@ -310,10 +280,10 @@ internal fun DeleteAccountPage(workspace: WorkspaceViewModel) {
 @Composable
 internal fun AccountDeletedAlert(workspace: WorkspaceViewModel) {
     if (!workspace.accountDeleted) return
-    AlertDialog(
-        onDismissRequest = { workspace.accountDeleted = false },
-        title = { Text("Your account is being deleted") },
-        text = { Text("You’re signed out. Clearing your cloud computers can take a little while.") },
-        confirmButton = { TextButton(onClick = { workspace.accountDeleted = false }) { Text("OK") } },
-    )
+    ZuseNotice(
+        "Your account is being deleted",
+        "You’re signed out. Clearing your cloud computers can take a little while.",
+    ) {
+        workspace.accountDeleted = false
+    }
 }

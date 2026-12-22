@@ -9,9 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -168,7 +165,7 @@ fun CloudLaunchPane(
         PaneHeader(
             "New chat",
             leading = {
-                if (showBack) SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to chats", onBack, !cloud.busy)
+                if (showBack) RoundIconButton(ZuseIcons.ArrowLeft, "Back to chats", onBack, !cloud.busy)
             },
         )
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -195,8 +192,8 @@ fun CloudLaunchPane(
         }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             cloud.failure?.let { LaunchNotice(it, failed = true) }
-            if (needsConnection) LaunchNotice(cloud.connectHint(agent), Icons.Outlined.Computer)
-            blocker?.let { LaunchNotice(it, Icons.Outlined.WarningAmber) }
+            if (needsConnection) LaunchNotice(cloud.connectHint(agent), ZuseIcons.Monitor)
+            blocker?.let { LaunchNotice(it, ZuseIcons.DangerTriangle) }
             // Saved before it is sent, a message only failed once nothing is sending it.
             if (pending && !cloud.busy)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -224,9 +221,9 @@ fun CloudLaunchPane(
                         cloud.projects.isEmpty() -> "Connect a repository"
                         else -> "Choose a repository"
                     }
-            SetupChip(Icons.Outlined.FolderOpen, title, enabled = !locked, label = "Repository") { sheet = "repository" }
+            SetupChip(ZuseIcons.FolderOpen, title, enabled = !locked, label = "Repository") { sheet = "repository" }
             if (selectedProject != null && branch.isNotEmpty() && branch != selectedProject.defaultBranch)
-                SetupChip(Icons.Outlined.CallSplit, branch, enabled = !locked, label = "Branch") { sheet = "add" }
+                SetupChip(ZuseIcons.GitBranch, branch, enabled = !locked, label = "Branch") { sheet = "add" }
         }
         Box(Modifier.fillMaxWidth().imePadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)) {
             ComposerFrame(
@@ -244,7 +241,7 @@ fun CloudLaunchPane(
                         }
                 },
                 leadingAction = {
-                    SmallIcon(Icons.Outlined.Add, "Add files and options", { sheet = "add" }, !locked)
+                    SmallIcon(ZuseIcons.Plus, "Add files and options", { sheet = "add" }, !locked)
                     if (runtimeMode != AccessLevel.ASK)
                         Icon(
                             accessIcon(runtimeMode),
@@ -364,12 +361,12 @@ private fun CloudRepositorySheet(
         sheetMaxWidth = 560.dp,
         dragHandle = { SheetHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.72f).padding(horizontal = 16.dp).imePadding()) {
             PaneHeader(
                 if (adding) "Connect a repository" else "Repository",
-                actions = { SmallIcon(Icons.Outlined.Close, "Close repositories", onClose) },
+                actions = { RoundIconButton(ZuseIcons.Close, "Close repositories", onClose, size = 32.dp) },
             )
             if (adding) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -403,7 +400,7 @@ private fun CloudRepositorySheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(Icons.Outlined.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(ZuseIcons.Folder, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             title,
                             Modifier.weight(1f),
@@ -411,7 +408,7 @@ private fun CloudRepositorySheet(
                             maxLines = 1,
                             overflow = TextOverflow.MiddleEllipsis,
                         )
-                        if (on) Icon(Icons.Outlined.Check, "Selected", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                        if (on) Icon(ZuseIcons.Check, "Selected", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 item("add") {
@@ -425,7 +422,7 @@ private fun CloudRepositorySheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(ZuseIcons.Plus, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Connect a repository", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -455,10 +452,10 @@ private fun CloudOptionsSheet(
         onDismissRequest = onClose,
         sheetMaxWidth = 560.dp,
         dragHandle = { SheetHandle() },
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp).imePadding()) {
-            CloudOptionRow(Icons.Outlined.AttachFile, "Add files", onClick = onFiles)
+            CloudOptionRow(ZuseIcons.Paperclip, "Add files", onClick = onFiles)
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
             Box(Modifier.padding(horizontal = 20.dp)) {
                 CompactField("Branch", branch, onBranch, placeholder = defaultBranch ?: "Default branch")
@@ -485,7 +482,7 @@ private fun CloudOptionsSheet(
                         else "")
                 var sizeOpen by remember { mutableStateOf(false) }
                 Box {
-                    CloudOptionRow(Icons.Outlined.Memory, "Computer", sizes.firstOrNull { it.id == resolved }?.let(::title) ?: "Choose") {
+                    CloudOptionRow(ZuseIcons.CloudCpu, "Computer", sizes.firstOrNull { it.id == resolved }?.let(::title) ?: "Choose") {
                         sizeOpen = true
                     }
                     ZuseMenu(sizeOpen, { sizeOpen = false }, minWidth = 240.dp) {
@@ -525,7 +522,7 @@ private fun CloudOptionRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 180.dp),
             )
-            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

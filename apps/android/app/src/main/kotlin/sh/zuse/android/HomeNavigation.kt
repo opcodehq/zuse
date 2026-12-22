@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,11 +21,11 @@ import androidx.compose.ui.unit.*
 import sh.zuse.core.*
 
 internal enum class HomeTab(val title: String, val icon: ImageVector) {
-    Chats("Chats", Icons.Outlined.ChatBubbleOutline),
-    Interns("Interns", Icons.Outlined.Bolt),
-    PRs("PRs", Icons.Outlined.MergeType),
-    More("More", Icons.Outlined.PersonOutline),
-    Search("Search", Icons.Outlined.Search),
+    Chats("Chats", ZuseIcons.ChatRoundLine),
+    Interns("Interns", ZuseIcons.ToolIntern),
+    PRs("PRs", ZuseIcons.PullRequest),
+    More("More", ZuseIcons.ToolAgent),
+    Search("Search", ZuseIcons.Magnifer),
 }
 
 /** The same five destinations as iPhone. Detail pages own their composer and hide this bar. */
@@ -98,7 +96,7 @@ internal fun HomePane(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Icon(
-                                        Icons.Outlined.Search,
+                                        ZuseIcons.Magnifer,
                                         null,
                                         Modifier.size(18.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -106,7 +104,7 @@ internal fun HomePane(
                                     BasicSearch(search, { search = it }, Modifier.weight(1f))
                                     if (search.isNotEmpty())
                                         SmallIcon(
-                                            Icons.Outlined.Close,
+                                            ZuseIcons.Close,
                                             "Clear search",
                                             { search = "" },
                                         )
@@ -115,7 +113,7 @@ internal fun HomePane(
                         }
                         if (tab == HomeTab.Search && search.isBlank()) {
                             NativeEmptyState(
-                                Icons.Outlined.Search,
+                                ZuseIcons.Magnifer,
                                 "Search Zuse",
                                 "Find chats by title, project or branch.",
                             )
@@ -146,29 +144,23 @@ internal fun HomePane(
             }
         }
         if (tab == HomeTab.Chats && !workspace.unconfigured) {
-            Surface(
-                onClick = onNewChat,
-                modifier =
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).semantics {
-                        contentDescription = "New chat"
-                    },
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 2.dp,
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .glassSurface(CircleShape)
+                    .clickable(role = Role.Button, onClick = onNewChat)
+                    .semantics { contentDescription = "New chat" }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.heightIn(min = 50.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
-                    Text(
-                        "Ask anything",
-                        Modifier.weight(1f).padding(start = 12.dp),
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Icon(ZuseIcons.Plus, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Ask anything",
+                    Modifier.weight(1f).padding(start = 12.dp),
+                    fontSize = 15.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         if (depth == 0 && !tablet) NativeTabBar(tab, select)
@@ -213,68 +205,84 @@ internal fun NativeFilterChip(title: String, description: String? = null, onClic
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(14.dp))
+            Icon(ZuseIcons.AltArrowDown, null, Modifier.size(14.dp))
         }
     }
 }
 
 @Composable
 private fun NativeTabBar(selected: HomeTab, select: (HomeTab) -> Unit) {
-    Surface(
-        modifier =
-            Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).fillMaxWidth(),
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 3.dp,
+    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .75f)
+    val mainTabs = remember { listOf(HomeTab.Chats, HomeTab.Interns, HomeTab.PRs, HomeTab.More) }
+    val searchActive = selected == HomeTab.Search
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.heightIn(min = 62.dp).padding(4.dp),
+            Modifier.weight(1f)
+                .height(56.dp)
+                .glassSurface(CircleShape)
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeTab.entries.forEach { tab ->
+            mainTabs.forEach { tab ->
                 val active = selected == tab
+                val tint = if (active) MaterialTheme.colorScheme.onSurface else inactiveTint
                 Column(
                     Modifier.weight(1f)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(
-                            if (active) MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)
-                            else Color.Transparent
-                        )
+                        .fillMaxHeight()
+                        .then(if (active) Modifier.glassLens(CircleShape) else Modifier.clip(CircleShape))
                         .selectable(active, role = Role.Tab, onClick = { select(tab) })
-                        .semantics { contentDescription = "${tab.title} tab" }
-                        .padding(vertical = 7.dp),
+                        .semantics { contentDescription = "${tab.title} tab" },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
                     when (tab) {
-                        HomeTab.Interns,
-                        HomeTab.PRs ->
+                        HomeTab.Interns ->
                             Icon(
-                                androidx.compose.ui.res.painterResource(
-                                    if (tab == HomeTab.Interns) R.drawable.ic_intern
-                                    else R.drawable.ic_pull_request
-                                ),
+                                androidx.compose.ui.res.painterResource(R.drawable.ic_intern),
                                 null,
-                                Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                Modifier.size(19.dp),
+                                tint = tint,
                             )
                         else ->
                             Icon(
                                 tab.icon,
                                 null,
-                                Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                Modifier.size(19.dp),
+                                tint = tint,
                             )
                     }
                     Text(
                         tab.title,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         lineHeight = 12.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = tint,
+                        maxLines = 1,
                     )
                 }
             }
+        }
+        Box(
+            Modifier.size(56.dp)
+                .glassSurface(CircleShape)
+                .padding(4.dp)
+                .then(if (searchActive) Modifier.glassLens(CircleShape) else Modifier.clip(CircleShape))
+                .selectable(searchActive, role = Role.Tab, onClick = { select(HomeTab.Search) })
+                .semantics { contentDescription = "Search tab" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                HomeTab.Search.icon,
+                null,
+                Modifier.size(20.dp),
+                tint = if (searchActive) MaterialTheme.colorScheme.onSurface else inactiveTint,
+            )
         }
     }
 }
@@ -324,13 +332,13 @@ private fun MoreHome(
     Column(Modifier.fillMaxSize()) {
         NativeNavigationHeader(
             "More",
-            actions = { SmallIcon(Icons.Outlined.Settings, "Settings", { settings("home") }) },
+            actions = { RoundIconButton(ZuseIcons.Settings, "Settings", { settings("home") }) },
         )
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            MoreGroup {
+            GroupedRows {
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable { settings("account") }
@@ -357,43 +365,35 @@ private fun MoreHome(
                         )
                     }
                     Icon(
-                        Icons.Outlined.ChevronRight,
+                        ZuseIcons.AltArrowRight,
                         null,
                         Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (workspace.signedIn) {
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    MoreLink(
-                        Icons.Outlined.Business,
+                    GroupedRow(
                         "Workspace",
-                        { settings("workspace") },
+                        ZuseIcons.AutomationTemplates,
+                        chevron = true,
+                        onClick = { settings("workspace") },
                         value = workspace.account.workspace.title(workspace.account.displayName),
                     )
                 }
             }
-            MoreGroup {
+            GroupedRows {
                 val waiting =
                     workspace.interns.interns.sumOf { intern ->
                         intern.issues.count { it.details.status == InternIssueStatus.NeedsYou }
                     }
-                MoreLink(
-                    Icons.Outlined.Adjust,
+                GroupedRow(
                     "Issues",
-                    issues,
+                    ZuseIcons.Issue,
+                    chevron = true,
+                    onClick = issues,
                     value = waiting.takeIf { it > 0 }?.let { "$it waiting" },
                 )
-                HorizontalDivider(
-                    Modifier.padding(start = 50.dp),
-                    thickness = .5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                MoreLink(Icons.Outlined.Computer, "Computers", computers)
+                GroupedRow("Computers", ZuseIcons.Monitor, chevron = true, onClick = computers)
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -402,19 +402,20 @@ private fun MoreHome(
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MoreGroup {
+                GroupedRows {
                     Box {
-                        MoreLink(
-                            Icons.Outlined.Contrast,
+                        GroupedRow(
                             "Appearance",
-                            { appearanceMenu = true },
+                            ZuseIcons.HalfCircleFilled,
+                            chevron = true,
+                            onClick = { appearanceMenu = true },
                             value = appearance.value.replaceFirstChar(Char::uppercaseChar),
                         )
                         ZuseMenu(appearanceMenu, { appearanceMenu = false }, alignEnd = false) {
                             listOf("system", "light", "dark").forEach { value ->
                                 MenuItem(
                                     value.replaceFirstChar(Char::uppercaseChar),
-                                    Icons.Outlined.Contrast,
+                                    ZuseIcons.HalfCircleFilled,
                                     selected = appearance.value == value,
                                 ) {
                                     appearance.select(value)
@@ -422,110 +423,37 @@ private fun MoreHome(
                             }
                         }
                     }
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
                     Box {
-                        MoreLink(
-                            Icons.Outlined.Palette,
+                        GroupedRow(
                             "Intern characters",
-                            { mascotMenu = true },
+                            ZuseIcons.BrowserBrush,
+                            chevron = true,
+                            onClick = { mascotMenu = true },
                             value = if (appearance.mascots == "solid") "3D" else "Flat",
                         )
                         ZuseMenu(mascotMenu, { mascotMenu = false }, alignEnd = false) {
                             listOf("flat" to "Flat", "solid" to "3D").forEach { (value, label) ->
-                                MenuItem(label, Icons.Outlined.Palette, selected = appearance.mascots == value) {
+                                MenuItem(label, ZuseIcons.BrowserBrush, selected = appearance.mascots == value) {
                                     appearance.selectMascots(value)
                                 }
                             }
                         }
                     }
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    MoreLink(Icons.Outlined.Archive, "Archived chats", archived)
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    MoreLink(Icons.Outlined.PanTool, "Privacy", { settings("privacy") })
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    MoreLink(Icons.Outlined.HelpOutline, "Help", { settings("help") })
-                    HorizontalDivider(
-                        Modifier.padding(start = 50.dp),
-                        thickness = .5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    MoreLink(
-                        Icons.Outlined.MailOutline,
+                    GroupedRow("Archived chats", ZuseIcons.ArchiveMinimalistic, chevron = true, onClick = archived)
+                    GroupedRow("Privacy", ZuseIcons.AutomationSecurity, chevron = true, onClick = { settings("privacy") })
+                    GroupedRow("Help", ZuseIcons.StatusQuestion, chevron = true, onClick = { settings("help") })
+                    GroupedRow(
                         "Contact support",
-                        { openUri(Uri.parse("mailto:support@zuse.sh")) },
+                        ZuseIcons.AutomationMail,
+                        chevron = true,
+                        onClick = { openUri(Uri.parse("mailto:support@zuse.sh")) },
                     )
                 }
             }
-            MoreGroup {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Outlined.Info,
-                        null,
-                        Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text("Version", Modifier.weight(1f).padding(start = 14.dp), fontSize = 17.sp)
-                    Text(
-                        BuildConfig.VERSION_NAME,
-                        fontSize = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            GroupedRows {
+                GroupedRow("Version", ZuseIcons.InfoCircle, value = BuildConfig.VERSION_NAME)
             }
             Spacer(Modifier.height(12.dp))
         }
-    }
-}
-
-@Composable
-private fun MoreGroup(content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(content = content)
-    }
-}
-
-@Composable
-private fun MoreLink(icon: ImageVector, title: String, click: () -> Unit, value: String? = null) {
-    Row(
-        Modifier.fillMaxWidth()
-            .clickable(onClick = click)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(title, Modifier.weight(1f).padding(start = 14.dp), fontSize = 17.sp)
-        if (value != null)
-            Text(
-                value,
-                Modifier.padding(end = 8.dp),
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        Icon(
-            Icons.Outlined.ChevronRight,
-            null,
-            Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
-        )
     }
 }

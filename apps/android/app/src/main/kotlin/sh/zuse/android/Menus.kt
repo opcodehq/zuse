@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -87,7 +85,7 @@ fun ZuseMenu(
             border =
                 BorderStroke(
                     0.5.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) .6f else .45f),
+                    MaterialTheme.colorScheme.outlineVariant,
                 ),
             modifier =
                 Modifier.graphicsLayer {
@@ -167,7 +165,7 @@ fun ZuseMenuScope.MenuItem(
                 )
         }
         if (selected)
-            Icon(Icons.Outlined.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(ZuseIcons.Check, "Selected", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -176,7 +174,7 @@ fun ZuseMenuScope.MenuDivider() {
     HorizontalDivider(
         Modifier.padding(vertical = 6.dp),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .7f),
+        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
 

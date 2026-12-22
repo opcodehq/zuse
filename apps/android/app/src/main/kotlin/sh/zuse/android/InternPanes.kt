@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,9 +126,9 @@ private fun PaneList(query: String, onQuery: (String) -> Unit, count: Int, empty
             modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
         ) {
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.Magnifer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 BasicSearch(query, onQuery, Modifier.weight(1f))
-                if (query.isNotEmpty()) SmallIcon(Icons.Outlined.Close, "Clear search", { onQuery("") })
+                if (query.isNotEmpty()) SmallIcon(ZuseIcons.Close, "Clear search", { onQuery("") })
             }
         }
         if (count == 0) Box(Modifier.weight(1f).fillMaxWidth()) { empty() }
@@ -248,7 +246,7 @@ private fun IssuesPane(scope: ChatPaneScope, intern: Intern, push: (InternRoute)
                     Text("${issues.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
                     if (status.terminal && query.isBlank())
                         Icon(
-                            if (shows) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                            if (shows) ZuseIcons.AltArrowDown else ZuseIcons.AltArrowRight,
                             null,
                             Modifier.size(14.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -279,7 +277,7 @@ private fun DocsPane(scope: ChatPaneScope, intern: Intern) {
                 InternDrive.preview(file.content),
                 { scope.open(ChatPaneKind.Document, file.path, InternDrive.title(file.path)) },
             ) {
-                Icon(Icons.Outlined.Description, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(ZuseIcons.Document, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

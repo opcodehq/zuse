@@ -2,9 +2,6 @@ package sh.zuse.android
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -61,7 +58,7 @@ fun ProviderMark(
     if (logo != null) Icon(painterResource(logo), null, modifier.size(size), tint = tint)
     else
         Icon(
-            if (providerId.startsWith("acp-")) Icons.Outlined.Terminal else Icons.Outlined.AutoAwesome,
+            if (providerId.startsWith("acp-")) ZuseIcons.Terminal else ZuseIcons.MagicStick3,
             null,
             modifier.size(size),
             tint = tint,

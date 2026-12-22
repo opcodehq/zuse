@@ -7,9 +7,6 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -131,7 +128,7 @@ fun FilesPane(model: FileTreeModel, rpc: RpcClient?, openFile: (WorkspaceFileEnt
         when {
             results != null ->
                 if (results.isEmpty() && !model.searching)
-                    PaneUnavailable(Icons.Outlined.SearchOff, "No files match “${query.trim()}”.")
+                    PaneUnavailable(ZuseIcons.Magnifer, "No files match “${query.trim()}”.")
                 else
                     LazyColumn(Modifier.fillMaxSize().semantics { contentDescription = "Matching files" }) {
                         items(results, key = { "result:${it.path}" }) { entry ->
@@ -141,13 +138,13 @@ fun FilesPane(model: FileTreeModel, rpc: RpcClient?, openFile: (WorkspaceFileEnt
                         }
                     }
             failure != null && !model.loaded ->
-                PaneUnavailable(Icons.Outlined.FolderOff, failure, if (rpc != null) "Try again" else null) {
+                PaneUnavailable(ZuseIcons.Folder, failure, if (rpc != null) "Try again" else null) {
                     scope.launch { model.refresh(rpc) }
                 }
             !model.loaded ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             model.rows.isEmpty() ->
-                PaneUnavailable(Icons.Outlined.Folder, "No files", if (rpc != null) "Reload" else null) {
+                PaneUnavailable(ZuseIcons.Folder, "No files", if (rpc != null) "Reload" else null) {
                     scope.launch { model.refresh(rpc) }
                 }
             else ->
@@ -226,7 +223,7 @@ private fun FileRow(
                     if (loading) CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp)
                     else
                         Icon(
-                            Icons.Outlined.ChevronRight,
+                            ZuseIcons.AltArrowRight,
                             null,
                             Modifier.size(14.dp).rotate(turn),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -247,18 +244,18 @@ private fun FileRow(
 
 /** A file's kind at a glance: folders, then an icon by extension. */
 private fun fileIcon(entry: WorkspaceFileEntry): ImageVector {
-    if (entry.isDirectory) return Icons.Outlined.Folder
+    if (entry.isDirectory) return ZuseIcons.Folder
     val name = entry.name.lowercase()
-    if (name.startsWith(".git")) return Icons.Outlined.AccountTree
+    if (name.startsWith(".git")) return ZuseIcons.GitBranch
     return when (name.substringAfterLast('.', "")) {
-        "md", "markdown", "txt", "rst" -> Icons.AutoMirrored.Outlined.Article
-        "json", "toml", "yaml", "yml", "lock", "plist", "xml" -> Icons.Outlined.DataObject
-        "png", "jpg", "jpeg", "gif", "svg", "webp", "heic" -> Icons.Outlined.Image
-        "sh", "zsh", "bash", "fish" -> Icons.Outlined.Terminal
-        "html", "css" -> Icons.Outlined.Language
+        "md", "markdown", "txt", "rst" -> ZuseIcons.Document
+        "json", "toml", "yaml", "yml", "lock", "plist", "xml" -> ZuseIcons.FileCode
+        "png", "jpg", "jpeg", "gif", "svg", "webp", "heic" -> ZuseIcons.Gallery
+        "sh", "zsh", "bash", "fish" -> ZuseIcons.Terminal
+        "html", "css" -> ZuseIcons.Globe
         "swift", "rs", "ts", "tsx", "js", "jsx", "py", "go", "rb", "kt", "java", "c", "h", "cpp", "m" ->
-            Icons.Outlined.Code
-        else -> Icons.Outlined.Description
+            ZuseIcons.FileCode
+        else -> ZuseIcons.Document
     }
 }
 
@@ -274,7 +271,7 @@ fun PaneSearchField(value: String, onChange: (String) -> Unit, prompt: String, m
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(ZuseIcons.Magnifer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f)) {
             if (value.isEmpty())
                 Text(prompt, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -295,7 +292,7 @@ fun PaneSearchField(value: String, onChange: (String) -> Unit, prompt: String, m
         }
         if (value.isNotEmpty())
             Icon(
-                Icons.Outlined.Cancel,
+                ZuseIcons.CloseCircle,
                 "Clear search",
                 Modifier.size(18.dp).clickable { onChange("") },
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,

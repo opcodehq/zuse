@@ -25,6 +25,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   /// Whether the open computer hosts Interns (`interns.v1` in `ControlInfo`).
   private(set) var available = false
   private(set) var loaded = false
+  /// Why the last attempt to read this computer's Interns failed, until one succeeds.
+  private(set) var loadProblem: String?
   private(set) var interns: [Intern] = []
   private(set) var members: Set<String> = []
   private(set) var chats: [String: InternChatInfo] = [:]
@@ -43,8 +45,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   func intern(_ id: String) -> Intern? { interns.first { $0.id == id } }
 
   /// Whether a chat belongs under an Intern rather than in its project.
-  func keepsChat(_ id: String) -> Bool {
-    InternMembership.keepsChat(id, members: members)
+  func keepsChat(_ id: String, parentChatId: String? = nil, threadId: String? = nil) -> Bool {
+    InternMembership.keepsChat(id, parentChatId: parentChatId, threadId: threadId, members: members)
   }
 
   func runStatus(of chat: String) -> InternRunStatus? {
@@ -88,15 +90,24 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     tasks.append(
       Task { [weak self] in
         guard await client.canonical else { return }
-        do {
-          let info = try await client.call("ControlInfo")
-          guard InternProtocol.capabilities.contains(where: { info["capabilities"].array.contains(.string($0)) })
-          else {
-            return
+        var backoff = RetryBackoff()
+        while true {
+          do {
+            let info = try await client.call("ControlInfo")
+            let advertised = info["capabilities"].array
+            guard InternProtocol.capabilities.contains(where: { advertised.contains(.string($0)) })
+            else { return }
+            break
+          } catch {
+            // Engines without `ControlInfo` predate Interns.
+            if ClientError.isMissingMethod(error) { return }
+            // Anything else is this attempt failing: say so and ask again, rather than leave
+            // a computer that has Interns looking like it needs an update.
+            guard !Task.isCancelled, let self, self.rpc === client else { return }
+            self.loadProblem = error.localizedDescription
+            try? await Task.sleep(for: .seconds(backoff.nextDelay()))
+            guard !Task.isCancelled else { return }
           }
-        } catch {
-          // Engines without `ControlInfo` predate Interns.
-          return
         }
         guard let self, !Task.isCancelled, self.rpc === client else { return }
         self.available = true
@@ -104,6 +115,10 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
           try await client.stream(InternProtocol.Legacy.watch)
         } apply: { store, value in
           store.apply(interns: value)
+        } failed: { store, error in
+          // Never spin forever: say what went wrong and keep retrying underneath.
+          store.loadProblem = error.localizedDescription
+          store.loaded = true
         }
         self.watch(client) {
           await client.chats.updates()
@@ -128,6 +143,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     guard !preview else { return }
     available = false
     loaded = false
+    loadProblem = nil
     interns = []
     members = []
     chats = [:]
@@ -140,7 +156,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private func watch<Value: Sendable>(
     _ client: RPCClient,
     open: @escaping @Sendable () async throws -> AsyncThrowingStream<Value, Error>,
-    apply: @escaping @MainActor (InternStore, Value) async -> Void
+    apply: @escaping @MainActor (InternStore, Value) async -> Void,
+    failed: (@MainActor (InternStore, Error) -> Void)? = nil
   ) {
     tasks.append(
       Task { [weak self] in
@@ -148,11 +165,22 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         while !Task.isCancelled {
           let started = ContinuousClock.now
           do {
+            var received = false
             for try await value in try await open() {
+              received = true
               guard let self, self.rpc === client else { return }
               await apply(self, value)
             }
-          } catch {}
+            // A watch that ends before its first value failed too (an engine whose list read
+            // fails ends the stream quietly); without this the tab would load forever.
+            if !received, !Task.isCancelled, let self, self.rpc === client {
+              failed?(
+                self, ClientError("The computer stopped the list before sending anything."))
+            }
+          } catch {
+            guard !Task.isCancelled, let self, self.rpc === client else { return }
+            failed?(self, error)
+          }
           guard !Task.isCancelled else { return }
           let healthy = Double(started.duration(to: .now).components.seconds)
           try? await Task.sleep(for: .seconds(backoff.nextDelay(healthyForSeconds: healthy)))
@@ -161,6 +189,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   }
 
   private func apply(interns value: JSONValue) {
+    loadProblem = nil
     interns = Intern.snapshot(value)
     members = InternMembership.members(interns)
     loaded = true

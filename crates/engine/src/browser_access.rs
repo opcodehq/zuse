@@ -189,6 +189,32 @@ impl BrowserAccess {
         options: Start,
         service: Arc<dyn zuse_rpc::RpcService>,
     ) -> anyhow::Result<Status> {
+        self.start_inner(options, false, service).await
+    }
+
+    /// Starts a loopback listener for external MCP apps without requiring the
+    /// packaged web app assets, preferring the default browser port so the URL
+    /// stays stable across restarts.
+    pub async fn start_mcp(
+        &self,
+        service: Arc<dyn zuse_rpc::RpcService>,
+    ) -> anyhow::Result<Status> {
+        let options = Start {
+            listen: SocketAddr::from(([127, 0, 0, 1], 27656)),
+            public_origin: None,
+            tls_cert: None,
+            tls_key: None,
+            assets: None,
+        };
+        self.start_inner(options, true, service).await
+    }
+
+    async fn start_inner(
+        &self,
+        options: Start,
+        allow_missing_assets: bool,
+        service: Arc<dyn zuse_rpc::RpcService>,
+    ) -> anyhow::Result<Status> {
         let mut state = self.0.state.lock().await;
         anyhow::ensure!(!self.0.closed.is_cancelled(), "The engine is shutting down");
         if state
@@ -214,12 +240,19 @@ impl BrowserAccess {
         );
         // A non-loopback HTTP listener is allowed only behind the explicitly
         // configured HTTPS reverse proxy, matching the foreground server.
-        let assets = options.assets.or_else(discover_assets)
-            .ok_or_else(||anyhow::anyhow!("Browser app files are missing. Install the full desktop package or build the browser app first."))?;
-        anyhow::ensure!(
-            assets.join("index.html").is_file(),
-            "The browser app folder does not contain index.html"
-        );
+        let assets = match options.assets.or_else(discover_assets) {
+            Some(path) => {
+                anyhow::ensure!(
+                    path.join("index.html").is_file(),
+                    "The browser app folder does not contain index.html"
+                );
+                path
+            }
+            None if allow_missing_assets => self.0.profile.join("no-web-assets"),
+            None => anyhow::bail!(
+                "Browser app files are missing. Install the full desktop package or build the browser app first."
+            ),
+        };
         let token = BrowserServer::load_or_create_token(&self.0.profile)?;
         let shutdown = self.0.closed.child_token();
         let public = self
@@ -247,9 +280,23 @@ impl BrowserAccess {
         if let Some(authority) = &self.0.managed {
             browser = browser.with_managed_authority(authority.clone());
         }
+        let bind = async {
+            match TcpListener::bind(options.listen).await {
+                Ok(listener) => Ok(listener),
+                Err(error)
+                    if allow_missing_assets
+                        && options.listen.ip().is_loopback()
+                        && options.listen.port() != 0
+                        && error.kind() == std::io::ErrorKind::AddrInUse =>
+                {
+                    TcpListener::bind(SocketAddr::new(options.listen.ip(), 0)).await
+                }
+                Err(error) => Err(error),
+            }
+        };
         let listener = tokio::select! { biased;
             _ = self.0.closed.cancelled() => anyhow::bail!("The engine is shutting down"),
-            listener = TcpListener::bind(options.listen) => listener?,
+            listener = bind => listener?,
         };
         let address = listener.local_addr()?;
         let origin = options.public_origin.unwrap_or_else(|| {
@@ -439,5 +486,28 @@ mod tests {
         assert_eq!(denied.status(), 401);
         access.stop().await;
         assert!(access.mcp_management_url().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn start_mcp_serves_mcp_routes_without_packaged_web_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owner::new(
+            dir.path(),
+            "desktop".into(),
+            zuse_remote::authority::Authority::open(dir.path()).unwrap(),
+        );
+        let access = owner.control();
+        let status = access.start_mcp(Arc::new(Service)).await.unwrap();
+        let base = status.origin.unwrap();
+        let http = reqwest::Client::new();
+        let meta = http
+            .get(format!("{base}/.well-known/oauth-protected-resource/mcp"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta.status(), 200);
+        let body: serde_json::Value = meta.json().await.unwrap();
+        assert_eq!(body["resource"], format!("{base}/mcp"));
+        access.stop().await;
     }
 }

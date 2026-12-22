@@ -93,6 +93,13 @@ enum Request {
     LinkClose {
         handle: u64,
     },
+    /// Filled outlines for one instant of an Intern’s activity.
+    MascotFrame {
+        mascot: String,
+        color: u32,
+        act: String,
+        seconds: f64,
+    },
     /// What a client already holds of a chat, hashed the way its host checks it.
     TranscriptResume {
         entries: Vec<zuse_model::SessionMessageEntry>,
@@ -135,6 +142,34 @@ pub fn execute(input: &str) -> Value {
         let request: Request = serde_json::from_str(input).map_err(|_| ())?;
         if let Some(output) = link_request(&request) {
             return output;
+        }
+        // Render without acquiring the transport session lock.
+        if let Request::MascotFrame {
+            mascot,
+            color,
+            act,
+            seconds,
+        } = &request
+        {
+            use zuse_protocol::presentation::intern_mascots::{Act, MASCOTS, act_pose, draw};
+            let face = MASCOTS.iter().find(|face| face.id == mascot).ok_or(())?;
+            let act = match act.as_str() {
+                "idle" => Act::Idle,
+                "thinking" => Act::Thinking,
+                "replying" => Act::Replying,
+                "reading" => Act::Reading,
+                "searching" => Act::Searching,
+                "command" => Act::Command,
+                "editing" => Act::Editing,
+                "delegating" => Act::Delegating,
+                "building" => Act::Building,
+                _ => return Err(()),
+            };
+            let pose = act_pose(face, act, *seconds);
+            let layers: Vec<_> = draw(&pose, *color).into_iter().map(|layer| {
+                json!({"path":layer.svg(), "color":layer.color, "lit":layer.lit, "alpha":layer.alpha})
+            }).collect();
+            return Ok(json!({"layers":layers}));
         }
         if let Request::TranscriptResume { entries } = &request {
             return Ok(json!({"resume": zuse_model::TranscriptResume::capture(entries)}));
@@ -516,6 +551,24 @@ mod tests {
         assert!(output.get("error").is_none(), "bridge operation failed");
         output
     }
+    #[test]
+    fn mascot_frames_follow_the_clock_and_activity() {
+        let frame = |act: &str, seconds: f64| {
+            let result = call(
+                json!({"op":"mascotFrame","mascot":"bolt","color":123456,"act":act,"seconds":seconds}),
+            );
+            assert!(
+                result["layers"][0]["path"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with('M')
+            );
+            result
+        };
+        assert_ne!(frame("thinking", 0.0), frame("thinking", 0.7));
+        assert_ne!(frame("reading", 0.7), frame("replying", 0.7));
+    }
+
     fn record(value: &Value) -> Vec<u8> {
         B64.decode(value["records"][0].as_str().unwrap()).unwrap()
     }

@@ -3132,18 +3132,13 @@ impl EngineRpc {
                         == Some(serde_json::Value::Bool(true));
                     let status = if open_mcp && access.status().await.running {
                         access.status().await
+                    } else if open_mcp {
+                        access
+                            .start_mcp(std::sync::Arc::new(self.clone()))
+                            .await
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
                     } else {
-                        let options = if open_mcp {
-                            crate::browser_access::Start {
-                                listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-                                public_origin: None,
-                                tls_cert: None,
-                                tls_key: None,
-                                assets: None,
-                            }
-                        } else {
-                            parse_params(params)?
-                        };
+                        let options = parse_params(params)?;
                         access
                             .start(options, std::sync::Arc::new(self.clone()))
                             .await
@@ -3882,19 +3877,27 @@ impl EngineRpc {
                     .interns
                     .clone()
                     .ok_or_else(|| RpcError::Capability("interns.v1".into()))?;
-                let rx = interns.watch();
-                let stream = futures::stream::unfold(
-                    (interns, rx, true),
-                    |(interns, mut rx, first)| async move {
-                        if !first {
-                            rx.changed().await.ok()?;
-                        }
-                        rx.borrow_and_update();
-                        let value = serde_json::to_value(interns.list().ok()?).ok()?;
-                        Some((value, (interns, rx, false)))
-                    },
-                );
-                Ok(RpcReply::Stream(stream.boxed()))
+                let mut rx = interns.watch();
+                rx.borrow_and_update();
+                // Read the first snapshot before answering, so a list that can't be read is
+                // an error the caller sees, not a stream that ends with nothing in it.
+                let first = serde_json::to_value(
+                    interns
+                        .list()
+                        .map_err(|e| RpcError::Failed(format!("Interns unavailable: {e}")))?,
+                )
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let rest = futures::stream::unfold((interns, rx), |(interns, mut rx)| async move {
+                    rx.changed().await.ok()?;
+                    rx.borrow_and_update();
+                    let value = serde_json::to_value(interns.list().ok()?).ok()?;
+                    Some((value, (interns, rx)))
+                });
+                Ok(RpcReply::Stream(
+                    futures::stream::once(async move { first })
+                        .chain(rest)
+                        .boxed(),
+                ))
             }
             methods::SET_INTERN_REACTION => {
                 let reaction = serde_json::from_value(params)

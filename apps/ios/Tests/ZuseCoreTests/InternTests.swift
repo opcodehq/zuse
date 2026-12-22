@@ -163,3 +163,18 @@ private func decodeSnapshot() throws -> [Intern] {
     }
   }
 }
+
+/// An Intern's conversations stay out of project lists by their ids alone, so they never land
+/// under "No project" while the computer hosting the Intern is offline or still loading.
+@Test func internConversationsStayOutOfProjectsWithoutASnapshot() {
+  for id in [
+    "intern-abc-0", "zapper-dc3bacaa-ea87-4cc0-a40c-94a7c7b8d387-0", "zot-f91804b1-0",
+    "intern-worker-1", "zapper-worker-2", "zot-worker-3",
+  ] {
+    #expect(InternMembership.keepsChat(id, members: []), "\(id)")
+  }
+  #expect(InternMembership.keepsChat("session", threadId: "zot-f91804b1-0", members: []))
+  #expect(InternMembership.keepsChat("side", parentChatId: "zapper-x-0", members: []))
+  #expect(InternMembership.keepsChat("adopted", members: ["adopted"]))
+  #expect(!InternMembership.keepsChat("bb357bf3-d113-4ac8-bb50-24601abe1805", members: []))
+}

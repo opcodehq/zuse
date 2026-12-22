@@ -6,11 +6,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.MergeType
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -59,7 +54,7 @@ internal fun PullRequestMergeSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!working) onDismiss() },
         sheetState = sheet,
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = null,
     ) {
         Column(Modifier.fillMaxWidth().animateContentSize().padding(bottom = 20.dp)) {
@@ -75,7 +70,7 @@ internal fun PullRequestMergeSheet(
                     modifier = Modifier.align(Alignment.CenterStart),
                 ) {
                     Icon(
-                        if (confirming == null) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack,
+                        if (confirming == null) ZuseIcons.Close else ZuseIcons.ArrowLeft,
                         if (confirming == null) "Close" else "Back",
                     )
                 }
@@ -125,7 +120,7 @@ internal fun PullRequestMergeSheet(
                             .padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Outlined.Warning, null, Modifier.size(18.dp), tint = PullRequestTint.deletion)
+                        Icon(ZuseIcons.DangerTriangle, null, Modifier.size(18.dp), tint = PullRequestTint.deletion)
                         Text(message, fontSize = 14.sp, color = PullRequestTint.deletion)
                     }
                 }
@@ -179,9 +174,8 @@ private fun Options(detail: PullRequestDetail, choose: (PullRequestUpdate) -> Un
 
 @Composable
 private fun MethodList(choose: (PullRequestMergeMethod) -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
-        PullRequestMergeMethod.entries.forEachIndexed { index, method ->
-            if (index > 0) HorizontalDivider(Modifier.padding(start = 18.dp), thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    GroupedRows {
+        PullRequestMergeMethod.entries.forEach { method ->
             Row(
                 Modifier.fillMaxWidth().clickable(role = Role.Button) { choose(method) }.padding(horizontal = 18.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -190,7 +184,7 @@ private fun MethodList(choose: (PullRequestMergeMethod) -> Unit) {
                     Text(method.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                     Text(method.subtitle, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+                Icon(ZuseIcons.AltArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
             }
         }
     }
@@ -201,14 +195,14 @@ private fun Reason(title: String, message: String, blocker: PullRequestBlocker?,
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val (icon: ImageVector, tint: Color) =
         when (blocker) {
-            PullRequestBlocker.Conflicts -> Icons.AutoMirrored.Outlined.MergeType to PullRequestTint.deletion
-            PullRequestBlocker.FailingChecks -> Icons.Outlined.Cancel to PullRequestTint.deletion
-            PullRequestBlocker.ChangesRequested -> Icons.Outlined.Feedback to PullRequestTint.deletion
-            PullRequestBlocker.PendingChecks -> Icons.Outlined.Schedule to PullRequestTint.attention
-            PullRequestBlocker.UnknownStatus -> Icons.Outlined.HelpOutline to muted
+            PullRequestBlocker.Conflicts -> ZuseIcons.PullRequest to PullRequestTint.deletion
+            PullRequestBlocker.FailingChecks -> ZuseIcons.CloseCircle to PullRequestTint.deletion
+            PullRequestBlocker.ChangesRequested -> ZuseIcons.PrComments to PullRequestTint.deletion
+            PullRequestBlocker.PendingChecks -> ZuseIcons.ClockCircle to PullRequestTint.attention
+            PullRequestBlocker.UnknownStatus -> ZuseIcons.StatusQuestion to muted
             null ->
-                if (detail.state == PullRequestState.Merged) Icons.AutoMirrored.Outlined.MergeType to PullRequestTint.merged
-                else Icons.Outlined.EditNote to muted
+                if (detail.state == PullRequestState.Merged) ZuseIcons.PullRequest to PullRequestTint.merged
+                else ZuseIcons.Pen to muted
         }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),
@@ -229,7 +223,7 @@ private fun AutoMergeArmed(method: PullRequestMergeMethod, turnOff: () -> Unit) 
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.Update, null, Modifier.size(18.dp), tint = PullRequestTint.open)
+            Icon(ZuseIcons.GitStateMerged, null, Modifier.size(18.dp), tint = PullRequestTint.open)
             Text("Auto-merge is on (${method.shortName})", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
         Text(
@@ -278,9 +272,9 @@ private fun Confirmation(detail: PullRequestDetail, update: PullRequestUpdate, w
     ) {
         Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Outlined.AccountTree, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.GitBranch, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(detail.headRefName, Modifier.weight(1f, fill = false), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
+            Icon(ZuseIcons.ArrowRight, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f))
             Text(detail.baseRefName, fontSize = 14.sp, maxLines = 1)
         }
         Text(body, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -294,16 +288,13 @@ private fun Confirmation(detail: PullRequestDetail, update: PullRequestUpdate, w
 
 @Composable
 private fun PrimaryButton(title: String, busy: Boolean = false, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
+    JoinedButton(
+        title,
+        Joined.Alone,
+        onClick,
+        Modifier.fillMaxWidth().height(50.dp),
+        tone = ButtonTone.Primary,
         enabled = !busy,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(26.dp),
-    ) {
-        if (busy) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-    }
+        busy = busy,
+    )
 }

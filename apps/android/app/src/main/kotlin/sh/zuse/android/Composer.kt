@@ -11,10 +11,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +24,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
@@ -106,16 +107,6 @@ fun Composer(workspace: WorkspaceViewModel) {
             onFocus = { focused = it },
             focusRequester = input,
             topContent = {
-                val context = workspace.composerContext
-                if (expanded && context != null)
-                    Text(
-                        context,
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 if (workspace.attachments.isNotEmpty())
                     Row(
                         Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
@@ -137,7 +128,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                                     maxLines = 1,
                                 )
                                 Icon(
-                                    Icons.Outlined.Close,
+                                    ZuseIcons.Close,
                                     "Remove attachment",
                                     Modifier.size(12.dp),
                                 )
@@ -147,7 +138,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             },
             leadingAction = {
                 SmallIcon(
-                    Icons.Outlined.Add,
+                    ZuseIcons.Plus,
                     "Add attachment",
                     { picker.launch(arrayOf("*/*")) },
                     workspace.synced && !workspace.uploading,
@@ -175,7 +166,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                         workspace::updateDraft,
                         enabled = workspace.inputsReady,
                     )
-                ComposerSend(sendEnabled, stopping, !expanded) {
+                ComposerSend(sendEnabled, stopping) {
                     dictation.end()
                     if (stopping) workspace.stop() else workspace.send()
                 }
@@ -226,6 +217,22 @@ fun ComposerFrame(
                 },
     ) {
         Column {
+            if (expanded) {
+                val focus = LocalFocusManager.current
+                // Pulling the handle down puts the keyboard away.
+                Box(
+                    Modifier.fillMaxWidth().height(16.dp).pointerInput(focus) {
+                        detectVerticalDragGestures { _, amount -> if (amount > 0) focus.clearFocus() }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(32.dp, 4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .14f))
+                    )
+                }
+            }
             topContent()
             Box(Modifier.fillMaxWidth()) {
                 val style =
@@ -255,7 +262,7 @@ fun ComposerFrame(
                             .padding(
                                 start = if (expanded) 16.dp else 46.dp,
                                 end = if (expanded) 16.dp else 48.dp,
-                                top = if (expanded) 12.dp else 0.dp,
+                                top = if (expanded) 4.dp else 0.dp,
                                 bottom = if (expanded) 52.dp else 0.dp,
                             )
                             .semantics { contentDescription = inputDescription },
@@ -295,14 +302,13 @@ fun ComposerFrame(
 fun ComposerSend(
     enabled: Boolean,
     stopping: Boolean = false,
-    round: Boolean = true,
     label: String = if (stopping) "Stop response" else "Send message",
     onClick: () -> Unit,
 ) {
     IconButton(onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
         Box(
             Modifier.size(32.dp)
-                .clip(RoundedCornerShape(if (round) 15.dp else 8.dp))
+                .clip(CircleShape)
                 .background(
                     if (stopping) MaterialTheme.colorScheme.surfaceContainerHigh
                     else if (enabled) sendFill
@@ -311,9 +317,9 @@ fun ComposerSend(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (stopping) Icons.Outlined.Stop else Icons.Outlined.ArrowUpward,
+                if (stopping) ZuseIcons.Stop else ZuseIcons.ArrowUp,
                 label,
-                Modifier.size(if (stopping) 12.dp else 14.dp),
+                Modifier.size(if (stopping) 20.dp else 17.dp),
                 tint =
                     if (stopping || !enabled) MaterialTheme.colorScheme.onSurfaceVariant
                     else Color.White,
@@ -327,8 +333,10 @@ fun ModelTrigger(name: String, enabled: Boolean = true, provider: String = "", o
     TextButton(
         onClick,
         enabled = enabled,
-        modifier = Modifier.height(28.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.height(30.dp),
+        shape = RoundedCornerShape(15.dp),
+        colors = ButtonDefaults.textButtonColors(containerColor = chromeFill, disabledContainerColor = chromeFill),
+        contentPadding = PaddingValues(horizontal = 10.dp),
     ) {
         // Until the chat says which agent it has, there is no logo to show.
         if (provider.isNotEmpty())
@@ -375,7 +383,7 @@ fun QueuedMessages(workspace: WorkspaceViewModel) {
                         HorizontalDivider(
                             Modifier.padding(start = 40.dp),
                             thickness = .5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
                 }
             }
@@ -410,7 +418,7 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                if (workspace.queue.paused) Icons.Outlined.Pause else Icons.Outlined.Schedule,
+                if (workspace.queue.paused) ZuseIcons.Pause else ZuseIcons.ClockCircle,
                 null,
                 Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -446,7 +454,7 @@ private fun QueuedRow(workspace: WorkspaceViewModel, row: MessageQueue.Row) {
                 }
             }
             SmallIcon(
-                Icons.Outlined.Close,
+                ZuseIcons.Close,
                 "Remove queued message",
                 { workspace.actOnQueue(QueueAction.Remove, row) },
                 online,
