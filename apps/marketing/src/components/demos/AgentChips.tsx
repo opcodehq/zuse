@@ -10,7 +10,7 @@ export function AgentCluster() {
 		<span className="agent-row">
 			{AGENTS.map((name) => (
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: focus reveals the name like hover does
-				<span key={name} className="agent-mark" tabIndex={0} aria-label={BRANDS[name].label}>
+				<span key={name} className="agent-mark" role="img" tabIndex={0} aria-label={BRANDS[name].label}>
 					<Brand name={name} size={19} className="agent-mark-logo" />
 					<span className="agent-tip" aria-hidden>
 						{BRANDS[name].label}

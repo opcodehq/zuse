@@ -28,7 +28,6 @@ const { variant = "hero", class: className } = Astro.props;
 		width: 100%;
 		height: 100%;
 		opacity: 0;
-		transition: opacity 1.2s ease;
 	}
 	.glass-art[data-ready] canvas {
 		opacity: 1;
@@ -42,7 +41,6 @@ const { variant = "hero", class: className } = Astro.props;
 			radial-gradient(40% 55% at 82% 38%, rgb(230 244 81 / 0.55), transparent 70%),
 			radial-gradient(35% 50% at 70% 70%, rgb(59 91 253 / 0.35), transparent 70%);
 		filter: blur(30px);
-		transition: opacity 1.2s ease;
 	}
 	.glass-art[data-variant="band"]::before {
 		content: "";
@@ -50,7 +48,6 @@ const { variant = "hero", class: className } = Astro.props;
 		inset: 0;
 		background: linear-gradient(90deg, rgb(230 244 81 / 0.6), rgb(59 91 253 / 0.5));
 		filter: blur(30px);
-		transition: opacity 1.2s ease;
 	}
 	.glass-art[data-ready]::before {
 		opacity: 0;
@@ -61,7 +58,7 @@ const { variant = "hero", class: className } = Astro.props;
 	const VERT = `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
 
 	const FRAG = `
-precision highp float;
+precision mediump float;
 uniform vec2 res;
 uniform float time;
 uniform vec2 mouse;
@@ -136,11 +133,21 @@ void main() {
 	gl_FragColor = vec4(col * a, a);
 }`;
 
+	let webglUnavailable = false;
+
 	function start(root: HTMLElement) {
+		if (webglUnavailable) return;
 		const canvas = root.querySelector("canvas");
 		if (!canvas) return;
-		const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false });
-		if (!gl) return;
+		const gl = canvas.getContext("webgl", {
+			premultipliedAlpha: true,
+			antialias: false,
+			failIfMajorPerformanceCaveat: true,
+		});
+		if (!gl) {
+			webglUnavailable = true;
+			return;
+		}
 
 		const compile = (type: number, src: string) => {
 			const shader = gl.createShader(type)!;
@@ -171,10 +178,16 @@ void main() {
 		};
 		gl.uniform1f(u.band, root.dataset.variant === "band" ? 1 : 0);
 
+		const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+		const renderer = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? "") : "";
+		const isSoftware = /swiftshader|llvmpipe|software|mesa|microsoft basic render/i.test(renderer);
+
 		const resize = () => {
-			const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-			canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
-			canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+			const w = Math.max(1, canvas.clientWidth);
+			const h = Math.max(1, canvas.clientHeight);
+			const scale = Math.min(1, 960 / w);
+			canvas.width = Math.max(1, Math.round(w * scale));
+			canvas.height = Math.max(1, Math.round(h * scale));
 			gl.viewport(0, 0, canvas.width, canvas.height);
 		};
 		resize();
@@ -182,38 +195,81 @@ void main() {
 
 		const target = { x: 0.5, y: 0.5 };
 		const mouse = { x: 0.5, y: 0.5 };
-		window.addEventListener("pointermove", (event) => {
-			target.x = event.clientX / window.innerWidth;
-			target.y = 1 - event.clientY / window.innerHeight;
-		});
+		const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches || isSoftware;
+		if (!reduced) {
+			window.addEventListener(
+				"pointermove",
+				(event) => {
+					target.x = event.clientX / window.innerWidth;
+					target.y = 1 - event.clientY / window.innerHeight;
+				},
+				{ passive: true },
+			);
+		}
 
-		const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 		let visible = true;
 		let frame = 0;
+		let lastDraw = 0;
 		const t0 = performance.now();
 
-		const draw = () => {
+		const renderFrame = (now: number) => {
 			mouse.x += (target.x - mouse.x) * 0.04;
 			mouse.y += (target.y - mouse.y) * 0.04;
 			gl.uniform2f(u.res, canvas.width, canvas.height);
-			gl.uniform1f(u.time, reduced ? 4 : (performance.now() - t0) / 1000);
+			gl.uniform1f(u.time, reduced ? 4 : (now - t0) / 1000);
 			gl.uniform2f(u.mouse, mouse.x, mouse.y);
 			gl.uniform1f(u.dark, document.documentElement.classList.contains("dark") ? 1 : 0);
 			gl.clearColor(0, 0, 0, 0);
 			gl.clear(gl.COLOR_BUFFER_BIT);
 			gl.drawArrays(gl.TRIANGLES, 0, 3);
-			if (!reduced && visible) frame = requestAnimationFrame(draw);
+			lastDraw = now;
 		};
 
-		new IntersectionObserver(([entry]) => {
-			visible = entry.isIntersecting;
-			cancelAnimationFrame(frame);
-			if (visible) frame = requestAnimationFrame(draw);
-		}).observe(root);
+		const draw = (now: number) => {
+			if (!visible) return;
+			if (now - lastDraw >= 33) renderFrame(now);
+			if (!reduced) frame = requestAnimationFrame(draw);
+		};
 
-		draw();
+		if (!reduced) {
+			new IntersectionObserver(([entry]) => {
+				visible = entry.isIntersecting;
+				cancelAnimationFrame(frame);
+				if (visible) frame = requestAnimationFrame(draw);
+			}).observe(root);
+		}
+
+		renderFrame(t0);
 		root.dataset.ready = "";
+		if (!reduced) {
+			frame = requestAnimationFrame(draw);
+		} else {
+			new MutationObserver(() => renderFrame(performance.now())).observe(document.documentElement, {
+				attributes: true,
+				attributeFilter: ["class"],
+			});
+		}
 	}
 
-	for (const root of document.querySelectorAll<HTMLElement>(".glass-art")) start(root);
+	const initWhenVisible = (root: HTMLElement) => {
+		const run = () => {
+			if ("requestIdleCallback" in window) requestIdleCallback(() => start(root), { timeout: 2000 });
+			else setTimeout(() => start(root), 1);
+		};
+		if (!("IntersectionObserver" in window)) {
+			run();
+			return;
+		}
+		const io = new IntersectionObserver(
+			([entry]) => {
+				if (!entry?.isIntersecting) return;
+				io.disconnect();
+				run();
+			},
+			{ rootMargin: "200px 0px" },
+		);
+		io.observe(root);
+	};
+
+	for (const root of document.querySelectorAll<HTMLElement>(".glass-art")) initWhenVisible(root);
 </script>

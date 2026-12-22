@@ -173,10 +173,10 @@ function TurnView({ turn, now }: { turn: Turn; now: number }) {
 					<span className="text-foreground/85">
 						{t("demo:files_changed", { count: turn.diff.files })}
 					</span>
-					<span className={cn("tabular-nums text-emerald-500")}>
+					<span className={cn("tabular-nums text-emerald-700 dark:text-emerald-400")}>
 						+{turn.diff.additions}
 					</span>
-					<span className="tabular-nums text-rose-500">
+					<span className="tabular-nums text-rose-700 dark:text-rose-400">
 						−{turn.diff.deletions}
 					</span>
 				</div>

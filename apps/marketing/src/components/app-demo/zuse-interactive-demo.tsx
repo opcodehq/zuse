@@ -484,7 +484,6 @@ export function ZuseInteractiveDemo({
 			<div className="flex shrink-0 items-center gap-1">
 				<button
 					type="button"
-					aria-label={t("demo:change_model")}
 					aria-expanded={menu === "model"}
 					className="flex h-8 items-center gap-1.5 rounded-full bg-foreground/[0.06] px-2.5 text-xs text-foreground hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
 					onClick={() => toggleMenu("model")}
@@ -496,6 +495,7 @@ export function ZuseInteractiveDemo({
 					<span className="hidden text-muted-foreground sm:inline">
 						{reasoningLabel(reasoning, t)}
 					</span>
+					<span className="sr-only"> — {t("demo:change_model")}</span>
 					<HugeiconsIcon
 						icon={ArrowDown01Icon}
 						size={12}
@@ -832,7 +832,7 @@ function NewThreadToolbar({
 				<CompactMenuButton
 					menuId="project"
 					label={project ?? t("demo:no_project")}
-					ariaLabel={t("demo:pick_project")}
+					ariaLabel={`${project ?? t("demo:no_project")} — ${t("demo:pick_project")}`}
 					icon={<DesktopIcon name="folder" size={14} />}
 					open={menu === "project"}
 					onClick={() => toggleMenu("project")}
@@ -842,7 +842,7 @@ function NewThreadToolbar({
 					label={
 						environment === "local" ? t("demo:this_computer") : t("demo:cloud")
 					}
-					ariaLabel={t("demo:choose_environment")}
+					ariaLabel={`${environment === "local" ? t("demo:this_computer") : t("demo:cloud")} — ${t("demo:choose_environment")}`}
 					icon={
 						<DesktopIcon
 							name={environment === "local" ? "monitor" : "cloud"}
@@ -1337,7 +1337,7 @@ function ThreadRow({
 					<DesktopIcon
 						name={thread.pr ? "pullRequest" : "branch"}
 						size={16}
-						className={thread.pr || status === "done" ? "text-emerald-500" : "text-muted-foreground"}
+						className={thread.pr || status === "done" ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}
 					/>
 				)}
 			</span>
@@ -1351,8 +1351,8 @@ function ThreadRow({
 			</span>
 			{thread.pr && diff ? (
 				<span className="flex shrink-0 gap-1 text-[11.5px] tabular-nums">
-					<span className="text-emerald-500">+{compact(diff.additions)}</span>
-					<span className="text-rose-500">−{compact(diff.deletions)}</span>
+					<span className="text-emerald-700 dark:text-emerald-400">+{compact(diff.additions)}</span>
+					<span className="text-rose-700 dark:text-rose-400">−{compact(diff.deletions)}</span>
 				</span>
 			) : (
 				<span className="flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums text-muted-foreground">
