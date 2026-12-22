@@ -22,6 +22,22 @@ use super::{
 };
 use zuse_protocol::computer_control::{Cause, RestoreTrigger, StandingOrder};
 
+/// When the supervisor puts `previous` back after a swap. Decided before the
+/// swap, because afterwards nobody may be able to reach the computer.
+pub(crate) fn standing_order(previous: String) -> StandingOrder {
+    StandingOrder {
+        previous,
+        proof_within_ms: deadlines::PROOF_WITHIN as u32,
+        exits_before_proof: 2,
+        restore_on: vec![
+            RestoreTrigger::CannotExec,
+            RestoreTrigger::LauncherRefused,
+            RestoreTrigger::ExitedBeforeProof,
+            RestoreTrigger::NoProofInTime,
+        ],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub step: Option<Step>,
@@ -403,17 +419,7 @@ impl At<'_> {
                     _ => return self.act(Step::PrepareLauncher, Because::Update),
                 }
             } else if version.staged == Some(target) {
-                let order = StandingOrder {
-                    previous: installed.to_string(),
-                    proof_within_ms: deadlines::PROOF_WITHIN as u32,
-                    exits_before_proof: 2,
-                    restore_on: vec![
-                        RestoreTrigger::CannotExec,
-                        RestoreTrigger::LauncherRefused,
-                        RestoreTrigger::ExitedBeforeProof,
-                        RestoreTrigger::NoProofInTime,
-                    ],
-                };
+                let order = standing_order(installed.to_string());
                 return self.act(Step::Swap { to: target, order }, Because::Update);
             }
         }

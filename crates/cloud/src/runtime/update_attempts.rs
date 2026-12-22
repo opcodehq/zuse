@@ -154,9 +154,57 @@ impl RuntimeControl {
         let expires_at = now + zuse_protocol::cloud_runtime_updates::SWAP_LEASE_MS;
         let held=sqlx::query("INSERT INTO zuse_rust_update_swaps(workspace_id,token,expires_at) VALUES($1,$2,$3) ON CONFLICT(workspace_id) DO UPDATE SET token=EXCLUDED.token,expires_at=EXCLUDED.expires_at WHERE zuse_rust_update_swaps.expires_at<=$4")
             .bind(id).bind(&token).bind(expires_at).bind(now).execute(&mut *tx).await?.rows_affected();
+        let order = if component == "runtime" && held == 1 {
+            Self::standing_order(&mut tx, id, &row).await?
+        } else {
+            None
+        };
         tx.commit().await?;
-        Ok((held == 1)
-            .then_some(zuse_protocol::cloud_runtime_updates::SwapLease { token, expires_at }))
+        Ok(
+            (held == 1).then_some(zuse_protocol::cloud_runtime_updates::SwapLease {
+                token,
+                expires_at,
+                order,
+            }),
+        )
+    }
+    /// What the supervisor is to do about the swap this lease is for. Only on
+    /// a computer the controller runs; any other keeps the runtime's own
+    /// rollback, as does one whose versions are not known.
+    pub(super) async fn standing_order(
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        row: &Value,
+    ) -> Result<Option<zuse_protocol::computer_control::CommandFrame>, ApiError> {
+        use zuse_protocol::computer_control as control;
+        if !crate::computer::controlled(row) {
+            return Ok(None);
+        }
+        let update: Option<(String, String, i64)> = sqlx::query_as("SELECT u.update_id,u.target_sha256,c.epoch FROM zuse_rust_runtime_updates u JOIN zuse_rust_computers c USING (workspace_id) WHERE u.workspace_id=$1 AND c.mode='controller'")
+            .bind(id).fetch_optional(&mut **tx).await?;
+        let config = &row["request_config"];
+        let previous = config["runtimeRelease"]["sha256"]
+            .as_str()
+            .or_else(|| config["initialRuntimeBootstrap"]["runtimeSha256"].as_str());
+        let (Some((update, to, epoch)), Some(previous), Some(generation)) =
+            (update, previous, config["runtimeGeneration"].as_u64())
+        else {
+            return Ok(None);
+        };
+        let frame = control::CommandFrame {
+            version: control::VERSION,
+            generation,
+            epoch: epoch.max(1) as u64,
+            step_id: update,
+            command: control::Command::Swap {
+                to,
+                order: crate::computer::standing_order(previous.to_owned()),
+            },
+        };
+        // The computer reads it as strictly; one it would refuse is not sent.
+        Ok(serde_json::to_value(&frame)
+            .ok()
+            .and_then(|frame| control::parse_command(&frame).ok()))
     }
     pub(super) async fn hint_update_mailbox_tx(
         tx: &mut Transaction<'_, Postgres>,

@@ -42,6 +42,7 @@ pub use record::{
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,
 };
 pub use rollout::{Difference, Report, Scope, Switch};
+pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
 pub(crate) use takeover::{Hand, Outcome, Turn};
 pub use takeover::{MARKER, controlled};

@@ -655,7 +655,11 @@ impl Updater {
 
     /// Install the ready release. The caller proved quiescence and closed
     /// execution admission. Returns the binary to exec.
-    pub async fn install(&self, cancel: &CancellationToken) -> Option<PathBuf> {
+    pub async fn install(
+        &self,
+        cancel: &CancellationToken,
+        order: Option<zuse_protocol::computer_control::CommandFrame>,
+    ) -> Option<PathBuf> {
         let ready = self.ready()?;
         let Some(staged) = stage::load(&self.config, &ready.sha256) else {
             self.ready.send_replace(None);
@@ -664,6 +668,15 @@ impl Updater {
         };
         let (config, running, token) = (self.config.clone(), self.running.clone(), cancel.clone());
         let installed = tokio::task::spawn_blocking(move || {
+            if let Some(order) = order {
+                super::order::hand_over(
+                    &config.data,
+                    &order,
+                    &staged.file.update_id,
+                    &staged.file.release.sha256,
+                    &running,
+                );
+            }
             swap::install(&config, &staged, &running, ROOT_WAIT, &|| {
                 token.is_cancelled()
             })

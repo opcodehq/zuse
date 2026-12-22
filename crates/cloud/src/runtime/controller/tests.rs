@@ -111,7 +111,7 @@ struct World {
     controller: Controller,
     machine: Arc<Box1>,
 }
-const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
+const TABLES: &str = "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL DEFAULT 's',state text NOT NULL,updated_at bigint NOT NULL,runtime_generation bigint,error_code text,unknown_reviewed boolean NOT NULL DEFAULT false,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL,update_id text NOT NULL DEFAULT 'update-1'); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)";
 impl World {
     /// A computer that works on a base whose supervisor speaks the contract,
     /// and whose last message was `quiet` ago.
@@ -447,6 +447,50 @@ async fn an_older_supervisor_leaves_its_computer_with_the_older_code() {
             .await
             .unwrap()
     );
+    w.close().await;
+}
+
+/// The swap lease carries the server's decision about a failed start, only for
+/// a computer the controller runs and only when both versions are known.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn an_update_carries_its_standing_order_only_where_the_controller_runs() {
+    use zuse_protocol::computer_control::{Command, RestoreTrigger};
+    let w = World::new(0).await;
+    let (old, new) = ("a".repeat(64), "b".repeat(64));
+    w.run(&format!("INSERT INTO zuse_rust_runtime_updates VALUES('ws-bob','{new}','update-1'); UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('runtimeRelease',jsonb_build_object('sha256','{old}'))")).await;
+    let order = async || {
+        let row = w.row().await;
+        let mut tx = w.pool.begin().await.unwrap();
+        RuntimeControl::standing_order(&mut tx, "ws-bob", &row)
+            .await
+            .unwrap()
+    };
+    assert!(order().await.is_none());
+    w.mode(Mode::Controller).await;
+    let frame = order().await.unwrap();
+    assert_eq!(
+        (frame.step_id.as_str(), frame.epoch >= 1),
+        ("update-1", true)
+    );
+    let Command::Swap {
+        to,
+        order: standing,
+    } = &frame.command
+    else {
+        panic!("not a swap: {frame:?}")
+    };
+    assert_eq!((to, &standing.previous), (&new, &old));
+    assert_eq!(standing.restore_on.len(), 4);
+    assert!(standing.restore_on.contains(&RestoreTrigger::CannotExec));
+    // Nothing to go back to, or already there: the runtime's own rollback.
+    w.run("UPDATE zuse_rust_runtime_updates SET target_sha256=repeat('a',64)")
+        .await;
+    assert!(order().await.is_none());
+    w.run("UPDATE zuse_rust_runtime_updates SET target_sha256=repeat('b',64); UPDATE api_cloud_workspaces SET request_config=request_config-'runtimeRelease'-'initialRuntimeBootstrap'").await;
+    assert!(order().await.is_none());
+    w.mode(Mode::Legacy).await;
+    assert!(order().await.is_none());
     w.close().await;
 }
 
