@@ -21,7 +21,9 @@ interface Props {
 const locale = siteLocale(Astro.props.locale);
 const discordLabel = catalog(isWebsiteLocale(locale) ? locale : "en")["navigation:join_the_zuse_discord"];
 const t = SITE_COPY[locale];
-const stars = await getGitHubStars();
+const stars = await getGitHubStars({
+	waitUntil: (work) => Astro.locals.cfContext?.waitUntil(work),
+});
 const starCount = stars?.toLocaleString(locale);
 // Internal links go to the translated page when one exists, as on the previous site.
 const menuLabels = { product: t.nav.product, "use-cases": t.nav.useCases, resources: t.nav.resources } as const;
@@ -176,21 +178,25 @@ const languages = websiteLocales.map((value) => ({
 
 	// On English-only pages (like /blog or /changelog), keep internal links pointed
 	// at the visitor's saved language so navigating back to translated pages stays localized.
-	const savedLanguage = readSavedWebsiteLanguage(document.cookie);
-	const currentRoute = splitLocalizedPath(location.pathname);
-	if (
-		savedLanguage &&
-		savedLanguage !== "en" &&
-		currentRoute.locale === "en" &&
-		!hasLocalizedPage(currentRoute.path, savedLanguage)
-	) {
+	const applySavedLanguageLinks = () => {
+		const savedLanguage = readSavedWebsiteLanguage(document.cookie);
+		const currentRoute = splitLocalizedPath(location.pathname);
+		const rewrite =
+			savedLanguage !== null &&
+			savedLanguage !== "en" &&
+			currentRoute.locale === "en" &&
+			!hasLocalizedPage(currentRoute.path, savedLanguage);
 		for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href^="/"]:not([data-language])')) {
-			const href = link.getAttribute("href");
-			if (!href || href.startsWith("//")) continue;
-			const localized = localizedHref(href, savedLanguage);
-			if (localized !== href) link.setAttribute("href", localized);
+			const original = (link.dataset.originalHref ??= link.getAttribute("href") ?? "");
+			if (!original || original.startsWith("//")) continue;
+			const next = rewrite ? localizedHref(original, savedLanguage) : original;
+			if (link.getAttribute("href") !== next) link.setAttribute("href", next);
 		}
-	}
+	};
+	applySavedLanguageLinks();
+	window.addEventListener("pageshow", (event) => {
+		if (event.persisted) applySavedLanguageLinks();
+	});
 	const menu = document.querySelector<HTMLDetailsElement>("[data-language-menu]");
 	if (menu) {
 		document.addEventListener("click", (event) => {

@@ -1,6 +1,7 @@
 import { GITHUB_API_URL } from "@/lib/site";
 
 const CACHE_TTL_MS = 60 * 60 * 1000;
+const FAILURE_RETRY_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 500;
 
 let cachedStars: number | null | undefined;
@@ -48,10 +49,17 @@ function refreshStars(): Promise<number | null> {
  * Star count for the header, cached in memory for 1 hour with stale-while-revalidate
  * so SSR requests (such as `/`) do not block TTFB on the GitHub API.
  */
-export async function getGitHubStars(): Promise<number | null> {
+export async function getGitHubStars(options?: {
+	waitUntil?: (work: Promise<unknown>) => void;
+}): Promise<number | null> {
 	const now = Date.now();
 	if (cachedStars !== undefined) {
-		if (now - cachedAt >= CACHE_TTL_MS) void refreshStars();
+		const ttl = cachedStars === null ? FAILURE_RETRY_MS : CACHE_TTL_MS;
+		if (now - cachedAt >= ttl) {
+			const refresh = refreshStars();
+			options?.waitUntil?.(refresh);
+			void refresh;
+		}
 		return cachedStars;
 	}
 	return refreshStars();
