@@ -1784,6 +1784,7 @@ impl Composer {
                             id: uuid::Uuid::new_v4().to_string(),
                             mention: None,
                             workspace_handoff: false,
+                            source: None,
                             name: loaded.name,
                             content: crate::attachments::AttachmentContent::Image(loaded.image),
                         })

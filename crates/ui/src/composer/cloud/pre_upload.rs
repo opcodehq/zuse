@@ -160,7 +160,10 @@ impl Composer {
             let fresh: Vec<StagedAttachment> = self
                 .staged()
                 .iter()
-                .filter(|file| !self.cloud.pre_upload.entries.contains_key(&file.id))
+                .filter(|file| {
+                    file.missing().is_none()
+                        && !self.cloud.pre_upload.entries.contains_key(&file.id)
+                })
                 .cloned()
                 .collect();
             for file in fresh {

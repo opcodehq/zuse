@@ -758,6 +758,7 @@ pub(crate) fn restore_queued_appshots(
                 screenshot.content = crate::attachments::AttachmentContent::Image(Arc::new(
                     gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes),
                 ));
+                screenshot.source = None;
             }
         }
         let content = node.text().unwrap_or_default();
@@ -950,6 +951,7 @@ pub(crate) mod tests {
                 ))),
                 mention: None,
                 workspace_handoff: false,
+                source: None,
             },
             screenshot_dimensions: Some((1440, 900)),
             app_icon: None,

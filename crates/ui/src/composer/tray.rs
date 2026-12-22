@@ -1536,6 +1536,7 @@ impl Composer {
     ) -> AnyElement {
         let group: SharedString = format!("tray-att-{}", tile.id).into();
         let over = tile.over;
+        let marked = over || tile.missing.is_some();
         let frame = div()
             .id(("tray-att-thumb", ix))
             .size(px(size))
@@ -1544,10 +1545,10 @@ impl Composer {
             .overflow_hidden()
             .border_1()
             .border_color(crate::theme::hairline(0.10))
-            .tip(if over {
-                format!("{} · over the limit", tile.name)
-            } else {
-                tile.name.clone()
+            .tip(match &tile.missing {
+                Some(reason) => reason.clone(),
+                None if over => format!("{} · over the limit", tile.name),
+                None => tile.name.clone(),
             });
         let is_file = tile.image.is_none();
         let frame = match tile.image {
@@ -1601,10 +1602,10 @@ impl Composer {
             )))
         });
         let remove_id = tile.id.clone();
-        // Over a refused message's limit: dimmed, with a dashed amber edge
+        // Over a refused message's limit, or its file is gone: dimmed, with a dashed amber edge
         // on its own layer so it stays crisp above the image.
-        let frame = frame.when(over, |frame| frame.opacity(0.45));
-        let outline = over.then(|| {
+        let frame = frame.when(marked, |frame| frame.opacity(0.45));
+        let outline = marked.then(|| {
             crate::frost::layered(
                 div()
                     .absolute()
@@ -1706,6 +1707,7 @@ impl Composer {
             .iter()
             .map(|att| StagedTile {
                 over: over.contains(&att.id),
+                missing: att.missing().map(|missing| missing.why.sentence(&att.name)),
                 id: att.id.clone(),
                 name: self
                     .drafts
@@ -3501,6 +3503,8 @@ struct StagedTile {
     document_image: Option<std::sync::Arc<gpui::Image>>,
     /// Pushes a refused message past what its computer takes.
     over: bool,
+    /// Why its file can't be sent anymore.
+    missing: Option<String>,
 }
 
 /// The annotation's anchor: file glyph, name and line in a quiet chip.
