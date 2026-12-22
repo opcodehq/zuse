@@ -181,8 +181,10 @@ async fn transient_errors_have_bounded_budgeted_retries() {
         ("http_504", Some(504), 3),
         ("server_error", Some(503), 3),
         ("model_connection_failed", None, 3),
-        ("model_headers_timeout", None, 3),
-        ("model_stream_timeout", None, 3),
+        // A stall already waited out a full bound: asked once more only.
+        ("model_headers_timeout", None, 2),
+        ("model_stream_timeout", None, 2),
+        ("model_stalled", None, 2),
         ("stream_interrupted", None, 3),
         ("provider_stream_error", None, 1),
         ("http_429", Some(429), 1),

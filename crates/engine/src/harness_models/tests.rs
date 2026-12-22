@@ -367,6 +367,12 @@ async fn managed_wire_forwards_tools_and_retries_only_transport_failures() {
 async fn managed_models(
     responses: axum::routing::MethodRouter,
 ) -> (HarnessModels, tokio::task::JoinHandle<()>) {
+    managed_models_on(responses, NativeTransport::new().unwrap()).await
+}
+async fn managed_models_on(
+    responses: axum::routing::MethodRouter,
+    transport: NativeTransport,
+) -> (HarnessModels, tokio::task::JoinHandle<()>) {
     let router = Router::new()
         .route("/v1/inference/models",get(|| async {Json(json!({"data":[{"id":"fixture/model","label":"Fixture","contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))}))
         .route("/v1/inference/responses", responses);
@@ -380,12 +386,9 @@ async fn managed_models(
         mismatch: AtomicBool::new(false),
         lifetime: CancellationToken::new(),
     });
-    let models = HarnessModels::configured(
-        source,
-        Arc::new(NativeTransport::new().unwrap()),
-        [String::new(), String::new()],
-    )
-    .unwrap();
+    let models =
+        HarnessModels::configured(source, Arc::new(transport), [String::new(), String::new()])
+            .unwrap();
     models
         .set_hosted_managed_inference(
             "computer".into(),
@@ -428,6 +431,126 @@ fn completed_stream(text: &str) -> axum::response::Response {
         format!("data: {delta}\n\ndata: {done}\n\n"),
     )
         .into_response()
+}
+/// SILENT-5: an SSE reply that opens like a real one, then carries only
+/// keepalive comments for as long as the computer listens.
+fn keepalive_stream() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use futures::StreamExt;
+    let created = json!({"type":"response.created","response":{"id":"resp_stall"}});
+    let opening = futures::stream::iter([
+        Ok::<_, std::io::Error>(format!("data: {created}\n\n")),
+        Ok(format!(
+            "data: {}\n\n",
+            json!({"type":"response.in_progress"})
+        )),
+    ]);
+    let pings = futures::stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Some((Ok(": ping\n\n".to_owned()), ()))
+    });
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "text/event-stream")],
+        axum::body::Body::from_stream(opening.chain(pings)),
+    )
+        .into_response()
+}
+fn stall_limits() -> zuse_harness::transport::Limits {
+    let bound = Duration::from_millis(300);
+    zuse_harness::transport::Limits {
+        reservation: Duration::from_secs(1),
+        headers: bound,
+        first_progress: bound,
+        progress_idle: bound,
+        reasoning: bound,
+        silence: Duration::from_secs(1),
+    }
+}
+// SILENT-5 (staging gate 51059637385, flow 11): a new Intern's kickoff on a
+// credit model waited seven minutes on a stream that carried no model
+// events. The stall is asked once more, and the second answer shows.
+#[tokio::test]
+async fn a_managed_stream_of_keepalives_stalls_and_is_asked_again() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models_on(
+        post(move || {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    keepalive_stream()
+                } else {
+                    completed_stream("hello")
+                }
+            }
+        }),
+        NativeTransport::new().unwrap().with_limits(stall_limits()),
+    )
+    .await;
+    let shown = Arc::new(Mutex::new(String::new()));
+    let mut request = input(
+        "managed-root",
+        "managed-root",
+        "managed/fixture/model",
+        Arc::new(Budget::default()),
+    );
+    let sink = shown.clone();
+    request.text = Arc::new(move |delta| lock(&sink).push_str(&delta));
+    tokio::time::timeout(Duration::from_secs(10), models.request(request))
+        .await
+        .expect("keepalives must not hold the turn")
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*lock(&shown), "hello");
+    models.shutdown().await;
+    server.abort();
+}
+/// SILENT-5: a model that stalls twice ends the turn with words the app
+/// shows ("The model stopped responding"), never silence.
+#[tokio::test]
+async fn a_managed_model_that_stalls_twice_fails_visibly() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models_on(
+        post(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move { keepalive_stream() }
+        }),
+        NativeTransport::new().unwrap().with_limits(stall_limits()),
+    )
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        models.request(input(
+            "managed-root",
+            "managed-root",
+            "managed/fixture/model",
+            Arc::new(Budget::default()),
+        )),
+    )
+    .await
+    .expect("a stalled model must end the turn");
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, Error::Model { code, .. } if code == "managed_inference_model_stalled"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("The model stopped responding. Try again."),
+        "{error}"
+    );
+    assert_eq!(
+        zuse_protocol::failure_class::FailureClass::classify(&error.to_string()),
+        zuse_protocol::failure_class::FailureClass::Stalled
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    models.shutdown().await;
+    server.abort();
 }
 // INF-13: the 2026-12-21 first turn on a new computer lost its stream when
 // the gateway socket dropped before the model said anything.

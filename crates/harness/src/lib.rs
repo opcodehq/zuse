@@ -193,12 +193,21 @@ pub enum Error {
     InvalidCheckpoint,
     #[error("The harness journal could not be saved.")]
     Storage,
-    #[error("Model request failed ({code}).")]
+    #[error("{}", model_failure(.code))]
     Model { code: String, status: Option<u16> },
     #[error("No eligible connection for this model. Reconnect in account settings.")]
     AccountsUnavailable,
     #[error("{0}")]
     Tool(String),
+}
+/// How a failed model request reads. A stalled model says so in words the
+/// user acts on (the class `stalled`); every other code keeps its wording.
+fn model_failure(code: &str) -> String {
+    if broker::stall(code) {
+        format!("The model stopped responding. Try again. ({code})")
+    } else {
+        format!("Model request failed ({code}).")
+    }
 }
 impl Error {
     pub fn paused(message: impl Into<String>) -> Self {

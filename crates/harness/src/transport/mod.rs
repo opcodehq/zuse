@@ -1,11 +1,13 @@
 //! Native provider protocols. No scheduling, tool execution or credential renewal.
 mod diagnostics;
+mod watchdog;
 use crate::{Error, ModelInput, ModelOutput, RequestBudget, Usage};
 use async_trait::async_trait;
 pub use diagnostics::{CacheDiagnostic, CacheRead, PrefixChange, Timing};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+pub use watchdog::Limits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -211,6 +213,7 @@ pub struct NativeTransport {
     observer: Arc<dyn Fn(Attempt) + Send + Sync>,
     diagnostics: Arc<diagnostics::Monitor>,
     ws: Arc<ws::WsPool>,
+    limits: Limits,
 }
 pub(super) fn failed(code: &str) -> Error {
     Error::Model {
@@ -244,6 +247,11 @@ impl NativeTransport {
         self.budget = Some(budget);
         self
     }
+    /// Replaces the default wait bounds ([`Limits::default`]).
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
     pub fn with_observer(mut self, observer: Arc<dyn Fn(Attempt) + Send + Sync>) -> Self {
         self.observer = observer;
         self
@@ -263,6 +271,7 @@ impl NativeTransport {
             observer: Arc::new(|_| {}),
             diagnostics: Arc::new(diagnostics::Monitor::default()),
             ws: Arc::new(ws::WsPool::default()),
+            limits: Limits::default(),
         })
     }
 }
@@ -309,10 +318,14 @@ impl NativeTransport {
     ) -> Result<ModelOutput, Error> {
         let admission_started = std::time::Instant::now();
         let _permit = self
-            .admission
-            .acquire()
-            .await
-            .map_err(|_| Error::Interrupted)?;
+            .limits
+            .reserve("model_admission_timeout", async {
+                self.admission
+                    .acquire()
+                    .await
+                    .map_err(|_| Error::Interrupted)
+            })
+            .await?;
         audit
             .timing
             .lock()
@@ -346,6 +359,7 @@ impl NativeTransport {
                     body_value.clone(),
                     self.budget.as_ref(),
                     audit,
+                    self.limits,
                 )
                 .await?
             {
@@ -422,13 +436,15 @@ impl NativeTransport {
             .unwrap_or_else(|e| e.into_inner())
             .preparation_ms = Some(preparation_started.elapsed().as_secs_f64() * 1000.);
         if let Some(budget) = &self.budget {
-            budget.reserve().await?;
+            self.limits
+                .reserve("model_budget_timeout", budget.reserve())
+                .await?;
         }
         audit
             .dispatched
             .store(true, std::sync::atomic::Ordering::Release);
         let dispatch_started = std::time::Instant::now();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(120), request.send())
+        let response = tokio::time::timeout(self.limits.headers, request.send())
             .await
             .map_err(|_| failed("model_headers_timeout"))?
             .map_err(|_| failed("model_connection_failed"))?;
@@ -464,10 +480,9 @@ impl NativeTransport {
         let mut decoder = stream::Sse::default();
         let mut assembly = stream::Assembly::new(audit.started);
         let mut trailer_deadline = None;
+        let mut watchdog = watchdog::Watchdog::start(self.limits, reasoning_requested(input));
         loop {
-            let deadline = trailer_deadline.unwrap_or_else(|| {
-                tokio::time::Instant::now() + std::time::Duration::from_secs(120)
-            });
+            let deadline = trailer_deadline.unwrap_or_else(|| watchdog.deadline());
             let chunk = match tokio::time::timeout_at(deadline, chunks.next()).await {
                 Ok(Some(Ok(chunk))) => chunk,
                 // Once STOP is validated, a missing trailer or broken connection
@@ -475,7 +490,7 @@ impl NativeTransport {
                 _ if assembly.done => break,
                 Ok(None) => break,
                 Ok(Some(Err(_))) => return Err(failed("stream_interrupted")),
-                Err(_) => return Err(failed("model_stream_timeout")),
+                Err(_) => return Err(watchdog.expired()),
             };
             for data in decoder.push(&chunk)? {
                 if data == b"[DONE]" {
@@ -498,6 +513,7 @@ impl NativeTransport {
                     }
                     result?;
                 }
+                watchdog.observe(assembly.progress);
                 // A validated terminal event completes the model request. The
                 // connection may remain open or fail after delivering it.
                 if assembly.done {
@@ -525,7 +541,17 @@ impl NativeTransport {
     }
 }
 #[cfg(test)]
+mod stall_tests;
+#[cfg(test)]
 mod tests;
+
+/// Reasoning was asked for, so the model may think before its first event.
+fn reasoning_requested(input: &ModelInput) -> bool {
+    input
+        .reasoning
+        .as_deref()
+        .is_some_and(|level| !matches!(level, "none" | "minimal"))
+}
 
 /// Provider qualification is routing metadata, never part of the wire model ID.
 pub fn model_name(model: &str) -> &str {

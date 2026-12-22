@@ -183,6 +183,7 @@ impl WsPool {
         mut body: Value,
         budget: Option<&Arc<dyn RequestBudget>>,
         audit: &AttemptGuard,
+        limits: super::Limits,
     ) -> Result<WsResult, Error> {
         let key = SessionKey::new(input, credential);
         let full_items = body["input"].as_array().cloned().unwrap_or_default();
@@ -243,7 +244,9 @@ impl WsPool {
         }
 
         if let Some(budget) = budget {
-            budget.reserve().await?;
+            limits
+                .reserve("model_budget_timeout", budget.reserve())
+                .await?;
         }
         audit
             .dispatched
@@ -260,12 +263,15 @@ impl WsPool {
 
         let stream_started = Instant::now();
         let mut assembly = stream::Assembly::new(audit.started);
+        // Pings keep the socket open; only model events move this clock.
+        let mut watchdog =
+            super::watchdog::Watchdog::start(limits, super::reasoning_requested(input));
         while !assembly.done {
-            let next = tokio::time::timeout(Duration::from_secs(120), session.socket.next()).await;
+            let next = tokio::time::timeout_at(watchdog.deadline(), session.socket.next()).await;
             let frame = match next {
                 Ok(Some(Ok(msg))) => msg,
                 Ok(None) | Ok(Some(Err(_))) => return Err(failed("stream_interrupted")),
-                Err(_) => return Err(failed("model_stream_timeout")),
+                Err(_) => return Err(watchdog.expired()),
             };
             match frame {
                 WsMessage::Text(text) => {
@@ -281,6 +287,7 @@ impl WsPool {
                         timing.stream_ms = Some(stream_started.elapsed().as_secs_f64() * 1000.);
                     }
                     result?;
+                    watchdog.observe(assembly.progress);
                 }
                 WsMessage::Ping(data) => {
                     let _ = session.socket.send(WsMessage::Pong(data)).await;
