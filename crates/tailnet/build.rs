@@ -104,7 +104,7 @@ fn main() {
         let Some(go) = find_go() else {
             if require_tsnet {
                 panic!(
-                    "ZUSE_REQUIRE_TSNET=1 but no Go toolchain was found; install Go 1.24+ or set ZUSE_GO_BIN"
+                    "ZUSE_REQUIRE_TSNET=1 but no Go toolchain was found; install Go 1.27+ or set ZUSE_GO_BIN"
                 );
             }
             println!("cargo:warning=go toolchain not found; building without embedded tsnet");
