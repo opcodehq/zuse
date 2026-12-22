@@ -77,6 +77,8 @@ pub(super) struct Reading {
     /// Its first start or a restore, which has no operation of its own.
     pub first_start: bool,
     pub jobs_waiting: bool,
+    /// The operation in progress itself failed, not one before it.
+    pub operation_failed: bool,
     /// A person decides what happens next, and the operation that stopped
     /// still owns the machine.
     pub held: bool,
@@ -147,9 +149,11 @@ impl Rows {
         {
             record.observed.wished_at = self.wished_at(now);
         }
+        let operation_failed = record.observed.failure.is_some();
         record.settle(now);
         let doing = self.doing();
         Reading {
+            operation_failed,
             doing,
             reference: self.reference(),
             wake_after: self.config()["rustWakeAfterPause"].is_object(),

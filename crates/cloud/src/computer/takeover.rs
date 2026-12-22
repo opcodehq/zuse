@@ -159,7 +159,8 @@ fn plan(reading: &Reading, decision: &Decision) -> Hand {
             _ => Hand::Continue,
         },
         Doing::Sleeping => match &decision.step {
-            _ if holding_off => Hand::Rest,
+            // How often a wake failed before it does not delay the sleep.
+            _ if holding_off && reading.operation_failed => Hand::Rest,
             Some(Step::Sleep { .. }) if reading.effect_lost && failure_seen(reading) => Hand::Again,
             // A message during the sleep waits for its end.
             _ => Hand::Continue,

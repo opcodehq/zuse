@@ -549,9 +549,6 @@ impl Record {
                 given_up: true,
             });
             failure.given_up = true;
-            // How often waking failed says nothing about putting it to sleep:
-            // that is tried at once.
-            failure.count = 1;
             self.observed.in_progress = None;
             return self.settle(now);
         }

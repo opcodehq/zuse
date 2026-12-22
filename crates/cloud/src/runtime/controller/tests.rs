@@ -411,10 +411,7 @@ async fn a_computer_that_does_not_come_up_is_put_to_sleep_and_tried_for_the_next
     // Eleven minutes of it.
     w.run("UPDATE zuse_rust_computers SET observed=jsonb_set(observed,'{unmetSince}',to_jsonb((observed->>'unmetSince')::bigint-660000)); UPDATE zuse_rust_task_command_execution SET state='failed'").await;
     w.turns().await;
-    assert_eq!(w.row().await["state"], "pausing");
     // How often the wake failed does not delay the sleep.
-    w.run("UPDATE zuse_rust_computers SET failure=jsonb_set(failure,'{at}',to_jsonb((failure->>'at')::bigint-2000))").await;
-    w.turns().await;
     let row = w.row().await;
     assert_eq!(
         (&row["state"], &row["status_code"]),

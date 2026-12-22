@@ -879,15 +879,38 @@ impl Dice {
     }
 }
 
+/// What is wrong with a version, if anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// It does not run on this machine at all.
+    CannotRun,
+    /// It starts and ends before its proof, each time.
+    EndsEarly,
+    /// It works after the swap, and the launcher refuses its next cold start
+    /// (2026-11-24).
+    RefusedLater,
+}
+const NEWER: Sha256 = Sha256::new([3; 32]);
+
 /// What is really there, as opposed to what the record believes.
 struct World {
     machine: Machine,
     runtime: Runtime,
     storage: Storage,
     starts: u32,
-    creates: u32,
+    installed: Sha256,
+    previous: Option<Sha256>,
+    /// The release the server wants here.
+    target: Option<Sha256>,
+    faults: [(Sha256, Option<Fault>); 3],
+    launcher_proven: bool,
+    /// The provider lost the machine, and with it work in no archive.
+    lost: bool,
 }
 impl World {
+    fn fault(&self, version: Sha256) -> Option<Fault> {
+        self.faults.iter().find(|(v, _)| *v == version)?.1
+    }
     fn power_off(&mut self, machine: Machine) {
         self.machine = machine;
         if self.runtime != Runtime::Parked || machine == Machine::Absent {
@@ -895,15 +918,33 @@ impl World {
         }
         self.starts = 0;
     }
+    fn killed(&mut self, dice: &mut Dice) {
+        self.runtime = Runtime::Exited {
+            exit: Exit {
+                signal: Some(9),
+                out_of_memory: dice.one_in(2).then_some(true),
+                ..Exit::default()
+            },
+            starts: self.starts,
+            local_proof: dice.one_in(2),
+        };
+    }
     /// Carries out a step. Returns what a supervisor or provider refuses.
-    fn act(&mut self, step: &Step, dice: &mut Dice, trouble: bool) -> Result<(), Cause> {
+    fn act(
+        &mut self,
+        step: &Step,
+        dice: &mut Dice,
+        trouble: bool,
+        deleted: bool,
+    ) -> Result<(), Cause> {
         let guest_up = self.machine == Machine::Running;
         match step {
             Step::Create { .. } => {
                 assert_eq!(self.machine, Machine::Absent, "a second machine");
-                self.creates += 1;
                 self.machine = Machine::Running;
                 self.runtime = Runtime::NotStarted;
+                (self.installed, self.previous) = (OLD, None);
+                self.launcher_proven = false;
             }
             Step::Wake => {
                 if self.machine == Machine::Absent {
@@ -911,32 +952,38 @@ impl World {
                 }
                 self.machine = Machine::Running;
             }
+            Step::Sleep { .. } if self.machine == Machine::Absent => {
+                return Err(Cause::MachineMissing);
+            }
             Step::Sleep { .. } => self.power_off(Machine::Asleep),
             Step::Remove => {
                 assert!(
-                    self.machine == Machine::Absent || self.storage != Storage::Enrolled,
+                    deleted || self.machine == Machine::Absent || self.storage != Storage::Enrolled,
                     "removed a machine with work that is in no archive"
                 );
                 self.power_off(Machine::Absent);
             }
             Step::Capture => {
                 assert_ne!(self.runtime, Runtime::Serving, "captured while it works");
+                if self.machine == Machine::Absent {
+                    return Err(Cause::MachineMissing);
+                }
                 self.storage = Storage::Captured;
             }
             _ if !guest_up => return Err(Cause::ProviderUnavailable),
             Step::Start { .. } | Step::Repair => {
+                let cold = self.runtime != Runtime::Parked;
                 self.starts += 1;
+                if cold && self.fault(self.installed) == Some(Fault::RefusedLater) {
+                    self.runtime = Runtime::NotStarted;
+                    return Err(Cause::BinaryCannotStart);
+                }
                 if trouble && dice.one_in(3) {
-                    self.runtime = Runtime::Exited {
-                        exit: Exit {
-                            signal: Some(9),
-                            ..Exit::default()
-                        },
-                        starts: self.starts,
-                        local_proof: false,
-                    };
+                    self.killed(dice);
                 } else if trouble && dice.one_in(4) {
                     return Err(Cause::ResumeUnconfirmed);
+                } else if trouble && dice.one_in(5) {
+                    self.runtime = Runtime::Unreachable;
                 } else {
                     self.runtime = Runtime::Serving;
                     self.storage = Storage::Enrolled;
@@ -952,27 +999,112 @@ impl World {
                     Runtime::Parked
                 };
             }
-            Step::Swap { .. }
-            | Step::Restore { .. }
-            | Step::PrepareLauncher
-            | Step::Look(_)
-            | Step::GiveUp { .. } => {}
+            Step::PrepareLauncher => {
+                if trouble && dice.one_in(3) {
+                    return Err(Cause::LauncherUnproven);
+                }
+                self.launcher_proven = true;
+            }
+            Step::Swap { to, order } => {
+                assert_eq!(order.previous, self.installed.to_string());
+                // A turn began meanwhile, or the runtime went away.
+                if self.runtime != Runtime::Serving || trouble && dice.one_in(4) {
+                    return Err(Cause::GuestBusy);
+                }
+                match self.fault(*to) {
+                    // The supervisor carries out its order: the version that
+                    // served before serves again, and the server withdraws
+                    // the release.
+                    Some(fault @ (Fault::CannotRun | Fault::EndsEarly)) => {
+                        self.target = None;
+                        return Err(match fault {
+                            Fault::CannotRun => Cause::BinaryCannotStart,
+                            _ => Cause::HealthProofFailed,
+                        });
+                    }
+                    _ => {
+                        self.previous = Some(self.installed);
+                        self.installed = *to;
+                        self.starts = 1;
+                        if trouble && dice.one_in(5) {
+                            self.killed(dice);
+                        }
+                    }
+                }
+            }
+            Step::Restore { to } => {
+                assert!(
+                    self.fault(self.installed).is_some(),
+                    "replaced a version that works"
+                );
+                assert_eq!(Some(*to), self.previous);
+                self.installed = *to;
+                self.previous = None;
+                self.target = None;
+                self.runtime = Runtime::NotStarted;
+                self.starts = 0;
+            }
+            Step::Look(_) | Step::GiveUp { .. } => {}
         }
         Ok(())
     }
+    /// What a look at the computer shows.
+    fn guest(&self, dice: &mut Dice, trouble: bool) -> Vec<Sighting> {
+        if self.machine != Machine::Running {
+            return vec![Sighting::Machine(self.machine)];
+        }
+        vec![
+            Sighting::Installed {
+                installed: self.installed,
+                previous: self.previous,
+            },
+            Sighting::Runtime {
+                runtime: self.runtime.clone(),
+                version: Some(self.installed),
+            },
+            Sighting::Guest(GuestAbility {
+                launcher_proven: self.launcher_proven,
+                memory_sleep: true,
+            }),
+            Sighting::Release {
+                target: self.target,
+                staged: self.target.filter(|_| !(trouble && dice.one_in(3))),
+            },
+            Sighting::SwapSafety(if trouble && dice.one_in(3) {
+                SwapSafety::Busy
+            } else {
+                SwapSafety::Safe
+            }),
+        ]
+    }
 }
 
-/// Runs one computer through random wishes while calls fail, replies are
-/// lost and runtimes die, then lets the trouble end and checks that it
-/// arrives where it is wanted.
-fn simulate(seed: u64, trail: &mut Vec<String>) {
+/// Runs one computer through random wishes while calls fail, land late or
+/// not at all, replies are lost, late or doubled, runtimes and machines die,
+/// releases are bad and the clock jumps; then lets the trouble end and checks
+/// that it arrives where it is wanted. Returns the kinds of steps it took.
+fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let faults = [NEW, NEWER].map(|version| {
+        let fault = match dice.roll(6) {
+            0 => Some(Fault::CannotRun),
+            1 => Some(Fault::EndsEarly),
+            2 => Some(Fault::RefusedLater),
+            _ => None,
+        };
+        (version, fault)
+    });
     let mut world = World {
         machine: Machine::Absent,
         runtime: Runtime::NotStarted,
         storage: Storage::NotEnrolled,
         starts: 0,
-        creates: 0,
+        installed: OLD,
+        previous: None,
+        target: None,
+        faults: [(OLD, None), faults[0], faults[1]],
+        launcher_proven: false,
+        lost: false,
     };
     let mut record = Record {
         generation: 1,
@@ -987,46 +1119,95 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
     let mut now = NOW;
     let calm = NOW + 90 * MINUTE;
     let mut last_wish = None;
-    let mut changes = 0;
+    let mut taken = vec![];
+    // Calls that the provider carries out later, and answers on their way.
+    let mut landing: Vec<(Millis, Step)> = vec![];
+    let mut answers: Vec<(Millis, Sighting)> = vec![];
     for turn in 0..5_000u32 {
         assert!(turn < 4_999, "seed {seed}: never settles: {record:?}");
         let trouble = now < calm;
         if trouble && dice.one_in(12) {
-            let wish = match dice.roll(8) {
-                0..=3 => Intent::NeedAwake {
+            let wish = match dice.roll(32) {
+                0..=15 => Intent::NeedAwake {
                     reason: AwakeReason::Message,
                 },
-                4 | 5 => Intent::WantAsleep {
+                16..=23 => Intent::WantAsleep {
                     reason: AsleepReason::User,
                 },
-                6 => Intent::WantArchived,
+                24..=27 => Intent::WantArchived,
+                28 if dice.one_in(4) => Intent::WantDeleted,
                 _ => Intent::WantBase {
                     release: format!("base-{}", dice.roll(3)),
                 },
             };
-            assert!(record.intend(&wish, now));
+            if wish == Intent::WantArchived {
+                record.desired.keep_until = now + dice.roll(120 * MINUTE as u64) as Millis;
+            }
+            assert_eq!(
+                record.intend(&wish, now),
+                record.desired.presence != Presence::Deleted || wish == Intent::WantDeleted
+            );
+        }
+        if trouble {
+            if dice.one_in(20) {
+                world.target = Some(if dice.one_in(2) { NEW } else { NEWER })
+                    .filter(|target| *target != world.installed);
+            }
+            if world.runtime == Runtime::Serving && dice.one_in(40) {
+                match dice.roll(2) {
+                    0 => world.killed(&mut dice),
+                    _ => world.runtime = Runtime::Unreachable,
+                }
+            }
+            if dice.one_in(1_500) && world.machine != Machine::Absent {
+                world.lost |= world.storage == Storage::Enrolled;
+                world.power_off(Machine::Absent);
+            }
+            match dice.roll(500) {
+                0 | 1 => now -= dice.roll(MINUTE as u64) as Millis,
+                2 => now += dice.roll(180 * MINUTE as u64) as Millis,
+                _ => {}
+            }
+        } else if world.runtime == Runtime::Unreachable {
+            world.runtime = Runtime::Serving;
+            world.storage = Storage::Enrolled;
+        }
+        let deleted = record.desired.presence == Presence::Deleted;
+        for (_, step) in landing.extract_if(.., |(at, _)| *at <= now) {
+            let _ = world.act(&step, &mut dice, trouble, deleted);
+        }
+        for (_, seen) in answers.extract_if(.., |(at, _)| *at <= now) {
+            record.saw(
+                Fact {
+                    generation: 1,
+                    seen,
+                },
+                now,
+            );
         }
         if !trouble && last_wish.is_none() {
             // The last word, with a clean slate, as a person would give it.
-            let wish = if dice.one_in(3) {
-                Intent::WantAsleep {
+            let wish = match dice.roll(12) {
+                0..=2 => Intent::WantAsleep {
                     reason: AsleepReason::User,
-                }
-            } else {
-                Intent::Retry
+                },
+                3 => Intent::WantArchived,
+                4 => Intent::WantDeleted,
+                _ => Intent::Retry,
             };
-            assert!(record.intend(&wish, now));
+            record.intend(&wish, now);
             last_wish = Some(wish);
         }
         let decision = step(&record.desired, &record.observed, now);
         trail.push(format!(
-            "{:>6}s wants {:?} until {}s, there {:?}/{:?}/{:?}: {:?} {:?}",
+            "{:>6}s wants {:?} until {}s, there {:?}/{:?}/{:?}/{}: {:?} {:?}",
             (now - NOW) / 1_000,
             record.desired.presence,
             (record.desired.awake_until - NOW) / 1_000,
             world.machine,
             world.runtime,
             world.storage,
+            &world.installed.to_string()[..2],
             decision.because,
             decision.step,
         ));
@@ -1035,7 +1216,10 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
             continue;
         }
         let Some(next) = decision.step else {
-            if decision.because == Because::Met && last_wish.is_some() {
+            let archiving = record.desired.presence == Presence::Archived
+                && world.machine != Machine::Absent
+                && !world.lost;
+            if decision.because == Because::Met && last_wish.is_some() && !archiving {
                 break;
             }
             // Something else may wake us sooner than planned.
@@ -1080,29 +1264,22 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
                 continue;
             }
             Step::Look(Subject::Guest) => {
-                let runtime = if world.machine == Machine::Running {
-                    world.runtime.clone()
-                } else {
-                    Runtime::Unreachable
-                };
-                if world.machine == Machine::Running {
-                    saw(
-                        &mut record,
-                        Sighting::Runtime {
-                            runtime,
-                            version: Some(OLD),
-                        },
-                        now,
-                    );
-                } else {
-                    saw(&mut record, Sighting::Machine(world.machine), now);
+                for seen in world.guest(&mut dice, trouble) {
+                    saw(&mut record, seen, now);
                 }
                 continue;
             }
-            _ => changes += 1,
+            _ => taken.push(next.kind()),
+        }
+        if next == Step::Remove && record.desired.presence == Presence::Archived {
+            assert!(
+                record.observed.maybe_working || now >= record.desired.keep_until,
+                "seed {seed}: an archived machine was removed too early"
+            );
         }
         let id = turn.to_string();
         record.begin(id.clone(), &next, now);
+        let begun = now;
         if let Step::Create { .. } = next
             && record.observed.version.base.is_none()
         {
@@ -1117,51 +1294,86 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
             continue;
         }
         now += 1 + dice.roll(20_000) as Millis;
-        // One in six calls never arrives; one in six replies is lost.
-        let fate = if trouble { dice.roll(6) } else { 5 };
-        if fate == 0 {
+        // Some calls never arrive, some are carried out later, and some
+        // answers are lost.
+        let fate = if trouble { dice.roll(8) } else { 7 };
+        let provider = matches!(
+            next.kind(),
+            StepKind::Create | StepKind::Wake | StepKind::Sleep | StepKind::Remove
+        );
+        match fate {
+            1 if provider => {
+                landing.push((
+                    begun + dice.roll(deadlines::EFFECT_SETTLE as u64 - 1_000) as Millis,
+                    next,
+                ));
+                continue;
+            }
+            0 | 1 => continue,
+            _ => {}
+        }
+        let result = world.act(&next, &mut dice, trouble, deleted);
+        let answer = match result {
+            Err(cause) => Sighting::StepFailed { id, cause },
+            Ok(()) => Sighting::StepAccepted { id },
+        };
+        if fate == 2 {
+            if dice.one_in(2) {
+                answers.push((now + dice.roll(5 * MINUTE as u64) as Millis, answer));
+            }
             continue;
         }
-        let result = world.act(&next, &mut dice, trouble);
-        if fate == 1 {
-            continue;
+        if fate == 3 {
+            // The same answer again, long after.
+            answers.push((
+                now + dice.roll(20 * MINUTE as u64) as Millis,
+                answer.clone(),
+            ));
         }
-        match result {
-            Err(cause) => saw(&mut record, Sighting::StepFailed { id, cause }, now),
-            Ok(()) => {
-                saw(&mut record, Sighting::StepAccepted { id }, now);
-                if world.storage == Storage::Captured {
-                    saw(&mut record, Sighting::Storage(Storage::Captured), now);
-                }
-                if world.machine == Machine::Running {
-                    saw(
-                        &mut record,
-                        Sighting::Runtime {
-                            runtime: world.runtime.clone(),
-                            version: Some(OLD),
-                        },
-                        now,
-                    );
-                } else {
-                    saw(&mut record, Sighting::Machine(world.machine), now);
-                }
+        let worked = matches!(answer, Sighting::StepAccepted { .. });
+        saw(&mut record, answer, now);
+        if worked {
+            if world.storage == Storage::Captured {
+                saw(&mut record, Sighting::Storage(Storage::Captured), now);
+            }
+            for seen in world.guest(&mut dice, trouble) {
+                saw(&mut record, seen, now);
             }
         }
     }
-    match last_wish.unwrap() {
-        Intent::Retry => assert_eq!(world.runtime, Runtime::Serving, "seed {seed}"),
-        _ => assert!(
-            matches!(world.machine, Machine::Asleep | Machine::Absent),
-            "seed {seed}: {:?}",
+    let off = matches!(world.machine, Machine::Asleep | Machine::Absent);
+    let failure = record.observed.failure;
+    match record.desired.presence {
+        Presence::Deleted | Presence::Archived => assert!(
+            world.machine == Machine::Absent || world.lost && off,
+            "seed {seed}: {:?} is {:?}",
+            record.desired.presence,
             world.machine
         ),
+        _ if last_wish != Some(Intent::Retry) => {
+            assert!(off, "seed {seed}: {:?}", world.machine);
+        }
+        _ if world.runtime == Runtime::Serving => {}
+        // Its work is gone, or no version is left that starts: it says so,
+        // asleep.
+        _ => {
+            let hopeless = world.lost || world.fault(world.installed).is_some();
+            assert!(
+                hopeless && off && failure.is_some_and(|f| f.given_up),
+                "seed {seed}: {:?}/{:?}, {failure:?}",
+                world.machine,
+                world.runtime
+            );
+        }
     }
-    assert!(changes < 1_000, "seed {seed}: {changes} changes");
+    assert!(taken.len() < 1_000, "seed {seed}: {} changes", taken.len());
+    taken
 }
 
 #[test]
 fn whatever_fails_on_the_way_a_computer_ends_as_wanted() {
     let mut wrong = 0;
+    let mut taken = std::collections::HashMap::<StepKind, usize>::new();
     let seeds = std::env::var("ZUSE_SIMULATED_COMPUTERS")
         .ok()
         .and_then(|seeds| seeds.parse().ok())
@@ -1169,18 +1381,44 @@ fn whatever_fails_on_the_way_a_computer_ends_as_wanted() {
     for seed in 1..=seeds {
         let mut trail = Vec::new();
         let run = std::panic::AssertUnwindSafe(|| simulate(seed, &mut trail));
-        if std::panic::catch_unwind(run).is_err() {
-            wrong += 1;
-            if wrong <= 3 {
-                let from = trail.len().saturating_sub(40);
-                println!(
-                    "seed {seed}, its last decisions:\n{}",
-                    trail[from..].join("\n")
-                );
+        match std::panic::catch_unwind(run) {
+            Ok(steps) => {
+                for step in steps {
+                    *taken.entry(step).or_default() += 1;
+                }
+            }
+            Err(_) => {
+                wrong += 1;
+                if wrong <= 3 {
+                    let from = trail.len().saturating_sub(40);
+                    println!(
+                        "seed {seed}, its last decisions:\n{}",
+                        trail[from..].join("\n")
+                    );
+                }
             }
         }
     }
+    println!("{seeds} computers, steps taken: {taken:?}");
     assert_eq!(wrong, 0, "runs that ended wrong");
+    // Green says nothing about a step that never happened.
+    for kind in [
+        StepKind::Create,
+        StepKind::Wake,
+        StepKind::Start,
+        StepKind::Quiesce,
+        StepKind::Sleep,
+        StepKind::PrepareLauncher,
+        StepKind::Swap,
+        StepKind::Restore,
+        StepKind::Repair,
+        StepKind::Capture,
+        StepKind::Remove,
+        StepKind::GiveUp,
+    ] {
+        let times = taken.get(&kind).copied().unwrap_or(0);
+        assert!(times as u64 > seeds / 200, "{kind:?} only {times} times");
+    }
 }
 
 #[test]
