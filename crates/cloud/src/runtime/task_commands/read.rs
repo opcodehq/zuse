@@ -44,8 +44,20 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
-        let paused:bool=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'")
-            .bind(id).bind(session).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("cloud_task_session_not_registered"))?;
+        let paused:Option<bool>=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'")
+            .bind(id).bind(session).fetch_optional(&mut *tx).await?;
+        let Some(paused) = paused else {
+            // A new Intern's conversation opens before its computer registers
+            // it: nothing is queued there yet.
+            if super::sessions::launched_coordinator(&workspace, session)
+                && !Self::session_known_tx(&mut tx, id, session).await?
+            {
+                return Ok(
+                    json!({"sessionId":session,"items":[],"paused":false,"queueError":null,"initialTurnError":null}),
+                );
+            }
+            return Err(ApiError::not_found("cloud_task_session_not_registered"));
+        };
         let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 129")
             .bind(id).bind(session).fetch_all(&mut *tx).await?;
         if rows.len() > wire::MAX_QUEUE_ROWS as usize {

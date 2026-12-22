@@ -171,7 +171,7 @@ impl RuntimeControl {
     /// A send arrived while `pause` was in flight: now that it completed,
     /// wake the computer for that message. Runs in the transaction that
     /// completed the pause. Never fails the pause: a wake that can't start
-    /// leaves the message queued for the next send or Resume.
+    /// leaves the message queued and the drain asks again.
     pub(in crate::runtime) async fn wake_after_pause_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -205,9 +205,10 @@ impl RuntimeControl {
             }
             Err(error) => {
                 attempt.rollback().await?;
-                tracing::warn!(workspace = %id, code = error.code, "Computer paused with a message waiting; it wakes on the next send");
+                tracing::warn!(workspace = %id, code = error.code, "Computer paused with a message waiting; its wake is asked for again");
                 sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config-$2::text WHERE workspace_id=$1")
                     .bind(id).bind(WAKE_AFTER_PAUSE).execute(&mut **tx).await?;
+                crate::runtime::messages::transitions::wakes_owed_tx(&mut **tx, id).await?;
                 Ok(false)
             }
         }

@@ -75,6 +75,37 @@ pub(in crate::runtime) async fn hold_first_tx(
     Ok(())
 }
 
+/// The computer could not wake for this waiting message: the drain asks again.
+pub(in crate::runtime) async fn wake_owed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued'")
+        .bind(workspace).bind(session).bind(message).execute(conn).await?;
+    Ok(())
+}
+/// A wake promised for after a pause could not start: every message a person
+/// left waiting there is owed one.
+pub(in crate::runtime) async fn wakes_owed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND state='queued' AND origin IS DISTINCT FROM 'thread'")
+        .bind(workspace).execute(conn).await?;
+    Ok(())
+}
+/// The computer wakes: one wake answers every message waiting there.
+pub(in crate::runtime) async fn woken_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=false WHERE workspace_id=$1 AND wake_owed")
+        .bind(workspace).execute(conn).await?;
+    Ok(())
+}
+
 /// One command's execution row: a message's attempt, or a control
 /// (`message` is `None`).
 pub(in crate::runtime) struct Sealed<'a> {
@@ -279,7 +310,7 @@ pub(in crate::runtime) async fn dismiss_tx(
     command: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state='outcome-unknown'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state<>'failed'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
         .bind(workspace).bind(session).bind(command).bind(now).execute(&mut *conn).await?;
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3)")
         .bind(workspace).bind(session).bind(command).fetch_one(conn).await?)

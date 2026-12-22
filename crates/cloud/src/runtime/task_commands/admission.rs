@@ -333,7 +333,15 @@ impl RuntimeControl {
         let owner = &access.owner_id;
         let session_ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?;
         if !session_ok && !matches!(request.action, wire::Action::CreateSession { .. }) {
-            return Err(error("cloud_task_session_not_registered"));
+            // A new Intern's conversation is known from its launch: a message
+            // to it is kept until its computer has registered it.
+            if !messages::is_message(&request.action)
+                || !self
+                    .expect_coordinator_tx(tx, row, &request.session_id, now)
+                    .await?
+            {
+                return Err(error("cloud_task_session_not_registered"));
+            }
         }
         let serialized = zeroize::Zeroizing::new(
             serde_json::to_string(request)

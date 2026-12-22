@@ -106,7 +106,7 @@ impl RuntimeControl {
     }
 
     /// The one place a waiting message becomes a sent one by itself. True
-    /// when it did. An error keeps it waiting with that code as its reason.
+    /// when it did, or its computer now wakes for it: look again at once. An error keeps it waiting with that code as its reason.
     #[allow(clippy::too_many_arguments)]
     async fn promote_tx(
         &self,
@@ -131,7 +131,7 @@ impl RuntimeControl {
             now,
         )
         .await?;
-        if let Some(code) = held::computer(workspace) {
+        if let Some(code) = self.not_now_tx(tx, workspace, session).await? {
             return Err(error(code));
         }
         if sharing_changed {
@@ -173,26 +173,28 @@ impl RuntimeControl {
                 None
             };
             job.again_tx(&mut **tx, code, now).await?;
-            // Asleep because this message's wake could not start: it is still
-            // owed that one wake. A computer that woke for it and went back to
-            // sleep is not woken again.
+            // One wake for each message: one that could not start is asked for
+            // again. A computer that woke and went back to sleep is not woken
+            // again for what still waits there.
             let owed = code == Some(QUEUE_COMPUTER_ASLEEP)
                 && message["edit_lease_hash"].is_null()
-                && message["held_reason"]
-                    .as_str()
-                    .is_some_and(held::wake_failed);
-            let code = if owed {
+                && self.message_parts.on(Part::QueuedWakes)
+                && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' AND wake_owed)")
+                    .bind(id).bind(session).fetch_one(&mut **tx).await?;
+            let mut code = code;
+            if owed {
                 let key = required(&message, "message_id")?;
                 match self.wake_tx(tx, workspace, author, key, now).await {
                     Ok(_) => {
                         tracing::info!(workspace = %id, "Computer wakes for a message whose first wake failed");
-                        code
+                        sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3")
+                            .bind(id).bind(session).bind(job.revision).bind(now).execute(&mut **tx).await?;
+                        transitions::hold_first_tx(&mut **tx, id, session, code, now).await?;
+                        return Ok(true);
                     }
-                    Err(refused) => Some(refused.code),
+                    Err(refused) => code = Some(refused.code),
                 }
-            } else {
-                code
-            };
+            }
             transitions::hold_first_tx(&mut **tx, id, session, code, now).await?;
             return Ok(false);
         }

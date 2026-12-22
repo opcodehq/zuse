@@ -147,7 +147,7 @@ impl RuntimeControl {
                 now,
             )
             .await?;
-            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=$5 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(required(&job,"workspace_id")?).bind(required(&job,"session_id")?).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(error.code).execute(&self.pool).await?;
+            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=$5 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(required(&job,"workspace_id")?).bind(required(&job,"session_id")?).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(super::super::messages::held::queue_error(error.code)).execute(&self.pool).await?;
             return Ok(true);
         }
         Ok(true)

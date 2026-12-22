@@ -509,6 +509,16 @@ impl RuntimeControl {
                         .await
                         .map_err(|e| queue.refused(e))?
                 else {
+                    // The drain sent this message before the click arrived:
+                    // what the person asked for has happened.
+                    if queue.claimed
+                        && let Some(sent) = queue.select(queue_id).await?
+                        && sent["state"] == "claimed"
+                    {
+                        return Ok(Some(
+                            json!({"id":queue_id,"messageId":sent["message_id"],"revision":sent["revision"],"state":"claimed"}),
+                        ));
+                    }
                     return Err(queue.gone());
                 };
                 let tx = &mut *queue.tx;

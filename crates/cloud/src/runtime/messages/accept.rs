@@ -125,7 +125,7 @@ impl RuntimeControl {
         if let Some(existing) = self.accepted_before_tx(tx, row, sender, request).await? {
             return Ok(existing);
         }
-        let mut held = held::computer(row);
+        let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
@@ -147,6 +147,9 @@ impl RuntimeControl {
                 }
                 Err(refused) => return Err(refused),
             }
+        }
+        if let Some(code) = held {
+            self.may_hold(request, code)?;
         }
         let waiting = waiting_form(request)?;
         let mut acceptance = self
@@ -191,7 +194,18 @@ impl RuntimeControl {
                     return Err(refused);
                 }
                 Err(refused) => {
+                    self.may_hold(request, refused.code)?;
                     tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Message waits: its computer could not wake");
+                    if let Some(message) = named(&request.action) {
+                        transitions::wake_owed_tx(
+                            &mut **tx,
+                            required(row, "workspace_id")?,
+                            &request.session_id,
+                            message,
+                        )
+                        .await?;
+                    }
+                    acceptance["wake"] = json!({"state":"held","reason":refused.code});
                     held = Some(refused.code);
                 }
             }
@@ -218,6 +232,46 @@ impl RuntimeControl {
         Ok(accepted)
     }
 
+    /// What keeps any message to this conversation waiting now.
+    pub(super) async fn not_now_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        session: &str,
+    ) -> Result<Option<&'static str>, ApiError> {
+        if let Some(code) = held::computer(row) {
+            return Ok(Some(code));
+        }
+        Ok(self
+            .session_awaits_computer_tx(tx, row, session)
+            .await?
+            .then_some(held::OPENING))
+    }
+
+    /// With holds turned off, only a message meant to run at once waits, for
+    /// what it always waited for.
+    fn may_hold(&self, request: &wire::Request, code: &'static str) -> Result<(), ApiError> {
+        use zuse_protocol::cloud_runtime_updates as updates;
+        let waited = matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: Payload::Run { .. },
+                ..
+            }
+        ) && matches!(
+            code,
+            updates::RECREATING
+                | updates::RESTARTING
+                | updates::RUNTIME_UPDATING
+                | updates::CODEX_UPDATING
+        );
+        if waited || self.message_parts.on(Part::Holds) {
+            Ok(())
+        } else {
+            Err(error(code))
+        }
+    }
+
     /// Send now, or join the running turn with, a message that already waits.
     /// When the computer is what stops it, the message goes on waiting.
     pub(in crate::runtime) async fn send_waiting_tx(
@@ -229,7 +283,7 @@ impl RuntimeControl {
         origin: Origin,
         now: i64,
     ) -> Result<Accepted, ApiError> {
-        let mut held = held::computer(row);
+        let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
         if held.is_none() {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
@@ -267,6 +321,15 @@ impl RuntimeControl {
         }
         if current != *revision {
             return Err(error("cloud_task_queue_changed"));
+        }
+        if row["desired_state"] == "paused" {
+            transitions::wake_owed_tx(
+                &mut **tx,
+                required(row, "workspace_id")?,
+                &request.session_id,
+                &message,
+            )
+            .await?;
         }
         transitions::hold_first_tx(
             &mut **tx,
@@ -515,7 +578,9 @@ impl RuntimeControl {
         origin: Origin,
         now: i64,
     ) -> Result<Option<Value>, ApiError> {
-        let asleep = row["desired_state"] == "paused" && origin != Origin::Thread;
+        let asleep = row["desired_state"] == "paused"
+            && origin != Origin::Thread
+            && self.message_parts.on(Part::QueuedWakes);
         if request.wake != wire::WakePolicy::ExplicitResume && !asleep {
             return Ok(None);
         }
@@ -540,12 +605,20 @@ impl RuntimeControl {
             .await
         {
             Ok(wake) => {
+                transitions::woken_tx(&mut *attempt, required(row, "workspace_id")?).await?;
                 attempt.commit().await?;
                 Ok(wake)
             }
             Err(refused) => {
                 attempt.rollback().await?;
-                Err(refused)
+                // Not enough plan, credits or access is an answer. Anything
+                // else nobody listed only means the computer can't start now.
+                if refused.status == axum::http::StatusCode::FORBIDDEN || held::listed(refused.code)
+                {
+                    return Err(refused);
+                }
+                tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Computer could not wake");
+                Err(error("cloud_lifecycle_transition_unavailable"))
             }
         }
     }
