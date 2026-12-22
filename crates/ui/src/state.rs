@@ -2047,18 +2047,6 @@ impl AppState {
         }
     }
 
-    /// Unstage the item `source` staged on `key`'s draft.
-    pub(crate) fn remove_context_source(&mut self, key: &str, source: &str) {
-        let staged = self.context_items(key);
-        if let Some(id) = staged
-            .iter()
-            .find(|item| item.source_key == source)
-            .map(|item| item.id.clone())
-        {
-            self.remove_context_item(key, &id);
-        }
-    }
-
     pub fn take_context_items(&mut self, key: &str) -> Vec<crate::context_items::ContextItem> {
         self.context_items.remove(key).unwrap_or_default()
     }
@@ -3919,33 +3907,6 @@ impl AppState {
                 away_since,
             },
         );
-    }
-
-    /// Hand a waiting message's overlay to its real send. The overlay is
-    /// the message's own, not a turn running: left in place it made the
-    /// chat read busy, so the message went to the queue, held for a turn
-    /// that never came (prod 2026-12-21). `None` when another send owns it.
-    pub(crate) fn take_pending_send(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-    ) -> Option<PendingSend> {
-        if self
-            .pending_sends
-            .get(chat_id)
-            .is_none_or(|p| p.message_id != message_id)
-        {
-            return None;
-        }
-        self.pending_sends.remove(chat_id)
-    }
-
-    /// Put back an overlay [`Self::take_pending_send`] took, when its send
-    /// did not go after all. Never over a newer send's.
-    pub(crate) fn restore_pending_send(&mut self, chat_id: &str, pending: PendingSend) {
-        self.pending_sends
-            .entry(chat_id.to_owned())
-            .or_insert(pending);
     }
 
     /// Stop every waiting send's delivery clock while its computer is coming

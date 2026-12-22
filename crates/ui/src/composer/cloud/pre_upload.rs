@@ -26,7 +26,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 /// What an upload ended with: what the server recorded for the file, or why
 /// it didn't.

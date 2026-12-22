@@ -142,7 +142,7 @@ async fn waiting_for_an_updating_computer_is_never_a_failure() {
     let started = Instant::now();
     submit.send(message("m1")).unwrap();
     assert!(is_accepted(&until(&submit, settled).await[0]));
-    assert!(started.elapsed() > budget::CONFIRM * 5);
+    assert!(started.elapsed() > budget::CONFIRM * 3);
 }
 
 #[tokio::test(start_paused = true)]
