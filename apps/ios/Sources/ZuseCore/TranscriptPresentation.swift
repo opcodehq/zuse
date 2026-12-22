@@ -922,3 +922,34 @@ public enum TextDiff {
     return result
   }
 }
+
+/// The most recent live turn drives one mascot below the conversation.
+public enum InternMotion: String, Sendable {
+  case idle, thinking, replying, reading, searching, command, editing, delegating, building
+
+  public static func current(in items: [TimelineItem]) -> (action: Self, label: String)? {
+    for item in items.reversed() {
+      switch item {
+      case .waiting: return (.thinking, "Thinking")
+      case .reply(let reply) where reply.streaming: return (.replying, "Writing")
+      case .agents(let agents) where agents.running: return (.delegating, agents.title)
+      case .activity(let activity) where activity.live:
+        let action: Self
+        switch activity.steps.last(where: { $0.kind == .tool && $0.running })?.tool.category {
+        case .command: action = .command
+        case .read: action = .reading
+        case .search, .webSearch, .fetch: action = .searching
+        case .edit, .write, .tool: action = .editing
+        case .agent: action = .delegating
+        case .plan: action = .building
+        case nil: action = activity.replying ? .replying : .thinking
+        }
+        return (action, activity.liveTitle)
+      case .user(let user) where user.sending: continue
+      case .user, .footer, .starting: return nil
+      default: continue
+      }
+    }
+    return nil
+  }
+}

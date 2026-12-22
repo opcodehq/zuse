@@ -29,8 +29,13 @@ private enum TextSize {
   static let mono: CGFloat = 12.5
 }
 
+extension EnvironmentValues {
+  @Entry var conversationAvatar: InternAvatar?
+}
+
 /// One transcript row: a message you sent, the agent's work or reply, or an event between them.
 struct TimelineItemView: View {
+  @Environment(\.conversationAvatar) private var avatar
   let item: TimelineItem
   /// Draws only the end of a long reply.
   var tail: Int?
@@ -69,7 +74,7 @@ struct TimelineItemView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.vertical, 6)
     case .waiting(_, let since):
-      LiveLine(title: "Thinking…", since: since).padding(.vertical, 6)
+      if avatar == nil { LiveLine(title: "Thinking…", since: since).padding(.vertical, 6) }
     case .starting(.line(let title)):
       LiveLine(title: title, since: nil).padding(.vertical, 6)
     case .starting(.steps(let progress, let since)):
@@ -81,6 +86,7 @@ struct TimelineItemView: View {
 // MARK: - Your messages
 
 private struct UserMessageView: View {
+  @Environment(\.conversationAvatar) private var avatar
   let user: TimelineUser
   let rpc: RPCClient?
   var resize: RowResize?
@@ -117,12 +123,17 @@ private struct UserMessageView: View {
             .buttonStyle(.plain)
           }
         }
-        .foregroundStyle(askedByAgent ? Color.primary : AppTheme.userBubbleText)
-        .tint(AppTheme.accent)
+        .foregroundStyle(
+          askedByAgent
+            ? Color.primary : (avatar == nil ? AppTheme.userBubbleText : AppTheme.surface)
+        )
+        .tint(avatar == nil || askedByAgent ? AppTheme.accent : AppTheme.surface)
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background {
           if askedByAgent {
             RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AppTheme.bubble)
+          } else if avatar != nil {
+            RoundedRectangle(cornerRadius: 17).fill(Color.primary)
           } else {
             UserBubbleBackground()
           }
@@ -137,7 +148,7 @@ private struct UserMessageView: View {
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
     .padding(.leading, 56)
-    .padding(.top, 24).padding(.bottom, 8)
+    .padding(.top, avatar == nil ? 24 : 12).padding(.bottom, 8)
     .accessibilityElement(children: .contain)
   }
 }
@@ -231,12 +242,18 @@ private struct WrappingRow: Layout {
 
 // MARK: - The agent's reply
 
-/// The answer itself: plain, well-set prose with no container.
+/// Intern replies use the same selectable Markdown inside a soft bubble.
 private struct ReplyView: View {
+  @Environment(\.conversationAvatar) private var avatar
   let reply: TimelineReply
   let tail: Int?
   var body: some View {
     let text = ChatMarkdown(text: reply.text, size: .reply, tail: tail)
+      .padding(.horizontal, avatar == nil ? 0 : 14)
+      .padding(.vertical, avatar == nil ? 0 : 9)
+      .background {
+        if avatar != nil { RoundedRectangle(cornerRadius: 17).fill(Color.primary.opacity(0.075)) }
+      }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.top, 6).padding(.bottom, 2)
     #if os(iOS)
@@ -611,6 +628,7 @@ private struct NoticeView: View {
 /// One quiet line per turn ("Read 2 files · edited calc.py · ran 2 commands") that opens onto a
 /// timeline of every step. A running turn shows one live line instead.
 struct ActivityView: View {
+  @Environment(\.conversationAvatar) private var avatar
   let activity: TimelineActivity
   let rpc: RPCClient?
   var resize: RowResize?
@@ -658,7 +676,7 @@ struct ActivityView: View {
       change { expanded.toggle() }
     } label: {
       HStack(spacing: 6) {
-        if activity.live {
+        if activity.live && avatar == nil {
           LiveLine(title: activity.liveTitle, since: activity.startedAt)
             .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -680,7 +698,8 @@ struct ActivityView: View {
     .accessibilityIdentifier("tool-group-\(activity.id)")
   }
   private var summary: Text {
-    var text = Text(activity.title).foregroundStyle(.secondary)
+    var text = Text(activity.live && avatar != nil ? "Activity" : activity.title)
+      .foregroundStyle(.secondary)
     if activity.failedCount > 0 {
       text = text + Text(" · \(activity.failedCount) failed").foregroundStyle(AppTheme.removed)
     }
