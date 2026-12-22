@@ -69,7 +69,8 @@ def seed_scope(scope, key):
     summary = checks.as_person(payer, "/v1/cloud/billing/summary", scope=scope)
     if summary[0] != 200:
         must("checkout", checks.as_person(payer, "/v1/billing/checkout", "POST",
-                                          {"offerId": "cloud-starter-trial-v1"}, scope=scope))
+                                          {"offerId": "cloud-starter-v1" if scope else "cloud-starter-trial-v1"},
+                                          scope=scope))
         for invoice in (False, True):
             must("subscription", checks.payment("active", owner=owner, invoice=invoice))
         must("plan", checks.as_person(payer, "/v1/cloud/billing/summary", scope=scope))
