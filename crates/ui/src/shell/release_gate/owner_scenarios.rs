@@ -161,7 +161,9 @@ fn on_cloud_chat(
 /// refusal, and the chat records the new model for that turn.
 fn model_change(gate: &mut Gate) -> Result<(), String> {
     let (chat, before) = gate.chat_model();
-    gate.note(format!("chat {chat:?} records model {before:?} before the change"));
+    gate.note(format!(
+        "chat {chat:?} records model {before:?} before the change"
+    ));
     let next = team_intern::change_model(gate)?;
     gate.delivered("the message after the model change")?;
     let recorded = gate.wait_clean(
@@ -223,7 +225,9 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
             cx,
         )
     });
-    gate.note(format!("steered {code} into the running turn (Cmd/Ctrl+Enter)"));
+    gate.note(format!(
+        "steered {code} into the running turn (Cmd/Ctrl+Enter)"
+    ));
     gate.tick();
     // Delivered: out of the queue and in the conversation. Whether the turn
     // was still running then tells a steer from a message that only went
@@ -323,16 +327,14 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
     shell.update(gate.cx, |shell, cx| shell.open_threads(cx));
     gate.tick();
     gate.sleep_computer(&workspace)?;
-    gate.wait(
-        "the Intern's computer goes to sleep",
-        SLEEP_LIMIT,
-        |gate| {
-            gate.cx.update(|_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+    gate.wait("the Intern's computer goes to sleep", SLEEP_LIMIT, |gate| {
+        gate.cx.update(
+            |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
                 Some(zuse_protocol::interns::ComputerStatus::Asleep) => Ok(()),
                 status => Err(format!("computer status {status:?}")),
-            })
-        },
-    )?;
+            },
+        )
+    })?;
     // Back to the Intern, by its row: the question card still waits.
     let mut last_open = Instant::now() - Duration::from_secs(60);
     let asked = gate.wait_clean(
@@ -365,16 +367,14 @@ fn answer_while_asleep(gate: &mut Gate, id: &str) -> Result<(), String> {
     // wakes, and the Intern replies (`answer` waits for both).
     let reply = everyday::answer(gate, &asked, WAKE_LIMIT)?;
     gate.delivered("the answer given while the computer slept")?;
-    gate.wait(
-        "the Intern's computer is awake again",
-        WAKE_LIMIT,
-        |gate| {
-            gate.cx.update(|_, cx| match state.read(cx).cloud_intern_computer_status(id) {
+    gate.wait("the Intern's computer is awake again", WAKE_LIMIT, |gate| {
+        gate.cx.update(
+            |_, cx| match state.read(cx).cloud_intern_computer_status(id) {
                 Some(zuse_protocol::interns::ComputerStatus::Running) => Ok(()),
                 status => Err(format!("computer status {status:?}")),
-            })
-        },
-    )?;
+            },
+        )
+    })?;
     gate.note(format!(
         "the Intern continued after waking: {:?}",
         reply.chars().take(120).collect::<String>()
@@ -410,9 +410,8 @@ fn models_asleep(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<()
     let pickers = gate
         .cx
         .update(|_, cx| chat.read(cx).composer.read(cx).pickers().clone());
-    gate.cx.update(|window, cx| {
-        pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx))
-    });
+    gate.cx
+        .update(|window, cx| pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx)));
     gate.note("opened the model picker on the sleeping computer");
     gate.tick();
     let rows = gate.wait_clean(
