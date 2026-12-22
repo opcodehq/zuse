@@ -12,11 +12,15 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import subprocess
 import sys
 import time
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -60,6 +64,65 @@ def must(name, response, wanted=(200, 201, 202)):
     return body
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_, **__):
+        return None
+
+
+def browser(url, form=None, headers=None):
+    """One request the way a browser tab makes it: no redirect followed."""
+    request = Request(url, urlencode(form).encode() if form else None, headers or {})
+    try:
+        response = build_opener(NoRedirect).open(request, timeout=20)
+    except HTTPError as error:
+        response = error
+    with response:
+        return response.status, response.headers, response.read().decode(errors="replace")
+
+
+def connect_github(scope):
+    """Connect the owner's GitHub in `scope`, as the app and a browser tab do
+    together: the app starts it, the tab signs in to the fixture GitHub and
+    picks its one installation, and the app enters the code the tab shows."""
+    def state():
+        return must("GitHub status", checks.as_person(
+            OWNER, f"/v1/cloud/github/status?operationId={operation}", scope=scope))
+    catalog = must("GitHub", checks.as_person(OWNER, "/v1/cloud/github", scope=scope))
+    if catalog.get("connectionState") == "connected":
+        return
+    begun = must("GitHub connect", checks.as_person(OWNER, "/v1/cloud/github/install", "POST", {}, scope=scope))
+    operation = begun["operationId"]
+    _, headers, _ = browser(begun["url"])
+    cookie = re.search(r"__Host-zuse-github=([^;]+)", headers.get("Set-Cookie") or "")
+    if not cookie or not headers.get("Location"):
+        raise RuntimeError("seeding the local stack: the GitHub connect link did not start a browser session")
+    tab = {"Cookie": f"__Host-zuse-github={cookie.group(1)}", "Origin": API}
+    _, headers, _ = browser(headers["Location"] + f"&account={OWNER}")
+    callback = headers["Location"]
+    token = parse_qs(urlsplit(callback).query)["state"][0]
+    browser(callback, headers=tab)
+    _, _, page = browser(f"{API}/v1/cloud/github/browser/select",
+                         {"state": token, "installationId": "9"}, tab)
+    if state()["state"] == "confirming":
+        text = re.sub(r"<style.*?</style>|<[^>]+>", " ", page, flags=re.S)
+        code = re.search(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b", text)
+        if not code:
+            raise RuntimeError("seeding the local stack: the GitHub page showed no confirmation code")
+        must("GitHub confirm", checks.as_person(OWNER, "/v1/cloud/github/confirm", "POST", {
+            "operationId": operation, "confirmationCode": code.group(0)}, scope=scope), (204,))
+    for _ in range(100):
+        now = state()
+        if now["state"] == "selecting":
+            must("GitHub select", checks.as_person(OWNER, "/v1/cloud/github/select", "POST", {
+                "operationId": operation, "installationId": 9}, scope=scope), (204,))
+        elif now["state"] in ("connected", "complete", "completed"):
+            return
+        elif now["state"] in ("failed", "expired", "cancelled"):
+            break
+        time.sleep(0.2)
+    raise RuntimeError(f"seeding the local stack: GitHub never connected: {state()}")
+
+
 def seed_scope(scope, key):
     """A plan, a connected agent and a Cloud project for the owner in `scope`
     (None: the personal account). Every call is idempotent."""
@@ -86,13 +149,19 @@ def seed_scope(scope, key):
             time.sleep(0.2)
         else:
             raise RuntimeError(f"seeding the local stack: the agent never connected: {agents}")
+    connect_github(scope)
     projects = must("projects", checks.as_person(OWNER, "/v1/cloud/projects", scope=scope))["projects"]
     if not projects:
         projects = [must("project", checks.as_person(OWNER, "/v1/cloud/projects", "POST", {
             "repositoryUrl": "https://github.com/team-live/test", "defaultBranch": "main",
             "visibility": "public", "displayName": "Fast flows",
             "idempotencyKey": f"fast-flows-project-{key}"}, scope=scope))]
-    return projects[0]["projectId"]
+    project = projects[0]["projectId"]
+    context = must("launch context", checks.as_person(OWNER, "/v1/cloud/context", scope=scope))
+    row = next((row for row in context["projects"] if row["projectId"] == project), {})
+    if row.get("canCreate") is False:
+        raise RuntimeError(f"seeding the local stack: the project cannot start a chat: {row}")
+    return project
 
 
 def write_target():
@@ -231,6 +300,7 @@ def main():
     parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
     parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
     parser.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
+    parser.add_argument("--seed-only", action="store_true", help="start the stack, seed it and stop")
     args = parser.parse_args()
     flows = args.flows or list(DEFAULT)
     for flow in flows:
@@ -249,6 +319,9 @@ def main():
         mark = time.time()
         target = write_target()
         timings["seed"] = time.time() - mark
+        if args.seed_only:
+            print(target.read_text())
+            return 0
         env = gate_environment(target)
         if not args.no_build:
             mark = time.time()
