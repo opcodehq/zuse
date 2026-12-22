@@ -129,8 +129,19 @@ impl Rows {
             desired,
             observed,
         };
-        // Somebody waits for a wake, a first start or a rebuild.
-        if record.desired.presence == Presence::Awake {
+        // Somebody waits for a wake, a first start or a rebuild. Once it
+        // serves, only its work holds it, and every such hold ends: a message
+        // that is never taken must not renew a wish at each look.
+        let serving = matches!(
+            record.observed.runtime,
+            Some(Seen {
+                value: Runtime::Serving,
+                ..
+            })
+        );
+        if record.desired.presence == Presence::Awake
+            && (!serving || self.rebuilding() || self.repairing())
+        {
             record.observed.wished_at = self.wished_at(now);
         }
         record.settle(now);
