@@ -11729,7 +11729,9 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
-        let settings = resolved.settings(crate::settings::current(cx).prompt_suggestions_enabled);
+        let settings = resolved
+            .clone()
+            .settings(crate::settings::current(cx).prompt_suggestions_enabled);
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
         let task = cx.spawn(async move |this, cx| {
