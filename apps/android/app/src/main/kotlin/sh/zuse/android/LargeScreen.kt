@@ -15,9 +15,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.*
@@ -31,6 +28,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
@@ -86,21 +84,16 @@ internal fun TabletTabBar(
     select: (HomeTab) -> Unit,
 ) {
     val needsYou = workspace.interns.interns.filter { it.status != InternStatus.Archived }.sumOf { it.needsYouCount }
-    Surface(
-        modifier = modifier.semantics { contentDescription = "Tabs" },
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 8.dp,
+    Row(
+        modifier.semantics { contentDescription = "Tabs" }.glassSurface(CircleShape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             HomeTab.entries.forEach { tab ->
                 val active = selected == tab
-                val tint = if (active) brandFill else MaterialTheme.colorScheme.onSurface
+                val tint = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .75f)
                 Box(
                     Modifier.size(52.dp, 42.dp)
-                        .clip(CircleShape)
-                        .background(if (active) MaterialTheme.colorScheme.onSurface.copy(alpha = .09f) else Color.Transparent)
+                        .then(if (active) Modifier.glassLens(CircleShape) else Modifier.clip(CircleShape))
                         .selectable(active, role = Role.Tab, onClick = { if (!active) select(tab) })
                         .semantics {
                             contentDescription = if (tab == HomeTab.PRs) "Pull requests" else tab.title
@@ -112,7 +105,7 @@ internal fun TabletTabBar(
                         HomeTab.Interns,
                         HomeTab.PRs ->
                             Icon(
-                                painterResource(if (tab == HomeTab.Interns) R.drawable.ic_intern else R.drawable.ic_pull_request),
+                                if (tab == HomeTab.Interns) painterResource(R.drawable.ic_intern) else rememberVectorPainter(ZuseIcons.PullRequest),
                                 null,
                                 Modifier.size(19.dp),
                                 tint = tint,
@@ -126,7 +119,7 @@ internal fun TabletTabBar(
                                 ) {
                                     AccountAvatar(workspace, 24.dp)
                                 }
-                            else Icon(Icons.Outlined.MoreHoriz, null, Modifier.size(20.dp), tint = tint)
+                            else Icon(ZuseIcons.MoreHorizontal, null, Modifier.size(20.dp), tint = tint)
                         else -> Icon(tab.icon, null, Modifier.size(19.dp), tint = tint)
                     }
                     if (tab == HomeTab.Interns && needsYou > 0)
@@ -150,7 +143,6 @@ internal fun TabletTabBar(
                         }
                 }
             }
-        }
     }
 }
 
@@ -222,7 +214,7 @@ internal fun TabletSearch(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ZuseIcons.Magnifer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Box(Modifier.weight(1f)) {
                         if (query.isEmpty())
                             Text(
@@ -243,7 +235,7 @@ internal fun TabletSearch(
                     }
                     if (query.isNotEmpty())
                         Icon(
-                            Icons.Outlined.Cancel,
+                            ZuseIcons.CloseCircle,
                             "Clear text",
                             Modifier.size(18.dp).clip(CircleShape).clickable {
                                 onQuery("")
@@ -259,7 +251,7 @@ internal fun TabletSearch(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .06f),
                         modifier = Modifier.size(44.dp).semantics { contentDescription = "Close search" },
                     ) {
-                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Close, null, Modifier.size(18.dp)) }
+                        Box(contentAlignment = Alignment.Center) { Icon(ZuseIcons.Close, null, Modifier.size(18.dp)) }
                     }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -280,7 +272,7 @@ internal fun TabletSearch(
             if (results.needle.isEmpty()) recent(workspace, scope, chats, openChat, openIssue)
             else if (results.isEmpty)
                 item("none") {
-                    NativeEmptyState(Icons.Outlined.Search, "No results", "Nothing matches “${results.needle}”.")
+                    NativeEmptyState(ZuseIcons.Magnifer, "No results", "Nothing matches “${results.needle}”.")
                 }
             else found(workspace, results, scope, openChat, openIssue)
         }
@@ -457,7 +449,7 @@ internal fun InternOutlineHead(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Outlined.ChevronRight,
+                            ZuseIcons.AltArrowRight,
                             null,
                             Modifier.size(14.dp).rotate(chevron),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
@@ -539,7 +531,7 @@ internal fun InternOutlineThread(
         Box(Modifier.width(if (compact) 28.dp else 40.dp).height(22.dp), contentAlignment = Alignment.CenterEnd) {
             if (row.rank == InternThreadRank.Idle)
                 Icon(
-                    if (worker.deviceId.startsWith("cloud")) Icons.Outlined.CloudQueue else Icons.Outlined.Computer,
+                    if (worker.deviceId.startsWith("cloud")) ZuseIcons.Cloud else ZuseIcons.Monitor,
                     null,
                     Modifier.size(14.dp),
                     tint = muted,
@@ -772,8 +764,8 @@ private fun RegularComputers(workspace: WorkspaceViewModel, shell: RegularShell,
     Column(Modifier.fillMaxSize()) {
         PaneHeader(
             computersTitle(workspace, page),
-            leading = { if (stack.size > 1) SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back) },
-            actions = { if (page == "list") SmallIcon(Icons.Outlined.Add, "Add computer", { go("add") }) },
+            leading = { if (stack.size > 1) RoundIconButton(ZuseIcons.ArrowLeft, "Back", back) },
+            actions = { if (page == "list") RoundIconButton(ZuseIcons.Plus, "Add computer", { go("add") }) },
         )
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).imePadding(),
@@ -806,7 +798,7 @@ internal fun RegularDetail(
             val link = shell.pullRequest?.let(PullRequestLink::parse)
             if (link == null)
                 RegularEmpty(
-                    painterResource(R.drawable.ic_pull_request),
+                    rememberVectorPainter(ZuseIcons.PullRequest),
                     "No pull request selected",
                     "Pick one to read its conversation, review files and merge.",
                 )
@@ -821,7 +813,7 @@ internal fun RegularDetail(
             androidx.activity.compose.BackHandler(path.size > 1) { shell.issuePath = path.dropLast(1) }
             if (top == null)
                 RegularEmpty(
-                    androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Adjust),
+                    rememberVectorPainter(ZuseIcons.Issue),
                     "No issue selected",
                     "Issues your Interns plan show up in the list. Pick one to read and answer it.",
                 )
@@ -843,7 +835,7 @@ internal fun RegularDetail(
         }
         ShellSection.Computers ->
             RegularEmpty(
-                androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Computer),
+                rememberVectorPainter(ZuseIcons.Monitor),
                 "Your computers",
                 "Pick a computer to see its connection, or add another one.",
             )
@@ -858,7 +850,7 @@ internal fun RegularDetail(
                     settingsTitle(page),
                     leading = {
                         if (page == "delete-account" && !workspace.deletingAccount)
-                            SmallIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", { shell.settingsPage = "account" })
+                            RoundIconButton(ZuseIcons.ArrowLeft, "Back", { shell.settingsPage = "account" })
                     },
                 )
                 Column(
@@ -918,7 +910,7 @@ internal fun InternInspector(workspace: WorkspaceViewModel, internID: String, cl
         CompositionLocalProvider(LocalInternBesideChat provides true) {
             val top = stack.lastOrNull()?.let(InternRoute::parse)
             if (top == null) {
-                PaneHeader("Overview", actions = { SmallIcon(Icons.Outlined.Close, "Hide overview", close) })
+                PaneHeader("Overview", actions = { RoundIconButton(ZuseIcons.Close, "Hide overview", close) })
                 Box(Modifier.weight(1f)) { InternDetailScreen(workspace, internID, push, onBack = null, close = close, embedded = true) }
             } else
                 key(top.key) {
@@ -963,7 +955,7 @@ private fun RegularSidebar(
                 .padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(ZuseIcons.Magnifer, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 9.dp)) {
                 if (search.isEmpty()) Text("Search", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 BasicTextField(
@@ -975,7 +967,7 @@ private fun RegularSidebar(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 )
             }
-            if (search.isNotEmpty()) SmallIcon(Icons.Outlined.Close, "Clear search", { onSearch("") })
+            if (search.isNotEmpty()) SmallIcon(ZuseIcons.Close, "Clear search", { onSearch("") })
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
             item("computer") {
@@ -1041,16 +1033,16 @@ private fun RegularSidebar(
                         )
                     }
                 item("new-intern") {
-                    SidebarRow(Icons.Outlined.Add, "New Intern", false, muted = true, enabled = canCreate) { creating = true }
+                    SidebarRow(ZuseIcons.Plus, "New Intern", false, muted = true, enabled = canCreate) { creating = true }
                 }
             }
             item("work-header") { SidebarHeader("Work") }
             item("chats") {
-                SidebarRow(Icons.Outlined.ChatBubbleOutline, "Chats", section == ShellSection.Chats) { select(ShellSection.Chats) }
+                SidebarRow(ZuseIcons.ChatRoundLine, "Chats", section == ShellSection.Chats) { select(ShellSection.Chats) }
             }
             item("pulls") {
                 SidebarRow(
-                    painterResource(R.drawable.ic_pull_request),
+                    rememberVectorPainter(ZuseIcons.PullRequest),
                     "Pull requests",
                     section == ShellSection.PullRequests,
                     trailing = {
@@ -1064,7 +1056,7 @@ private fun RegularSidebar(
             }
             item("issues") {
                 SidebarRow(
-                    Icons.Outlined.Adjust,
+                    ZuseIcons.Issue,
                     "Issues",
                     section == ShellSection.Issues,
                     trailing = { if (issuesNeedingYou > 0) InternNeedsYouBadge(issuesNeedingYou) },
@@ -1074,10 +1066,10 @@ private fun RegularSidebar(
             }
             item("divider") { HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant) }
             item("computers") {
-                SidebarRow(Icons.Outlined.Computer, "Computers", section == ShellSection.Computers) { select(ShellSection.Computers) }
+                SidebarRow(ZuseIcons.Monitor, "Computers", section == ShellSection.Computers) { select(ShellSection.Computers) }
             }
             item("settings") {
-                SidebarRow(Icons.Outlined.Settings, "Settings", section == ShellSection.Settings) { select(ShellSection.Settings) }
+                SidebarRow(ZuseIcons.Settings, "Settings", section == ShellSection.Settings) { select(ShellSection.Settings) }
             }
             item("account") {
                 Row(
@@ -1133,7 +1125,7 @@ private fun SidebarRow(
     muted: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
-) = SidebarRow(androidx.compose.ui.graphics.vector.rememberVectorPainter(icon), title, selected, trailing, muted, enabled, onClick)
+) = SidebarRow(rememberVectorPainter(icon), title, selected, trailing, muted, enabled, onClick)
 
 @Composable
 private fun SidebarRow(

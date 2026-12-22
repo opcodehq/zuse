@@ -3,8 +3,6 @@ package sh.zuse.android
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,10 +30,10 @@ fun ChangesPane(workspace: WorkspaceViewModel, openFile: (String) -> Unit) {
                     scope = scopes[it]
                 }
             }
-            SmallIcon(Icons.Outlined.Refresh, "Refresh changes", { workspace.loadDiff(scope) }, enabled = workspace.connected)
+            SmallIcon(ZuseIcons.Refresh, "Refresh changes", { workspace.loadDiff(scope) }, enabled = workspace.connected)
         }
         if (!workspace.connected)
-            PaneUnavailable(Icons.Outlined.Difference, "Connect to your computer to see this chat's changes.")
+            PaneUnavailable(ZuseIcons.DiffPlusMinus, "Connect to your computer to see this chat's changes.")
         else {
             if (workspace.diffLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             LazyColumn(
@@ -170,7 +168,7 @@ fun FileContentsPane(workspace: WorkspaceViewModel, chatId: String, path: String
         val shown = lines
         when {
             failure != null && shown == null ->
-                PaneUnavailable(Icons.Outlined.ErrorOutline, failure.orEmpty(), "Try again") { attempt++ }
+                PaneUnavailable(ZuseIcons.AlertCircle, failure.orEmpty(), "Try again") { attempt++ }
             shown == null ->
                 Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     CircularProgressIndicator()

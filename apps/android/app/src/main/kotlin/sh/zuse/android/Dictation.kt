@@ -15,9 +15,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -240,7 +237,7 @@ fun DictationButton(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (listening) Icons.Outlined.Check else Icons.Outlined.Mic,
+                if (listening) ZuseIcons.Check else ZuseIcons.Microphone,
                 if (listening) "Stop dictating" else "Dictate",
                 Modifier.size(18.dp),
                 tint =

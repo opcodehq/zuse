@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,12 +109,12 @@ fun ModelPickerSheet(
         sheetMaxWidth = 560.dp,
         dragHandle = { SheetHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = groupedBackground, contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.72f)) {
             PaneHeader(
                 "Model",
-                actions = { SmallIcon(Icons.Outlined.Close, "Close models", onClose) },
+                actions = { RoundIconButton(ZuseIcons.Close, "Close models", onClose, size = 32.dp) },
             )
             // The chat's own agent may no longer be on its computer.
             if (catalog.size > 1 || provider == null)
@@ -152,7 +150,7 @@ fun ModelPickerSheet(
                         Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (on)
                             Icon(
-                                Icons.Outlined.Check,
+                                ZuseIcons.Check,
                                 "Selected",
                                 Modifier.size(17.dp),
                                 tint = MaterialTheme.colorScheme.primary,

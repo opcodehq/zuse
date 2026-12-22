@@ -5,8 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.webkit.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -47,7 +45,7 @@ fun DiagramView(source: String) {
                     PaneHeader(
                         "Diagram",
                         actions = {
-                            SmallIcon(Icons.Outlined.Close, "Close diagram", { expanded = false })
+                            RoundIconButton(ZuseIcons.Close, "Close diagram", { expanded = false })
                         },
                     )
                     DiagramSurface(source, Modifier.weight(1f).fillMaxWidth())

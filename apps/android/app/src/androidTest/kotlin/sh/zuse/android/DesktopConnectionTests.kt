@@ -73,7 +73,7 @@ class DesktopConnectionTests {
         compose.waitUntil(30_000) { model.selectedSession?.id == chatId && model.synced }
         if (InstrumentationRegistry.getArguments().getString("browseFiles") == "true") {
             compose.onNodeWithContentDescription("Chat actions").performClick()
-            compose.onNodeWithText("Review changes").performClick()
+            compose.onNodeWithText("Changes").performClick()
             compose.onNodeWithContentDescription("Browse all files").performClick()
             compose.waitUntil(30_000) { compose.onAllNodesWithText("apps").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Workspace files").performScrollToNode(hasText("apps"))

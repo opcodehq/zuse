@@ -153,6 +153,8 @@ fun ZuseTheme(content: @Composable () -> Unit) {
                     small = RoundedCornerShape(12.dp),
                     medium = RoundedCornerShape(12.dp),
                     large = RoundedCornerShape(12.dp),
+                    // Bottom sheets round their top corners from this one.
+                    extraLarge = RoundedCornerShape(26.dp),
                 ),
             content = content,
         )

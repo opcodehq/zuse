@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,11 +63,11 @@ internal fun InternDocumentScreen(
     }
     LaunchedEffect(internID, intern?.revision, store.connected) { load() }
     val actions: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        JoinedButtons {
             if (versions.size > 1) {
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    SmallIcon(Icons.Outlined.History, "History", { menu = true })
+                    JoinedIconButton(ZuseIcons.History, "History", Joined.Start, { menu = true })
                     ZuseMenu(menu, { menu = false }) {
                         MenuLabel("Version")
                         versions.sortedByDescending { it.version }.forEach { file ->
@@ -84,7 +82,13 @@ internal fun InternDocumentScreen(
                     }
                 }
             }
-            SmallIcon(Icons.Outlined.EditNote, "Edit", { editing = true }, enabled = latest != null && intern != null)
+            JoinedIconButton(
+                ZuseIcons.Pen,
+                "Edit",
+                if (versions.size > 1) Joined.End else Joined.Alone,
+                { editing = true },
+                enabled = latest != null && intern != null,
+            )
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -106,7 +110,7 @@ internal fun InternDocumentScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Outlined.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(ZuseIcons.History, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Version ${file.version} of ${latest.version}", Modifier.weight(1f), fontSize = 15.sp)
                             TextButton(
                                 onClick = { restoring = file },
@@ -121,7 +125,7 @@ internal fun InternDocumentScreen(
                     else Markdown(file.content)
                 }
                 problem != null ->
-                    NativeEmptyState(Icons.Outlined.FindInPage, "Couldn’t open ${InternDrive.title(path)}", problem!!)
+                    NativeEmptyState(ZuseIcons.Magnifer, "Couldn’t open ${InternDrive.title(path)}", problem!!)
                 else -> Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
         }
@@ -209,7 +213,7 @@ private fun InternDocumentEditor(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Outlined.WarningAmber, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                        Icon(ZuseIcons.DangerTriangle, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                         Text(failure, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
