@@ -75,6 +75,37 @@ pub(in crate::runtime) async fn hold_first_tx(
     Ok(())
 }
 
+/// The computer could not wake for this waiting message: the drain asks again.
+pub(in crate::runtime) async fn wake_owed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+    message: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='queued'")
+        .bind(workspace).bind(session).bind(message).execute(conn).await?;
+    Ok(())
+}
+/// A wake promised for after a pause could not start: every message a person
+/// left waiting there is owed one.
+pub(in crate::runtime) async fn wakes_owed_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=true WHERE workspace_id=$1 AND state='queued' AND origin IS DISTINCT FROM 'thread'")
+        .bind(workspace).execute(conn).await?;
+    Ok(())
+}
+/// The computer wakes: one wake answers every message waiting there.
+pub(in crate::runtime) async fn woken_tx(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_task_command_queue SET wake_owed=false WHERE workspace_id=$1 AND wake_owed")
+        .bind(workspace).execute(conn).await?;
+    Ok(())
+}
+
 /// One command's execution row: a message's attempt, or a control
 /// (`message` is `None`).
 pub(in crate::runtime) struct Sealed<'a> {
@@ -182,7 +213,14 @@ pub(in crate::runtime) async fn delivered_tx(
                 .unwrap_or("command-admission-rejected"),
         ),
         AcknowledgmentState::Expired => ("cancelled", "command-expired"),
-        AcknowledgmentState::OutcomeUnknown => ("outcome-unknown", "delivery-outcome-unknown"),
+        AcknowledgmentState::OutcomeUnknown => (
+            "outcome-unknown",
+            if ack.category.as_deref() == Some("runtime-process-lost-before-terminal-ack") {
+                "runtime-process-lost"
+            } else {
+                "delivery-outcome-unknown"
+            },
+        ),
     };
     sqlx::query(&format!("UPDATE zuse_rust_task_command_execution SET state=$3,error_code=$4,unknown_reviewed=($3='outcome-unknown'),notice_open=(message_id IS NOT NULL AND $3 IN ('failed','outcome-unknown')),finished_at=$5,updated_at=$5 WHERE workspace_id=$1 AND command_id=$2 AND fingerprint=$6 AND state IN {OPEN}"))
         .bind(workspace).bind(&ack.command_id).bind(state).bind(code).bind(now).bind(&ack.fingerprint).execute(conn).await?;
@@ -232,6 +270,26 @@ pub(in crate::runtime) async fn report_tx(
     Ok(state)
 }
 
+/// The same computer started again on the same disk and says itself what became
+/// of each attempt: none is over yet. One it leased but never answered for is
+/// handed out again. The digest of its last report named the old generation.
+pub(in crate::runtime) async fn restarted_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    generation: i64,
+    disk: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    let kept: Vec<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET runtime_generation=$2,runtime_report_digest=NULL,updated_at=$4 WHERE workspace_id=$1 AND runtime_generation<$2 AND storage_incarnation_id=$3 AND state IN {OPEN} RETURNING command_id"))
+        .bind(workspace).bind(generation).bind(disk).bind(now).fetch_all(&mut **tx).await?;
+    let unanswered: Vec<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=ANY($2) AND state IN ('leased','lease-expired-awaiting-fence') AND runtime_generation<$3")
+        .bind(workspace).bind(&kept).bind(generation).fetch_all(&mut **tx).await?;
+    for command in &unanswered {
+        super::super::mailbox::change(tx, workspace, command, "state='waiting-for-runtime',category='runtime-generation-fenced',lease_token=NULL,lease_deadline=NULL", now).await?;
+    }
+    Ok(())
+}
+
 /// How the server learned, without a report, that an attempt is over.
 pub(in crate::runtime) enum Lost<'a> {
     /// Another runtime generation or disk replaced the one it was sent to.
@@ -279,7 +337,7 @@ pub(in crate::runtime) async fn dismiss_tx(
     command: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state='outcome-unknown'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET unknown_reviewed=(unknown_reviewed OR state<>'failed'),notice_open=false,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3 AND state IN ('failed','outcome-unknown') AND (notice_open OR (state='outcome-unknown' AND NOT unknown_reviewed))")
         .bind(workspace).bind(session).bind(command).bind(now).execute(&mut *conn).await?;
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND command_id=$3)")
         .bind(workspace).bind(session).bind(command).fetch_one(conn).await?)
@@ -289,13 +347,6 @@ pub(in crate::runtime) async fn dismiss_tx(
 /// same id, as the next attempt. The ended attempt keeps its own row (its
 /// text is sealed with its command, and it carries the running time) and lets
 /// go of the message id. False when the message has not failed.
-///
-/// Called from Phase 2 on: a runtime without the message lifecycle capability
-/// refuses a message id it has seen.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired with the runtime capability in phase 2")
-)]
 pub(in crate::runtime) async fn retry_tx(
     conn: &mut sqlx::PgConnection,
     workspace: &str,

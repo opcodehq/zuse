@@ -367,7 +367,7 @@ async fn another_running_chat_on_the_computer_does_not_block_a_handoff() {
     // A second chat on the same computer has a turn running.
     sqlx::query("INSERT INTO zuse_rust_task_command_sessions SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_sessions, to_jsonb(s) || jsonb_build_object('session_id','session-other'))).* FROM zuse_rust_task_command_sessions s WHERE workspace_id=$1 AND session_id=$2")
         .bind(WS).bind(SESSION).execute(&fixture.pool).await.unwrap();
-    sqlx::query("INSERT INTO zuse_rust_task_command_execution SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_execution, jsonb_build_object('workspace_id',$1::text,'command_id','run:other','session_id','session-other','fingerprint','f','state','running','priority',0,'runtime_revision',0,'unknown_reviewed',false,'presentation_ciphertext','x','created_at',$2::bigint,'updated_at',$2::bigint))).*")
+    sqlx::query("INSERT INTO zuse_rust_task_command_execution SELECT (jsonb_populate_record(NULL::zuse_rust_task_command_execution, jsonb_build_object('workspace_id',$1::text,'command_id','run:other','session_id','session-other','fingerprint','f','state','running','priority',0,'runtime_revision',0,'unknown_reviewed',false,'notice_open',false,'presentation_ciphertext','x','created_at',$2::bigint,'updated_at',$2::bigint))).*")
         .bind(WS).bind(now).execute(&fixture.pool).await.unwrap();
 
     let created = control
@@ -720,7 +720,7 @@ fn queue_request(id: &str, input: w::Input) -> w::Request {
 /// The chat's queue on the server, in order, and every row's state.
 async fn queue_rows(pool: &PgPool) -> (Vec<String>, Vec<(String, String)>) {
     let order = sqlx::query_scalar("SELECT queue_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id").bind(WS).bind(SESSION).fetch_all(pool).await.unwrap();
-    let states = sqlx::query_as("SELECT queue_id,state FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 ORDER BY queue_id").bind(WS).bind(SESSION).fetch_all(pool).await.unwrap();
+    let states = sqlx::query_as("SELECT queue_id,state FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND origin IS DISTINCT FROM 'launch' ORDER BY queue_id").bind(WS).bind(SESSION).fetch_all(pool).await.unwrap();
     (order, states)
 }
 

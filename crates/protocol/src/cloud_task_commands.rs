@@ -49,6 +49,29 @@ pub const SLACK_SESSION_SOURCE_CAPABILITY: &str = "rust-slack-session-source-v1"
 /// The server-sealed launch intent field holding the Slack request a
 /// Slack-created chat launches with. Only the server writes it.
 pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
+/// The computer settles every message by its claim after any restart on the
+/// same disk: one no agent got runs, one an agent got is reported interrupted.
+/// It takes a message id again as the next attempt, and reads
+/// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
+/// had across its restarts, and retries what was interrupted by itself.
+pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
+/// In a computer's bootstrap: the server keeps messages it already delivered
+/// here, so one no agent got may run after a crash too. Without it the server
+/// may have given such a message up, and running it could run it twice.
+pub const REDELIVER_FIELD: &str = "redeliverUnstarted";
+/// Leads the prompt of an attempt after one that was cut off, from the
+/// computer's queue to its agent. The engine takes it off again, so neither
+/// the transcript nor an Intern's request shows it.
+const CUT_OFF_MARK: &str = "[An earlier attempt at this message was cut off.]\n\n";
+pub fn mark_cut_off(prompt: &str) -> String {
+    format!("{CUT_OFF_MARK}{prompt}")
+}
+/// The prompt as it was written, and whether it was marked.
+pub fn unmark_cut_off(prompt: &str) -> (&str, bool) {
+    prompt
+        .strip_prefix(CUT_OFF_MARK)
+        .map_or((prompt, false), |written| (written, true))
+}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -409,6 +432,10 @@ pub struct RuntimeBinding {
     /// Empty or '.' selects the recorded conversation checkout. Other values
     /// must be relative and remain below that checkout after canonicalization.
     pub cwd_relative: String,
+    /// An earlier attempt at this message was cut off and may have done part
+    /// of the work: the agent is told, the transcript is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
     #[serde(default)]
     pub attachments: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

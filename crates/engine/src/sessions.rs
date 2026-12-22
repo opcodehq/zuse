@@ -1818,6 +1818,14 @@ impl SessionsEngine {
         turn_protection: Option<Arc<str>>,
         account_lifetime: CancellationToken,
     ) -> Result<String, EngineError> {
+        let cut_off = {
+            let (written, cut_off) =
+                zuse_protocol::cloud_task_commands::unmark_cut_off(&request.prompt);
+            if cut_off {
+                request.prompt = written.to_owned();
+            }
+            cut_off
+        };
         let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
@@ -1887,6 +1895,10 @@ impl SessionsEngine {
                     harness_id = selected;
                 }
             }
+        }
+        // Last, so an Intern's brief is still built from what was written.
+        if cut_off {
+            request.prompt = continuation_prompt(&request.prompt);
         }
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the

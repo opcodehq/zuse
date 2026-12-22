@@ -27,6 +27,10 @@ const PLAN: &str = held::PLAN_OR_CREDITS_NEEDED;
 const ACCESS: &str = held::SENDER_ACCESS_CHANGED;
 const MOVING: &str = held::MOVING;
 
+/// A new Intern's computer has not registered its conversation yet. It takes a
+/// message only with the start it gave the conversation itself.
+pub(super) const OPENING: &str = "cloud_task_conversation_opening";
+
 const HELD: &[(&str, &str, When)] = &[
     (QUEUE_COMPUTER_ASLEEP, held::COMPUTER_ASLEEP, Always),
     (updates::RUNTIME_UPDATING, held::COMPUTER_UPDATING, Always),
@@ -62,6 +66,7 @@ const HELD: &[(&str, &str, When)] = &[
         NEEDS_ATTENTION,
         Always,
     ),
+    (OPENING, held::COMPUTER_STARTING, Always),
     (QUEUE_PAUSED, held::PAUSED_BY_PERSON, Waiting),
     (cloud_handoff::IN_PROGRESS, MOVING, Waiting),
     (cloud_handoff::CHAT_MOVED, MOVING, Waiting),
@@ -93,20 +98,22 @@ pub(super) fn reason(code: &str) -> &'static str {
 }
 
 /// The code apps read for a hold (`queueError`, `waitingFor`). A wake that
-/// could not start is new to released apps; to them the computer is asleep,
-/// which they word.
-pub(super) fn queue_error(code: &str) -> &str {
-    if wake_failed(code) {
+/// could not start and a conversation still opening are new to released apps;
+/// to them the computer is asleep, which they word.
+pub(in crate::runtime) fn queue_error(code: &str) -> &str {
+    if code == OPENING
+        || code == "cloud_transcript_store_unavailable"
+        || code.starts_with("cloud_lifecycle_")
+    {
         QUEUE_COMPUTER_ASLEEP
     } else {
         code
     }
 }
 
-/// Whether `code` says a message's wake could not start. It has not had its
-/// wake yet, so the drain asks again.
-pub(super) fn wake_failed(code: &str) -> bool {
-    code.starts_with("cloud_lifecycle_") || code == "cloud_transcript_store_unavailable"
+/// Whether anything here explains `code`, now or while a message waits.
+pub(super) fn listed(code: &str) -> bool {
+    HELD.iter().any(|(listed, ..)| *listed == code)
 }
 
 /// What keeps this computer from taking any message now, whatever it is.

@@ -358,12 +358,23 @@ pub struct Mailbox {
 /// How this runtime process began. After a planned in-place update swap the
 /// previous process stopped at a boundary it chose: execution was closed, so
 /// a command it admitted but never claimed did not reach an agent and is
-/// carried, not declared lost. After any other start (a crash, a cold boot)
-/// that cannot be known, and such a command is quarantined.
+/// carried, not declared lost.
+///
+/// The claim is durable, so the same holds after any restart on this disk; but
+/// after a crash or a cold boot the server may have given such a command up,
+/// and offered it again. It is carried then only when the server says it keeps
+/// them ([`Start::Redeliver`]), and quarantined otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     Cold,
     AfterUpdateSwap,
+    Redeliver,
+}
+impl Start {
+    /// Whether an unclaimed command is carried.
+    pub(crate) fn carries(self) -> bool {
+        self != Self::Cold
+    }
 }
 // Captured by the guest's single-threaded main, before it clears the environment.
 static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
@@ -378,9 +389,15 @@ pub fn initialize_swap_token(token: Option<String>) {
 
 /// How this process began: the previous runtime execs its successor with a
 /// swap token only from a planned in-place update swap.
-pub fn process_start() -> Start {
+pub fn process_start(bootstrap: &CloudRuntimeBootstrap) -> Start {
     if STARTED_BY_UPDATE_SWAP.get().copied().unwrap_or(false) {
         Start::AfterUpdateSwap
+    } else if bootstrap
+        .extra
+        .get(zuse_protocol::cloud_task_commands::REDELIVER_FIELD)
+        == Some(&json!(true))
+    {
+        Start::Redeliver
     } else {
         Start::Cold
     }
@@ -423,7 +440,7 @@ impl Mailbox {
                 .zuse_account_id
                 .strip_prefix("organization:")
                 .map(str::to_owned),
-            start: process_start(),
+            start: process_start(bootstrap),
             push: zuse_rpc::cloud::command_push().clone(),
         })
     }
@@ -492,18 +509,25 @@ impl Mailbox {
                     && lease.storage_incarnation_id == self.incarnation,
                 "runtime-receipt-invalid"
             );
-            // A planned update swap closed execution before the previous
-            // process stopped, so a command it was still admitting never
-            // reached an agent: admit it again under its identity (the queue
-            // keeps one entry per command) instead of losing it (ZUSE-303).
-            if self.start == Start::AfterUpdateSwap
+            // Leased to this computer before it was started again: the server
+            // leases it once more under this generation.
+            if self.start == Start::Redeliver
+                && (lease.runtime_generation < self.generation
+                    || lease.provider_sandbox_id != self.sandbox)
+            {
+                continue;
+            }
+            // Its admission was cut short: admit it again under its identity
+            // (the queue keeps one entry per command, and one an agent
+            // already got is not run twice) instead of losing it (ZUSE-303).
+            if self.start.carries()
                 && lease.runtime_generation == self.generation
                 && lease.provider_sandbox_id == self.sandbox
             {
                 tracing::info!(
                     command = %lease.command.command_id,
                     kind = %lease.command.kind,
-                    "Message admission interrupted by an update swap; admitting it again"
+                    "Message admission interrupted by a restart; admitting it again"
                 );
                 self.admit_lease(&lease, false).await?;
                 continue;

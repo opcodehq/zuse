@@ -107,12 +107,17 @@ pub(super) async fn exercise(
     attach_runtime(owner, id, &old, now).await;
     first_turn_done(pool, id).await;
     let before = enqueued(pool, id).await;
-    // An older client (no flag) is still refused, exactly as before.
-    let refused = control
-        .task_command_submit(id, access, run(id, "old-client", &[FILE], true), now)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RUNTIME_UPDATING);
+    // Released apps that never asked to wait are kept waiting as well.
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, "old-client", &[FILE], true),
+        u::RUNTIME_UPDATING,
+        now,
+    )
+    .await;
     // Files and full access, which this runtime can't take yet.
     let cid = "wait-update";
     let mid = format!("{cid}-message");
@@ -271,11 +276,16 @@ pub(super) async fn exercise(
         .execute(owner)
         .await
         .unwrap();
-    let refused = control
-        .task_command_submit(id, access, run(id, "old-client-plain", &[], false), now)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, u::RECREATING);
+    super::runtime_outdated::waits(
+        control,
+        pool,
+        access,
+        id,
+        run(id, "old-client-plain", &[], false),
+        u::RECREATING,
+        now,
+    )
+    .await;
     let plain = "wait-plain";
     let mut request = run(id, plain, &[], false);
     // A recreation brings the computer up itself; no wake is attempted.

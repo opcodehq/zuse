@@ -24,6 +24,9 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         let id = required(row, "workspace_id")?;
+        if self.keeps_unstarted(row) {
+            transitions::restarted_tx(tx, id, generation, disk, now).await?;
+        }
         let lost = transitions::lost_tx(
             &mut **tx,
             id,
@@ -36,7 +39,9 @@ impl RuntimeControl {
             // that truthful receipt separate from the now-uncertain execution.
             sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='outcome-unknown',category='runtime-execution-replaced',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=$2 AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')").bind(id).bind(command).bind(now).execute(&mut **tx).await?;
         }
-        if !lost.is_empty() {
+        let commands: Vec<String> = lost.into_iter().map(|(command, _)| command).collect();
+        self.retry_lost_tx(tx, row, &commands, now).await?;
+        if !commands.is_empty() {
             // Nothing waits for the interrupted message: what was queued
             // behind it goes next.
             Self::resume_waiting_queues_tx(tx, row, now).await?;
@@ -71,6 +76,8 @@ impl RuntimeControl {
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
+        self.retry_lost_tx(tx, &workspace, std::slice::from_ref(&ack.command_id), now)
+            .await?;
         let session:Option<String>=sqlx::query_scalar("SELECT session_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&ack.command_id).fetch_optional(&mut **tx).await?;
         if let Some(session) = session {
             self.enqueue_task_drain_tx(tx, &workspace, &session, now)

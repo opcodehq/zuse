@@ -9,6 +9,8 @@ ALTER TABLE zuse_rust_task_command_queue
     ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1 CHECK(attempt > 0),
     -- Why the attempt before this one ended, when this one is a retry.
     ADD COLUMN IF NOT EXISTS retry_cause text,
+    -- Its computer could not wake for it yet: the drain asks again, once.
+    ADD COLUMN IF NOT EXISTS wake_owed boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS cancelled_at bigint;
 ALTER TABLE zuse_rust_task_command_execution
     ADD COLUMN IF NOT EXISTS delivered_at bigint,
@@ -38,7 +40,7 @@ BEGIN
     IF current_schema() IN ('zuse_staging', 'zuse_production')
        AND EXISTS (SELECT FROM pg_roles WHERE rolname = app_role) THEN
         EXECUTE format(
-            'GRANT SELECT (held_reason, origin, attempt, retry_cause, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, cancelled_at) ON zuse_rust_task_command_queue TO %I',
+            'GRANT SELECT (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, wake_owed, cancelled_at) ON zuse_rust_task_command_queue TO %I',
             app_role);
         EXECUTE format(
             'GRANT SELECT (delivered_at, started_at, finished_at, notice_open), INSERT (delivered_at, started_at, finished_at, notice_open), UPDATE (delivered_at, started_at, finished_at, notice_open) ON zuse_rust_task_command_execution TO %I',

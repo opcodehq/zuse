@@ -398,7 +398,11 @@ impl RuntimeControl {
             let mut admissions = self
                 .task_command_admissions_tx(&mut tx, &row, session)
                 .await?;
-            let messages = self.message_records_tx(&mut tx, &row, session).await?;
+            let messages = if self.message_parts.on(super::messages::Part::Records) {
+                Some(self.message_records_tx(&mut tx, &row, session).await?)
+            } else {
+                None
+            };
             if !super::task_commands::command_mode(&row)
                 && before.is_none()
                 && row["initial_session_id"] == session
@@ -609,9 +613,11 @@ impl RuntimeControl {
                     .ok()
                     == Some(crate::access::Permission::Edit)
             );
-            result["messages"] = json!(messages);
-            result["messageRecordVersion"] =
-                json!(zuse_protocol::cloud_task_commands::MESSAGE_RECORD_VERSION);
+            if let Some(messages) = messages {
+                result["messages"] = json!(messages);
+                result["messageRecordVersion"] =
+                    json!(zuse_protocol::messages::MESSAGE_RECORD_VERSION);
+            }
             result["registeredConversations"] = json!(conversations);
             result["queuePaused"] = json!(queue_paused);
         }

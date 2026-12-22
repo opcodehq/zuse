@@ -45,7 +45,7 @@ impl RuntimeControl {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
         let stored: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as("WITH kept AS (SELECT * FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (state<>'deleted' OR cancelled_at IS NOT NULL) ORDER BY state IN ('queued','carried') DESC,created_at DESC,queue_id DESC LIMIT $3+(SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state IN ('queued','carried'))),
-             earlier AS (SELECT * FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY created_at DESC,command_id DESC LIMIT $3)
+             earlier AS (SELECT * FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND (q.message_id=e.message_id OR q.claimed_command_id=e.command_id)) ORDER BY created_at DESC,command_id DESC LIMIT $3)
              SELECT to_jsonb(k),to_jsonb(e) FROM kept k LEFT JOIN zuse_rust_task_command_execution e ON e.workspace_id=k.workspace_id AND e.command_id=k.claimed_command_id
              UNION ALL SELECT NULL,to_jsonb(earlier) FROM earlier")
             .bind(id).bind(session).bind(RECENT).fetch_all(&mut **tx).await?;
@@ -119,7 +119,13 @@ impl RuntimeControl {
                     .and_then(|message| message["retry_cause"].as_str())
                     .map(str::to_owned),
                 notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true),
-                can_retry: false,
+                can_retry: message.is_some()
+                    && self.message_parts.on(Part::Retries)
+                    && !input.as_goal
+                    && matches!(
+                        shown.state,
+                        MessageState::Failed | MessageState::Interrupted
+                    ),
                 revision: at(message, "revision").unwrap_or(1),
                 position: at(waiting, "position"),
                 queue_id: waiting.and_then(|message| place(message).1),

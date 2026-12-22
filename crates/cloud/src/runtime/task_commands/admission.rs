@@ -333,7 +333,15 @@ impl RuntimeControl {
         let owner = &access.owner_id;
         let session_ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?;
         if !session_ok && !matches!(request.action, wire::Action::CreateSession { .. }) {
-            return Err(error("cloud_task_session_not_registered"));
+            // A new Intern's conversation is known from its launch: a message
+            // to it is kept until its computer has registered it.
+            if !messages::is_message(&request.action)
+                || !self
+                    .expect_coordinator_tx(tx, row, &request.session_id, now)
+                    .await?
+            {
+                return Err(error("cloud_task_session_not_registered"));
+            }
         }
         let serialized = zeroize::Zeroizing::new(
             serde_json::to_string(request)
@@ -443,6 +451,10 @@ impl RuntimeControl {
                 self.send_waiting_tx(tx, row, access, request, origin, now)
                     .await?
             }
+            wire::Action::Retry { .. } => {
+                self.retry_message_tx(tx, row, access, request, origin, now)
+                    .await?
+            }
             _ => messages::Accepted {
                 acceptance: self
                     .control_tx(tx, row, access, request, origin, now)
@@ -543,15 +555,12 @@ impl RuntimeControl {
                 json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
             }
             wire::Action::Dismiss { message_id } => {
-                let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+                let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution e WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$3 OR command_id=(SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state='claimed')) ORDER BY created_at DESC LIMIT 1")
                     .bind(id).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
                 let attempt =
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
                 json!({"dismissed":true})
-            }
-            wire::Action::Retry { .. } => {
-                return Err(error("cloud_task_message_not_retryable"));
             }
             _ => self
                 .task_queue_action_tx(tx, row, access, request, origin, now)
@@ -626,6 +635,7 @@ impl RuntimeControl {
     ) -> Result<Value, ApiError> {
         self.task_seal_submit_inner_tx(
             tx, row, access, command, session, message, payload, assets, based_on, now, true, None,
+            false,
         )
         .await
     }
@@ -652,6 +662,7 @@ impl RuntimeControl {
             now,
             false,
             None,
+            false,
         )
         .await
     }
@@ -673,11 +684,12 @@ impl RuntimeControl {
         assets: &[zuse_protocol::cloud_assets::Asset],
         based_on: Option<zuse_protocol::session_commands::CommandBasedOn>,
         source: Option<&zuse_protocol::slack::MessageSource>,
+        cut_off: bool,
         now: i64,
     ) -> Result<Value, ApiError> {
         self.task_seal_submit_inner_tx(
             tx, row, access, command, session, message, payload, assets, based_on, now, true,
-            source,
+            source, cut_off,
         )
         .await
     }
@@ -695,6 +707,7 @@ impl RuntimeControl {
         now: i64,
         pause_queue_on_interrupt: bool,
         slack: Option<&zuse_protocol::slack::MessageSource>,
+        cut_off: bool,
     ) -> Result<Value, ApiError> {
         // The stored presentation identity and actual guest user entry must
         // agree, including when a caller omitted an optional steer MID.
@@ -973,6 +986,7 @@ impl RuntimeControl {
                     SessionCommandPayload::Run { request, .. } => request.cwd.clone(),
                     _ => ".".into(),
                 },
+                cut_off,
                 attachments: assets.to_vec(),
                 session: if !run || session == row["initial_session_id"] {
                     None
@@ -1267,7 +1281,7 @@ fn thaws_queue(action: &wire::Action) -> bool {
         wire::Action::Submit {
             payload: SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
             ..
-        }
+        } | wire::Action::Retry { .. }
     )
 }
 

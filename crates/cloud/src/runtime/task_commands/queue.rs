@@ -509,6 +509,16 @@ impl RuntimeControl {
                         .await
                         .map_err(|e| queue.refused(e))?
                 else {
+                    // The drain sent this message before the click arrived:
+                    // what the person asked for has happened.
+                    if queue.claimed
+                        && let Some(sent) = queue.select(queue_id).await?
+                        && sent["state"] == "claimed"
+                    {
+                        return Ok(Some(
+                            json!({"id":queue_id,"messageId":sent["message_id"],"revision":sent["revision"],"state":"claimed"}),
+                        ));
+                    }
                     return Err(queue.gone());
                 };
                 let tx = &mut *queue.tx;
@@ -523,7 +533,8 @@ impl RuntimeControl {
                 let input = self.open_queue_input(workspace, session, &item)?;
                 self.verify_launch_assets(tx, owner, id, &input.attachments)
                     .await?;
-                let message = required(&item, "message_id")?;
+                let sent_as = self.sent_as(workspace, &item)?;
+                let message = sent_as.message_id.as_str();
                 let run = self
                     .queued_run_tx(tx, workspace, session, message, &input)
                     .await?;
@@ -591,6 +602,7 @@ impl RuntimeControl {
                             &[],
                             Some(based_on),
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?
@@ -608,6 +620,7 @@ impl RuntimeControl {
                             &input.attachments,
                             None,
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?
@@ -636,6 +649,7 @@ impl RuntimeControl {
                             &input.attachments,
                             None,
                             input.source.as_ref(),
+                            sent_as.cut_off,
                             now,
                         )
                         .await?;
@@ -649,7 +663,7 @@ impl RuntimeControl {
                 }
                 let mut result = result;
                 result["id"] = json!(queue_id);
-                result["messageId"] = json!(message);
+                result["messageId"] = item["message_id"].clone();
                 result["revision"] = json!(revision);
                 result["state"] = json!("claimed");
                 Ok(Some(result))

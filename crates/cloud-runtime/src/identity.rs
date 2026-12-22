@@ -448,6 +448,7 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         zuse_protocol::cloud_task_commands::MESSAGE_ACCESS_MODE_CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::LIVENESS_CAPABILITY.into(),
+        zuse_protocol::cloud_task_commands::MESSAGE_LIFECYCLE_CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::SLACK_SESSION_SOURCE_CAPABILITY.into(),
         "rust-organization-execution-v1".into(),
         "rust-workload-secrets-v1".into(),

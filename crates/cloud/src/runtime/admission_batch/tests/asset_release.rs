@@ -1102,25 +1102,13 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
     execute(&control, "run:legacy", &[Starting, Completed], now).await;
     let before = mailbox().await;
 
-    // A directly uploaded one: refused before the mailbox. This computer
-    // can't update in place, so the app offers Update computer.
+    // A directly uploaded one waits, holding its file, and says why. This
+    // computer can't update in place, so the app offers Update computer.
     let shot = b"private bytes of shot".to_vec();
     let direct = upload_direct(&control, &objects, "shot", &shot, None, now)
         .await
         .unwrap()["asset"]
         .clone();
-    let refused = control
-        .task_command_submit(WS, &access(), run("run:direct", &[&direct]), now + 1)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.code,
-        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
-    );
-    assert_eq!(actions("run:direct").await, 0, "nothing admitted");
-    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
-
-    // A current app sends it queued while it waits; it holds its file.
     let accepted = control
         .task_command_submit_with(
             WS,
@@ -1136,7 +1124,8 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
         zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
     );
     assert!(control.work_task_drain_for(WS, now + 2).await.unwrap());
-    assert_eq!(mailbox().await, before, "still waiting");
+    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
+    assert_eq!(actions("run:direct-waiting").await, 1, "one admission");
 
     // Update computer finished on a runtime that reads object storage: the
     // waiting message goes out.

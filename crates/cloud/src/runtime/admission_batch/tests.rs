@@ -443,6 +443,16 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         now,
     )
     .await;
+    intern_sends::exercise(
+        &control,
+        &pool,
+        &application,
+        &access,
+        &master,
+        |id| plan(id, false),
+        now,
+    )
+    .await;
     update_contracts::exercise(
         &harness_control(None),
         &pool,
@@ -527,6 +537,7 @@ mod runtime_outdated;
 mod asset_release;
 mod chat_handoff;
 mod harness_updates;
+mod intern_sends;
 mod runtime_updates;
 mod runtime_wait_queue;
 mod send_wake;

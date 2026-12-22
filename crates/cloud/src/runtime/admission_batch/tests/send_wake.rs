@@ -10,6 +10,7 @@
 //! resuming               ─▶ waits for the resume
 //! paused, resume failed  ─▶ wakes again (the Resume button's rule)
 //! restarting (Retry)     ─▶ waits for the restart
+//! pause not settled      ─▶ queued; the wake is tried again
 //! ```
 //!
 //! Before this, all but "resuming" answered 409
@@ -20,7 +21,7 @@ use super::*;
 use zuse_protocol::{cloud_lifecycle, cloud_task_commands as w};
 
 /// A computer whose runtime enrolled its storage, in `state`/`desired`.
-async fn enrolled(owner: &PgPool, id: &str, state: &str, desired: &str, extra: Value) {
+pub(super) async fn enrolled(owner: &PgPool, id: &str, state: &str, desired: &str, extra: Value) {
     let disk = format!("disk:{id}");
     let mut config = json!({
         "runtimeGeneration":1, "gatewayEpoch":1,
@@ -44,12 +45,19 @@ async fn enrolled(owner: &PgPool, id: &str, state: &str, desired: &str, extra: V
     .unwrap();
 }
 
-async fn lifecycle_op(owner: &PgPool, id: &str, op: &str, action: &str, phase: &str, now: i64) {
+pub(super) async fn lifecycle_op(
+    owner: &PgPool,
+    id: &str,
+    op: &str,
+    action: &str,
+    phase: &str,
+    now: i64,
+) {
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,1,'machine:'||$2,$4,$5,$6,$7,$7)")
         .bind(op).bind(id).bind(format!("fixture:{op}")).bind(format!("disk:{id}")).bind(action).bind(phase).bind(now).execute(owner).await.unwrap();
 }
 
-async fn row(pool: &PgPool, id: &str) -> Value {
+pub(super) async fn row(pool: &PgPool, id: &str) -> Value {
     sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
         .bind(id)
         .fetch_one(pool)
@@ -68,7 +76,7 @@ async fn mailbox_state(pool: &PgPool, id: &str, cid: &str) -> Option<String> {
     .unwrap()
 }
 
-async fn wakes(pool: &PgPool, id: &str) -> Vec<(String, String)> {
+pub(super) async fn wakes(pool: &PgPool, id: &str) -> Vec<(String, String)> {
     sqlx::query_as("SELECT action,phase FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND command_id LIKE 'task-wake:%' ORDER BY created_at")
         .bind(id)
         .fetch_all(pool)
@@ -202,17 +210,11 @@ pub(super) async fn exercise(
         accepted["waitingFor"],
         zuse_protocol::cloud_runtime_updates::RESTARTING
     );
-    // A client that can't show server-queued messages is still told why.
+    // The same for a client that did not ask to wait.
     let mut old_client = run(id, "network-setup-old-client", &[], false);
     old_client.wake = w::WakePolicy::ExplicitResume;
-    assert_eq!(
-        control
-            .task_command_submit(id, access, old_client, now + 1)
-            .await
-            .unwrap_err()
-            .code,
-        "runtime_repair_attention_required"
-    );
+    let code = zuse_protocol::cloud_runtime_updates::RESTARTING;
+    super::runtime_outdated::waits(control, pool, access, id, old_client, code, now + 1).await;
     let repairs: i64 =
         sqlx::query_scalar("SELECT count(*) FROM zuse_rust_runtime_repairs WHERE workspace_id=$1")
             .bind(id)
@@ -327,8 +329,8 @@ pub(super) async fn exercise(
     assert_eq!(row(pool, id).await["state"], "provisioning");
     assert_eq!(wakes(pool, id).await, [("resume".into(), "waking".into())]);
 
-    // A pause that is neither complete nor a failed resume is still a clear
-    // refusal (the desktop words it), never a stuck message.
+    // A pause that is neither complete nor a failed resume can't wake yet:
+    // the message is kept and its wake is tried again (`intern_sends`).
     let id = "send-while-unsettled";
     new(id).await;
     let unsettled = "pause-unsettled";
@@ -341,9 +343,10 @@ pub(super) async fn exercise(
         json!({"rustLifecycleOperation":{"id":unsettled,"action":"pause","phase":"quiesced"}}),
     )
     .await;
-    let refused = send(control, access, id, "unsettled-send", now)
+    let kept = send(control, access, id, "unsettled-send", now)
         .await
-        .unwrap_err();
-    assert_eq!(refused.code, "cloud_lifecycle_quiescence_required");
-    assert!(!admitted(pool, id, "unsettled-send").await, "rolled back");
+        .unwrap();
+    assert_eq!(kept["state"], "queued");
+    assert_eq!(kept["wake"]["state"], "held");
+    assert!(admitted(pool, id, "unsettled-send").await);
 }
