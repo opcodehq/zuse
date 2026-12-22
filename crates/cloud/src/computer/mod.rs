@@ -178,7 +178,8 @@ fn read(row: &sqlx::postgres::PgRow) -> Result<ComputerView, ApiError> {
         observed,
     })
 }
-async fn locked(
+/// Reads the record and locks its row until the caller's transaction ends.
+async fn lock_record(
     tx: &mut Transaction<'_, Postgres>,
     computer: &ComputerId,
 ) -> Result<Option<ComputerView>, ApiError> {
@@ -234,7 +235,7 @@ pub async fn intend(
     intent: Intent,
     now: Millis,
 ) -> Result<Accepted, ApiError> {
-    let view = locked(tx, computer).await?.ok_or_else(missing)?;
+    let view = lock_record(tx, computer).await?.ok_or_else(missing)?;
     let revision = view.revision;
     let mut record = Record::from(view);
     let before = record.desired.clone();
@@ -263,7 +264,7 @@ pub async fn observe(
     fact: Fact,
     now: Millis,
 ) -> Result<(), ApiError> {
-    let view = locked(tx, computer).await?.ok_or_else(missing)?;
+    let view = lock_record(tx, computer).await?.ok_or_else(missing)?;
     if fact.generation != view.generation {
         return Ok(());
     }
