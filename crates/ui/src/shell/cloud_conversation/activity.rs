@@ -1,5 +1,5 @@
 //! Presentation follows durable preparation facts, never elapsed guesses.
-use crate::turn_activity::cloud::{NEEDS_INPUT, REVIEW_FIRST, Report};
+use crate::turn_activity::cloud::{NEEDS_INPUT, Report};
 use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
@@ -25,16 +25,13 @@ pub(super) fn status_line(
     computer: Option<&Activity>,
     agent: Option<&Report>,
 ) -> Option<(String, bool)> {
-    // Messages held for review show under the messages; the composer's
-    // review prompt is the action. A question is its own card, as in any
-    // chat: no second line repeats that the agent waits on it.
+    // A question is its own card, as in any chat: no second line repeats
+    // that the agent waits on it.
     computer
         .filter(|stage| !stage.busy)
         .map(|stage| stage.label.clone())
         .or(agent
-            .filter(|report| {
-                !report.busy && report.label != REVIEW_FIRST && report.label != NEEDS_INPUT
-            })
+            .filter(|report| !report.busy && report.label != NEEDS_INPUT)
             .map(|report| report.label.clone()))
         .map(|label| (label, false))
 }
