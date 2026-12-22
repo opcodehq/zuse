@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.29.3 - 2026-12-22
+
+### Added
+
+- Any member of your Slack workspace can message a team Intern, without linking an account first. Slack guests still cannot.
+- Interns can post images and files to Slack. A Slack admin may need to reinstall Zuse in Slack to allow files.
+- Interns can make their previews public or private.
+- Every team gets workspaces.
+
+### Changed
+
+- Worker threads open beside the Intern that started them.
+- Interns ask before sending an email or merging a pull request.
+- On cloud computers, posting files, preview access, these approvals, the model retry and the worktree fix arrive with the next cloud computer update.
+
+### Fixed
+
+- Picking another model or access level mid-chat is never refused, even while the cloud computer is asleep.
+- An Intern's question can be answered while its cloud computer sleeps, and Send next sends a queued message exactly once.
+- A model that stops responding is retried once, then the chat says so and offers Retry.
+- Two repositories with the same name no longer share one permanent Intern worktree.
+
 ## 0.29.2 - 2026-12-21
 
 ### Added
