@@ -64,13 +64,15 @@ def seed_scope(scope, key):
     """A plan, a connected agent and a Cloud project for the owner in `scope`
     (None: the personal account). Every call is idempotent."""
     owner = scope or f"user_{OWNER}"
-    summary = checks.as_person(OWNER, "/v1/cloud/billing/summary", scope=scope)
+    # In the fixture team only Chen (billing) may buy the plan.
+    payer = "chen" if scope else OWNER
+    summary = checks.as_person(payer, "/v1/cloud/billing/summary", scope=scope)
     if summary[0] != 200:
-        must("checkout", checks.as_person(OWNER, "/v1/billing/checkout", "POST",
+        must("checkout", checks.as_person(payer, "/v1/billing/checkout", "POST",
                                           {"offerId": "cloud-starter-trial-v1"}, scope=scope))
         for invoice in (False, True):
             must("subscription", checks.payment("active", owner=owner, invoice=invoice))
-        must("plan", checks.as_person(OWNER, "/v1/cloud/billing/summary", scope=scope))
+        must("plan", checks.as_person(payer, "/v1/cloud/billing/summary", scope=scope))
     agents = must("agents", checks.as_person(OWNER, "/v1/cloud/agents", scope=scope))
     if not any(row["state"] == "connected" for row in agents["connections"]):
         must("agent connection", checks.as_person(OWNER, "/v1/cloud/agents/configure", "POST", {
