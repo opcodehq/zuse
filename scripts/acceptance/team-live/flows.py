@@ -30,10 +30,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
-from launch import API, BIN, DIRECTORY, PROFILE, ROOT, STATE, wait_http  # noqa: E402
+from launch import API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, prepare_database, wait_http  # noqa: E402
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
 OWNER = "alice"
+UI = ROOT / "crates/ui"
 FLOWS = {
     1: "flow_1_new_intern_on_cloud",
     2: "flow_2_new_cloud_chat",
@@ -61,6 +62,9 @@ FLOWS = {
 DISK_SLEEP = "-disk"
 # What every pull request runs.
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
+# Seconds a flow takes, to share the flows out over parallel stacks; a flow not
+# listed takes about 20. Only the balance depends on these.
+SECONDS = {"8": 135, "9": 130, "15-disk": 145, "7": 60, "15": 50, "18": 45, "19": 45, "17": 35}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
@@ -317,6 +321,19 @@ def cargo(*extra):
             "--features", "release-gate,zuse-engine/local-acceptance", "--lib", *extra]
 
 
+def test_binary():
+    """Where cargo put the gate's tests: a flow runs it directly, so parallel
+    stacks never wait for each other's cargo and its warnings stay out."""
+    built = subprocess.run(cargo("--no-run", "--message-format=json"), cwd=ROOT, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    found = [message["executable"] for message in map(json.loads, built.splitlines())
+             if message.get("reason") == "compiler-artifact" and message.get("executable")
+             and message["profile"]["test"]]
+    if len(found) != 1:
+        raise SystemExit(f"expected one gate test binary, cargo named {found}")
+    return found[0]
+
+
 def gate_environment(target):
     harness = STATE / "harness"
     return {
@@ -329,6 +346,8 @@ def gate_environment(target):
         "PATH": f"{harness}:{os.environ['PATH']}",
         "NO_PROXY": "127.0.0.1", "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
         "DO_NOT_TRACK": "1",
+        # As cargo runs a test.
+        "CARGO_MANIFEST_DIR": str(UI),
     }
 
 
@@ -352,7 +371,7 @@ def test_of(flow):
     return FLOWS[int(flow.removesuffix(DISK_SLEEP))]
 
 
-def run_flow(flow, env, attempts):
+def run_flow(binary, flow, env, attempts):
     name = test_of(flow)
     result, seconds, log = "failed", 0.0, None
     for attempt in range(1, attempts + 1):
@@ -364,8 +383,8 @@ def run_flow(flow, env, attempts):
         keeper.start()
         with log.open("w") as out:
             process = subprocess.Popen(
-                cargo(f"shell::release_gate::{name}", "--", "--exact", "--test-threads=1", "--nocapture"),
-                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                [binary, f"shell::release_gate::{name}", "--exact", "--test-threads=1", "--nocapture"],
+                cwd=UI, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True)
             for line in process.stdout:
                 sys.stdout.write(line)
@@ -403,35 +422,11 @@ def detail(result, log):
     return ""
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("flows", nargs="*", metavar="FLOW", help=f"1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP}")
-    parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
-    parser.add_argument("--build-only", action="store_true", help="build the test binary and stop")
-    parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
-    parser.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
-    parser.add_argument("--seed-only", action="store_true", help="start the stack, seed it and stop")
-    args = parser.parse_args()
-    flows = args.flows or list(DEFAULT)
-    for flow in flows:
-        if flow.removesuffix(DISK_SLEEP) not in map(str, FLOWS):
-            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP})")
-    STATE.mkdir(parents=True, exist_ok=True)
-    timings = {}
-    started = time.time()
-    if not args.no_build:
-        # Before the stack starts, and with the caller's own network settings.
-        print("Building the gate's tests…", flush=True)
-        subprocess.run(cargo("--no-run"), cwd=ROOT, check=True)
-        timings["test build"] = time.time() - started
-        print(f"Tests built in {timings['test build']:.0f}s", flush=True)
-    if args.build_only:
-        return 0
-    for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
-        if not (BIN / binary).is_file():
-            raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
-    rows, failed = [], False
+def run_here(flows, args, timings):
+    """The flows one after another on this process's own stack."""
+    rows = []
     timings["stack start and seed"] = 0.0
+    binary = None if args.seed_only else test_binary()
     for disk_sleep in (False, True):
         group = [flow for flow in flows if flow.endswith(DISK_SLEEP) == disk_sleep]
         if not group:
@@ -443,17 +438,107 @@ def main():
             timings["stack start and seed"] += time.time() - mark
             if args.seed_only:
                 print(target.read_text())
-                return 0
+                return None
             env = gate_environment(target)
             for flow in group:
-                result, seconds, log = run_flow(flow, env, args.attempts)
+                result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
-                failed = failed or result in ("failed", "infra")
         finally:
             if args.keep and group[-1] == flows[-1]:
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")
             else:
                 stop_stack(stack)
+    return rows
+
+
+def share_out(flows, stacks):
+    """`flows` over at most `stacks` stacks, longest first onto the least loaded."""
+    shares = [[] for _ in range(min(stacks, len(flows)))]
+    cost = lambda flow: SECONDS.get(flow, 20)  # noqa: E731
+    for flow in sorted(flows, key=cost, reverse=True):
+        min(shares, key=lambda share: sum(map(cost, share))).append(flow)
+    return shares
+
+
+def run_stacks(shares, attempts):
+    """Each share on a stack of its own: ports, database, state folder. They
+    share the Postgres server and the built binaries. Returns every row."""
+    prepare_database()
+    running = []
+    for index, share in enumerate(shares):
+        state = STATE / f"stack-{index}"
+        state.mkdir(exist_ok=True)
+        (state / "rows.json").unlink(missing_ok=True)
+        env = {**os.environ, "ZUSE_TEAM_LIVE_STATE": str(state), "ZUSE_TEAM_LIVE_PORT": str(PORT + 100 * index),
+               "ZUSE_TEAM_LIVE_DATABASE": f"zuse_team_live_stack{index}"}
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        out = (state / "out.log").open("w")
+        print(f"Stack {index}: flows {' '.join(share)} (output in {state / 'out.log'})", flush=True)
+        running.append((state, share, subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--no-build", "--stacks", "1",
+             "--attempts", str(attempts), "--rows", str(state / "rows.json"), *share],
+            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)))
+    rows = []
+    try:
+        for state, share, process in running:
+            process.wait()
+            print(f"::group::{state.name}: flows {' '.join(share)}\n{(state / 'out.log').read_text()}\n::endgroup::",
+                  flush=True)
+            path = state / "rows.json"
+            done = json.loads(path.read_text()) if path.exists() else []
+            rows += done
+            # A stack that fell over takes its remaining flows with it, visibly.
+            rows += [(flow, test_of(flow), "infra", 0, f"its stack did not finish, see {state.name}/out.log")
+                     for flow in share if flow not in [row[0] for row in done]]
+    finally:
+        for _, _, process in running:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+        for _, _, process in running:
+            process.wait()
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("flows", nargs="*", metavar="FLOW", help=f"1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP}")
+    parser.add_argument("--no-build", action="store_true", help="the test binary is already built")
+    parser.add_argument("--build-only", action="store_true", help="build the test binary and stop")
+    parser.add_argument("--attempts", type=int, default=int(os.environ.get("ZUSE_GATE_ATTEMPTS", "1")))
+    parser.add_argument("--keep", action="store_true", help="leave the stack running afterwards")
+    parser.add_argument("--seed-only", action="store_true", help="start the stack, seed it and stop")
+    parser.add_argument("--stacks", type=int, default=int(os.environ.get("ZUSE_FAST_FLOWS_STACKS", "1")),
+                        help="run the flows on this many stacks side by side (default 1)")
+    parser.add_argument("--rows", type=Path, help="also write each flow's result to this file, as JSON")
+    args = parser.parse_args()
+    flows = args.flows or list(DEFAULT)
+    for flow in flows:
+        if flow.removesuffix(DISK_SLEEP) not in map(str, FLOWS):
+            parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP})")
+    STATE.mkdir(parents=True, exist_ok=True)
+    timings = {}
+    started = time.time()
+    if not args.no_build:
+        # Before the stack starts, and with the caller's own network settings.
+        print("Building the gate's tests…", flush=True)
+        subprocess.run(cargo("--no-run"), cwd=ROOT, check=True)  # shows a compile error
+        timings["test build"] = time.time() - started
+        print(f"Tests built in {timings['test build']:.0f}s", flush=True)
+    if args.build_only:
+        return 0
+    for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
+        if not (BIN / binary).is_file():
+            raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
+    if args.stacks > 1 and not args.seed_only and not args.keep:
+        rows = run_stacks(share_out(flows, args.stacks), args.attempts)
+        rows.sort(key=lambda row: flows.index(row[0]))
+    else:
+        rows = run_here(flows, args, timings)
+        if rows is None:
+            return 0
+    failed = any(row[2] in ("failed", "infra") for row in rows)
+    if args.rows:
+        args.rows.write_text(json.dumps(rows))
     total = time.time() - started
     lines = ["### Fast flows (local stack, scripted model: a script-level check, not verification)", "",
              "| Flow | Test | Result | Seconds |", "| --- | --- | --- | --- |"]
@@ -462,7 +547,7 @@ def main():
         lines.append(f"| {flow} | {name} | {shown} | {seconds:.0f} |")
     lines += ["", "| Step | Seconds |", "| --- | --- |",
               *[f"| {step} | {seconds:.0f} |" for step, seconds in timings.items()],
-              f"| flows | {sum(row[3] for row in rows):.0f} |", f"| total | {total:.0f} |"]
+              f"| flows, added up | {sum(row[3] for row in rows):.0f} |", f"| total | {total:.0f} |"]
     report = "\n".join(lines)
     print(report, flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

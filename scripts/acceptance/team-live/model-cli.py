@@ -42,7 +42,7 @@ from uuid import uuid4
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
 THINK_SECONDS = 2.0
-NAP_SECONDS = 15.0
+NAP_SECONDS = 30.0
 OUT = threading.Lock()
 
 
@@ -317,17 +317,18 @@ class Cli:
             reply = self.question()
         steered = []
         # An Intern's turn restates its board and open requests first; only
-        # what follows is new.
-        said = text.rpartition("\n## User message\n")[2]
+        # the owner's message or a thread's update after them is new.
+        said = re.split(r"\n## (?:User message|Automated update[^\n]*)\n", text)[-1]
+        update = said.startswith("Activity update")
         if self.tools and (objective := re.search(
                 r"Start one worker thread now\. Its objective: (.+?) When it reports", said, re.S)):
             reply = self.delegate(objective.group(1))
-        elif self.tools and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
+        elif update and (token := re.search(r"gate-worker-[0-9a-f]+", said)):
+            reply = f"The thread reported: {token.group()}"
+        elif self.tools and not update and (command := re.search(r"[Rr]un the shell command `([^`]+)`", said)):
             steered, output = self.shell(command.group(1), taken)
             if "report the output" in said:
                 reply = f"Status: done. The output is: {output}"
-        elif token := re.search(r"gate-worker-[0-9a-f]+", said):
-            reply = f"The thread reported: {token.group()}"
         words = re.findall(r"single word: (\w+)", text)
         for each in steered:
             words += re.findall(r"single word: (\w+)", each)

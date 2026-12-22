@@ -177,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
                 fault["left"] -= 1
             server.record(service="credit-model", prompt=prompt, model=body["model"], images=images,
                           turn=turn, fault=mode)
-        if mode == "error":
+        if mode == "unavailable":
             return self.answer(502, {"error": {"code": "upstream_error", "message": "scripted failure"}})
         if mode == "stall":
             # Accepted, then nothing at all, for longer than anyone waits.
@@ -189,6 +189,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         try:
+            if mode == "error":
+                failure = {"type": "error", "error": {"code": "server_error", "message": "scripted failure"}}
+                self.wfile.write(f"event: error\ndata: {json.dumps(failure)}\n\n".encode())
+                return None
             if mode == "keepalive":
                 for _ in range(120):
                     self.wfile.write(b": keepalive\n\n")

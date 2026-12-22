@@ -1,11 +1,15 @@
 """Fault switches for the loopback stack: what the gate's `fault(...)` pulls.
 
     flows.py fault kill-runtime <workspace>   SIGKILL the runtime of that
-        computer and nothing else; its supervisor starts it again
+        computer and nothing else; its supervisor starts it again. It waits
+        ZUSE_FAULT_KILL_AFTER seconds first (default 3): a chat is on disk a
+        second after its computer creates it, and a kill before that leaves
+        a computer that never starts again (START-10; 0 reproduces it)
     flows.py fault model <mode> [count]   the credit models' next `count` turn
         requests (default 1) behave as `mode`: stall (accepts the request and
-        sends nothing), keepalive (sends only keepalives), error (fails), or
-        ok (clears the switch)
+        sends nothing), keepalive (sends only keepalives), error (its stream
+        says server_error), unavailable (answers 502), or ok (clears the
+        switch)
     flows.py fault prompts <text>   how often a model was given a message
         containing <text>, and how many images came with it (a reading, not a
         fault)
@@ -14,9 +18,11 @@ A computer's sleep and the server's restart are not here: the app's own Sleep
 and the target's `restartApiCommand` do those.
 """
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from launch import DIRECTORY, STATE, json_http
 
@@ -33,6 +39,7 @@ def computer(workspace):
 
 
 def kill_runtime(workspace):
+    time.sleep(float(os.environ.get("ZUSE_FAULT_KILL_AFTER", "3")))
     killed = subprocess.run([sys.executable, str(COMPUTER), "kill-runtime", str(computer(workspace))],
                             check=True, capture_output=True, text=True).stdout.strip()
     return {"killed": int(killed)}
