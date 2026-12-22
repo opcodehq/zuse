@@ -205,7 +205,7 @@ impl Manager {
         let u = all
             .get(k)
             .filter(|u| u.at > chrono::Utc::now().timestamp_millis() - 600_000)
-            .ok_or_else(|| anyhow::anyhow!("Attachment staging expired. Attach the file again."))?;
+            .ok_or_else(|| anyhow::anyhow!(wire::STAGING_EXPIRED))?;
         let mut bytes = Zeroizing::new(Vec::new());
         for (expected, (seq, part)) in u.parts.iter().enumerate() {
             ensure!(expected == *seq, "Attachment has missing chunks.");

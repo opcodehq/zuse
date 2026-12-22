@@ -893,6 +893,11 @@ pub(crate) async fn try_read_attachment_bytes(
     expected_raster_mime: Option<&str>,
 ) -> Result<(String, String, Vec<u8>), ReadFailure> {
     use ReadFailure::Refused;
+    // Not a file anywhere yet: a sent message's file still uploading, shown
+    // from this app's own copy.
+    if path.starts_with("pending/") {
+        return Err(Refused);
+    }
     let mut name = String::new();
     let mut mime = String::new();
     let mut b64 = String::new();

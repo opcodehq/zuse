@@ -11825,24 +11825,31 @@ impl Composer {
                         })
                         .ok();
                     }
-                    for (att, upload_id) in staged.iter().zip(&upload_ids) {
-                        match attachments::upload_attachment(
-                            &engine,
-                            cx.background_executor(),
-                            host_device_id.as_deref(),
-                            upload_id,
-                            att,
-                            Some(progress.clone()),
+                    if let Some(target) = engine.cloud_target() {
+                        attachment_paths = cloud::send_upload::upload_for_engine(
+                            &this, cx, &engine, &target, &staged, progress,
                         )
                         .await
-                        {
-                            Ok(path) => attachment_paths.push(path),
-                            Err(err) => {
-                                tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
-                                return Err(
-                                    "Couldn't upload the attachment — the device may be offline."
-                                        .to_string(),
-                                );
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, "attachment upload failed");
+                        })?;
+                    } else {
+                        for (att, upload_id) in staged.iter().zip(&upload_ids) {
+                            match attachments::upload_attachment(
+                                &engine,
+                                cx.background_executor(),
+                                host_device_id.as_deref(),
+                                upload_id,
+                                att,
+                                Some(progress.clone()),
+                            )
+                            .await
+                            {
+                                Ok(path) => attachment_paths.push(path),
+                                Err(err) => {
+                                    tracing::warn!(name = %att.name, error = %err, "attachment upload failed");
+                                    return Err(format!("{} couldn't be uploaded: {err}", att.name));
+                                }
                             }
                         }
                     }

@@ -335,7 +335,7 @@ impl ArchivedPage {
         if self.cloud.loading || self.cloud.busy || self.cloud_owner.is_none() {
             return;
         }
-        let Some(engine) = crate::computers::local_engine(cx) else {
+        let Some(engine) = crate::computers::local_controller(cx) else {
             return;
         };
         self.cloud_poll_task = None;
@@ -389,7 +389,7 @@ impl ArchivedPage {
                                             }
                                             crate::cloud_history::Event::Connect(session) => {
                                                 if let (Some(engine), Some(head), Some(owner)) = (
-                                                    crate::computers::local_engine(cx),
+                                                    crate::computers::local_controller(cx),
                                                     page.cloud.head.as_ref(),
                                                     page.cloud_owner.as_ref(),
                                                 ) {

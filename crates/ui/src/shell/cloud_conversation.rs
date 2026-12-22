@@ -305,7 +305,7 @@ impl CloudConversation {
         cx: &mut Context<Self>,
     ) -> Self {
         // Whatever opened it, the chat talks to this computer's engine.
-        if let Some(local) = crate::computers::local_engine(cx) {
+        if let Some(local) = crate::computers::local_controller(cx) {
             target.controller = local;
         }
         let session = target.initial_session.clone();

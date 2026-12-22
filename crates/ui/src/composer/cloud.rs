@@ -1698,7 +1698,7 @@ impl Composer {
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
             return;
         };
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return;
         };
         let target = crate::state::CloudTarget {
@@ -1803,7 +1803,7 @@ impl Composer {
         }
         // Cloud chats are created through this computer's engine, whichever
         // computer's composer asks.
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             self.refuse(Refusal::EngineOffline, cx);
             return true;
         };
@@ -2461,7 +2461,7 @@ impl Composer {
         accepted: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return;
         };
         let known = accepted

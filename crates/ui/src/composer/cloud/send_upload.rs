@@ -256,6 +256,70 @@ pub(super) async fn deliver(
     Ok(())
 }
 
+/// Put `staged` where cloud computer `target` can read it, for a message sent
+/// through the computer's own `engine` (an Intern's chat): straight to the
+/// computer while it is connected, else (or if that fails or stalls) straight
+/// to object storage, never through the server. Returns each file's reference,
+/// in order; the error says why a file could not go.
+pub(in crate::composer) async fn upload_for_engine(
+    this: &gpui::WeakEntity<Composer>,
+    cx: &mut gpui::AsyncApp,
+    engine: &crate::state::EngineHandle,
+    target: &crate::state::CloudTarget,
+    staged: &[StagedAttachment],
+    sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Result<Vec<String>, String> {
+    let gone = |_| "This chat closed before its files uploaded.".to_owned();
+    let files = staged.to_vec();
+    let files = cx
+        .background_executor()
+        .spawn(async move { crate::attachments::shrink_for_cloud(files) })
+        .await;
+    let progress = launch_upload::Progress::counting(&files, sent, Default::default());
+    if !engine.connection_stopped() {
+        match to_computer(this, cx, engine, &files, &progress)
+            .await
+            .map_err(gone)?
+        {
+            Ok(paths) => return Ok(paths),
+            Err(error) => {
+                tracing::warn!(%error, "a message's files go to object storage instead of its computer");
+            }
+        }
+        progress.set_sent(0);
+    }
+    let call = launch_upload::asset_call(
+        &target.controller,
+        &target.workspace,
+        &target.subject,
+        target.organization.as_deref(),
+    );
+    let direct = |method: &'static str, mut params: Value, timeout: Duration| {
+        if method == methods::UPLOAD_CHUNK {
+            params["directOnly"] = json!(true);
+        }
+        call(method, params, timeout)
+    };
+    let executor = cx.background_executor().clone();
+    let upload = launch_upload::upload_files(&direct, &executor, &files, &progress);
+    if let Err(failure) = painting(this, cx, upload).await.map_err(gone)? {
+        return Err(format!(
+            "{} couldn't be uploaded: {}",
+            failure.name, failure.error
+        ));
+    }
+    progress
+        .assets(&files)
+        .into_iter()
+        .map(|asset| {
+            serde_json::from_value(asset)
+                .map_err(anyhow::Error::from)
+                .and_then(|asset| zuse_engine::cloud::task_commands::asset_ref(&asset))
+                .map_err(|error| error.to_string())
+        })
+        .collect()
+}
+
 /// The computer's connection, once it is up within `wait`. A sleeping
 /// computer is asked to wake. `None` when it isn't up in time.
 async fn connected_computer(
@@ -791,6 +855,162 @@ mod tests {
         f.composer.read_with(cx, |c, _| {
             assert!(c.cloud.pending_native.is_none());
             assert!(c.cloud.outbox.later.is_empty());
+        });
+    }
+
+    /// This computer's engine for a cloud Intern: the Intern's computer is
+    /// reached through it, the way the app opens one.
+    struct InternHost {
+        world: Arc<World>,
+        /// Neither the computer nor object storage takes files.
+        full: bool,
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for InternHost {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use futures::StreamExt as _;
+            let watch = |value: Value| {
+                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::once(async move { value }).chain(futures::stream::pending()),
+                )))
+            };
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => watch(json!({"user":{"id":"owner"}})),
+                methods::CLOUD_ENVIRONMENT => watch(json!({"state":"ready","epoch":1})),
+                methods::CLOUD_RPC => {
+                    let id = params["requestId"].clone();
+                    let (name, inner) = (params["method"].as_str().unwrap(), &params["params"]);
+                    let reply = if name == methods::ENGINE_INFO {
+                        json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}})
+                    } else if name == methods::CLOUD_TASK_COMMAND {
+                        let request = inner["request"].clone();
+                        let command = request["commandId"].clone();
+                        self.world.admitted.lock().unwrap().push(request);
+                        json!({"id":id,"ok":{"commandId":command,"durablyAdmitted":true}})
+                    } else if name == methods::UPLOAD_CHUNK || name == methods::UPLOAD_COMMIT {
+                        assert_eq!(inner["computer"], true, "never through the server");
+                        if self.full {
+                            json!({"id":id,"err":"No space left on the computer"})
+                        } else {
+                            match Computer(self.world.clone()).handle(name, inner.clone()).await? {
+                                zuse_rpc::RpcReply::Value(value) => json!({"id":id,"ok":value}),
+                                _ => unreachable!(),
+                            }
+                        }
+                    } else {
+                        json!({"id":id,"err":format!("unknown method: {name}")})
+                    };
+                    Ok(zuse_rpc::RpcReply::Stream(Box::pin(futures::stream::once(
+                        async move { reply },
+                    ))))
+                }
+                methods::CLOUD_TASK_ASSET => {
+                    if params["method"] == methods::UPLOAD_CHUNK {
+                        assert_eq!(params["params"]["directOnly"], true);
+                    }
+                    Err(zuse_rpc::RpcError::Failed(
+                        "Cloud attachment storage could not be reached.".into(),
+                    ))
+                }
+                _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+
+    /// Send "look" with one image in a cloud Intern's chat.
+    fn send_to_intern(
+        full: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<World>, StagedAttachment, Entity<Composer>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let world = World::new(Link::Healthy);
+        let engine = runtime
+            .block_on(crate::state::EngineHandle::bootstrap(
+                crate::state::EngineBootConfig {
+                    target: Some(crate::state::RemoteTarget::Cloud(
+                        crate::state::CloudTarget {
+                            controller: crate::state::Controller::from_test_client(
+                                zuse_rpc::memory_client(Arc::new(InternHost {
+                                    world: world.clone(),
+                                    full,
+                                })),
+                            ),
+                            subject: "owner".into(),
+                            organization: None,
+                            workspace: "task".into(),
+                            initial_session: "intern".into(),
+                        },
+                    )),
+                    data_dir: std::env::temp_dir(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+            ))
+            .unwrap();
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            state.selected_chat = Some("intern".into());
+            state.connection = crate::state::ConnectionStatus::Ready;
+            state.set_test_engine(engine);
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        let image = images().remove(0);
+        composer.update(cx, |c, cx| {
+            c.drafts
+                .insert_files(&c.current_key.clone(), vec![image.clone()]);
+            assert!(c.send("look".into(), false, false, false, cx));
+        });
+        for _ in 0..400 {
+            cx.run_until_parked();
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(1)));
+            cx.executor().advance_clock(Duration::from_millis(250));
+        }
+        (world, image, composer)
+    }
+
+    #[gpui::test]
+    fn an_interns_image_goes_straight_to_its_computer(cx: &mut gpui::TestAppContext) {
+        let (world, image, composer) = send_to_intern(false, cx);
+        assert_eq!(
+            composer.read_with(cx, |c, _| c.failure.clone()),
+            None,
+            "sent"
+        );
+        let received = World::assemble(&world.computer.lock().unwrap()[&image.id]);
+        assert_eq!(digest(&received), digest(image.bytes()));
+        let admitted = world.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(
+            admitted[0]["action"]["payload"]["request"]["attachments"],
+            json!([format!("/home/zuse/uploads/{}", image.id)])
+        );
+    }
+
+    #[gpui::test]
+    fn an_interns_image_that_cannot_go_says_why_and_stays_in_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (world, image, composer) = send_to_intern(true, cx);
+        assert!(world.admitted.lock().unwrap().is_empty());
+        composer.read_with(cx, |c, cx| {
+            let failure = c.failure.as_deref().unwrap();
+            assert!(failure.contains("storage could not be reached"), "{failure}");
+            assert_eq!(c.input.read(cx).text(), "look");
+            assert_eq!(c.staged()[0].id, image.id);
         });
     }
 }

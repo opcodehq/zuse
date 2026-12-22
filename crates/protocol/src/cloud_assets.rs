@@ -44,6 +44,9 @@ pub fn too_many_message(limit: usize) -> String {
 /// Why a message whose files together pass [`MAX_MESSAGE_BYTES`] can't go.
 pub const TOO_LARGE_MESSAGE: &str =
     "A cloud message's files can total 200 MB. Remove some and send again.";
+/// A commit whose chunks this app's engine no longer holds (it restarted, or
+/// the upload sat too long). The sender still has the file and uploads it again.
+pub const STAGING_EXPIRED: &str = "Attachment staging expired. Attach the file again.";
 pub const CHUNK_BYTES: usize = 512 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

@@ -534,7 +534,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
     // now is in the chat with the working line.
     state.update(cx, |s, _| {
         s.open_test_cloud_computer(crate::state::CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
+            controller: crate::state::Controller::from_test_client(zuse_rpc::RpcClient::new(
                 tokio::sync::mpsc::channel(1).0,
                 tokio::sync::mpsc::channel(1).1,
             )),

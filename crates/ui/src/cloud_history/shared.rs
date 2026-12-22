@@ -10,7 +10,7 @@ use zuse_protocol::methods;
 mod preferences;
 
 pub(crate) fn open_setup(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     cx: &mut gpui::App,
@@ -18,7 +18,7 @@ pub(crate) fn open_setup(
     open_draft(controller, subject, organization, None, cx)
 }
 pub(crate) fn open_project(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     project: Value,
@@ -27,7 +27,7 @@ pub(crate) fn open_project(
     open_draft(controller, subject, organization, Some(project), cx)
 }
 fn open_draft(
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     project: Option<Value>,
@@ -167,9 +167,9 @@ impl Shared {
             }
         }));
         this.account = Some(cx.spawn(async move |this, cx| {
-            let mut stream = match target
-                .controller
-                .client()
+            // Held while watching: a replaced connection is no account change.
+            let client = target.controller.client();
+            let mut stream = match client
                 .subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS, json!({}))
                 .await
             {
@@ -304,7 +304,9 @@ impl Shared {
         self.calls.insert(
             id,
             cx.spawn(async move |_, _| {
-                let mut stream = match controller.client().forward(&method, params).await {
+                // Held until the reply ends: it arrives on this connection.
+                let client = controller.client();
+                let mut stream = match client.forward(&method, params).await {
                     Ok(s) => s,
                     Err(error) => {
                         let _ = events.unbounded_send(json!({"id":id,"err":error.to_string()}));
@@ -432,7 +434,7 @@ async fn upload_files(
     let Some(workspace) = frame["cloudWorkspaceId"].as_str() else {
         for file in &files {
             let path = crate::attachments::upload_attachment(
-                &target.controller,
+                &target.controller.engine(),
                 executor,
                 None,
                 &file.id,
@@ -720,7 +722,7 @@ pub(crate) fn fixture(
     cx: &mut gpui::App,
 ) -> gpui::AnyWindowHandle {
     let target = CloudTarget {
-        controller: crate::state::EngineHandle::from_test_client(client),
+        controller: crate::state::Controller::from_test_client(client),
         subject: "fixture-owner".into(),
         organization: None,
         workspace: "fixture-computer".into(),
@@ -748,7 +750,7 @@ mod upload_tests {
 
     fn target(client: zuse_rpc::RpcClient) -> CloudTarget {
         CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(client),
+            controller: crate::state::Controller::from_test_client(client),
             subject: "owner".into(),
             organization: None,
             workspace: "project:p".into(),

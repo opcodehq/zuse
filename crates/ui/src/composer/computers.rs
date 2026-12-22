@@ -152,7 +152,7 @@ pub(crate) fn platform_icon(platform: &str) -> &'static str {
 /// a personal chat).
 #[derive(Clone)]
 struct Scope {
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     workspace: String,

@@ -443,7 +443,7 @@ impl WakeFixture {
                 ConnectionStatus::Failed(zuse_engine::cloud::environment::PAUSED_MESSAGE.into());
             state.boot_attempt.cloud = Some(EngineBootConfig {
                 target: Some(RemoteTarget::Cloud(CloudTarget {
-                    controller: EngineHandle::from_test_client(old_client),
+                    controller: crate::state::Controller::from_test_client(old_client),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "workspace".into(),

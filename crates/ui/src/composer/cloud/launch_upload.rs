@@ -252,9 +252,15 @@ pub(super) async fn upload_files(
             let left = remaining[index].get() - 1;
             remaining[index].set(left);
             if left == 0 && !progress.stopped() {
-                let asset = commit_file(call, executor, file, progress)
-                    .await
-                    .map_err(failed)?;
+                let asset = match commit_file(call, executor, file, progress).await {
+                    // The engine no longer holds the chunks; the file is
+                    // still here, so it goes up once more.
+                    Err(error) if staging_expired(&error) => {
+                        resend_file(call, executor, file, progress).await
+                    }
+                    result => result,
+                }
+                .map_err(failed)?;
                 progress
                     .committed
                     .lock()
@@ -330,6 +336,27 @@ async fn upload_chunk(
     Ok(())
 }
 
+fn staging_expired(error: &str) -> bool {
+    error.contains(zuse_protocol::cloud_assets::STAGING_EXPIRED)
+}
+
+/// Upload one file from the start and commit it.
+async fn resend_file(
+    call: &Call<'_>,
+    executor: &gpui::BackgroundExecutor,
+    file: &StagedAttachment,
+    progress: &Progress,
+) -> Result<Value, String> {
+    tracing::warn!(name = %file.name, "upload staging was gone; uploading the file again");
+    progress
+        .sent
+        .fetch_sub(file.bytes().len() as u64, Ordering::Relaxed);
+    for (seq, chunk) in file.bytes().chunks(CHUNK_BYTES).enumerate() {
+        upload_chunk(call, executor, file, seq, chunk, progress).await?;
+    }
+    commit_file(call, executor, file, progress).await
+}
+
 async fn commit_file(
     call: &Call<'_>,
     executor: &gpui::BackgroundExecutor,
@@ -375,6 +402,8 @@ async fn send(
         };
         match result {
             Ok(value) => return Ok(value),
+            // Asking again can't bring the chunks back; the caller resends them.
+            Err(error) if staging_expired(&error) => return Err(error),
             Err(error) if attempt < ATTEMPTS && !progress.stopped() => {
                 tracing::warn!(%error, attempt, method, "cloud launch upload retry");
                 retrying.get_or_insert_with(|| Retrying::start(&progress.retrying));
@@ -388,7 +417,7 @@ async fn send(
 
 /// [`Call`] routed to `workspace`'s server storage through the controller.
 pub(super) fn asset_call<'a>(
-    controller: &'a crate::state::EngineHandle,
+    controller: &'a crate::state::Controller,
     workspace: &'a str,
     account: &'a str,
     organization: Option<&'a str>,
@@ -476,6 +505,45 @@ mod tests {
             .count();
         assert_eq!(chunks, 2, "the stalled chunk is sent once more");
         assert_eq!(progress.label(), "Uploading notes.txt · 100%");
+    }
+
+    /// The engine lost the chunks before the commit (it restarted): the file
+    /// is still here, so it is uploaded again instead of failing forever.
+    #[gpui::test]
+    async fn a_file_whose_staging_expired_is_uploaded_again(cx: &mut gpui::TestAppContext) {
+        let files = vec![file("shot.png", CHUNK_BYTES + 10)];
+        let progress = Progress::new(&files);
+        let calls = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let (seen, log) = (files.clone(), calls.clone());
+        let call = move |method: &'static str, params: Value, _: Duration| {
+            log.borrow_mut().push(method);
+            let commits = log
+                .borrow()
+                .iter()
+                .filter(|m| **m == methods::UPLOAD_COMMIT)
+                .count();
+            let expired = method == methods::UPLOAD_COMMIT && commits == 1;
+            let value = reply(method, &params, &seen);
+            async move {
+                if expired {
+                    Err(zuse_protocol::cloud_assets::STAGING_EXPIRED.to_owned())
+                } else {
+                    Ok(value)
+                }
+            }
+            .boxed_local()
+        };
+        let executor = cx.background_executor.clone();
+        let upload = upload_files(&call, &executor, &files, &progress);
+        futures::pin_mut!(upload);
+        assert!(matches!(
+            futures::poll!(upload.as_mut()),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        let (chunk, commit) = (methods::UPLOAD_CHUNK, methods::UPLOAD_COMMIT);
+        assert_eq!(*calls.borrow(), [chunk, chunk, commit, chunk, chunk, commit]);
+        assert_eq!(progress.assets(&files).len(), 1);
+        assert_eq!(progress.percent(), 100);
     }
 
     /// A Retry after one file committed and the next failed starts at the
