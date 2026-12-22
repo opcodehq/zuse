@@ -156,10 +156,18 @@ impl Gate<'_> {
                         })
                         .collect::<Vec<_>>()
                         .join(" "),
-                    image: entry
-                        .parts
-                        .iter()
-                        .any(|part| matches!(part, zuse_model::MessagePart::Image { .. })),
+                    // The bubble shows a sent image from the message's
+                    // attachment refs (`parse_user_message_images`), the way
+                    // every user message carries it; an image part counts too.
+                    image: entry.parts.iter().any(|part| match part {
+                        zuse_model::MessagePart::Image { .. } => true,
+                        zuse_model::MessagePart::Text { text, .. } => {
+                            !crate::attachments::parse_user_message_images(text)
+                                .attachments
+                                .is_empty()
+                        }
+                        _ => false,
+                    }),
                 })
                 .collect()
         })
