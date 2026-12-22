@@ -74,7 +74,7 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMPORARY: measures a warm run on this branch; back to main only
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps

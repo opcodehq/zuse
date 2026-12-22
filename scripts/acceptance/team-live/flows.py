@@ -60,7 +60,7 @@ FLOWS = {
 # memory: asleep, they are off, and wake from their disk.
 DISK_SLEEP = "-disk"
 # What every pull request runs.
-DEFAULT = ("2", "6", "12", "13", "14", "17")
+DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
