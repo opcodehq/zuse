@@ -1,0 +1,20 @@
+{
+  "kind": "facts",
+  "cause": "health-proof-failed",
+  "frame": {
+    "version": 1,
+    "bootNonce": "nonce",
+    "generation": 3,
+    "epoch": 41,
+    "runtime": {
+      "state": "exited",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "startedAt": 1766400000000,
+      "exit": {
+        "signal": 11,
+        "outOfMemory": false
+      },
+      "startsThisBoot": 2
+    }
+  }
+}

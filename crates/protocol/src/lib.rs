@@ -135,6 +135,7 @@ pub mod list_delta;
 pub mod simulators;
 pub mod slack;
 
+pub mod computer_control;
 pub mod computer_tasks;
 pub mod workspace_automation;
 
