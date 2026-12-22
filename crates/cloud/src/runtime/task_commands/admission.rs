@@ -27,6 +27,21 @@ pub struct Submit {
     /// The server took this message in through Slack: its input may carry
     /// the Slack label. Clients may never set one.
     pub slack: bool,
+    /// Another agent sent this. Its message waits for the computer's next
+    /// wake; a person's queued message wakes the computer.
+    pub agent: bool,
+}
+/// The savepoint a send returns to when its computer can't be woken now, so
+/// the message is kept as a queue row instead of a sealed command.
+const BEFORE_SEND: &str = "zuse_before_send";
+/// Not enough plan, credits or access to run a computer. The sender is told;
+/// every other reason a wake can't start only makes the message wait.
+fn refuses_send(error: &ApiError) -> bool {
+    error.status == axum::http::StatusCode::FORBIDDEN
+}
+/// A queued message answered as waiting for its computer.
+fn still_queued(queue: &str) -> Value {
+    json!({"id":queue,"state":"queued","waitingFor":wire::QUEUE_COMPUTER_ASLEEP})
 }
 impl RuntimeControl {
     pub(super) async fn initialize_task_command_policy_tx(
@@ -340,9 +355,28 @@ impl RuntimeControl {
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
         let session_ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut **tx).await?;
+        let run = matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: SessionCommandPayload::Run { .. },
+                ..
+            }
+        );
         if !session_ok && !matches!(request.action, wire::Action::CreateSession { .. }) {
-            return Err(error("cloud_task_session_not_registered"));
+            // A new Intern's conversation is known from its launch, before
+            // its computer registers it: a message to it is kept until then.
+            let message = run || matches!(request.action, wire::Action::Queue { .. });
+            if !message
+                || !self
+                    .expect_coordinator_tx(tx, row, &request.session_id, now)
+                    .await?
+            {
+                return Err(error("cloud_task_session_not_registered"));
+            }
         }
+        let awaiting_computer = self
+            .session_awaits_computer_tx(tx, row, &request.session_id)
+            .await?;
         let serialized = zeroize::Zeroizing::new(
             serde_json::to_string(request)
                 .map_err(|_| ApiError::bad_request("cloud_task_command_invalid"))?,
@@ -484,12 +518,31 @@ impl RuntimeControl {
             }
             _ => {}
         }
+        let asleep = !recreating && row["desired_state"] != "ready";
+        let explicit = request.wake == wire::WakePolicy::ExplicitResume;
+        let undo =
+            asleep && explicit && (run || matches!(request.action, wire::Action::SendNow { .. }));
+        if undo {
+            sqlx::query(&format!("SAVEPOINT {BEFORE_SEND}"))
+                .execute(&mut **tx)
+                .await?;
+        }
         let mut acceptance = if recreating {
             self.queue_waiting_run_tx(tx, row, access, request, updates::RECREATING, now)
                 .await?
         } else if restarting {
             self.queue_waiting_run_tx(tx, row, access, request, updates::RESTARTING, now)
                 .await?
+        } else if awaiting_computer && run {
+            self.queue_waiting_run_tx(tx, row, access, request, wire::QUEUE_COMPUTER_ASLEEP, now)
+                .await?
+        } else if awaiting_computer
+            && let wire::Action::SendNow { queue_id, .. } | wire::Action::SteerNow { queue_id, .. } =
+                &request.action
+        {
+            // Nothing runs there yet: it goes first once the computer has
+            // registered the conversation.
+            still_queued(queue_id)
         } else if let Some(value) = self
             .task_queue_action_tx(tx, row, access, request, now)
             .await?
@@ -569,14 +622,59 @@ impl RuntimeControl {
                 _ => return Err(error("cloud_task_queue_delivery_update_required")),
             }
         };
-        // Explicit wake is handled only after message admission, in this same
-        // transaction. Until its lifecycle integration is available it fails
-        // closed and rolls back, never quietly waking or dropping the message.
-        // A recreation brings the computer back up itself.
-        if request.wake == wire::WakePolicy::ExplicitResume && !recreating {
-            acceptance["wake"] = self
-                .task_command_wake_tx(tx, row, &access.actor.account_id, &request.command_id, now)
-                .await?;
+        // The message is recorded first; the wake follows in a savepoint. A
+        // wake that can't start now leaves the message queued with the reason
+        // and the drain starts it later, once per message. Only a missing
+        // plan, credits or access refuses the send. A recreation brings the
+        // computer back up itself.
+        let wakes = !recreating
+            && (explicit
+                || (asleep
+                    && !options.agent
+                    && matches!(request.action, wire::Action::Queue { .. })
+                    && self.queue_can_run_tx(tx, id, &request.session_id).await?));
+        if wakes {
+            let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+            match self
+                .task_command_wake_tx(
+                    &mut attempt,
+                    row,
+                    &access.actor.account_id,
+                    &request.command_id,
+                    now,
+                )
+                .await
+            {
+                Ok(wake) => {
+                    attempt.commit().await?;
+                    acceptance["wake"] = wake;
+                }
+                Err(refused) if explicit && refuses_send(&refused) => return Err(refused),
+                Err(held) => {
+                    attempt.rollback().await?;
+                    tracing::warn!(workspace = %id, code = held.code, "Message kept; its computer can't wake yet");
+                    if undo {
+                        sqlx::query(&format!("ROLLBACK TO SAVEPOINT {BEFORE_SEND}"))
+                            .execute(&mut **tx)
+                            .await?;
+                        acceptance = match &request.action {
+                            wire::Action::SendNow { queue_id, .. } => still_queued(queue_id),
+                            _ => {
+                                self.queue_waiting_run_tx(
+                                    tx,
+                                    row,
+                                    access,
+                                    request,
+                                    wire::QUEUE_COMPUTER_ASLEEP,
+                                    now,
+                                )
+                                .await?
+                            }
+                        };
+                    }
+                    acceptance["wake"] = json!({"state":"held","reason":held.code});
+                }
+            }
         } else if !recreating
             && matches!(request.action, wire::Action::ReviewUnknown { .. })
             && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='queued') OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND state='queued')")
@@ -624,6 +722,17 @@ impl RuntimeControl {
         self.save_task_action_tx(tx, id, access, request, &digest, &acceptance, now)
             .await?;
         Ok(acceptance)
+    }
+    /// Whether a message queued now would run once the computer is up: its
+    /// queue is not paused and no earlier message waits for a review.
+    async fn queue_can_run_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND queue_paused) AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)")
+            .bind(id).bind(session).fetch_one(&mut **tx).await?)
     }
     /// Save a run that has to wait for its computer as a queued message with
     /// the same text, files and agent settings. Its files stay where they

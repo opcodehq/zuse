@@ -350,6 +350,7 @@ impl RuntimeControl {
                 task_commands::Submit {
                     queue_while_waiting: true,
                     slack: false,
+                    agent: true,
                 },
                 now,
             )

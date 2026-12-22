@@ -190,6 +190,40 @@ impl RuntimeControl {
             }
         });
     }
+    /// Start the wake a queued message asked for when it was sent and that
+    /// could not start then. One wake answers every waiting message, so a
+    /// computer paused again later stays asleep. `false` when none is owed or
+    /// it still can't start; the next attempt tries again.
+    async fn wake_for_held_message_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        session: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(workspace, "workspace_id")?;
+        let owed: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE a.workspace_id=$1 AND a.session_id=$2 AND a.acceptance->'wake'->>'state'='held' AND q.state='queued' ORDER BY a.created_at,a.command_id LIMIT 1")
+            .bind(id).bind(session).fetch_optional(&mut **tx).await?;
+        let Some(command) = owed else {
+            return Ok(false);
+        };
+        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+        match self
+            .task_command_wake_tx(&mut attempt, workspace, actor, &command, now)
+            .await
+        {
+            Ok(_) => attempt.commit().await?,
+            Err(error) => {
+                attempt.rollback().await?;
+                tracing::info!(workspace = %id, code = error.code, "Queued message still waits for its computer to wake");
+                return Ok(false);
+            }
+        }
+        sqlx::query("UPDATE zuse_rust_task_command_actions SET acceptance=jsonb_set(acceptance,'{wake,state}','\"waking\"') WHERE workspace_id=$1 AND acceptance->'wake'->>'state'='held'")
+            .bind(id).execute(&mut **tx).await?;
+        Ok(true)
+    }
     async fn promote_task_queue(&self, job: &Value, now: i64) -> Result<(), ApiError> {
         let id = required(job, "workspace_id")?;
         let session = required(job, "session_id")?;
@@ -262,13 +296,19 @@ impl RuntimeControl {
         {
             return Err(error("cloud_task_queue_author_changed"));
         }
-        // A stale edit lease is still a review gate. Paused/sleeping machines
-        // retain their queue without creating a lifecycle or allocation action.
+        // A stale edit lease is still a review gate. A sleeping computer keeps
+        // its queue; only a message whose own wake could not start wakes it
+        // here, once.
         let paused:bool=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'").bind(id).bind(session).fetch_one(&mut *tx).await?;
         let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND (e.state IN ('queued','starting','running','waiting-input') OR (e.state='outcome-unknown' AND NOT e.unknown_reviewed)))").bind(id).bind(session).fetch_one(&mut *tx).await?;
         let handoff = crate::runtime::handoff::fence_tx(&mut tx, id, session, now).await?;
+        // A new Intern's conversation the computer has not registered yet.
+        let awaiting = self
+            .session_awaits_computer_tx(&mut tx, &workspace, session)
+            .await?;
         if paused
             || busy
+            || awaiting
             || handoff.is_some()
             || !item["edit_lease_hash"].is_null()
             || workspace["desired_state"] != "ready"
@@ -281,13 +321,23 @@ impl RuntimeControl {
                 Some(QUEUE_PAUSED)
             } else if busy && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut *tx).await? {
                 Some(QUEUE_REVIEW_REQUIRED)
-            } else if workspace["desired_state"] != "ready" {
+            } else if workspace["desired_state"] != "ready" || awaiting {
                 Some(QUEUE_COMPUTER_ASLEEP)
             } else {
                 None
             };
-            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=CASE WHEN $5::text IS NOT NULL THEN $5 WHEN last_error=ANY($6) THEN NULL ELSE last_error END WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(held).bind(&QUEUE_HELD[..]).execute(&mut *tx).await?;
+            let woke = held == Some(QUEUE_COMPUTER_ASLEEP)
+                && workspace["desired_state"] != "ready"
+                && item["edit_lease_hash"].is_null()
+                && self
+                    .wake_for_held_message_tx(&mut tx, &workspace, session, actor, now)
+                    .await?;
+            let retry = if woke { now } else { now + 30_000 };
+            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=CASE WHEN $5::text IS NOT NULL THEN $5 WHEN last_error=ANY($6) THEN NULL ELSE last_error END WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(retry).bind(held).bind(&QUEUE_HELD[..]).execute(&mut *tx).await?;
             tx.commit().await?;
+            if woke {
+                self.notify_task_drain();
+            }
             return Ok(());
         }
         let input = self.open_queue_input(&workspace, session, &item)?;
