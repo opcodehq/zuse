@@ -19,6 +19,7 @@ use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_rpc::methods;
 
 use crate::composer::Composer;
+use crate::submit::Route;
 use crate::icons::{self, icon};
 use crate::motion::{self, AnimationExt as _, TAB_SLIDE};
 use crate::settings::shortcuts::modifier_send_label;
@@ -104,57 +105,20 @@ impl Composer {
     }
 }
 
-/// Where a queue verb goes: a conversation on a computer in Cloud (a cloud
-/// chat, a cloud Intern) sends it to the server through this computer's
-/// controller (`CloudTarget::command`, repeated by `cloud_delivery`), the one
-/// write path both share, whether or not the computer's own engine is
-/// attached; any other chat's goes to its host's engine (ZAP-49).
-#[derive(Clone)]
-pub(crate) enum QueueRoute {
-    Cloud(crate::state::CloudTarget),
-    Engine(crate::state::EngineHandle),
-}
-
-impl QueueRoute {
-    pub(crate) fn is_cloud(&self) -> bool {
-        matches!(self, Self::Cloud(_))
-    }
-
-    pub(crate) async fn call(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
-        match self {
-            Self::Cloud(target) => {
-                crate::cloud_delivery::send(target, executor, method, params).await
-            }
-            Self::Engine(engine) => engine.client().call(method, params).await,
-        }
-    }
-}
-
 impl Composer {
-    /// The route of this composer's queue verbs ([`QueueRoute`]): a cloud
-    /// chat's bound task, else the cloud target of the computer this state
-    /// reads (a cloud Intern's, its threads'; the same target `Composer::send`
-    /// admits its sends through), else the host's engine.
-    pub(crate) fn queue_route(&self, cx: &gpui::App) -> Option<QueueRoute> {
-        if let Some(target) = self.cloud_command_target() {
-            return Some(QueueRoute::Cloud(target));
+    /// Where this conversation takes messages, queue verbs, answers and Stop:
+    /// a cloud chat's bound task, else its computer ([`Route::of`]).
+    pub(crate) fn route(&self, cx: &gpui::App) -> Option<Route> {
+        match self.cloud_command_target() {
+            Some(target) => Some(Route::Cloud(target)),
+            None => Route::of(self.state.read(cx), cx),
         }
-        let engine = self.state.read(cx).engine().cloned()?;
-        Some(match engine.cloud_target() {
-            Some(target) => QueueRoute::Cloud(target),
-            None => QueueRoute::Engine(engine),
-        })
     }
 
     /// The server takes this conversation's queue verbs, whatever its
     /// computer runs.
     fn queue_goes_to_server(&self, cx: &gpui::App) -> bool {
-        self.queue_route(cx).is_some_and(|route| route.is_cloud())
+        self.route(cx).is_some_and(|route| route.is_cloud())
     }
 }
 
@@ -1516,7 +1480,7 @@ impl Composer {
         if self.queue_removing.contains(&id) {
             return;
         }
-        let Some(route) = self.queue_route(cx) else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let (chat_id, host_device_id, supported) = {
@@ -2375,7 +2339,7 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(route) = self.queue_route(cx) else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let (chat_id, host_device_id, host_supports_action) = {
@@ -2439,7 +2403,7 @@ impl Composer {
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
         cx.spawn(async move |this, cx| {
-            match route.call(cx.background_executor(), method, params).await {
+            match route.queue_verb(method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.

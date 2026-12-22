@@ -222,11 +222,43 @@ async fn a_lost_message_is_sent_again_with_its_own_settings() {
         .again(&Act {
             conversation,
             message_id: "old".into(),
-            verb: zuse_protocol::submit::Verb::Retry,
+            verb: Verb::Retry,
         })
         .await
         .unwrap();
     assert_ne!(again.id, "old");
     assert_eq!(again.text, "earlier");
     assert_eq!(again.settings.unwrap().model.as_deref(), Some("m"));
+}
+
+#[tokio::test]
+async fn an_answer_wakes_the_computer_and_goes_again_under_its_id_until_taken() {
+    let (route, conversation, posts, _root) = server(Some(1), |n, _| {
+        if n < 2 {
+            let code = "cloud_task_session_not_registered";
+            (StatusCode::CONFLICT, json!({"error":code}))
+        } else {
+            (StatusCode::OK, json!({}))
+        }
+    })
+    .await;
+    let answer = |command| Act {
+        conversation: conversation.clone(),
+        message_id: "answer".into(),
+        verb: Verb::Control { command },
+    };
+    let command = SessionCommandPayload::RespondInput {
+        request_id: "q".into(),
+        answers: vec![],
+    };
+    route.act(&answer(command)).await.unwrap();
+    route
+        .act(&answer(SessionCommandPayload::Interrupt {}))
+        .await
+        .unwrap();
+    let posts = posts.lock().unwrap();
+    assert!(posts.iter().all(|post| post["commandId"] == "answer"));
+    assert_eq!(posts[0]["wake"], "explicit-resume");
+    assert_eq!(posts[0]["action"]["payload"]["requestId"], "q");
+    assert_eq!(posts.last().unwrap()["wake"], "preserve-sleep");
 }

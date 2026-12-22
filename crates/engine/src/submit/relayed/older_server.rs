@@ -1,7 +1,8 @@
 //! Servers from before message records. The only code that knows them; it
 //! goes when they do.
 use super::*;
-use zuse_protocol::{RunRequest, SandboxLevel, session_commands::SessionCommandPayload as Payload};
+use SessionCommandPayload as Payload;
+use zuse_protocol::{RunRequest, SandboxLevel};
 
 /// What such a server takes for `message`. A turn asks for its run directly:
 /// its queue never started one on an idle computer at once.

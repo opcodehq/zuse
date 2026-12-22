@@ -4,13 +4,15 @@
 //! watches [`Outgoing`]. Command ids, wake policies, retries and server
 //! versions never reach it.
 use crate::{
-    HarnessId, ReasoningLevel, SandboxLevel, WorktreeSpec,
+    HarnessId, ReasoningLevel, RunRequest, SandboxLevel, WorktreeSpec,
     cloud_assets::Asset,
     cloud_launch::Payer,
     cloud_task_commands::{Action, Input, Request, RunSelection, WakePolicy},
+    methods,
     session_commands::{AttachmentTransfer, SessionCommandPayload},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Which conversation, and the account and computer it belongs to when the
 /// server owns it. Without `cloud` it is on the engine the app talks to.
@@ -171,8 +173,16 @@ pub enum Verb {
     SendNext {
         revision: Option<i64>,
     },
+    /// Go into the running turn. `explicit`: the person asked for it, so it
+    /// goes in even when it chose other settings than that turn.
     Join {
         revision: Option<i64>,
+        explicit: bool,
+    },
+    /// Answer a question, stop the turn, stop a background task. `messageId`
+    /// names the answer itself, minted once.
+    Control {
+        command: SessionCommandPayload,
     },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -237,10 +247,95 @@ pub fn message_input(message: &Submission) -> Input {
     input
 }
 
+/// The engine call `message` is for a conversation on that engine. Its
+/// document takes the command, so nothing else has to keep it.
+pub fn engine_call(message: &Submission) -> Result<(&'static str, Value), &'static str> {
+    let chat = &message.conversation.chat_id;
+    let files = message
+        .files
+        .iter()
+        .map(|file| match file {
+            FileRef::Path(path) => Ok(path.clone()),
+            FileRef::Held(_) => Err("Attach this file again, then send."),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if message.intent != Intent::Run {
+        return Ok((
+            methods::QUEUE_MESSAGE,
+            json!({ "chatId": chat, "text": message.text, "attachments": files, "holdForTurnEnd": true }),
+        ));
+    }
+    let place = &message.place;
+    let settings = message
+        .settings
+        .clone()
+        .ok_or("Choose an agent, then send again.")?;
+    let command = SessionCommandPayload::Run {
+        request: RunRequest {
+            prompt: place.prompt.as_ref().unwrap_or(&message.text).clone(),
+            harness: settings.harness,
+            model: settings.model,
+            reasoning: settings.reasoning,
+            model_options: settings.model_options,
+            cwd: place.cwd.clone(),
+            sandbox: settings.sandbox,
+            plan: settings.plan,
+            auto_approve: settings.sandbox == SandboxLevel::DangerFullAccess,
+            resume: None,
+            attachments: files,
+            worktree: place.worktree.clone(),
+            mcp: None,
+        },
+        message_id: message.id.clone(),
+    };
+    let mut params = json!({ "chatId": chat, "command": command });
+    if !place.transfers.is_empty() {
+        params["transfers"] = json!(place.transfers);
+    }
+    Ok((methods::QUEUE_COMMAND, params))
+}
+/// The engine call `act` is. `None` for verbs only an unsent message has.
+pub fn engine_act(act: &Act) -> Option<(&'static str, Value)> {
+    let chat = &act.conversation.chat_id;
+    let mut params = json!({ "chatId": chat, "id": act.message_id });
+    let (method, revision) = match &act.verb {
+        Verb::Retry | Verb::Dismiss => return None,
+        Verb::Control { command } => {
+            return Some((
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": chat, "command": command }),
+            ));
+        }
+        Verb::Cancel { revision } => (methods::REMOVE_QUEUED_MESSAGE, revision),
+        Verb::Move { revision, to_index } => {
+            params["toIndex"] = json!(to_index);
+            (methods::MOVE_QUEUED_MESSAGE, revision)
+        }
+        Verb::SendNext { revision } => (methods::SEND_QUEUED_MESSAGE_NOW, revision),
+        Verb::Join { revision, explicit } => {
+            params["explicit"] = json!(explicit);
+            (methods::STEER_QUEUED_MESSAGE_NOW, revision)
+        }
+    };
+    if let Some(revision) = revision {
+        params["revision"] = json!(revision);
+    }
+    Some((method, params))
+}
+/// What the engine answered to [`engine_call`], as every message is answered.
+pub fn engine_accepted(reply: &Value) -> OutgoingState {
+    let text = |key: &str| reply[key].as_str().map(str::to_owned);
+    OutgoingState::Accepted {
+        queue_id: text("id"),
+        revision: None,
+        command_id: text("commandId"),
+        waiting_for: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn message(intent: Intent) -> Submission {
         Submission {
@@ -318,5 +413,26 @@ mod tests {
                 to_index: 0
             }
         );
+    }
+
+    #[test]
+    fn a_local_message_is_the_command_it_always_was() {
+        let mut local = message(Intent::Run);
+        local.settings.as_mut().unwrap().sandbox = SandboxLevel::DangerFullAccess;
+        local.place.cwd = "/repo".into();
+        local.place.prompt = Some("hello\n\nAttached".into());
+        let (method, params) = engine_call(&local).unwrap();
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        let request = &params["command"]["request"];
+        assert_eq!(params["command"]["messageId"], "m1");
+        assert_eq!(request["prompt"], "hello\n\nAttached");
+        assert_eq!(request["cwd"], "/repo");
+        assert_eq!(request["plan"], true);
+        assert_eq!(request["autoApprove"], true);
+        local.intent = Intent::Queue;
+        let (method, params) = engine_call(&local).unwrap();
+        assert_eq!(method, methods::QUEUE_MESSAGE);
+        assert_eq!(params["text"], "hello");
+        assert_eq!(params["holdForTurnEnd"], true);
     }
 }

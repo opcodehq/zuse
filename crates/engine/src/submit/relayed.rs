@@ -4,10 +4,12 @@ use super::{Act, OutgoingState, Route, RouteError, Submission};
 use crate::cloud::{self, CloudApi, identity::CloudIdentity};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use zuse_protocol::{
     cloud_task_commands::{self as wire, Request},
-    submit::{CloudPlace, FileRef, Intent, Settings, message_request},
+    message_budget as budget,
+    session_commands::SessionCommandPayload,
+    submit::{CloudPlace, FileRef, Intent, Settings, Verb, engine_act, message_request},
 };
 
 mod older_server;
@@ -64,6 +66,48 @@ impl Relayed {
     }
 }
 
+/// Do `attempt` until it is answered, for as long as a message gets. Every
+/// attempt must be the same request.
+async fn insist<F>(attempt: impl Fn() -> F) -> Result<Value, RouteError>
+where
+    F: Future<Output = Result<Value, RouteError>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut retries = 0;
+    loop {
+        let answer = tokio::time::timeout(budget::ATTEMPT, attempt())
+            .await
+            .unwrap_or_else(|_| Err(RouteError::NoAnswer("no answer in time".into())));
+        if matches!(answer, Ok(_) | Err(RouteError::Refused(_))) {
+            return answer;
+        }
+        retries += 1;
+        let wait = budget::backoff(retries);
+        if started.elapsed() + wait >= budget::CONFIRM {
+            return answer;
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+/// A control's request. An answer wakes a computer that slept while its turn
+/// waited for it; nothing else does.
+fn control(act: &Act, command: &SessionCommandPayload) -> Request {
+    Request {
+        command_id: act.message_id.clone(),
+        session_id: act.conversation.chat_id.clone(),
+        wake: match command {
+            SessionCommandPayload::RespondInput { .. } => wire::WakePolicy::ExplicitResume,
+            _ => wire::WakePolicy::PreserveSleep,
+        },
+        action: wire::Action::Submit {
+            message_id: act.message_id.clone(),
+            payload: command.clone(),
+            attachments: vec![],
+            based_on: None,
+        },
+    }
+}
+
 /// What a failed request means for its message.
 enum Failure {
     Route(RouteError),
@@ -76,7 +120,7 @@ impl Failure {
         use cloud::MessageFailure::*;
         Self::Route(match cloud::message_failure(&error) {
             Refused(reason) => RouteError::Refused(reason),
-            ComputerUpdating => RouteError::NotYet("its computer is updating"),
+            ComputerNotReady => RouteError::NotYet("its computer is not ready"),
             ReviewFirst => return Self::ReviewFirst,
             NoAnswer => RouteError::NoAnswer(format!("{error:#}")),
         })
@@ -123,10 +167,23 @@ impl Route for Relayed {
 
     async fn act(&self, act: &Act) -> Result<Value, RouteError> {
         let (api, place) = self.place(&act.conversation)?;
-        let (method, mut params) = super::local::act(act)
-            .ok_or_else(|| RouteError::Refused("This message can't be changed any more.".into()))?;
+        if let Verb::Control { command } = &act.verb {
+            let request = control(act, command);
+            return insist(|| async { Ok(self.post(api, place, &request).await?) }).await;
+        }
+        let (method, mut params) = engine_act(act).ok_or_else(|| {
+            RouteError::Refused("This message can't be changed any more.".into())
+        })?;
+        // One action, however many attempts it takes.
         params["cloudCommandId"] = json!(uuid::Uuid::new_v4().to_string());
-        cloud::task_commands::act(api.clone(), self.auth.clone(), place, method, params)
+        insist(|| async {
+            cloud::task_commands::act(
+                api.clone(),
+                self.auth.clone(),
+                place,
+                method,
+                params.clone(),
+            )
             .await
             .map_err(|error| match error {
                 zuse_rpc::RpcError::Capability(code) if code == wire::TASK_UNREACHABLE => {
@@ -134,6 +191,8 @@ impl Route for Relayed {
                 }
                 error => RouteError::Refused(error.to_string()),
             })
+        })
+        .await
     }
 
     async fn again(&self, act: &Act) -> Result<Submission, RouteError> {

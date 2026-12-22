@@ -15,8 +15,8 @@
 //! that servers have versions.
 //!
 //! A conversation on this engine needs no outbox: its document already keeps
-//! every command across restarts. [`local`] turns the same [`Submission`]
-//! into that document's command.
+//! every command across restarts, so [`zuse_protocol::submit::engine_call`]
+//! turns the same [`Submission`] into that document's command.
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
 use serde_json::Value;
@@ -35,7 +35,6 @@ use zuse_protocol::{
 };
 use zuse_sync::DocsStore;
 
-pub(crate) mod local;
 pub(crate) mod relayed;
 #[cfg(test)]
 mod tests;
@@ -78,8 +77,9 @@ pub(crate) trait Route: Send + Sync {
 /// Accepted messages stay listed this long, so a watcher that looks away for
 /// a moment still learns that its message was taken.
 const REMEMBERED: usize = 32;
-/// The longest a message waits before looking again when nothing told it to.
-const LOOK_AGAIN: Duration = Duration::from_secs(15);
+/// How long a message waits without a connection before trying anyway: the
+/// system may be wrong about it.
+const OFFLINE_WAIT: Duration = Duration::from_secs(15);
 
 /// One conversation's messages and the task that sends them.
 struct Lane {
@@ -386,7 +386,7 @@ impl Worker {
                 }
                 Ok(Err(RouteError::NotYet(reason))) => {
                     tracing::info!(message = %message.id, reason, "a message waits to be sent");
-                    (LOOK_AGAIN, false)
+                    (budget::backoff(u32::MAX), false)
                 }
                 Ok(Err(RouteError::NoAnswer(error))) => {
                     retries += 1;
@@ -401,7 +401,7 @@ impl Worker {
             };
             // The time without a connection is nobody's failure.
             let offline = zuse_sync::wake::path_is_offline();
-            let wait = if offline { LOOK_AGAIN } else { wait };
+            let wait = if offline { OFFLINE_WAIT } else { wait };
             tokio::select! {
                 () = self.taken_back(&message.id) => return None,
                 () = tokio::time::sleep(wait) => {}

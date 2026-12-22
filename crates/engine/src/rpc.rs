@@ -1081,54 +1081,29 @@ impl EngineRpc {
             .map(|submit| submit.get(auth))
             .ok_or_else(|| RpcError::Failed("Messages can't be sent from here.".into()))
     }
-    /// One message, handed to wherever its conversation runs.
+    /// A message for a cloud computer. One for this engine is its own queue
+    /// call ([`zuse_protocol::submit::engine_call`]), counted and guarded as
+    /// every other caller's.
     async fn submit(
         &self,
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        use crate::submit::local;
-        if let Some(workspace_id) = params["conversation"]["cloud"]["workspaceId"].as_str() {
-            if !crate::cloud::beta_enabled() {
-                return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
-            }
-            let target = zuse_protocol::AttentionTarget::CloudWorkspace {
-                workspace_id: workspace_id.to_owned(),
-            };
-            let reply = self.outbox()?.handle(method, params).await?;
-            // The person has spoken.
-            if method == methods::SUBMIT_MESSAGE && target.validate().is_ok() {
-                self.workspace.reopen_attention(&target);
-            }
-            return Ok(reply);
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }
-        match method {
-            methods::SUBMIT_MESSAGE => {
-                let message: zuse_protocol::submit::Submission = parse_params(params)?;
-                let (method, params) = local::call(message.clone()).map_err(RpcError::BadParams)?;
-                let RpcReply::Value(reply) = Box::pin(self.handle_admitted(method, params)).await?
-                else {
-                    return Err(RpcError::Failed("The message was not confirmed.".into()));
-                };
-                RpcReply::value(&zuse_protocol::submit::Outgoing {
-                    created_at: chrono::Utc::now().timestamp_millis(),
-                    state: local::accepted(&reply),
-                    submission: message,
-                })
-            }
-            methods::ACT_ON_MESSAGE => {
-                let act: zuse_protocol::submit::Act = parse_params(params)?;
-                let (method, params) = local::act(&act)
-                    .ok_or_else(|| RpcError::BadParams("Send this message again.".into()))?;
-                Box::pin(self.handle_admitted(method, params)).await
-            }
-            // Its own document already lists everything a local chat has.
-            _ => Ok(RpcReply::Stream(
-                futures::stream::once(async { serde_json::json!([]) })
-                    .chain(futures::stream::pending())
-                    .boxed(),
-            )),
+        let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: params["conversation"]["cloud"]["workspaceId"]
+                .as_str()
+                .ok_or_else(|| RpcError::BadParams("Choose a cloud conversation.".into()))?
+                .to_owned(),
+        };
+        let reply = self.outbox()?.handle(method, params).await?;
+        // The person has spoken.
+        if method == methods::SUBMIT_MESSAGE && target.validate().is_ok() {
+            self.workspace.reopen_attention(&target);
         }
+        Ok(reply)
     }
 
     pub fn with_direct_access(mut self, access: crate::direct_access::DirectAccess) -> Self {
@@ -2814,7 +2789,7 @@ impl EngineRpc {
         let cloud_message = matches!(
             method,
             methods::SUBMIT_MESSAGE | methods::ACT_ON_MESSAGE | methods::WATCH_MESSAGES
-        ) && params["conversation"]["cloud"].is_object();
+        );
         let private_profile = !AuthRpc::handles(method)
             && !cloud_message
             && method != methods::ENGINE_INFO

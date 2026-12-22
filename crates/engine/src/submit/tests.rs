@@ -212,32 +212,3 @@ async fn retry_of_a_message_the_conversation_has_sends_it_once_more() {
     until(&submit, settled).await;
     assert_eq!(route.sent(), ["m1-again"]);
 }
-
-#[test]
-fn a_local_message_is_the_command_it_always_was() {
-    let mut local = message("m1");
-    local.settings = Some(zuse_protocol::submit::Settings {
-        harness: None,
-        model: None,
-        reasoning: None,
-        model_options: Default::default(),
-        sandbox: zuse_protocol::SandboxLevel::DangerFullAccess,
-        plan: true,
-        payer: None,
-    });
-    local.place.cwd = "/repo".into();
-    local.place.prompt = Some("hi\n\nAttached".into());
-    let (method, params) = super::local::call(local.clone()).unwrap();
-    assert_eq!(method, zuse_protocol::methods::QUEUE_COMMAND);
-    let request = &params["command"]["request"];
-    assert_eq!(params["command"]["messageId"], "m1");
-    assert_eq!(request["prompt"], "hi\n\nAttached");
-    assert_eq!(request["cwd"], "/repo");
-    assert_eq!(request["plan"], true);
-    assert_eq!(request["autoApprove"], true);
-    local.intent = Intent::Queue;
-    let (method, params) = super::local::call(local).unwrap();
-    assert_eq!(method, zuse_protocol::methods::QUEUE_MESSAGE);
-    assert_eq!(params["text"], "hi");
-    assert_eq!(params["holdForTurnEnd"], true);
-}

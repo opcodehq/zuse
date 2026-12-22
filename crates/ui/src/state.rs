@@ -6075,6 +6075,23 @@ impl AppState {
         }
     }
 
+    /// The cloud computer this state reads, connected or not. `None` for any
+    /// other computer.
+    pub(crate) fn cloud_target(&self, cx: &App) -> Option<CloudTarget> {
+        if let Some(target) = self.engine.as_ref().and_then(EngineHandle::cloud_target) {
+            return Some(target);
+        }
+        let Some(RemoteTarget::Cloud(mut target)) =
+            self.boot_attempt.cloud.as_ref()?.target.clone()
+        else {
+            return None;
+        };
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        Some(target)
+    }
+
     pub(crate) fn computer_wake_error(&self) -> Option<&str> {
         self.boot_attempt.wake_error.as_deref()
     }

@@ -314,8 +314,9 @@ impl TaskRejection {
 pub(crate) enum MessageFailure {
     /// Final: nothing was admitted. A sentence to show.
     Refused(String),
-    /// Its computer takes it once it has updated.
-    ComputerUpdating,
+    /// Its computer takes it soon: it is updating, or a new one has not
+    /// registered the conversation yet.
+    ComputerNotReady,
     /// A server from before message records wants a lost message reviewed.
     ReviewFirst,
     /// It may or may not have been admitted; the same request is safe.
@@ -333,7 +334,7 @@ pub(crate) fn message_failure(error: &anyhow::Error) -> MessageFailure {
     }
     if let Some(TaskRejection(message)) = error.downcast_ref::<TaskRejection>() {
         return match *message {
-            RUNTIME_UPDATING | CODEX_UPDATING => MessageFailure::ComputerUpdating,
+            RUNTIME_UPDATING | CODEX_UPDATING => MessageFailure::ComputerNotReady,
             code if runtime_update::rejection(code).is_some() => MessageFailure::Refused(
                 "This computer needs an update before it can take this message. Update the computer, then send it again."
                     .into(),
@@ -342,11 +343,11 @@ pub(crate) fn message_failure(error: &anyhow::Error) -> MessageFailure {
         };
     }
     match error.downcast_ref::<CloudHttpFailure>() {
+        Some(CloudHttpFailure(_, Some(code))) if code == "cloud_task_session_not_registered" => {
+            MessageFailure::ComputerNotReady
+        }
         Some(CloudHttpFailure(status, code))
-            if status.is_client_error()
-                && !matches!(status.as_u16(), 401 | 408 | 429)
-                // It registers the conversation a moment after it starts.
-                && code.as_deref() != Some("cloud_task_session_not_registered") =>
+            if status.is_client_error() && !matches!(status.as_u16(), 401 | 408 | 429) =>
         {
             MessageFailure::Refused(task_commands::action_failure_message(
                 code.as_deref().unwrap_or_default(),
