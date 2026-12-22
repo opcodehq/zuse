@@ -198,23 +198,84 @@ impl Env<'_> {
     }
 }
 
-/// The wake is not started for a message that would not run anyway.
-async fn a_paused_queue_does_not_wake_the_computer(env: &Env<'_>) {
-    let id = "intern-queue-stopped";
+/// The wake is not started for a message that would not run anyway: an
+/// earlier one still waits for the person's review.
+async fn a_message_behind_a_review_does_not_wake_the_computer(env: &Env<'_>) {
+    let id = "intern-queue-review";
     env.asleep(id, "paused").await;
-    sqlx::query(
-        "UPDATE zuse_rust_task_command_sessions SET queue_paused=true WHERE workspace_id=$1",
-    )
-    .bind(id)
-    .execute(env.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',unknown_reviewed=false WHERE workspace_id=$1")
+        .bind(id)
+        .execute(env.owner)
+        .await
+        .unwrap();
     let session = format!("session:{id}");
-    let request = queued(&session, "stopped-queue", w::WakePolicy::PreserveSleep);
+    let request = queued(&session, "review-queue", w::WakePolicy::PreserveSleep);
     let accepted = env.send(id, request, env.now).await.unwrap();
     assert_eq!(accepted["durablyAdmitted"], true);
     env.drain(id, env.now + 1).await;
     assert!(wakes(env.pool, id).await.is_empty());
+}
+
+/// Another agent's queued message still waits for the computer's next wake.
+async fn an_agents_message_does_not_wake_the_computer(env: &Env<'_>) {
+    let id = "intern-queue-agent";
+    env.asleep(id, "paused").await;
+    let session = format!("session:{id}");
+    let options = crate::runtime::task_commands::Submit {
+        agent: true,
+        ..Default::default()
+    };
+    let request = queued(&session, "agent-queue", w::WakePolicy::PreserveSleep);
+    env.control
+        .task_command_submit_with(id, env.access, request, options, env.now)
+        .await
+        .unwrap();
+    env.drain(id, env.now + 1).await;
+    assert_eq!(env.queue_state(id, "agent-queue").await, "queued");
+    assert!(wakes(env.pool, id).await.is_empty());
+}
+
+/// Capacity comes first: without it no computer starts, a send that asks to
+/// wake is refused with the reason, and nothing is left behind.
+async fn a_send_without_capacity_starts_no_computer(env: &Env<'_>) {
+    let id = "intern-no-capacity";
+    env.asleep(id, "paused").await;
+    let shift = |by: i64| {
+        sqlx::query("UPDATE api_cloud_billing_periods SET period_start=period_start+$2,period_end=period_end+$2 WHERE account_id=$1")
+            .bind(env.access.owner_id.clone())
+            .bind(by)
+            .execute(env.owner)
+    };
+    let away = 10_000_000_000_000;
+    shift(away).await.unwrap();
+    let session = format!("session:{id}");
+    let explicit = env
+        .send(
+            id,
+            queued(&session, "broke-explicit", w::WakePolicy::ExplicitResume),
+            env.now,
+        )
+        .await;
+    let implicit = env
+        .send(
+            id,
+            queued(&session, "broke-queue", w::WakePolicy::PreserveSleep),
+            env.now,
+        )
+        .await;
+    let woke = wakes(env.pool, id).await;
+    shift(-away).await.unwrap();
+    assert_eq!(
+        explicit.unwrap_err().status,
+        axum::http::StatusCode::FORBIDDEN
+    );
+    assert!(!admitted(env.pool, id, "broke-explicit").await);
+    // Queued while the app thought the computer was busy: kept, as before.
+    assert_eq!(implicit.unwrap()["wake"]["state"], "held");
+    assert!(woke.is_empty());
+    // Capacity is back: the kept message starts its one wake.
+    env.drain(id, env.now + 60_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
 }
 
 /// The drain sends the queued message before the app's "send now" arrives.
@@ -367,7 +428,9 @@ pub(super) async fn exercise(
     for id in [
         "intern-queue-asleep",
         "intern-wake-later",
-        "intern-queue-stopped",
+        "intern-queue-review",
+        "intern-queue-agent",
+        "intern-no-capacity",
         "intern-steer-late",
         "intern-new",
     ] {
@@ -405,7 +468,9 @@ pub(super) async fn exercise(
     }
     case!(a_queued_message_wakes_a_sleeping_computer);
     case!(a_message_is_kept_when_its_computer_cannot_wake_yet);
-    case!(a_paused_queue_does_not_wake_the_computer);
+    case!(a_message_behind_a_review_does_not_wake_the_computer);
+    case!(an_agents_message_does_not_wake_the_computer);
+    case!(a_send_without_capacity_starts_no_computer);
     case!(a_steer_on_a_message_already_sent_is_answered);
     case!(a_new_intern_takes_messages_before_its_computer_is_up);
     assert!(failed.is_empty(), "{failed:?}");

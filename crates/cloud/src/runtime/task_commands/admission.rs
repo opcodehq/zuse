@@ -632,7 +632,7 @@ impl RuntimeControl {
                 || (asleep
                     && !options.agent
                     && matches!(request.action, wire::Action::Queue { .. })
-                    && self.queue_can_run_tx(tx, id, &request.session_id).await?));
+                    && !self.review_pending_tx(tx, id, &request.session_id).await?));
         if wakes {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
@@ -723,15 +723,15 @@ impl RuntimeControl {
             .await?;
         Ok(acceptance)
     }
-    /// Whether a message queued now would run once the computer is up: its
-    /// queue is not paused and no earlier message waits for a review.
-    async fn queue_can_run_tx(
+    /// Whether an earlier message waits for the person to review it, so a
+    /// message queued now would not run on a woken computer.
+    async fn review_pending_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: &str,
         session: &str,
     ) -> Result<bool, ApiError> {
-        Ok(sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND queue_paused) AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)")
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)")
             .bind(id).bind(session).fetch_one(&mut **tx).await?)
     }
     /// Save a run that has to wait for its computer as a queued message with
