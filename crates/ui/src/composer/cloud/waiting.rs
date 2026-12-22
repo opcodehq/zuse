@@ -11,14 +11,18 @@
 //!
 //! Above the composer the queue's reason shows as a status: "Updating
 //! computer…" while it updates, or Update computer when only a recreation
-//! can update it. Older servers refuse instead; [`super::runtime_update`]
-//! keeps that path working.
+//! can update it.
 use super::launch_upload;
-use super::runtime_update::{NotSent, Phase, RESTART_NOTE, UPDATING};
+use super::runtime_update::{Phase, RESTART_NOTE, UPDATING};
+use super::sending::Sent;
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
-use zuse_protocol::cloud_runtime_updates::{
-    RECREATING, RUNTIME_UPDATE_UNAVAILABLE, RUNTIME_UPDATING,
+use crate::submit::Taken;
+use zuse_protocol::{
+    cloud_runtime_updates::{RECREATING, RUNTIME_UPDATE_UNAVAILABLE, RUNTIME_UPDATING},
+    cloud_task_commands::{Action, Request, WakePolicy},
+    messages::held,
+    submit::{FileRef, message_input},
 };
 
 /// What the server's queue is waiting for, as a status above the composer.
@@ -35,9 +39,11 @@ pub(super) enum Waiting {
 
 pub(super) fn waiting(code: &str) -> Option<Waiting> {
     match code {
-        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => Some(Waiting::Codex),
-        RUNTIME_UPDATING => Some(Waiting::Update),
-        RECREATING => Some(Waiting::Recreation),
+        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING | held::AGENT_UPDATING => {
+            Some(Waiting::Codex)
+        }
+        RUNTIME_UPDATING | held::COMPUTER_UPDATING => Some(Waiting::Update),
+        RECREATING | held::COMPUTER_RECREATING => Some(Waiting::Recreation),
         RUNTIME_UPDATE_UNAVAILABLE
         | zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => {
             Some(Waiting::UpdateComputer)
@@ -46,43 +52,26 @@ pub(super) fn waiting(code: &str) -> Option<Waiting> {
     }
 }
 
-/// The queued row's input for a waiting message, from the run it was sent as.
-fn queued_input(request: &Value) -> Option<Value> {
-    let run = &request["action"]["payload"]["request"];
-    if request["action"]["type"] != "submit" || !run.is_object() {
-        return None;
-    }
-    Some(json!({
-        "text": run["prompt"],
-        "runSelection": {
-            "harness": run["harness"],
-            "model": run["model"],
-            "reasoning": run["reasoning"],
-            "modelOptions": run.get("modelOptions").cloned().unwrap_or(json!({})),
-            "sandbox": run["sandbox"],
-        },
-    }))
-}
-
 /// The queued row with its files held in server storage instead of on the
-/// computer, or `None` when it can't be built.
+/// computer.
 pub(super) fn edit_to_server_files(
-    request: &Value,
-    accepted: &Value,
-    assets: &[zuse_protocol::cloud_assets::Asset],
-) -> Option<Value> {
-    let mut input = queued_input(request)?;
-    input["attachments"] = json!(assets);
-    Some(json!({
-        "commandId": uuid::Uuid::new_v4().to_string(),
-        "sessionId": request["sessionId"],
-        "action": {
-            "type": "edit",
-            "queueId": accepted["id"].as_str()?,
-            "revision": accepted["revision"].as_i64()?,
-            "input": input,
+    message: &Submission,
+    taken: &Taken,
+    assets: Vec<zuse_protocol::cloud_assets::Asset>,
+) -> Option<Request> {
+    let mut message = message.clone();
+    message.files = assets.into_iter().map(FileRef::Held).collect();
+    Some(Request {
+        command_id: uuid::Uuid::new_v4().to_string(),
+        session_id: message.conversation.chat_id.clone(),
+        wake: WakePolicy::PreserveSleep,
+        action: Action::Edit {
+            queue_id: taken.queue_id.clone().unwrap_or(message.id.clone()),
+            revision: taken.revision?,
+            input: message_input(&message),
+            lease_id: None,
         },
-    }))
+    })
 }
 
 impl Composer {
@@ -98,10 +87,7 @@ impl Composer {
             Some(Waiting::UpdateComputer) => {
                 !matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }))
             }
-            Some(Waiting::Recreation) => matches!(
-                self.cloud.runtime.phase,
-                Some(Phase::NotSent(NotSent::RecreationFailed(_)))
-            ),
+            Some(Waiting::Recreation) => matches!(self.cloud.runtime.phase, Some(Phase::Failed(_))),
             _ => false,
         }
     }
@@ -132,7 +118,7 @@ impl Composer {
         };
         if self.cloud_queue_needs_update_computer(cx) {
             let subtitle = match (&self.cloud.runtime.phase, waiting) {
-                (Some(Phase::NotSent(NotSent::RecreationFailed(error))), _) => {
+                (Some(Phase::Failed(error)), _) => {
                     format!("The update didn't finish: {error} Your message stays queued.")
                 }
                 _ => format!(
@@ -174,18 +160,18 @@ impl Composer {
     /// message was sent first, it keeps what it has.
     pub(super) fn keep_waiting_files_on_server(
         &mut self,
-        request: &Value,
-        accepted: &Value,
-        staged: Vec<StagedAttachment>,
+        sent: &Sent,
+        taken: &Taken,
         cx: &mut Context<Self>,
     ) {
-        if staged.is_empty() || self.cloud.native.is_none() {
+        let on_computer = |file: &FileRef| matches!(file, FileRef::Path(_));
+        if !sent.message.files.iter().any(on_computer) {
             return;
         }
         self.cloud.waiting_copy = Some(WaitingCopy {
-            request: request.clone(),
-            accepted: accepted.clone(),
-            staged,
+            message: sent.message.clone(),
+            taken: taken.clone(),
+            staged: sent.take.files().to_vec(),
             progress: Default::default(),
             failed: None,
             task: None,
@@ -203,9 +189,9 @@ impl Composer {
         let progress = launch_upload::Progress::resume(&copy.staged, Some(&copy.progress));
         copy.progress = progress.clone();
         copy.failed = None;
-        let (request, accepted, staged) = (
-            copy.request.clone(),
-            copy.accepted.clone(),
+        let (message, taken, staged) = (
+            copy.message.clone(),
+            copy.taken.clone(),
             copy.staged.clone(),
         );
         copy.task = Some(cx.spawn(async move |this, cx| {
@@ -235,7 +221,7 @@ impl Composer {
                 .into_iter()
                 .filter_map(|asset| serde_json::from_value(asset).ok())
                 .collect();
-            let edit = edit_to_server_files(&request, &accepted, &assets);
+            let edit = edit_to_server_files(&message, &taken, assets);
             if let Some(edit) = edit
                 && let Err(error) = target
                     .controller
@@ -312,8 +298,8 @@ impl Composer {
 
 /// A waiting message's files being copied to server storage.
 pub(in crate::composer) struct WaitingCopy {
-    request: Value,
-    accepted: Value,
+    message: Submission,
+    taken: Taken,
     staged: Vec<StagedAttachment>,
     progress: launch_upload::Progress,
     /// The file (id, name) that ran out of attempts.

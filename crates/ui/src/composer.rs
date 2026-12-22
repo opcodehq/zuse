@@ -6842,6 +6842,8 @@ pub struct Composer {
     profile_scope: String,
     pub(crate) profile_epoch: u64,
     profile_drafts: HashMap<String, ProfileDrafts>,
+    /// Conversations whose unsent messages from an earlier run were taken up.
+    adopted: HashSet<zuse_protocol::submit::Conversation>,
     cloud: cloud::Launch,
     /// Commands the cloud chat in front asks to run on the owner's computers.
     computers: computers::State,
@@ -7880,6 +7882,7 @@ impl Composer {
             profile_scope,
             profile_epoch: 0,
             profile_drafts: HashMap::new(),
+            adopted: Default::default(),
             state,
             input,
             pickers,
@@ -10648,6 +10651,7 @@ impl Composer {
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
+            self.adopt_outgoing(cx);
             self.intern_prompt = Default::default();
             self.recall.reset();
             self.escape_presses.reset();
@@ -13483,10 +13487,11 @@ impl Composer {
         if computer_only {
             return;
         }
-        if self.interrupt_cloud_task(cx) {
-            return;
-        }
-        let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
+        let chat = match self.cloud_command_target() {
+            Some(target) => Some(target.initial_session),
+            None => self.state.read(cx).selected_chat.clone(),
+        };
+        let Some(chat_id) = chat else {
             return;
         };
         self.interrupt_chat(chat_id, cx);

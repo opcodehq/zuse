@@ -425,16 +425,6 @@ impl CloudConversation {
                         composer.stage_context(context.clone(), cx)
                     });
                 }
-                crate::transcript::TranscriptEvent::RetryNotSent => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.retry_cloud_messages_not_sent(cx)
-                    });
-                }
-                crate::transcript::TranscriptEvent::RemoveNotSent => {
-                    this.composer.update(cx, |composer, cx| {
-                        composer.remove_cloud_message_not_sent(cx)
-                    });
-                }
                 crate::transcript::TranscriptEvent::FocusRefusedDraft => {
                     this.composer
                         .update(cx, |composer, cx| composer.focus_cloud_draft(cx));
@@ -1497,9 +1487,7 @@ impl CloudConversation {
             return;
         }
         self.composer.update(cx, |composer, cx| {
-            composer.apply_cloud_admissions(&value["commandAdmissions"], cx);
-            // The server answered: a message waiting for the connection goes now.
-            composer.cloud_connection_restored(cx);
+            composer.apply_cloud_admissions(&value, cx);
         });
         self.apply_computer_metadata(&value["workspace"], cx);
         let Ok(head) = decoded else {

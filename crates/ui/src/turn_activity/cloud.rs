@@ -10,8 +10,6 @@ use crate::state::Indicator;
 
 /// The label of a turn waiting on the user.
 pub(crate) const NEEDS_INPUT: &str = "Agent needs your input";
-/// The label of messages held behind one whose outcome is unknown.
-pub(crate) const REVIEW_FIRST: &str = "Waiting for you to review the previous message";
 /// The label of a turn the agent is working on.
 pub(crate) const WORKING: &str = "Agent working…";
 /// The line while the computer starts under a message it hasn't answered.
@@ -31,10 +29,6 @@ pub(crate) struct Facts<'a> {
     pub local: Local,
     /// The outbox's stage for a message still on its way to the server.
     pub outbox: Option<&'a str>,
-    /// That message waits for the connection and is retried on its own.
-    pub waiting_for_connection: bool,
-    /// The server never took the newest messages.
-    pub not_sent: bool,
     /// A message its computer refused is back in the draft, whose tray says
     /// why.
     pub refused: bool,
@@ -47,15 +41,6 @@ pub(crate) struct Facts<'a> {
 /// and the latest message has no answer yet. It only shapes the line.
 pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
     let local = facts.local.activity();
-    if facts.not_sent {
-        // No turn starts for messages the server never took, whatever an
-        // older read of its records still says. Only the live session can
-        // still say its agent works.
-        return TurnActivity {
-            line: Line::NotSent,
-            turn: local.turn,
-        };
-    }
     let command = command(facts.admissions, facts.transcript);
     let turn = if local.turn == Turn::Running || command.as_ref().is_some_and(|c| c.busy) {
         Turn::Running
@@ -75,7 +60,7 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
         line if facts.local.indicator == Indicator::Working => line,
         line => {
             let agent = strongest([outbox(facts), command, session(facts.local.indicator)]);
-            stage(facts, agent.as_ref(), computer_starting)
+            stage(agent.as_ref(), computer_starting)
                 .map(Line::Stage)
                 .unwrap_or(line)
         }
@@ -90,15 +75,11 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
 /// is not busy: a refused message's record never is one, its draft's tray
 /// says why.
 pub(crate) fn agent(facts: &Facts) -> Option<Report> {
-    let report = if facts.not_sent {
-        session(facts.local.indicator)
-    } else {
-        strongest([
-            outbox(facts),
-            command(facts.admissions, facts.transcript),
-            session(facts.local.indicator),
-        ])
-    };
+    let report = strongest([
+        outbox(facts),
+        command(facts.admissions, facts.transcript),
+        session(facts.local.indicator),
+    ]);
     report.filter(|report| !facts.refused || report.busy)
 }
 
@@ -129,16 +110,12 @@ fn session(indicator: Indicator) -> Option<Report> {
 }
 
 /// The stage the line shows when the live session isn't working.
-fn stage(facts: &Facts, agent: Option<&Report>, computer_starting: bool) -> Option<SharedString> {
-    // A message still on its way says so first: what the computer was last
-    // read doing is not news about it. Nothing runs before a held message is
-    // reviewed, however the computer is doing.
-    let held = agent.is_some_and(|agent| agent.label == REVIEW_FIRST);
-    if computer_starting && !facts.waiting_for_connection && !held {
+fn stage(agent: Option<&Report>, computer_starting: bool) -> Option<SharedString> {
+    if computer_starting {
         return Some(WAITING_FOR_COMPUTER.into());
     }
     agent
-        .filter(|agent| agent.busy || agent.label == REVIEW_FIRST)
+        .filter(|agent| agent.busy)
         .map(|agent| agent.label.clone().into())
 }
 
@@ -149,7 +126,7 @@ pub(crate) fn command(
     let rows = rows.as_array()?;
     // A held queue is not inference. These are execution records, not queue items.
     // A message with an unknown outcome is not progress either: the composer
-    // shows it with Retry and Discard instead.
+    // shows it with Retry and Dismiss instead.
     // A turn the transcript shows finished is over, whatever an older read
     // of its command row still says (a missed end event, an app restart).
     let eligible = |row: &&Value| {
@@ -187,23 +164,6 @@ pub(crate) fn command(
     else {
         return refused(rows, messages);
     };
-    // A message whose outcome is unknown holds every later one until it is
-    // reviewed: say so instead of a turn that never comes.
-    let held = matches!(
-        row["executionState"].as_str(),
-        Some("admitted" | "accepted" | "queued")
-    ) && rows.iter().any(|unknown| {
-        unknown["executionState"] == "outcome-unknown"
-            && unknown["unknownReviewed"] != true
-            && unknown["createdAt"].as_i64().unwrap_or_default()
-                <= row["createdAt"].as_i64().unwrap_or_default()
-    });
-    if held {
-        return Some(Report {
-            label: REVIEW_FIRST.into(),
-            busy: false,
-        });
-    }
     let (label, busy) = match row["executionState"].as_str()? {
         "starting" => ("Starting agent turn…", true),
         "running" => (WORKING, true),

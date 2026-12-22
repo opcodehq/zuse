@@ -12,7 +12,7 @@
 //! Meanwhile the chat shows the message waiting for the agent, never refused.
 //! Nothing here survives a restart: after one, the chat explains and the
 //! files are attached again by hand.
-use super::runtime_update::{Held, Phase, message_id};
+use super::sending::Sent;
 use super::*;
 
 /// How many admitted messages keep their files at once; older ones let go.
@@ -28,7 +28,7 @@ pub(super) fn files_missing(code: &str) -> bool {
 
 /// An admitted message with files, until its computer takes it.
 struct Kept {
-    held: Held,
+    sent: Sent,
     /// Already sent again once: another refusal is final.
     resent: bool,
 }
@@ -48,22 +48,18 @@ impl State {
 
 impl Composer {
     /// Keep an admitted message's files until its computer takes it.
-    pub(super) fn keep_cloud_files(&mut self, request: &Value, take: DraftTake) {
-        if take.files().is_empty() {
+    pub(super) fn keep_cloud_files(&mut self, sent: Sent) {
+        if sent.take.files().is_empty() {
             return;
         }
-        let Some(id) = message_id(request) else {
-            return;
-        };
+        let id = &sent.message.id;
         let state = &mut self.cloud.reupload;
-        let resent = state.resent.iter().any(|resent| resent == id);
-        state
-            .kept
-            .retain(|kept| message_id(&kept.held.request) != Some(id));
+        let resent = state.resent.contains(id);
+        state.kept.retain(|kept| kept.sent.message.id != *id);
         state.kept.push(Kept {
-            held: Held {
-                request: request.clone(),
-                take: take.settled(),
+            sent: Sent {
+                take: sent.take.settled(),
+                message: sent.message,
             },
             resent,
         });
@@ -81,7 +77,7 @@ impl Composer {
         let mut again = Vec::new();
         let mut refused = Vec::new();
         self.cloud.reupload.kept.retain(|kept| {
-            let Some(row) = message_id(&kept.held.request).and_then(row) else {
+            let Some(row) = row(&kept.sent.message.id) else {
                 return true;
             };
             match row["executionState"].as_str() {
@@ -89,29 +85,28 @@ impl Composer {
                 Some("failed")
                     if !kept.resent && row["errorCode"].as_str().is_some_and(files_missing) =>
                 {
-                    again.push(kept.held.clone());
+                    again.push(kept.sent.clone());
                     false
                 }
                 // Refused for good: its files stay with the refusal, so
                 // Edit can put them back in the draft.
                 Some("failed") => {
-                    refused.push(kept.held.clone());
+                    refused.push(kept.sent.clone());
                     false
                 }
                 _ => false,
             }
         });
-        for held in refused {
-            self.keep_refused_files(held);
+        for sent in refused {
+            self.keep_refused_files(sent);
         }
-        for held in again {
+        for sent in again {
             // Its admission comes later and finds it marked as resent.
-            if let Some(id) = self.send_cloud_message_again(held, cx) {
-                let resent = &mut self.cloud.reupload.resent;
-                resent.push_back(id);
-                if resent.len() > KEPT * 2 {
-                    resent.pop_front();
-                }
+            let id = self.send_cloud_message_again(sent, cx);
+            let resent = &mut self.cloud.reupload.resent;
+            resent.push_back(id);
+            if resent.len() > KEPT * 2 {
+                resent.pop_front();
             }
         }
     }
@@ -121,8 +116,9 @@ impl Composer {
         messages: &[zuse_model::SessionMessageEntry],
     ) {
         self.cloud.reupload.kept.retain(|kept| {
-            message_id(&kept.held.request)
-                .is_none_or(|id| !messages.iter().any(|entry| entry.id == id))
+            !messages
+                .iter()
+                .any(|entry| entry.id == kept.sent.message.id)
         });
     }
     /// A message is on its way again because its files went missing, until
@@ -130,15 +126,8 @@ impl Composer {
     /// than refused.
     pub(super) fn cloud_reupload_in_flight(&self) -> bool {
         let cloud = &self.cloud;
-        // A message shown as not sent, or back in the draft with an error,
-        // is no longer on its way.
-        let waiting = !matches!(cloud.runtime.phase, Some(Phase::NotSent(_)));
         cloud.reupload.kept.iter().any(|kept| kept.resent)
-            || cloud.reupload.resent.iter().any(|id| {
-                (waiting && cloud.runtime.holds(id))
-                    || (cloud.task.is_some()
-                        && cloud.pending_native.as_ref().and_then(message_id) == Some(id.as_str()))
-            })
+            || cloud.reupload.resent.iter().any(|id| cloud.sending.has(id))
     }
 }
 

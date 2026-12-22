@@ -3,15 +3,14 @@ use super::*;
 use crate::turn_activity::{self, TurnActivity};
 use serde_json::{Value, json};
 mod launch_upload;
-mod outbox;
+mod outcome;
 mod pre_upload;
 mod refused;
 mod reupload;
 mod runtime_update;
 pub(super) mod send_upload;
-mod unknown;
+mod sending;
 mod waiting;
-mod wake;
 /// Shown when a message is sent before the server has recorded its new
 /// conversation; cleared once it has.
 const STILL_OPENING: &str =
@@ -30,28 +29,20 @@ pub(super) struct Launch {
     pub pause_task: Option<Task<()>>,
     pub pause_error: Option<String>,
     native: Option<NativeTask>,
-    pending_native: Option<Value>,
-    /// The pending message's text and files, out of the draft until the
-    /// server takes it.
-    pub(super) native_take: Option<DraftTake>,
-    // Retain receipt identity through the gap before execution/history arrives.
-    admitted_native: Option<Value>,
+    /// The message the server took last, until its record or a reply shows.
+    admitted_native: Option<String>,
     /// First messages the server refused while a newer draft was in the box.
     pub(super) rejected_drafts: Vec<DraftTake>,
-    /// The retained message is in the chat but wasn't sent: the tray offers
-    /// Retry and Edit.
-    unsent: bool,
     pause_command: Option<String>,
-    /// An earlier message whose delivery outcome is unknown.
-    pub(super) unknown: unknown::State,
-    /// Messages waiting while their computer updates its runtime.
+    /// A message that ended badly.
+    pub(super) outcome: outcome::State,
+    /// Update computer, started from here.
     pub(super) runtime: runtime_update::State,
     /// Where the conversation's computer update is ("Backing up files…"),
     /// set by the conversation while one runs, whoever started it.
     pub(super) update_step: Option<&'static str>,
-    /// Messages the server hasn't taken yet: retried while it can't be
-    /// reached, then shown as not sent (see [`outbox`]).
-    pub(super) outbox: outbox::State,
+    /// Messages on their way out (see [`sending`]).
+    pub(super) sending: sending::State,
     /// Admitted messages' files, kept until their computer takes them.
     pub(super) reupload: reupload::State,
     /// A message its computer refused, back in the draft.
@@ -66,8 +57,7 @@ pub(super) struct Launch {
     /// status line explains and offers Link GitHub.
     status_link_github: bool,
     /// The server's command records for the bound chat, as its history
-    /// last delivered them: what the outbox reconciles its sends against and
-    /// what the chat's turn activity reads.
+    /// last delivered them: what the chat's turn activity reads.
     admissions: Value,
     /// Why a parked launch failed, shown when its tab is in front again.
     pub(super) failure: Option<SharedString>,
@@ -279,18 +269,16 @@ impl Composer {
         self.cloud.cached = None;
         // The draft's files go up now (or again, for a different computer).
         self.reconcile_pre_uploads(cx);
+        self.adopt_outgoing(cx);
         cx.notify();
     }
     pub(crate) fn clear_cloud_task(&mut self, cx: &mut Context<Self>) {
-        self.cloud.task = None;
-        self.cloud.unknown = Default::default();
+        self.cloud.outcome = Default::default();
         self.cloud.runtime = Default::default();
         self.cloud.reupload = Default::default();
         self.cloud.refused = Default::default();
-        self.cloud.outbox = Default::default();
+        self.cloud.sending = Default::default();
         self.cloud.native = None;
-        self.cloud.pending_native = None;
-        self.cloud.native_take = None;
         self.cloud.admitted_native = None;
         self.cloud.admissions = Value::Null;
         self.pickers
@@ -344,277 +332,18 @@ impl Composer {
             task.wake = sleeping;
         }
     }
-    pub(super) fn send_cloud_task(
-        &mut self,
-        text: String,
-        queue: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.send_cloud_task_as(text, queue, false, cx)
-    }
-    /// Send the message still being delivered again, under its same identity.
-    fn retry_cloud_task(&mut self, text: String, queue: bool, cx: &mut Context<Self>) -> bool {
-        self.send_cloud_task_inner(text, queue, false, true, cx)
-    }
-
-    /// Send, queue or steer a cloud chat's message, as a chat on this device
-    /// does: while the agent runs, a steer goes into the running turn (when
-    /// its agent reads messages mid-turn) and anything else is queued. Every
-    /// message shows at once: a sent or steered one in the chat, a queued one
-    /// in the queue.
-    pub(super) fn send_cloud_task_as(
-        &mut self,
-        text: String,
-        queue: bool,
-        steer: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.send_cloud_task_inner(text, queue, steer, false, cx)
-    }
-    fn send_cloud_task_inner(
-        &mut self,
-        text: String,
-        queue: bool,
-        steer: bool,
-        retry: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.cloud.native.is_none() {
-            return false;
-        }
-        // A new message written while an earlier one is still on its way
-        // waits behind it, in order (see [`outbox`]); a Retry of the earlier
-        // one goes on under its own identity.
-        let earlier = self.cloud.pending_native.is_some() || self.cloud.task.is_some();
-        let retry = retry && self.cloud.pending_native.is_some();
-        if self.cloud.task.is_some() && retry {
-            return true;
-        }
-        if self.cloud.registering {
-            // A shown reason (a failed attempt being retried) stays visible.
-            if self.failure.is_none() {
-                self.failure = Some(STILL_OPENING.into());
-            }
-            cx.notify();
-            return true;
-        }
-        if self.cloud_unknown_blocks_send() {
-            return true;
-        }
-        // A retry resends a message planned when it was first sent; the
-        // draft in the editor now is not part of it.
-        let kind = if retry {
-            None
-        } else {
-            // A refused message back in the draft waits until it fits what its
-            // computer takes; the tray on the composer says what to remove.
-            if self.cloud_refused_blocks_send() {
-                cx.notify();
-                return true;
-            }
-            let Some(task) = &self.cloud.native else {
-                return false;
-            };
-            let target = send_plan::Target::CloudChat {
-                limit: AttachmentLimit::new(task.attachment_limit),
-                queue_keeps_choice: task.queue_selection_version
-                    == zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION,
-                steers_mid_turn: !self.pickers.read(cx).cloud_task_selection_changed(),
-            };
-            let outgoing = Outgoing {
-                text: &text,
-                busy: queue,
-                steer: (steer || queue) && !self.pickers.read(cx).cloud_task_selection_changed(),
-                files: self.staged().len(),
-                file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
-                captures: self.staged_appshots().len(),
-            };
-            match send_plan::plan(&target, &outgoing) {
-                Ok(kind) => Some(kind),
-                Err(refusal) => {
-                    self.refuse(refusal, cx);
-                    return true;
-                }
-            }
-        };
-        let Some(target) = self.cloud.native.as_ref().map(|task| task.target.clone()) else {
-            return false;
-        };
-        // What the agent reads; the take keeps the user's own words and the
-        // staged context apart, so a returned message restages both.
-        let prompt = crate::context_items::with_contexts(&text, &self.staged_contexts(cx));
-        if let Some(kind) = kind.filter(|_| earlier) {
-            if let Some(request) = self.new_cloud_request(&prompt, kind, cx) {
-                let take = self.take_cloud_draft(text, &target, cx);
-                self.show_new_cloud_request(&request, &take, cx);
-                self.cloud
-                    .outbox
-                    .later
-                    .push_back(runtime_update::Held { request, take });
-                cx.notify();
-            }
-            return true;
-        }
-        if self.cloud.pending_native.is_none() {
-            let Some(request) = kind.and_then(|kind| self.new_cloud_request(&prompt, kind, cx))
-            else {
-                return true;
-            };
-            let take = self.take_cloud_draft(text, &target, cx);
-            self.cloud.pending_native = Some(request.clone());
-            self.show_new_cloud_request(&request, &take, cx);
-            self.cloud.native_take = Some(take);
-        } else if let Some(request) = self.cloud.pending_native.clone()
-            && request["action"]["type"] == "submit"
-            && let (Some(message), Some(text)) = (
-                request["action"]["messageId"].as_str(),
-                self.cloud.native_take.as_ref().map(DraftTake::prompt),
-            )
-        {
-            // Retry: the same message identity rejoins the conversation now.
-            let session = target.initial_session.clone();
-            self.show_native_send(&session, message, &text, cx);
-        } else if let Some(request) = self
-            .cloud
-            .pending_native
-            .clone()
-            .filter(|request| request["action"]["type"] == "queue")
-        {
-            // Retry of a queued message: its row is sending again.
-            if let Some(id) = request["commandId"].as_str() {
-                let session = target.initial_session.clone();
-                self.state.update(cx, |state, cx| {
-                    state.set_optimistic_queued(
-                        &session,
-                        id,
-                        crate::state::OptimisticState::Sending,
-                    );
-                    cx.notify();
-                });
-            }
-            self.clear_sent_text(cx);
-        }
-        // Sent or retried by the user: delivery starts afresh.
-        self.cloud.outbox.settle();
-        if self.cloud_runtime_update_holds() {
-            // The computer is updating: the message is in the chat and goes
-            // out with the others once it's done.
-            self.hold_cloud_send(cx);
-            return true;
-        }
-        // An earlier message was lost: it is reviewed first, then this one
-        // goes out. It never blocks a new message.
-        if self.supersede_cloud_unknown(cx) {
-            return true;
-        }
-        self.dispatch_cloud_task(cx);
-        true
-    }
-    /// A new message's request under fresh identities, with the task's saved
-    /// agent settings; `None` (and the reason shown, the draft kept) when it
-    /// can't be built yet.
-    fn new_cloud_request(
-        &mut self,
-        prompt: &str,
-        kind: SendKind,
-        cx: &mut Context<Self>,
-    ) -> Option<Value> {
-        let task = self.cloud.native.as_ref()?;
-        let session = task.target.initial_session.clone();
-        let sleeping = task.wake;
-        let command = uuid::Uuid::new_v4().to_string();
-        let message = uuid::Uuid::new_v4().to_string();
-        if kind == SendKind::Steer {
-            return Some(json!({"commandId":command,"sessionId":session,
-                "action":{"type":"submit","messageId":message,"payload":{"kind":"steer","prompt":prompt,"messageId":message}},
-                "wake":wake::intent(true, sleeping)}));
-        }
-        let Some(resolved) = self.pickers.read(cx).cloud_task_choice() else {
-            self.refuse(Refusal::CloudChoiceLoading, cx);
-            return None;
-        };
-        let harness = resolved.harness;
-        let model = resolved.model.clone();
-        if harness.is_none() || model.is_none() {
-            self.refuse(Refusal::CloudChoiceIncomplete, cx);
-            return None;
-        }
-        let payer = self.pickers.read(cx).cloud_task_payer();
-        let sandbox = resolved.sandbox;
-        let queue = kind == SendKind::Queue;
-        let action = if queue {
-            let mut run_selection = json!({"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox});
-            if let Some(payer) = payer {
-                run_selection["payer"] = json!(payer);
-            }
-            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":run_selection},"holdForTurnEnd":true})
-        } else {
-            json!({"type":"submit","messageId":message,"payload":{"kind":"run","messageId":message,"request":{
-                "prompt":prompt,"harness":harness,"model":model,"reasoning":resolved.reasoning,
-                "modelOptions":resolved.model_options,"cwd":".","sandbox":sandbox,
-                "autoApprove":sandbox==SandboxLevel::DangerFullAccess,"resume":null,"attachments":[]
-            }}})
-        };
-        Some(
-            json!({"commandId":command,"sessionId":session,"action":action,
-            "wake":wake::intent(queue, sleeping)}),
-        )
-    }
-    /// Show a new message where it belongs at once: a sent or steered one in
-    /// the chat, a queued one in the queue (the server's row replaces it,
-    /// same queue id). Its text leaves the editor; the take holds its files.
-    fn show_new_cloud_request(
-        &mut self,
-        request: &Value,
-        take: &DraftTake,
-        cx: &mut Context<Self>,
-    ) {
-        let text = &take.prompt();
-        let (Some(session), Some(command), Some(message)) = (
-            request["sessionId"].as_str().map(str::to_owned),
-            request["commandId"].as_str().map(str::to_owned),
-            request["action"]["messageId"].as_str().map(str::to_owned),
-        ) else {
-            return;
-        };
-        if request["action"]["type"] == "queue" {
-            let files = take
-                .files()
-                .iter()
-                .map(|file| format!("pending/{}/{}", file.id, file.name))
-                .collect();
-            self.show_optimistic_queued(&session, &command, &message, text, files, cx);
-        } else {
-            self.push_cloud_echo(&session, &message, text, cx);
-        }
-        self.clear_sent_text(cx);
-    }
-    /// The message joins the conversation the moment it is sent; uploading
-    /// its files and server admission continue behind it. A failure puts it
-    /// back in the draft (see [`Self::return_native_send`]).
-    fn show_native_send(
-        &mut self,
-        session: &str,
-        message: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.push_cloud_echo(session, message, text, cx);
-        self.clear_sent_text(cx);
-    }
     /// Put a queued message in the queue before the server confirms it.
     fn show_optimistic_queued(
         &mut self,
         session: &str,
-        queue_id: &str,
-        message: &str,
+        id: &str,
         text: &str,
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         let row = crate::state::OptimisticQueued {
             item: zuse_doc::QueuedMessage {
-                id: queue_id.to_owned(),
+                id: id.to_owned(),
                 text: text.to_owned(),
                 attachments,
                 hold_for_turn_end: true,
@@ -623,7 +352,7 @@ impl Composer {
                 edited_at: None,
                 delivery_gate: None,
             },
-            message_id: message.to_owned(),
+            message_id: id.to_owned(),
             state: crate::state::OptimisticState::Sending,
         };
         let session = session.to_owned();
@@ -631,100 +360,6 @@ impl Composer {
             state.push_optimistic_queued(&session, row);
             cx.notify();
         });
-    }
-
-    /// Retry a queued cloud message the server didn't take: the same message
-    /// while its identity is still retained, otherwise a new one with its
-    /// text.
-    pub(crate) fn retry_unsent_cloud_queued(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(session) = self
-            .cloud
-            .native
-            .as_ref()
-            .map(|task| task.target.initial_session.clone())
-        else {
-            return;
-        };
-        let retained = self
-            .cloud
-            .pending_native
-            .as_ref()
-            .is_some_and(|request| request["commandId"] == id);
-        if retained {
-            let text = self.native_text();
-            self.keeping_draft(cx, |this, cx| {
-                this.retry_cloud_task(text, true, cx);
-            });
-            return;
-        }
-        let Some(text) = self
-            .state
-            .read(cx)
-            .optimistic_queued(id)
-            .map(|row| row.item.text.clone())
-        else {
-            return;
-        };
-        if self.cloud.pending_native.is_some() || self.cloud.task.is_some() {
-            self.failure = Some("Wait for the message being sent, then retry this one.".into());
-            cx.notify();
-            return;
-        }
-        self.keeping_draft(cx, |this, cx| {
-            this.send_cloud_task(text, true, cx);
-        });
-        // Not sent (it can't be yet): the row keeps it.
-        if self.cloud.pending_native.is_some() || self.cloud.runtime.holds_messages() {
-            self.state.update(cx, |state, cx| {
-                state.drop_optimistic_queued(&session, id);
-                cx.notify();
-            });
-        }
-    }
-
-    /// Remove a queued cloud message the server didn't take; its text goes
-    /// back to an empty draft.
-    pub(crate) fn discard_unsent_cloud_queued(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(session) = self
-            .cloud
-            .native
-            .as_ref()
-            .map(|task| task.target.initial_session.clone())
-        else {
-            return;
-        };
-        let retained = self
-            .cloud
-            .pending_native
-            .as_ref()
-            .is_some_and(|request| request["commandId"] == id);
-        let take = if retained {
-            self.cloud.pending_native = None;
-            self.cloud.native_take.take()
-        } else {
-            let state = self.state.read(cx);
-            state
-                .optimistic_queued(id)
-                .map(|row| DraftTake::from_prompt(&row.item.text, Vec::new(), id))
-        };
-        if let Some(take) = take {
-            let key = self.current_key.clone();
-            let text = self.hand_back_draft(take, &key, &[], cx);
-            if !text.is_empty() && self.input.read(cx).text().is_empty() {
-                self.input.update(cx, |input, cx| input.set_text(text, cx));
-            }
-        }
-        self.failure = None;
-        self.state.update(cx, |state, cx| {
-            state.drop_optimistic_queued(&session, id);
-            cx.notify();
-        });
-        if self.cloud.pending_native.is_none() {
-            // Messages written after it no longer wait for it.
-            self.cloud.outbox.settle();
-            self.send_next_waiting_cloud_message(cx);
-        }
-        cx.notify();
     }
 
     /// Resume a cloud chat's queue that Stop paused. False for other chats.
@@ -813,71 +448,7 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
-    /// The pending message's text.
-    fn native_text(&self) -> String {
-        self.cloud
-            .native_take
-            .as_ref()
-            .map(|take| take.text().to_owned())
-            .unwrap_or_default()
-    }
-    /// A send that may still go through on retry (no connection, an upload
-    /// or admission that wasn't confirmed): the message stays where it was
-    /// shown, marked not sent. A queued row offers Retry and Remove; a sent
-    /// message keeps its place in the chat while the tray offers Retry and
-    /// Edit. Retry re-sends the same message identity.
-    fn keep_unsent_native_send(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = self.cloud.pending_native.clone() else {
-            return;
-        };
-        let Some(task) = self.cloud.native.as_ref() else {
-            return;
-        };
-        let session = task.target.initial_session.clone();
-        match request["action"]["type"].as_str() {
-            Some("queue") => {
-                if let Some(id) = request["commandId"].as_str() {
-                    self.state.update(cx, |state, cx| {
-                        state.set_optimistic_queued(
-                            &session,
-                            id,
-                            crate::state::OptimisticState::Failed("not sent".into()),
-                        );
-                        cx.notify();
-                    });
-                }
-            }
-            Some("submit") if request["action"]["messageId"].is_string() => {
-                self.cloud.unsent = true;
-            }
-            _ => {}
-        }
-        cx.notify();
-    }
-
-    /// Whether a sent message is in the chat but wasn't sent (see
-    /// [`Self::keep_unsent_native_send`]).
-    pub(super) fn cloud_send_unsent(&self) -> bool {
-        self.cloud.unsent
-            && self
-                .cloud
-                .pending_native
-                .as_ref()
-                .is_some_and(|request| request["action"]["type"] == "submit")
-    }
-
-    /// Retry the unsent message in the chat under its same identity.
-    pub(super) fn retry_unsent_cloud_send(&mut self, cx: &mut Context<Self>) {
-        if !self.cloud_send_unsent() {
-            return;
-        }
-        let text = self.native_text();
-        self.keeping_draft(cx, |this, cx| {
-            this.retry_cloud_task(text, false, cx);
-        });
-    }
-
-    /// Run a retry without losing what is being typed meanwhile.
+    /// Run a send without losing what is being typed.
     pub(super) fn keeping_draft<R>(
         &mut self,
         cx: &mut Context<Self>,
@@ -901,303 +472,10 @@ impl Composer {
         result
     }
 
-    /// Take the unsent message out of the chat and back into the draft.
-    pub(super) fn edit_unsent_cloud_send(&mut self, cx: &mut Context<Self>) {
-        if !self.cloud_send_unsent() {
-            return;
-        }
-        self.failure = None;
-        self.failure_key = None;
-        self.return_native_send(None, cx);
-        self.cloud.pending_native = None;
-        self.cloud.native_take = None;
-        self.cloud.outbox.settle();
-        // Messages written after it no longer wait for it.
-        self.send_next_waiting_cloud_message(cx);
-        cx.notify();
-    }
-
-    /// Undo [`Self::show_native_send`] (or a queued message leaving the
-    /// draft) after the server refused the message: it leaves the
-    /// conversation or queue and its text and files return to the draft
-    /// (see [`Self::return_draft`]), to be changed and sent again. `reason`
-    /// is the failure shown with it.
-    fn return_native_send(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
-        let key = self.current_key.clone();
-        let Some(take) = self.unshow_native_send(cx) else {
-            if let Some(reason) = reason {
-                self.failure = Some(reason);
-                self.failure_key = Some(key);
-                cx.notify();
-            }
-            return;
-        };
-        if !self.return_draft(take, &key, &[], reason, cx) {
-            // A newer draft is in the box: it is the one to send, and the
-            // unsent message's text stays visible instead of being retried.
-            self.cloud.pending_native = None;
-        }
-    }
-    /// Take the pending message out of the chat or queue; its take when it
-    /// was the composer's.
-    fn unshow_native_send(&mut self, cx: &mut Context<Self>) -> Option<DraftTake> {
-        self.cloud.unsent = false;
-        let Some(request) = self.cloud.pending_native.clone() else {
-            return None;
-        };
-        let (Some(task), Some(message)) = (
-            self.cloud.native.as_ref(),
-            request["action"]["messageId"].as_str(),
-        ) else {
-            return None;
-        };
-        let kind = request["action"]["type"].as_str();
-        let session = task.target.initial_session.clone();
-        if kind == Some("submit") {
-            let message = message.to_owned();
-            self.state
-                .update(cx, |state, _| state.remove_echo(&session, &message));
-        } else if kind == Some("queue") {
-            if let Some(id) = request["commandId"].as_str() {
-                self.state
-                    .update(cx, |state, _| state.drop_optimistic_queued(&session, id));
-            }
-        } else {
-            return None;
-        }
-        self.cloud.native_take.take()
-    }
     /// Where a cloud conversation's commands go: `None` for a chat on a
     /// computer this app reaches directly.
     pub(crate) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| task.target.clone())
-    }
-
-    pub(super) fn interrupt_cloud_task(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(task) = &self.cloud.native else {
-            return false;
-        };
-        if self.cloud.task.is_some() || self.cloud.pending_native.is_some() {
-            return true;
-        }
-        self.cloud.pending_native = Some(
-            json!({"commandId":uuid::Uuid::new_v4().to_string(),"sessionId":task.target.initial_session,
-            "action":{"type":"submit","messageId":uuid::Uuid::new_v4().to_string(),"payload":{"kind":"interrupt"}}}),
-        );
-        self.dispatch_cloud_task(cx);
-        true
-    }
-    fn dispatch_cloud_task(&mut self, cx: &mut Context<Self>) {
-        let Some(task) = &self.cloud.native else {
-            return;
-        };
-        let target = task.target.clone();
-        let Some(mut request) = self.cloud.pending_native.clone() else {
-            return;
-        };
-        let staged = self
-            .cloud
-            .native_take
-            .as_ref()
-            .map(|take| take.files().to_vec())
-            .unwrap_or_default();
-        let primary = self.primary_claim(&request, cx);
-        self.failure = None;
-        let profile_epoch = self.profile_epoch;
-        let chat = self.current_key.clone();
-        self.cloud.task = Some(cx.spawn(async move |this, cx| {
-            if !staged.is_empty() && !send_upload::delivered(&request, staged.len()) {
-                // Straight to its computer while it is connected; server
-                // storage when it isn't, or when that fails or stalls. The
-                // message goes to the server once its files are available.
-                match send_upload::deliver(&this, cx, &target, &mut request, &staged, profile_epoch, &chat).await {
-                    Ok(()) => {}
-                    Err(send_upload::Failed::Gone) => return,
-                    Err(send_upload::Failed::Unavailable(failure)) => {
-                        tracing::warn!(error = %failure.error, "a message's files couldn't be uploaded");
-                        let _ = this.update(cx, |this, cx| {
-                            if this.profile_epoch != profile_epoch { return; }
-                            this.cloud.task = None;
-                            if failure.error.passes() {
-                                // Retried with the message, under its same ids,
-                                // until the outbox shows it as not sent.
-                                this.cloud_send_unreachable(cx);
-                            } else {
-                                this.keep_unsent_native_send(cx);
-                                this.failure = Some(format!("{failure}. Retry sends the same message.").into());
-                            }
-                        });
-                        return;
-                    }
-                }
-                // Retain where the files went so a retry doesn't upload again.
-                let _ = this.update(cx, |this, cx| {
-                    if this.profile_epoch != profile_epoch { return; }
-                    this.cloud.pending_native = Some(request.clone());
-                    this.finish_send_upload();
-                    cx.notify();
-                });
-            }
-            if !this.read_with(cx, |this, _| this.profile_epoch == profile_epoch).unwrap_or(false) {
-                return;
-            }
-            // A message that has to wait for its computer (runtime update,
-            // Update computer) is queued on the server, not refused.
-            let client = target.controller.client();
-            let call = client.call_scoped(methods::CLOUD_TASK_COMMAND,
-                json!({"workspaceId":target.workspace,"expectedAccountId":target.subject,
-                    "expectedOrganizationId":target.organization,"request":request,
-                    (zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING):true}));
-            // An attempt nobody answers counts as not reaching the server; the
-            // retry carries the same ids, so the server takes it at most once.
-            let deadline = cx.background_executor().timer(outbox::ATTEMPT_LIMIT);
-            let result = match futures::future::select(Box::pin(call), deadline).await {
-                futures::future::Either::Left((result, _)) => result,
-                futures::future::Either::Right(_) => Err(zuse_rpc::RpcError::Transport(
-                    "The cloud service didn't answer in time.".into(),
-                )),
-            };
-            // Only an admitted message moves the chat's default computer to
-            // the one it was sent from. The claim names that message, so the
-            // server keeps whichever message was admitted last; it never
-            // holds up or changes the send.
-            let admitted = matches!(&result, Ok(value) if value["accountId"]==target.subject
-                && value["organizationId"].as_str()==target.organization.as_deref()
-                && value["data"]["commandId"]==request["commandId"]
-                && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request));
-            if admitted && let Some((claim, chat)) = primary {
-                let command = request["commandId"].as_str().map(str::to_owned);
-                let executor = cx.background_executor().clone();
-                cx.spawn(async move |_| {
-                    super::computers::claim_primary(claim, chat, command, executor).await
-                })
-                .detach();
-            }
-            let _ = this.update(cx, |this, cx| {
-                if this.profile_epoch != profile_epoch { return; }
-                this.cloud.task = None;
-                if !matches!(&result, Err(error) if outbox::unreachable(error)) {
-                    // The server answered: this message's delivery is settled.
-                    this.cloud.outbox.settle();
-                }
-                // Every failed send is logged with its real reason, whatever
-                // the composer then shows.
-                if let Err(error) = &result {
-                    tracing::warn!(workspace = %target.workspace, chat = %target.initial_session,
-                        command_id = request["commandId"].as_str().unwrap_or("-"),
-                        action = request["action"]["type"].as_str().unwrap_or("-"),
-                        %error, "cloud message send failed");
-                } else if !admitted {
-                    tracing::warn!(workspace = %target.workspace, chat = %target.initial_session,
-                        command_id = request["commandId"].as_str().unwrap_or("-"),
-                        "cloud message send answered without a durable admission");
-                }
-                match result {
-                    Ok(value) if value["accountId"]==target.subject && value["organizationId"].as_str()==target.organization.as_deref()
-                        && value["data"]["commandId"]==request["commandId"] && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request) => {
-                        // Saved in the server's queue until its computer can
-                        // take it; the queue shows it from here on.
-                        let waiting=value["data"]["waitingFor"].is_string();
-                        let foreground=!waiting && request["action"]["type"]=="submit" && request["action"]["payload"]["kind"]=="run";
-                        if foreground {
-                            this.cloud.admitted_native=Some(json!({"commandId":request["commandId"],"messageId":request["action"]["messageId"]}));
-                            this.remember_cloud_run(&request);
-                        }
-                        this.cloud.pending_native = None;
-                        this.cloud.unsent = false;
-                        if request["action"]["type"]=="queue" && let Some(id)=request["commandId"].as_str() {
-                            // Saved: the row stays until the server's queue lists it.
-                            let session=target.initial_session.clone();let revision=value["data"]["revision"].as_i64().unwrap_or(1);
-                            this.state.update(cx,|state,cx|{
-                                state.remember_queued_revision(&session,id,revision);
-                                state.set_optimistic_queued(&session,id,crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()));
-                                cx.notify();
-                            });
-                        }
-                        let take=this.cloud.native_take.take();
-                        let sent=take.as_ref().map(|take|take.files().to_vec()).unwrap_or_default();
-                        // Its files stay here until the computer takes it, in
-                        // case they go missing there first.
-                        let mut echo=take.as_ref().map(DraftTake::prompt);
-                        if waiting && !send_upload::stored_on_server(&request) {
-                            // Its files go to server storage until it is sent:
-                            // the computer may be replaced meanwhile.
-                            this.keep_waiting_files_on_server(&request, &value["data"], sent.clone(), cx);
-                            // Its bubble stays until its queued row replaces it.
-                            echo=None;
-                        }
-                        if let Some(take)=take {this.keep_cloud_files(&request,take);}
-                        if let Some(text)=echo {
-                            // A sent or queued message already cleared its draft; anything there now is newer.
-                            if request["action"]["type"]=="submit" {
-                                if let Some(message)=request["action"]["messageId"].as_str() {
-                                    let message=message.to_owned();let session=target.initial_session.clone();
-                                    this.state.update(cx,|state,cx| {
-                                        state.push_echo(&session,zuse_model::SessionMessageEntry {
-                                            id:message.clone(),role:zuse_model::MessageRole::User,
-                                            parts:vec![zuse_model::MessagePart::Text{id:format!("text:{message}"),text}],
-                                            created_at:chrono::Utc::now().timestamp_millis(),device_id:state.selected_chat_row().map(|chat|chat.device_id.clone()).unwrap_or_default(),
-                                            status:None,continuation_of:None,duration_ms:None,
-                                        });cx.notify();
-                                    });
-                                    cx.emit(ComposerEvent::Sent{chat_id:session,message_id:message});
-                                }
-                            }
-                        }
-                        if foreground {cx.emit(ComposerEvent::CloudForegroundAdmitted);}
-                        cx.emit(ComposerEvent::CloudLaunchChanged);
-                        // Messages held for a computer update go out one by one,
-                        // then those written while this one was on its way.
-                        this.send_next_ready_cloud_message(cx);
-                        this.send_next_waiting_cloud_message(cx);
-                    }
-                    Err(zuse_rpc::RpcError::Capability(code)) if runtime_update::refusal(&code).is_some() => {
-                        // The computer's runtime must update first. The message
-                        // stays in the chat and is sent again once it has.
-                        if let Some(refusal) = runtime_update::refusal(&code) { this.hold_cloud_refusal(refusal, cx); }
-                    }
-                    Ok(_) => {
-                        this.keep_unsent_native_send(cx);
-                        this.failure = Some("Message admission was not verified. Retry the original message to check its saved identity.".into());
-                    }
-                    Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX) => {
-                        // Refused outright (model, access, attachment): nothing was
-                        // admitted, so the next Send builds a new message with the
-                        // corrected choices instead of retrying this one.
-                        let message = code.trim_start_matches(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX).to_owned();
-                        this.return_native_send(Some(message.into()), cx);
-                        this.cloud.pending_native = None;
-                        this.cloud.native_take = None;
-                        this.release_ready_cloud_messages(cx);
-                    }
-                    Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) && this.supersede_cloud_unknown(cx) => {
-                        // An earlier message was lost and this app knows which:
-                        // reviewing it is under way, then this one is sent again.
-                    }
-                    Err(zuse_rpc::RpcError::Capability(code)) if code.starts_with(zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX) => {
-                        // An earlier message's outcome is unknown, so nothing was
-                        // admitted. Keep the draft and read history, which shows
-                        // that message with Retry and Discard.
-                        this.return_native_send(Some("Your earlier message didn't go through. Retry or discard it first. Your draft is kept.".into()), cx);
-                        this.cloud.pending_native = None;
-                        this.cloud.native_take = None;
-                        this.release_ready_cloud_messages(cx);
-                        cx.emit(ComposerEvent::CloudLaunchChanged);
-                    }
-                    Err(error) if outbox::unreachable(&error) => {
-                        // Never reached the server: wait for the connection
-                        // and send the same message again.
-                        this.cloud_send_unreachable(cx);
-                    }
-                    Err(error) => {
-                        this.keep_unsent_native_send(cx);
-                        this.failure = Some(format!("Couldn't send: {error} Retry sends the same message.").into());
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     /// Show the cloud computer's stage above the composer (`busy` spins).
@@ -1226,7 +504,7 @@ impl Composer {
             cx.notify();
         }
     }
-    /// The selected chat's turn activity. A cloud chat's reads this outbox,
+    /// The selected chat's turn activity. A cloud chat's reads its sends,
     /// the server's command records and the computer's live session;
     /// `computer_starting` (its computer starts under an unanswered message,
     /// which only its conversation knows) shapes the line, never the turn.
@@ -1258,8 +536,6 @@ impl Composer {
         Some(turn_activity::cloud::Facts {
             local,
             outbox: self.cloud_activity(),
-            waiting_for_connection: self.cloud_waiting_for_connection(),
-            not_sent: self.cloud_messages_not_sent(),
             refused: self.cloud_refused_note(cx),
             admissions: &self.cloud.admissions,
             transcript: &state.transcript,
@@ -1461,38 +737,13 @@ impl Composer {
             false,
         ))
     }
-    /// The outbox's stage for a message still on its way to the agent.
+    /// The stage of a message still on its way to the agent.
     pub(crate) fn cloud_activity(&self) -> Option<&str> {
-        if self.cloud_waiting_for_connection() {
-            // Not with the server yet, whether or not an attempt is running.
-            return Some(outbox::WAITING);
-        }
         if self.cloud_reupload_in_flight() {
             // Its files are going to the computer again: still just waiting.
             return Some("Waiting for agent…");
         }
-        if self.cloud.task.is_some() {
-            return Some(
-                match self
-                    .cloud
-                    .pending_native
-                    .as_ref()
-                    .and_then(|v| v["action"]["type"].as_str())
-                {
-                    Some("queue") => "Saving queued message…",
-                    _ if self
-                        .cloud
-                        .pending_native
-                        .as_ref()
-                        .is_some_and(|v| v["action"]["payload"]["kind"] == "interrupt") =>
-                    {
-                        "Stopping agent…"
-                    }
-                    _ => "Sending message…",
-                },
-            );
-        }
-        if self.cloud_unknown_retrying() {
+        if self.cloud.sending.sending() || self.cloud_outcome_retrying() {
             return Some("Sending message…");
         }
         self.cloud
@@ -1517,8 +768,7 @@ impl Composer {
             self.observe_cloud_reupload_transcript(messages);
             self.cloud
                 .admitted_native
-                .as_ref()
-                .and_then(|pending| pending["messageId"].as_str())
+                .as_deref()
                 .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
         };
         if started {
@@ -1527,23 +777,24 @@ impl Composer {
         }
     }
 
-    /// The server's command records arrived with the chat's history.
-    pub(crate) fn apply_cloud_admissions(&mut self, admissions: &Value, cx: &mut Context<Self>) {
+    /// The server's records arrived with the chat's history.
+    pub(crate) fn apply_cloud_admissions(&mut self, history: &Value, cx: &mut Context<Self>) {
+        let admissions = &history["commandAdmissions"];
         if self.cloud.admissions != *admissions {
             self.cloud.admissions = admissions.clone();
             cx.notify();
         }
-        self.observe_cloud_unknown(admissions, cx);
+        self.observe_cloud_outcome(history, cx);
         self.observe_cloud_reupload(admissions, cx);
         self.observe_cloud_refused(admissions, cx);
         let Some(pending) = self.cloud.admitted_native.as_ref() else {
             return;
         };
         // The authoritative command row takes over even when it is queued.
-        if admissions.as_array().is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row["commandId"] == pending["commandId"])
-        }) {
+        if admissions
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["messageId"] == pending.as_str()))
+        {
             self.cloud.admitted_native = None;
             cx.notify();
         }
@@ -1569,10 +820,6 @@ impl Composer {
     /// Bound to a cloud task, which sends with its own saved settings.
     pub(crate) fn native_cloud_task(&self) -> bool {
         self.cloud.native.is_some()
-    }
-    /// A cloud message whose delivery isn't confirmed keeps its request.
-    pub(super) fn cloud_send_unconfirmed(&self) -> bool {
-        self.cloud.pending_native.is_some()
     }
     pub(crate) fn set_cached_cloud(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.cloud.cached != Some(paused) {
@@ -1670,11 +917,9 @@ impl Composer {
     pub(super) fn cloud_holds_unsent(&self) -> bool {
         let cloud = &self.cloud;
         cloud.request.is_some()
-            || cloud.pending_native.is_some()
             || !cloud.rejected_drafts.is_empty()
-            || !cloud.outbox.later.is_empty()
-            || cloud.runtime.holds_messages()
-            || cloud.unknown.current.is_some()
+            || cloud.sending.holds_unsaved()
+            || cloud.outcome.current.is_some()
     }
     pub(crate) fn pause_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cloud.native.is_some() {
@@ -2717,13 +1962,6 @@ pub(crate) async fn upload_to_computer(
         .map_err(|error| format!("The files couldn't reach the computer: {error}"))
 }
 /// Record where a message's files landed on its computer.
-fn set_computer_files(request: &mut Value, paths: Vec<String>) {
-    if request["action"]["type"] == "queue" {
-        request["action"]["input"]["computerFiles"] = json!(paths);
-    } else {
-        request["action"]["payload"]["request"]["attachments"] = json!(paths);
-    }
-}
 
 #[cfg(test)]
 mod cached_tests {

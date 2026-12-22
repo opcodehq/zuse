@@ -73,6 +73,7 @@ impl Composer {
         });
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
+        let origin = self.origin();
         // The chat's own state keeps the shown copy, whichever chat is in
         // front when the answer comes.
         let shown_in = self.state.clone();
@@ -91,8 +92,7 @@ impl Composer {
             });
             this.update(cx, |this, cx| {
                 let take = DraftTake::detached(text, Vec::new());
-                let reason = format!("Send failed: {error}");
-                this.return_draft(take, &chat, &[], Some(reason.into()), cx);
+                this.return_unsent(take, format!("Send failed: {error}"), origin, cx);
             })
             .ok();
         })

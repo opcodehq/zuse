@@ -4762,12 +4762,6 @@ pub enum TranscriptEvent {
     },
     /// A plugin card's button (connect, manage, browse, sign in).
     UiBlockPlugin(zuse_viewport::ui_block::PluginAction),
-    /// The not-sent line's Retry ([`Line::NotSent`]): send the messages the
-    /// server never took again.
-    RetryNotSent,
-    /// The not-sent line's Remove: the first message the server never took
-    /// leaves the chat and goes back to the draft with its files.
-    RemoveNotSent,
     /// The refused note's click: the draft the message went back to takes
     /// focus.
     FocusRefusedDraft,
@@ -10336,47 +10330,6 @@ impl Transcript {
             .into_any_element()
     }
 
-    /// The not-sent line ([`Line::NotSent`]): its click asks the owner to
-    /// send those messages again.
-    fn render_not_sent_line(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        let action = |id: &'static str, label: &'static str, aria: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(gpui::Role::Button)
-                .aria_label(aria)
-                .tab_index(0)
-                .focus_visible(|style| style.underline())
-                .cursor_pointer()
-                .hover(|style| style.underline())
-                .child(SharedString::from(label))
-        };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(Theme::SPACE_SM))
-            .pt(px(Theme::SPACE_LG))
-            .text_size(crate::typography::text_xs())
-            .text_color(theme.danger)
-            .child(SharedString::from("Not sent —"))
-            .child(
-                action("not-sent-retry", "Retry", "Not sent. Retry sending")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::RetryNotSent))),
-            )
-            .child(SharedString::from("·"))
-            .child(
-                action(
-                    "not-sent-remove",
-                    "Remove",
-                    "Not sent. Remove the message and keep it as a draft",
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::RemoveNotSent))),
-            )
-            .into_any_element()
-    }
-
     /// The day and time an Intern's chat started, centred over its first
     /// message ("Today 12:37 PM"): from its chat row, else its first message,
     /// else now (a new Intern before its computer lists its chat or says
@@ -10437,7 +10390,6 @@ impl Transcript {
         // never rolls out of that turn's word or an earlier send's.
         let (sending, queued, waiting, elapsed_secs, turn, notice) = match self.working_line(cx) {
             Line::None => return None,
-            Line::NotSent => return Some(self.render_not_sent_line(cx)),
             Line::Refused => return Some(self.render_refused_note(cx)),
             // Past the grace window or rejected by the host: show the reason
             // (when known) and the retry affordance.

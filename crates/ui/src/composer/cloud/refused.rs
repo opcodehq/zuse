@@ -14,7 +14,7 @@
 //!
 //! Its files come from the copy kept for re-upload (see `reupload`); after a
 //! restart only its text comes back.
-use super::runtime_update::{Held, message_id};
+use super::sending::Sent;
 use super::*;
 
 /// How many refused messages keep their files until their refusal arrives.
@@ -38,7 +38,7 @@ pub(in crate::composer) struct Restored {
 pub(in crate::composer) struct State {
     restored: Option<Restored>,
     /// Files of sent messages that were refused, newest last (bounded).
-    files: std::collections::VecDeque<Held>,
+    files: std::collections::VecDeque<Sent>,
     /// Refusals already put back (or too old to).
     settled: HashSet<String>,
 }
@@ -183,11 +183,10 @@ impl Composer {
         }
     }
     /// Keep a sent message's files in case its computer refuses it.
-    pub(super) fn keep_refused_files(&mut self, held: Held) {
+    pub(super) fn keep_refused_files(&mut self, sent: Sent) {
         let files = &mut self.cloud.refused.files;
-        let id = message_id(&held.request).map(str::to_owned);
-        files.retain(|kept| message_id(&kept.request).map(str::to_owned) != id);
-        files.push_back(held);
+        files.retain(|kept| kept.message.id != sent.message.id);
+        files.push_back(sent);
         while files.len() > KEPT {
             files.pop_front();
         }
@@ -205,11 +204,11 @@ impl Composer {
             });
         }
         let files = &mut self.cloud.refused.files;
-        let held = files
+        let sent = files
             .iter()
-            .position(|held| message_id(&held.request) == Some(message.as_str()))
+            .position(|sent| sent.message.id == message)
             .and_then(|ix| files.remove(ix));
-        let mut take = held.map(|held| held.take).unwrap_or_default();
+        let mut take = sent.map(|sent| sent.take).unwrap_or_default();
         if take.text().is_empty() && take.contexts.is_empty() {
             let text = row["text"].as_str().unwrap_or_default();
             let text = zuse_protocol::message_attachments::parse(text).text;

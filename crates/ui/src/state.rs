@@ -1272,8 +1272,6 @@ pub(crate) enum OptimisticState {
     Sending,
     /// Saved by the server at this time (epoch ms).
     Saved(i64),
-    /// Not sent; the row offers Retry and Remove.
-    Failed(String),
 }
 
 /// Registry frames arrive in order and never lag for good: a change holds

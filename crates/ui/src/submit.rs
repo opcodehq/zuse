@@ -38,7 +38,13 @@ pub(crate) struct Taken {
     pub(crate) queue_id: Option<String>,
     pub(crate) revision: Option<i64>,
     pub(crate) command_id: Option<String>,
+    /// Why the server holds it, when it does.
+    pub(crate) waiting_for: Option<String>,
 }
+
+/// When this app started: messages from before it are an earlier run's.
+static STARTED: std::sync::LazyLock<i64> =
+    std::sync::LazyLock::new(|| chrono::Utc::now().timestamp_millis());
 
 impl Route {
     /// Where the conversations of `state`'s computer take messages. A cloud
@@ -117,21 +123,43 @@ impl Route {
         executor: &gpui::BackgroundExecutor,
         outgoing: Outgoing,
     ) -> Result<Taken, String> {
-        let id = outgoing.submission.id;
-        let conversation = outgoing.submission.conversation;
-        let mut state = outgoing.state;
+        let Submission {
+            id, conversation, ..
+        } = outgoing.submission;
+        self.settled(executor, conversation, id, outgoing.state)
+            .await
+    }
+    /// [`Self::taken`] for a message known only by its id.
+    pub(crate) async fn outcome(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        chat: &str,
+        id: &str,
+    ) -> Result<Taken, String> {
+        let conversation = self.conversation(chat);
+        self.settled(executor, conversation, id.into(), OutgoingState::Sending)
+            .await
+    }
+    async fn settled(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        conversation: Conversation,
+        id: String,
+        mut state: OutgoingState,
+    ) -> Result<Taken, String> {
         loop {
             let reason = match state {
                 OutgoingState::Accepted {
                     queue_id,
                     revision,
                     command_id,
-                    ..
+                    waiting_for,
                 } => {
                     return Ok(Taken {
                         queue_id,
                         revision,
                         command_id,
+                        waiting_for,
                     });
                 }
                 OutgoingState::Refused { reason } => reason,
@@ -154,6 +182,32 @@ impl Route {
             }
             return Err(reason);
         }
+    }
+    /// The messages of `chat` an earlier run of this app sent and no
+    /// conversation took yet.
+    pub(crate) async fn left_behind(&self, chat: &str) -> Vec<Outgoing> {
+        let Self::Cloud(target) = self else {
+            return Vec::new();
+        };
+        let started = *STARTED;
+        let watch = json!({ "conversation": self.conversation(chat) });
+        let client = target.controller.client();
+        let messages = match client
+            .subscribe_scoped(methods::WATCH_MESSAGES, watch)
+            .await
+        {
+            Ok(mut messages) => messages.recv().await.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(%chat, %error, "unsent messages could not be listed");
+                return Vec::new();
+            }
+        };
+        serde_json::from_value::<Vec<Outgoing>>(messages)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|message| message.created_at < started)
+            .filter(|message| !matches!(message.state, OutgoingState::Accepted { .. }))
+            .collect()
     }
     /// The state of message `id` once it is no longer being sent.
     async fn changed(

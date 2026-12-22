@@ -11,8 +11,7 @@
 //!                                                                      ▼
 //!                     server storage (deleted once the computer has them)
 //!                       └─ message sent with the stored files
-//!                       └─ fails ─▶ the outbox retries the whole send under the
-//!                                   same ids, then shows it as not sent
+//!                       └─ fails ─▶ the message goes back to the draft
 //! ```
 //!
 //! The tray shows the upload's progress meanwhile. Files already stored stay
@@ -22,6 +21,7 @@ use super::launch_upload;
 use super::pre_upload;
 use super::*;
 use std::time::Duration;
+use zuse_protocol::submit::FileRef;
 
 /// Files going to a connected computer that make no progress for this long
 /// go to server storage instead.
@@ -58,53 +58,14 @@ pub(super) enum Failed {
     Gone,
     /// Neither the computer nor server storage took them.
     Unavailable(launch_upload::Failure),
-}
-
-/// Whether a message already carries its files: paths on its computer, or
-/// files in server storage.
-pub(super) fn delivered(request: &Value, files: usize) -> bool {
-    let queue = request["action"]["type"] == "queue";
-    let (paths, stored) = if queue {
-        (
-            &request["action"]["input"]["computerFiles"],
-            &request["action"]["input"]["attachments"],
-        )
-    } else {
-        (
-            &request["action"]["payload"]["request"]["attachments"],
-            &request["action"]["attachments"],
-        )
-    };
-    let count = |value: &Value| value.as_array().map_or(0, Vec::len);
-    files > 0 && (count(paths) == files || count(stored) == files)
-}
-
-/// Whether a message's files are in server storage.
-pub(super) fn stored_on_server(request: &Value) -> bool {
-    let stored = if request["action"]["type"] == "queue" {
-        &request["action"]["input"]["attachments"]
-    } else {
-        &request["action"]["attachments"]
-    };
-    stored.as_array().is_some_and(|stored| !stored.is_empty())
-}
-
-/// Record the files stored on the server for a message.
-pub(super) fn set_stored_files(request: &mut Value, assets: Vec<Value>) {
-    if request["action"]["type"] == "queue" {
-        request["action"]["input"]["attachments"] = json!(assets);
-    } else {
-        request["action"]["attachments"] = json!(assets);
-    }
+    /// Storage took them and described them in a way this app can't read.
+    Unreadable(String),
 }
 
 impl Composer {
     /// The tray's line while the message's files upload.
     pub(super) fn cloud_send_upload(&self) -> Option<&launch_upload::Progress> {
-        self.cloud.task.as_ref()?;
-        let upload = self.cloud.send_upload.as_ref()?;
-        let pending = self.cloud.pending_native.as_ref()?;
-        (pending["action"]["messageId"] == upload.message.as_str()).then_some(&upload.progress)
+        Some(&self.cloud.send_upload.as_ref()?.progress)
     }
     /// The progress for a new attempt of `message`'s files; to server storage
     /// it resumes the files an earlier attempt already stored.
@@ -142,22 +103,18 @@ impl Composer {
     }
 }
 
-/// Get `request`'s files where its computer can read them: straight to the
+/// Get a message's files where its computer can read them: straight to the
 /// computer while it is connected, else (or if that fails or stalls) to
-/// server storage. On success `request` carries them.
+/// server storage.
 pub(super) async fn deliver(
     this: &gpui::WeakEntity<Composer>,
     cx: &mut gpui::AsyncApp,
     target: &crate::state::CloudTarget,
-    request: &mut Value,
+    message: &str,
     staged: &[StagedAttachment],
     profile_epoch: u64,
     chat: &str,
-) -> Result<(), Failed> {
-    let message = request["action"]["messageId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+) -> Result<Vec<FileRef>, Failed> {
     // Files uploaded as they were attached: wait for any still going up.
     // When all are committed, only the message is left to send.
     let claimed = this
@@ -166,7 +123,7 @@ pub(super) async fn deliver(
     if !claimed.is_empty() {
         let progress = this
             .update(cx, |this, cx| {
-                let progress = this.start_send_upload(&message, staged, true);
+                let progress = this.start_send_upload(message, staged, true);
                 cx.notify();
                 progress
             })
@@ -176,8 +133,7 @@ pub(super) async fn deliver(
             .map_err(|_| Failed::Gone)?;
         let assets = progress.assets(staged);
         if assets.len() == staged.len() {
-            set_stored_files(request, assets);
-            return Ok(());
+            return stored(assets);
         }
         if assets.is_empty() {
             // None made it: the files go the usual way, as if just sent.
@@ -212,16 +168,13 @@ pub(super) async fn deliver(
         if let Some(engine) = connected_computer(this, cx, wait, profile_epoch, chat).await? {
             let progress = this
                 .update(cx, |this, cx| {
-                    let progress = this.start_send_upload(&message, staged, false);
+                    let progress = this.start_send_upload(message, staged, false);
                     cx.notify();
                     progress
                 })
                 .map_err(|_| Failed::Gone)?;
             match to_computer(this, cx, &engine, staged, &progress).await? {
-                Ok(paths) => {
-                    set_computer_files(request, paths);
-                    return Ok(());
-                }
+                Ok(paths) => return Ok(paths.into_iter().map(FileRef::Path).collect()),
                 Err(error) => {
                     tracing::warn!(%error, "a message's files go to server storage instead of its computer");
                 }
@@ -233,7 +186,7 @@ pub(super) async fn deliver(
             if this.profile_epoch != profile_epoch || this.current_key != chat {
                 return Err(Failed::Gone);
             }
-            let progress = this.start_send_upload(&message, staged, true);
+            let progress = this.start_send_upload(message, staged, true);
             cx.notify();
             Ok(progress)
         })
@@ -255,8 +208,16 @@ pub(super) async fn deliver(
     if let Err(failure) = painting(this, cx, upload).await? {
         return Err(Failed::Unavailable(failure));
     }
-    set_stored_files(request, progress.assets(staged));
-    Ok(())
+    stored(progress.assets(staged))
+}
+
+/// What storage recorded for each file, as the message names it.
+fn stored(assets: Vec<Value>) -> Result<Vec<FileRef>, Failed> {
+    assets
+        .into_iter()
+        .map(|asset| serde_json::from_value(asset).map(FileRef::Held))
+        .collect::<Result<_, _>>()
+        .map_err(|error| Failed::Unreadable(error.to_string()))
 }
 
 /// Put `staged` where cloud computer `target` can read it, for a message sent

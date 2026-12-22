@@ -621,18 +621,13 @@ impl Composer {
         let being_edited = editing.as_deref() == Some(item.id.as_str());
         let being_removed = self.queue_removing.contains(&item.id);
         let delivery_blocked = item.delivery_gate.is_some();
-        // A cloud message this app just queued: inert until the server has
-        // it, or not sent, with Retry and Remove.
+        // A cloud message this app just queued: inert until the server has it.
         let optimistic = self
             .state
             .read(cx)
             .optimistic_queued(&item.id)
             .map(|row| row.state.clone());
         let sending = optimistic == Some(crate::state::OptimisticState::Sending);
-        let not_sent = matches!(optimistic, Some(crate::state::OptimisticState::Failed(_)));
-        if not_sent && !lifted {
-            return self.not_sent_queue_row(&key, item, theme, cx);
-        }
         let interaction_blocked = delivery_blocked || being_removed || sending;
         let (text, chips) = match &item.delivery_gate {
             Some(QueueDeliveryGate::Editing {
@@ -897,82 +892,6 @@ impl Composer {
                 ("queue-row-slide", (ix as u64) | ((epoch as u64) << 32)),
                 TAB_SLIDE.animation(),
                 move |el, t| el.relative().top(px(motion::lerp(start, target, t))),
-            )
-            .into_any_element()
-    }
-
-    /// A queued cloud message the server didn't take: its text, a quiet
-    /// "Not sent", Remove (back to the draft) and Retry.
-    fn not_sent_queue_row(
-        &self,
-        key: &SharedString,
-        item: &QueuedMessage,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (text, chips) = queue_row_text(&item.text, &item.attachments);
-        let discard_id = item.id.clone();
-        let discard = self.queue_action(
-            key,
-            "drop",
-            "Remove",
-            icons::TRASH_BIN_MINIMALISTIC,
-            true,
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                this.discard_unsent_cloud_queued(&discard_id, cx);
-            }),
-        );
-        let retry_id = item.id.clone();
-        let retry = self.queue_action(
-            key,
-            "retry",
-            "Retry",
-            icons::REFRESH,
-            true,
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                this.retry_unsent_cloud_queued(&retry_id, cx);
-            }),
-        );
-        div()
-            .id(SharedString::from(format!("{key}-row")))
-            .debug_selector(|| "message-queue-not-sent".into())
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .px(px(ROW_PAD_X - PANEL_PAD_X))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .rounded(px(ROW_RADIUS))
-            .child(div().w(px(14.0)).flex_none())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(QUEUE_TEXT_SIZE))
-                    .line_height(px(16.0))
-                    .text_color(theme.text_muted)
-                    .child(crate::composer::chip_text(text, chips, theme)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.0))
-                    .text_color(theme.danger)
-                    .child("Not sent"),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.0))
-                    .child(discard)
-                    .child(retry),
             )
             .into_any_element()
     }
@@ -2525,12 +2444,9 @@ impl Composer {
             .queue
             .iter()
             .map(|item| {
-                let action = match state.optimistic_queued(&item.id).map(|row| &row.state) {
-                    Some(crate::state::OptimisticState::Failed(why)) => format!("Not sent: {why}"),
-                    _ => match self.gate_primary_action(item, cx) {
-                        Some(action) => action.label().to_owned(),
-                        None => "waiting".to_owned(),
-                    },
+                let action = match self.gate_primary_action(item, cx) {
+                    Some(action) => action.label().to_owned(),
+                    None => "waiting".to_owned(),
                 };
                 GateQueueRow {
                     id: item.id.clone(),
