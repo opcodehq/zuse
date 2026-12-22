@@ -5254,6 +5254,38 @@ impl DocHost {
         }
         Ok(())
     }
+    /// The mailbox command never reached an agent: no drain claimed it (it
+    /// is not in the processed ledger and not executing), and it waits
+    /// `Pending` in the queue under this fingerprint, or never entered it.
+    pub(crate) fn mailbox_command_unclaimed(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        fingerprint: &str,
+    ) -> Result<bool, EngineError> {
+        if !self.is_host(chat_id)
+            || self.inner.store.is_processed(command_id)?
+            || lock(&self.inner.executing).contains(command_id)
+        {
+            return Ok(false);
+        }
+        let handle = self.open_local(chat_id)?;
+        let issuer = format!("cloud-mailbox:{fingerprint}");
+        Ok(
+            match handle
+                .doc
+                .read_commands()?
+                .into_iter()
+                .find(|entry| entry.id == command_id)
+            {
+                Some(entry) => {
+                    entry.issued_by == issuer && entry.status == SessionCommandStatus::Pending
+                }
+                None => true,
+            },
+        )
+    }
+
     /// Missing terminal delivery receipts are quarantined, never mistaken for
     /// completion merely because their command entered the durable queue.
     pub(crate) fn quarantine_mailbox_command(

@@ -1,11 +1,15 @@
 //! Run under the guest's exclusive DataLock, BEFORE opening an EngineCore.
 //! Admission/processed marks are not terminal outcome proofs. Missing ACKs are
 //! quarantined atomically so background doc drains cannot race cold recovery.
+//! After a planned update swap a missing ACK of this generation is left for
+//! the mailbox to replay: the previous process closed execution first, so the
+//! command never reached an agent (ZUSE-303).
 use super::*;
 pub fn quarantine_missing_ack(
     path: &Path,
     bootstrap: &CloudRuntimeBootstrap,
     key: &CommandKey,
+    start: Start,
 ) -> Result<usize> {
     if !path.is_file() {
         return Ok(0);
@@ -56,6 +60,7 @@ pub fn quarantine_missing_ack(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let mut replayed = 0;
     for (id, workspace, session, incarnation, fingerprint, envelope, lease) in &pending {
         let envelope: CommandEnvelope = serde_json::from_str(envelope)?;
         let lease: RuntimeLease = serde_json::from_str(lease)?;
@@ -76,6 +81,12 @@ pub fn quarantine_missing_ack(
         // Verify the original encrypted command identity; never execute it or
         // infer success from a canonical pending entry/processed_commands mark.
         let _plaintext = key.decrypt(&envelope)?;
+        if start == Start::AfterUpdateSwap
+            && lease.runtime_generation == bootstrap.runtime_generation
+        {
+            replayed += 1;
+            continue;
+        }
         let ack = RuntimeAcknowledgment {
             command_id: id.clone(),
             lease_token: lease.lease_token.clone(),
@@ -93,5 +104,5 @@ pub fn quarantine_missing_ack(
         ensure!(changed == 1, "runtime-recovery-receipt-fenced");
     }
     tx.commit()?;
-    Ok(pending.len())
+    Ok(pending.len() - replayed)
 }

@@ -813,3 +813,110 @@ async fn a_download_waits_for_a_working_turn_only_up_to_its_bound() {
     assert!(!passed, "it passed at the backstop");
     assert!(agent::BACKGROUND_GATE_MAX <= Duration::from_secs(60 * 60));
 }
+
+/// INVARIANT (ZUSE-303, 2026-12-22: a new computer restarted twice in four
+/// minutes, image -> 0.29.1 -> 0.29.2, and a message sent at the first
+/// restart was lost): once the server targets a newer release, the staged
+/// older one is no longer offered to the swap boundary while the newer one
+/// downloads, so the computer goes straight to the newest release.
+#[tokio::test]
+async fn a_newer_target_withdraws_the_staged_older_release_from_the_swap() {
+    use axum::{Json, Router, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::time::timeout;
+    use zuse_protocol::cloud_runtime_updates::{
+        RuntimeArtifact, UpdateDirective, UpdateOffer, Urgency,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let artifact = |bytes: &[u8], path: &str| {
+        let release = release(&sha(bytes));
+        RuntimeArtifact {
+            signature: sign(&release),
+            release,
+            url: format!("{origin}/{path}"),
+            compressed_size_bytes: zstd::encode_all(bytes, 1).unwrap().len() as u64,
+            url_expires_at: crate::now_ms() + 60_000,
+        }
+    };
+    let (older, newer) = (runtime_script("older"), runtime_script("newer"));
+    let (older_artifact, newer_artifact) = (artifact(&older, "older"), artifact(&newer, "newer"));
+    let older_zst = zstd::encode_all(older.as_slice(), 1).unwrap();
+    let newer_zst = zstd::encode_all(newer.as_slice(), 1).unwrap();
+    let target_newer = Arc::new(AtomicBool::new(false));
+    let release_newer = Arc::new(tokio::sync::Notify::new());
+    let (switch, gate) = (target_newer.clone(), release_newer.clone());
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/update",
+            get(move || async move {
+                let (id, artifact) = if switch.load(Ordering::SeqCst) {
+                    ("newer", newer_artifact)
+                } else {
+                    ("older", older_artifact)
+                };
+                Json(UpdateOffer {
+                    directive: Some(UpdateDirective {
+                        update_id: id.into(),
+                        artifact,
+                        urgency: Urgency::Now,
+                    }),
+                })
+            }),
+        )
+        .route("/older", get(move || async move { older_zst }))
+        .route(
+            "/newer",
+            get(move || async move {
+                gate.notified().await;
+                newer_zst
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let authority = crate::Authority::new(&origin).unwrap();
+    let (_credentials, watched) = tokio::sync::watch::channel(serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":"test","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+600_000,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap());
+    let fixture = owned();
+    write_executable(&fixture.config.binary, b"image");
+    let updater = Updater::new(fixture.config.clone(), sha(b"image"), vec![]).unwrap();
+    let idle = Arc::new(Turns {
+        working: false,
+        waiting: false,
+    });
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(updater.clone().run(
+        authority.clone(),
+        watched,
+        idle.clone(),
+        cancel.clone(),
+    ));
+    let budget = Duration::from_secs(10);
+    let until = |want: Option<&'static str>| {
+        let updater = updater.clone();
+        async move {
+            while updater.ready().map(|ready| ready.update_id).as_deref() != want {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    timeout(budget, until(Some("older"))).await.unwrap();
+    // The server now targets a newer release; its download is in flight.
+    target_newer.store(true, Ordering::SeqCst);
+    authority.update_wake.wake();
+    updater.woke();
+    timeout(budget, until(None))
+        .await
+        .expect("the older staged release is withdrawn while the newer one downloads");
+    assert!(
+        futures::poll!(Box::pin(updater.now_ready(idle.as_ref()))).is_pending(),
+        "an idle computer must not swap to the older release meanwhile"
+    );
+    release_newer.notify_one();
+    timeout(budget, until(Some("newer"))).await.unwrap();
+    assert_eq!(updater.ready().unwrap().sha256, sha(&newer));
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
+}

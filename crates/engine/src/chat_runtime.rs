@@ -86,6 +86,20 @@ impl ChatRuntime {
             .legacy_launch_admitted(chat, command, message, prompt)
     }
 
+    /// Whether this mailbox command never reached an agent: nothing claimed
+    /// it, and it waits in the queue or never entered it. A runtime that
+    /// replaced its predecessor in a planned update swap carries such a
+    /// command instead of retiring it.
+    pub fn unclaimed(
+        &self,
+        chat: &str,
+        command: &str,
+        fingerprint: &str,
+    ) -> Result<bool, EngineError> {
+        self.docs
+            .mailbox_command_unclaimed(chat, command, fingerprint)
+    }
+
     /// Retire a mailbox command whose outcome a lost process can no longer
     /// report. Live work keeps its own outcome.
     pub fn quarantine(

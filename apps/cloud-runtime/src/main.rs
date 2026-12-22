@@ -562,6 +562,7 @@ async fn run() -> Result<()> {
         storage.database_path(),
         &bootstrap,
         &command_key,
+        zuse_cloud_runtime::mailbox::process_start(),
     )?;
     let (credentials, updates) = tokio::sync::watch::channel(bootstrap.clone());
     let retained = storage.initialized();
@@ -746,10 +747,11 @@ async fn run() -> Result<()> {
         core.chat_runtime.require_canonical_commands();
     }
     let task_progress = if canonical_task {
-        Some(zuse_cloud_runtime::task_progress::Publisher::open(
+        Some(zuse_cloud_runtime::task_progress::Publisher::open_with(
             storage.database_path(),
             &bootstrap,
             &core,
+            zuse_cloud_runtime::mailbox::process_start(),
         )?)
     } else {
         None

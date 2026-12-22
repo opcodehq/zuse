@@ -372,8 +372,18 @@ impl Updater {
             }
             return;
         }
-        // The server targets another release: the staged one is stale.
+        // The server targets another release: the staged one is stale. Stop
+        // offering it to the swap boundary now, or an idle moment during the
+        // download installs it and the computer steps through a release the
+        // server no longer offers, restarting twice (ZUSE-303).
         self.staged_at_start.store(false, Ordering::Relaxed);
+        self.ready.send_if_modified(|ready| {
+            let stale = ready.as_ref().is_some_and(|ready| ready.update_id != id);
+            if stale {
+                *ready = None;
+            }
+            stale
+        });
         if directive.urgency == Urgency::Background {
             tokio::select! {
                 _ = cancel.cancelled() => return,

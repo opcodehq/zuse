@@ -224,6 +224,25 @@ still holds the swap (`ChatRuntime::update_would_interrupt`). If the new
 runtime is rolled back to one from before carrying, the question is recovered
 the old way ("Run interrupted by computer restart").
 
+Messages cross the swap exactly once (2026-12-22, ZUSE-303: an image message
+sent three seconds before a swap never ran). The successor knows it was
+started by a planned swap because it holds the swap token
+(`mailbox::process_start`). Execution was closed before the old process
+stopped, so a command nothing claimed never reached an agent:
+
+- a command still being admitted (its receipt has no ACK) is left alone by
+  cold recovery and admitted again by the mailbox under the same id, then
+  acknowledged applied with its lease;
+- a command admitted but not yet drained keeps its progress row, and the
+  first drain after preparation runs it once.
+
+A claimed command (the swap fell between drain and turn start), any command
+after a crash or a cold start, and a lease from an older generation are still
+quarantined as `outcome-unknown`. Admission that finds execution parked waits
+for it to reopen until its lease ends. When the server targets a newer
+release, the staged older one is withdrawn from the swap at once, so a
+computer goes straight to the newest release instead of restarting twice.
+
 This is a refinement of "update on wake": if the swap happens on wake, every
 update costs the user a cold agent. A swap at sleep costs them nothing. The
 trade-off is that a computer runs one more session on its old runtime.
