@@ -138,7 +138,7 @@ async fn capture(
         w.refresh();
         let arena = w.draw(cx);
         w.present_if_needed();
-        arena.clear();
+        arena.clear(cx);
     })?;
     pause(cx, 150).await;
     let status = std::process::Command::new("python3")

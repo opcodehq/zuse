@@ -169,7 +169,7 @@ fn main() -> anyhow::Result<()> {
                     w.refresh();
                     let arena = w.draw(cx);
                     w.present_if_needed();
-                    arena.clear();
+                    arena.clear(cx);
                 });
                 if presented.is_err() { break; }
             }).detach();

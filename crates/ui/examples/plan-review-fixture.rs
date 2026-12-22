@@ -22,7 +22,7 @@ async fn capture(
         window.refresh();
         let arena = window.draw(cx);
         window.present_if_needed();
-        arena.clear();
+        arena.clear(cx);
     })?;
     pause(cx, 120).await;
     let status = std::process::Command::new("python3")

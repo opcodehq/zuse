@@ -283,7 +283,7 @@ impl Gate<'_> {
         self.cx.run_until_parked();
         self.cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         let toasts = self
             .cx

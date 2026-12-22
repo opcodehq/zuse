@@ -21,7 +21,7 @@ async fn capture(
         window.refresh();
         let arena = window.draw(cx);
         window.present_if_needed();
-        arena.clear();
+        arena.clear(cx);
     })?;
     cx.background_executor()
         .timer(Duration::from_millis(50))

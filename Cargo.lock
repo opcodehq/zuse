@@ -3979,7 +3979,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -4051,7 +4051,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.5.2"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -4348,7 +4348,7 @@ checksum = "85701631a9bbecf47e6d19f145e85e57767e7c50f7192d5b1bf65b5ef43cb373"
 [[package]]
 name = "gpui_apple"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "async-task",
@@ -4387,7 +4387,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -4431,7 +4431,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4472,7 +4472,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -4483,7 +4483,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -4499,7 +4499,7 @@ dependencies = [
 [[package]]
 name = "gpui_tokio"
 version = "0.1.0"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4510,7 +4510,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "log",
@@ -4520,7 +4520,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -4544,7 +4544,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4571,7 +4571,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.16"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -5101,7 +5101,7 @@ checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -14905,7 +14905,7 @@ dependencies = [
 [[package]]
 name = "zkit-dither"
 version = "0.1.0"
-source = "git+https://github.com/opcodehq/zkit?rev=53930b15d7ebf62d62e314ddfdd16e0e636ebf31#53930b15d7ebf62d62e314ddfdd16e0e636ebf31"
+source = "git+https://github.com/opcodehq/zkit?rev=1badede398ec921540eb140f359ed36f93369c59#1badede398ec921540eb140f359ed36f93369c59"
 
 [[package]]
 name = "zlib-rs"
