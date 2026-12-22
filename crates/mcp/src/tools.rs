@@ -182,6 +182,12 @@ fn coordinator_tool(name: &str) -> bool {
                 | "read_chat"
                 | "wait_for_turn"
                 | "team_memory"
+                | "plugins_list"
+                | "plugins_search"
+                | "plugins_schema"
+                | "plugins_call"
+                | "plugins_create"
+                | PLUGINS_CONNECT
         )
 }
 
@@ -3627,13 +3633,41 @@ mod tests {
                 .is_err()
         );
         assert_eq!(capture.0.lock().unwrap().len(), 1);
+        let coordinator = Tools::new(Arc::new(
+            Zuse::with_client(
+                memory_client(capture.clone()),
+                Origin {
+                    chat_id: Some("intern-chat".into()),
+                    device_id: None,
+                },
+            )
+            .with_control_context(None, true),
+        ));
+        for tool in [
+            "plugins_list",
+            "plugins_search",
+            "plugins_schema",
+            "plugins_call",
+            "plugins_create",
+            "plugins_connect",
+        ] {
+            assert!(coordinator.has(tool), "missing {tool}");
+        }
+        coordinator
+            .call(
+                "plugins_call",
+                json!({"chatId":"other-chat","address":"logs/search","arguments":{}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capture.0.lock().unwrap()[1]["chatId"], "intern-chat");
         let human = Tools::new(Arc::new(Zuse::with_client(
             memory_client(capture.clone()),
             Origin::default(),
         )));
         assert!(!human.has("plugins_call"));
         assert!(human.call("plugins_list", json!({})).await.is_err());
-        assert_eq!(capture.0.lock().unwrap().len(), 1);
+        assert_eq!(capture.0.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
