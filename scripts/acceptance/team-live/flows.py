@@ -53,7 +53,7 @@ FLOWS = {
 }
 # What every pull request runs. The rest need pieces the local stack does
 # not have yet; scripts/fast-flows.sh <n> still runs any one of them.
-DEFAULT = (2,)
+DEFAULT = (2, 6, 12, 13, 14, 17)
 PASSED = "DESKTOP RELEASE GATE PASSED"
 SKIPPED = "DESKTOP RELEASE GATE SKIPPED"
 INFRA = "DESKTOP RELEASE GATE INFRA FAILURE"
