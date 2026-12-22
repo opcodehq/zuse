@@ -225,7 +225,13 @@ async fn an_agents_message_does_not_wake_the_computer(env: &Env<'_>) {
     let session = format!("session:{id}");
     let request = queued(&session, "agent-queue", w::WakePolicy::PreserveSleep);
     env.control
-        .task_command_submit_with(id, env.access, request, crate::runtime::messages::Origin::Thread, env.now)
+        .task_command_submit_with(
+            id,
+            env.access,
+            request,
+            crate::runtime::messages::Origin::Thread,
+            env.now,
+        )
         .await
         .unwrap();
     env.drain(id, env.now + 1).await;

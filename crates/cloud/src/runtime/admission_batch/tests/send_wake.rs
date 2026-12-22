@@ -45,7 +45,14 @@ pub(super) async fn enrolled(owner: &PgPool, id: &str, state: &str, desired: &st
     .unwrap();
 }
 
-pub(super) async fn lifecycle_op(owner: &PgPool, id: &str, op: &str, action: &str, phase: &str, now: i64) {
+pub(super) async fn lifecycle_op(
+    owner: &PgPool,
+    id: &str,
+    op: &str,
+    action: &str,
+    phase: &str,
+    now: i64,
+) {
     sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,1,'machine:'||$2,$4,$5,$6,$7,$7)")
         .bind(op).bind(id).bind(format!("fixture:{op}")).bind(format!("disk:{id}")).bind(action).bind(phase).bind(now).execute(owner).await.unwrap();
 }

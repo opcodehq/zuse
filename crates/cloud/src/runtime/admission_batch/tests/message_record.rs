@@ -10,6 +10,12 @@ use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E, Message
 async fn idle() -> Fixture {
     let f = fixture(&[]).await;
     execute(&f.control, &launch(), &[E::Starting, E::Completed], f.now).await;
+    // Waking a computer checks the plan first.
+    let owner = access().owner_id;
+    sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,provider,status,paid_through,created_at,updated_at) VALUES('messages-plan',$1,'cloud-workspace','polar','active',$2,$3,$3)")
+        .bind(&owner).bind(f.now + 86_400_000).bind(f.now).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('messages-period',$1,'manual',$2,$3,0,5000000,0,'fixture',0,$2,$2)")
+        .bind(&owner).bind(f.now - 1000).bind(f.now + 86_400_000).execute(&f.pool).await.unwrap();
     f
 }
 fn launch() -> String {

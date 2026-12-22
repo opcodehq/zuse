@@ -51,7 +51,7 @@ pub(super) async fn exercise(
     );
     assert!(control.work_task_drain_once(now).await.unwrap());
     let claimed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed'",
+        "SELECT COUNT(*) FROM zuse_rust_task_command_queue WHERE state='claimed' AND queue_id='q-one'",
     )
     .fetch_one(pool)
     .await
