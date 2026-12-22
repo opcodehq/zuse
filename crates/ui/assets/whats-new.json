@@ -1,4 +1,26 @@
 {
+	"0.29.3": {
+		"summary": "Interns that keep up",
+		"scene": "slack-interns",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Model changes stick",
+				"body": "Switch model or access level mid-chat, even while the cloud computer is asleep."
+			},
+			{
+				"icon": "bot",
+				"title": "Answers always land",
+				"body": "Answer an Intern while its computer sleeps. Send next sends a queued message exactly once."
+			},
+			{
+				"icon": "chat",
+				"title": "Your whole Slack",
+				"body": "Any member of your Slack workspace can message a team Intern. Image and file replies arrive with the next cloud computer update."
+			}
+		]
+	},
 	"0.29.2": {
 		"summary": "Claude Opus 5.6",
 		"scene": "model-picker",
