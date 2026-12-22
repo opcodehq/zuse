@@ -202,12 +202,16 @@ impl Env<'_> {
 /// earlier one still waits for the person's review.
 async fn a_message_behind_a_review_does_not_wake_the_computer(env: &Env<'_>) {
     let id = "intern-queue-review";
+    env.send(id, run(id, "review-first", &[], false), env.now)
+        .await
+        .unwrap();
     env.asleep(id, "paused").await;
-    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',unknown_reviewed=false WHERE workspace_id=$1")
+    let marked = sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',unknown_reviewed=false WHERE workspace_id=$1 AND message_id='review-first-message'")
         .bind(id)
         .execute(env.owner)
         .await
         .unwrap();
+    assert_eq!(marked.rows_affected(), 1);
     let session = format!("session:{id}");
     let request = queued(&session, "review-queue", w::WakePolicy::PreserveSleep);
     let accepted = env.send(id, request, env.now).await.unwrap();
