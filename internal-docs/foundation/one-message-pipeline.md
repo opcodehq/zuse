@@ -2,7 +2,8 @@
 
 One send path, one record per message, server-owned settings for cloud chats.
 
-Status: **design only**. Nothing here is implemented, compiled, run or driven in the real app.
+Status: approved 2026-12-22. **Phase 1 is implemented** (section 11 says where it differs from this
+design); phases 2 to 7 are design only. Nothing has been driven in the real app.
 Code references are to `main` at `d6f30a138` (0.29.3). Paths are under `crates/` unless they start
 with another top-level directory. Issue: ZUSE-306. Related: ZUSE-303, 305, 307, 308.
 
@@ -281,18 +282,21 @@ Table `zuse_rust_task_command_queue`. Existing columns keep their meaning:
 | `edit_*` | Edit lease |
 | `created_at` | Accepted at |
 
-Migration `0115_message_record.sql`, all nullable or defaulted:
+Migration `0116_message_record.sql`, all nullable or defaulted (0115 belongs to the computer
+controller):
 
 ```sql
 ALTER TABLE zuse_rust_task_command_queue
   ADD COLUMN IF NOT EXISTS held_reason text,
-  ADD COLUMN IF NOT EXISTS origin text,              -- app | chat | automation | thread | pull-request | launch
+  ADD COLUMN IF NOT EXISTS origin text,              -- app | chat | thread | pull-request | launch
   ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1 CHECK (attempt > 0),
+  ADD COLUMN IF NOT EXISTS retry_cause text,         -- why the attempt before this one ended
   ADD COLUMN IF NOT EXISTS cancelled_at bigint;
 ALTER TABLE zuse_rust_task_command_execution
   ADD COLUMN IF NOT EXISTS delivered_at bigint,
   ADD COLUMN IF NOT EXISTS started_at bigint,
-  ADD COLUMN IF NOT EXISTS finished_at bigint;
+  ADD COLUMN IF NOT EXISTS finished_at bigint,
+  ADD COLUMN IF NOT EXISTS notice_open boolean NOT NULL DEFAULT false; -- interrupted, not dismissed
 ```
 
 - `held_reason` moves from the conversation (`_drains.last_error`) to the message. The old column is
@@ -529,7 +533,7 @@ knows about server versions:
 ### 4.7 Conversation settings
 
 **Where they live.** `metadata.config` in `zuse_rust_task_command_sessions` (sealed, already read by
-`session_config`). Migration `0116_conversation_settings.sql` adds:
+`session_config`). Migration `0117_conversation_settings.sql` adds:
 
 ```sql
 ALTER TABLE zuse_rust_task_command_sessions
@@ -761,7 +765,7 @@ runtime as a canary, then desktop, each checked with real usage before the next.
 the same pull request, because it waits for the support window.
 
 **Phase 1. Server: one record, one admission.** (about +1,100 / -550)
-- Migration 0115. `cloud/src/runtime/messages/` with the functions in 4.2 and 4.9.
+- Migration 0116. `cloud/src/runtime/messages/` with the functions in 4.2 and 4.9.
 - Old endpoints and all server callers go through `accept_message`. Lint for state writes.
 - History read returns `messages` and `messageRecordVersion`.
 - Wake in a savepoint. Interrupted written as reviewed. `RunSelection.plan`.
@@ -777,7 +781,7 @@ the same pull request, because it waits for the support window.
 - Ships alone: a restart no longer interrupts messages that never ran.
 
 **Phase 3. Server and computer: settings and identity.** (about +650 / -200)
-- Migration 0116. Read and pick endpoints. Settings event. Settings in the lease poll.
+- Migration 0117. Read and pick endpoints. Settings event. Settings in the lease poll.
 - Coordinator row at creation. `rust-conversation-settings-v1`.
 - Rollback: the previous server reads the same `metadata.config`; its sends overwrite it, as today.
 - Ships alone: a pick in 0.29.3 is still recorded only by sending, now without defect 1.4.6.
@@ -901,6 +905,11 @@ before phase 1 ships, in particular an Intern send while its computer updates (s
 
 ## 9. Decisions for the owner
 
+**Decided 2026-12-22.** (1) Yes, everywhere, with no setting: capacity is checked first and a message
+gets one wake. (2) An interrupted turn is retried up to three times as a continuation that says it
+was cut off, then shows Retry (phase 2; phase 1 reserves `attempt` and `retry_cause`). (3) Yes. (4)
+Yes, applied with the next message sent. (5) No. (6) One week. What follows is the question as asked.
+
 1. **Does a queued message wake a sleeping computer?** Recommend yes. Today it does from a phone, and
    not from the desktop or web, where it waits until something else wakes the computer. With yes, every message you send gets an answer. It
    costs computer time for a message you may have meant for later.
@@ -958,3 +967,22 @@ before phase 1 ships, in particular an Intern send while its computer updates (s
 - Whether `apps/mobile` still has users. It sends `messages.send`, so phase 7 can remove that path only
   when it has none.
 - PR #1235 is open. If its flow numbers or fault switches change, section 8.3 must follow.
+
+## 11. Phase 1 as built
+
+Where the code differs from sections 3 and 4, and why.
+
+| Design | Built | Why |
+| --- | --- | --- |
+| The command id is always `{message_id}:{attempt}` | Only for an attempt the server seals itself (promotion, and retry in phase 2). A message sealed as it is accepted keeps the command id its app sent. | Released apps find their message in `commandAdmissions` by that id. |
+| A message that must wait is decided by `promote_tx` inside `accept_tx` | `accept_tx` seals `Submit` at once or holds it. A `Queue` is promoted by the drain right after the commit, as before. | A queued message must be authorised again as its author, which reads the identity service and cannot run under the lock. |
+| Interrupted is told apart by `unknown_reviewed = true` alone | Also `notice_open`. The old read answers `unknownReviewed: false` while it is set. | 0.29.3 offers Retry only while the row reads as not reviewed. An older server ignores the column and sees a reviewed row, so nothing blocks after a rollback. |
+| `ReviewUnknown` succeeds when nothing is unreviewed | It succeeds for any command of the conversation; one the conversation never had is still not found. | An app that names a wrong command should hear so. |
+| One wake for each message | A wake that could not start is asked for again by the drain, every 30 s, until one starts. After that the message never wakes the computer again. | Otherwise a message held by a failed wake waits for somebody else to wake the computer. |
+| A queued message wakes a sleeping computer everywhere | Except one an ordinary agent on another computer sends without asking (`Origin::Thread`). | Only an Intern may wake a computer, and only its own threads (`cloud_orchestration_explicit_resume_unsupported`). That is an access rule, not a delivery one. |
+| A model the computer does not offer is refused at once | Only when the message can be sent at once. One that is held is checked when it is promoted. | An update that holds the message may be what brings the model. |
+| `automation` as an origin | Not written. | Automations start inside the computer and have no server admission. |
+| Same message id, same content: the existing record | Built, also when it was edited since. The same id from another person or with other content is refused. | |
+
+`retry_tx` exists and is tested, but nothing calls it until phase 2: a runtime without the lifecycle
+capability refuses a message id it has seen.
