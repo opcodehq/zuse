@@ -112,6 +112,7 @@ pub mod tour;
 pub mod transcript;
 mod turn_activity;
 pub mod typography;
+mod uploads;
 pub mod visuals;
 pub mod voice;
 mod workflow_board;

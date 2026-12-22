@@ -3112,7 +3112,7 @@ impl ConversationViews {
                             cx.notify();
                         });
                     }
-                    let controller = crate::computers::local_engine(cx);
+                    let controller = crate::computers::local_controller(cx);
                     if let Some(controller) = controller {
                         let Some(id) = workspace["workspaceId"]
                             .as_str()

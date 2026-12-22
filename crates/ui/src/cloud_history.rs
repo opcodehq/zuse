@@ -5,7 +5,7 @@ pub(crate) mod saved;
 mod shared;
 use crate::{
     icons,
-    state::{AppState, EngineHandle},
+    state::{AppState, Controller},
     theme::Theme,
     transcript::Transcript,
 };
@@ -41,7 +41,7 @@ pub enum Event {
     },
 }
 pub struct CloudHistory {
-    root: EngineHandle,
+    root: Controller,
     owner: String,
     organization: Option<String>,
     workspace: Workspace,
@@ -65,7 +65,7 @@ pub struct CloudHistory {
 impl EventEmitter<Event> for CloudHistory {}
 impl CloudHistory {
     pub fn new(
-        root: EngineHandle,
+        root: Controller,
         workspace: Workspace,
         head: Head,
         owner: String,

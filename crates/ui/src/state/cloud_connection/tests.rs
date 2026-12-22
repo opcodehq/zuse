@@ -77,7 +77,9 @@ async fn native_cloud_tools_share_workspace_authority_and_end_on_account_change(
         calls: Default::default(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(root.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            root.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -130,7 +132,9 @@ async fn cloud_delete_uses_bound_controller_lifecycle_and_rejects_other_sessions
         calls: Default::default(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(root.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            root.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -181,7 +185,9 @@ async fn an_archived_thread_stops_its_reconnect_loop() {
         }
     }
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Archived))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Archived,
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -232,9 +238,9 @@ async fn a_connect_follows_the_controllers_retries() {
         .await
         .unwrap();
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Retrying(
-            tokio::sync::Mutex::new(Some(receiver)),
-        )))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Retrying(tokio::sync::Mutex::new(Some(receiver))),
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -356,7 +362,9 @@ async fn two_links_share_one_connection_across_a_restart() {
         replacements: Default::default(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -458,9 +466,9 @@ fn a_retry_from_a_thread_without_a_runtime_reaches_the_controller() {
     let source = runtime
         .block_on(async move {
             Source::open(CloudTarget {
-                controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(
-                    Counting(send),
-                ))),
+                controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+                    Arc::new(Counting(send)),
+                )),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "workspace-one".into(),
@@ -555,7 +563,9 @@ async fn a_first_connection_follows_the_controller_when_its_computer_becomes_ava
         retries: Default::default(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -654,7 +664,9 @@ async fn a_first_connection_follows_the_controller_when_the_identity_check_fails
         retries: Default::default(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
+            controller.clone(),
+        )),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -703,7 +715,9 @@ async fn a_first_connection_ends_on_the_controllers_stop() {
         }
     }
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Stopped))),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(Arc::new(
+            Stopped,
+        ))),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -789,7 +803,7 @@ impl RpcService for Blips {
 }
 fn team_target(controller: Arc<Blips>) -> CloudTarget {
     CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller)),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(controller)),
         subject: "owner".into(),
         organization: Some("team".into()),
         workspace: "workspace-one".into(),
@@ -1063,7 +1077,7 @@ async fn a_woken_computer_keeps_its_connection_until_the_chat_link_opens() {
         watching: watching.clone(),
     });
     let target = CloudTarget {
-        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller)),
+        controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(controller)),
         subject: "owner".into(),
         organization: None,
         workspace: "workspace-one".into(),
@@ -1082,4 +1096,103 @@ async fn a_woken_computer_keeps_its_connection_until_the_chat_link_opens() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(count(), 1, "the link's watch keeps the connection");
     drop(source);
+}
+
+/// This computer's engine across workspace switches: it refuses a request
+/// stamped with a workspace that is no longer open, and a switch ends the
+/// streams opened before it, as the runtime host does.
+struct Host {
+    open: watch::Sender<&'static str>,
+}
+impl Host {
+    /// A client bound to the workspace open now, as attaching does.
+    fn attach(self: &Arc<Self>) -> EngineHandle {
+        let engine = EngineHandle::from_test_client(zuse_rpc::memory_client(self.clone()));
+        engine
+            .client()
+            .bind_workspace_profile(Some((*self.open.borrow()).into()));
+        engine
+    }
+}
+#[async_trait]
+impl RpcService for Host {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        if params["_zuseProfile"] != *self.open.borrow() {
+            return Err(RpcError::Failed(
+                "Workspace changed. Reopen this workspace before continuing.".into(),
+            ));
+        }
+        let mut open = self.open.subscribe();
+        let switched = async move {
+            let _ = open.changed().await;
+        };
+        match method {
+            methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                stream::once(async { owner_in(Some("team")) }).chain(stream::pending()),
+            ))),
+            methods::CLOUD_ENVIRONMENT => Ok(RpcReply::Stream(Box::pin(
+                stream::once(async { json!({"state":"ready","epoch":1}) })
+                    .chain(stream::pending())
+                    .take_until(Box::pin(switched)),
+            ))),
+            methods::CLOUD_RPC => {
+                let id = params["requestId"].clone();
+                let ok = if params["method"] == methods::ENGINE_INFO {
+                    json!({"deviceId":"computer","workspaceScope":"synced"})
+                } else {
+                    json!({"answered":params["method"]})
+                };
+                Ok(RpcReply::Stream(Box::pin(stream::iter([
+                    json!({"id":id,"ok":ok}),
+                ]))))
+            }
+            methods::CLOUD_ENVIRONMENT_RETRY => RpcReply::value(&json!({"retrying":false})),
+            _ => Err(RpcError::UnknownMethod(method.into())),
+        }
+    }
+}
+
+/// 2026-12-22, prod, desktop 0.29.3: after switching workspace and back,
+/// every call to a team Intern's computer (transcript, commands, attachment
+/// chunks) was refused with "Workspace changed" until the app restarted. The
+/// open computer kept the engine client of the workspace it was opened in.
+#[tokio::test]
+async fn an_open_computer_keeps_answering_after_workspace_switches() {
+    let host = Arc::new(Host {
+        open: watch::channel("team").0,
+    });
+    let mut this_computer = AppState::new();
+    this_computer.set_engine(host.attach());
+    let computer = bootstrap(CloudTarget {
+        controller: this_computer.controller().unwrap(),
+        subject: "owner".into(),
+        organization: Some("team".into()),
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    })
+    .await
+    .unwrap();
+    let ask = || {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            computer
+                .client()
+                .call(methods::UPLOAD_CHUNK, json!({"uploadId":"file"})),
+        )
+    };
+    ask().await.unwrap().unwrap();
+    for workspace in ["personal", "team again"] {
+        host.open.send_replace(workspace);
+        this_computer.set_engine(host.attach());
+    }
+    assert_eq!(
+        ask().await.unwrap().unwrap(),
+        json!({"answered":methods::UPLOAD_CHUNK})
+    );
+    // Its status is followed on the current engine too, at once.
+    eventually("the computer's watches moved", || {
+        host.open.receiver_count() == 1
+    })
+    .await;
+    assert!(!computer.connection_stopped());
 }

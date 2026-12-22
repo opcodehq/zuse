@@ -159,13 +159,13 @@ impl Shell {
                 else {
                     return SavedRoute::Unusable;
                 };
-                let Some(engine) = state.engine() else {
+                let Some(controller) = state.controller() else {
                     return SavedRoute::Waiting;
                 };
                 match state.cloud_user_id() {
                     Some(account) if account == subject => SavedRoute::Ready(
                         crate::state::RouteTarget::Account(crate::state::AccountTarget {
-                            controller: engine.clone(),
+                            controller,
                             subject: subject.clone(),
                             environment: environment.clone(),
                             label: label.clone(),
@@ -334,7 +334,7 @@ impl Shell {
                                 crate::computers::Recipe::Routes(routes)
                                     if let Some(target) = routes.account()
                                         && target.subject == subject
-                                        && target.controller.same_connection(&engine)
+                                        && current.is_controller(&target.controller)
                                         && !environments.contains(&target.environment) =>
                                 {
                                     Some(target.environment.clone())

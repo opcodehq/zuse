@@ -152,7 +152,7 @@ pub(crate) fn platform_icon(platform: &str) -> &'static str {
 /// a personal chat).
 #[derive(Clone)]
 struct Scope {
-    controller: crate::state::EngineHandle,
+    controller: crate::state::Controller,
     subject: String,
     organization: Option<String>,
     workspace: String,
@@ -1071,10 +1071,8 @@ pub(super) async fn claim_primary(
         // The admitted message this claim belongs to.
         params["commandId"] = json!(command);
     }
-    let call = target
-        .controller
-        .client()
-        .call("ClaimComputerPrimary", params);
+    let client = target.controller.client();
+    let call = client.call("ClaimComputerPrimary", params);
     let timer = executor.timer(Duration::from_secs(3));
     match select(std::pin::pin!(call), std::pin::pin!(timer)).await {
         Either::Left((Ok(_), _)) => {}

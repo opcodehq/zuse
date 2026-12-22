@@ -152,7 +152,7 @@ mod tests {
     }
     fn target(workspace: &str, session: &str) -> crate::state::CloudTarget {
         crate::state::CloudTarget {
-            controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+            controller: crate::state::Controller::from_test_client(zuse_rpc::memory_client(
                 std::sync::Arc::new(Pending),
             )),
             subject: "owner".into(),

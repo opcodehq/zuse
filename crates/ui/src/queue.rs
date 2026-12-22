@@ -2046,8 +2046,9 @@ impl Composer {
                 if action == "commit" {
                     let mut paths = Vec::new();
                     for attachment in &staged {
-                        let path = crate::attachments::upload_attachment(
-                            &engine, cx.background_executor(), Some(&host_device_id),
+                        let path = crate::uploads::upload_attachment(
+                            &engine, cx.background_executor(),
+                            crate::uploads::Destination::Device(&host_device_id),
                             &uuid::Uuid::new_v4().to_string(), attachment, None,
                         ).await.map_err(|err| err.to_string())?;
                         paths.push(path);
@@ -2742,7 +2743,7 @@ mod cloud_edit_tests {
         composer.update(cx, |c, cx| {
             c.set_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
