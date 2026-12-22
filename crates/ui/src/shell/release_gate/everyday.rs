@@ -179,11 +179,7 @@ impl Gate<'_> {
         let shell = self.shell.clone();
         self.cx.update(|_, cx| {
             let surface = shell.read(cx).chat(cx);
-            let (_, tab) = surface
-                .chat
-                .subagent_tabs
-                .iter()
-                .max_by_key(|(id, _)| **id)?;
+            let (_, tab) = surface.subagent_tabs.iter().max_by_key(|(id, _)| **id)?;
             let state = tab.state.read(cx);
             let transcript = state.sub_transcript(&tab.doc_id);
             let streaming = transcript.iter().any(|entry| {
@@ -339,7 +335,11 @@ pub(super) fn ask(gate: &mut Gate) -> Result<Screen, String> {
 /// the card goes away and the Intern replies. `asked` is the screen that
 /// showed the card; the card must go away within `accepted`. Returns the
 /// reply.
-pub(super) fn answer(gate: &mut Gate, asked: &Screen, accepted: Duration) -> Result<String, String> {
+pub(super) fn answer(
+    gate: &mut Gate,
+    asked: &Screen,
+    accepted: Duration,
+) -> Result<String, String> {
     // Answer the card as a person does.
     // A reply after an answered question continues the same agent message
     // (the question is a tool call inside the turn), so the reply is new

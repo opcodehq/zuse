@@ -298,7 +298,9 @@ fn drive(gate: &mut Gate, id: &str) -> Result<(), String> {
             everyday::kickoff(gate, id)?;
             gate.clean("the kickoff and the answered question")
         }),
-        ("queue and Send next", |gate, _| queue_and_send_next(gate).map(drop)),
+        ("queue and Send next", |gate, _| {
+            queue_and_send_next(gate).map(drop)
+        }),
         ("image message", |gate, _| image_message(gate)),
         ("model change", |gate, _| change_model(gate).map(drop)),
         ("Interns icon", interns_icon),
