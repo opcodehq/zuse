@@ -324,6 +324,7 @@ pub(super) async fn fixture_as(
         include_str!("../../../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../../../migrations/0025_admission_read_batch.sql"),
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
+        crate::runtime::messages::MIGRATION,
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
         include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),
@@ -610,10 +611,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
             WS,
             &access(),
             request,
-            crate::runtime::task_commands::Submit {
-                queue_while_waiting: true,
-                slack: false,
-            },
+            crate::runtime::messages::Origin::App,
             now,
         )
         .await
@@ -1127,10 +1125,7 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
             WS,
             &access(),
             run("run:direct-waiting", &[&direct]),
-            crate::runtime::task_commands::Submit {
-                queue_while_waiting: true,
-                slack: false,
-            },
+            crate::runtime::messages::Origin::App,
             now + 2,
         )
         .await

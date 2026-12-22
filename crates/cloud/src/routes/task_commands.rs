@@ -16,33 +16,23 @@ pub(super) struct SessionsQuery {
 pub(super) struct AssetQuery {
     offset: Option<usize>,
 }
-/// See [`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`].
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SubmitQuery {
-    #[serde(default)]
-    queue_while_waiting: bool,
-}
-
+/// `queueWhileWaiting` ([`zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING`])
+/// is still sent by released apps. Every message waits for its computer now,
+/// so it says nothing.
 pub(super) async fn submit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<SubmitQuery>,
     Json(request): Json<zuse_protocol::cloud_task_commands::Request>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let session = request.session_id.clone();
-    let options = crate::runtime::task_commands::Submit {
-        queue_while_waiting: query.queue_while_waiting,
-        slack: false,
-    };
     let response = match runtime(&state)?
         .task_command_submit_with(
             &id,
             &access,
             request,
-            options,
+            crate::runtime::messages::Origin::App,
             chrono::Utc::now().timestamp_millis(),
         )
         .await

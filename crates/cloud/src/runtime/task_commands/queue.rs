@@ -32,6 +32,7 @@ pub(super) struct NewRow {
     message_id: String,
     input: wire::Input,
     hold_for_turn_end: bool,
+    origin: Origin,
 }
 
 /// One session's queue rows, inside the admission transaction. Rows are
@@ -124,15 +125,7 @@ impl<'a, 't> PgQueue<'a, 't> {
     }
     fn seal(&self, id: &str, input: &wire::Input) -> Result<String, ApiError> {
         self.control
-            .master
-            .seal_api(
-                &context(&self.access.owner_id, self.id()?, self.session, "queue", id),
-                &serde_json::to_string(input)
-                    .map_err(|_| ApiError::bad_request("cloud_task_input_invalid"))?,
-            )
-            .map_err(ApiError::unavailable_because(
-                "cloud_task_command_encryption_failed",
-            ))
+            .seal_message(self.access, self.id()?, self.session, id, input)
     }
 }
 
@@ -237,9 +230,7 @@ impl QueueStore for PgQueue<'_, '_> {
 
     async fn remove(&mut self, id: &str) -> Result<bool, ApiError> {
         let workspace = self.id()?;
-        let written = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='deleted',revision=revision+1,edit_lease_hash=NULL,edit_actor_id=NULL,edit_device_id=NULL,edit_instance_id=NULL,edit_expires_at=NULL,updated_at=$4 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-            .bind(workspace).bind(self.session).bind(id).bind(self.now).execute(&mut **self.tx).await?;
-        Ok(written.rows_affected() == 1)
+        transitions::remove_tx(&mut **self.tx, workspace, self.session, id, self.now).await
     }
 
     async fn move_to(&mut self, id: &str, index: usize) -> Result<bool, ApiError> {
@@ -273,10 +264,23 @@ impl QueueStore for PgQueue<'_, '_> {
             return Err(error("cloud_task_queue_full"));
         }
         let ciphertext = self.seal(&row.queue_id, &row.input)?;
-        let position:i64=sqlx::query_scalar("SELECT COALESCE(MAX(position),0)+1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2").bind(workspace).bind(self.session).fetch_one(&mut **self.tx).await?;
-        let inserted=sqlx::query("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,hold_for_turn_end,ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,'queued',$8,$9,$10,$10) ON CONFLICT DO NOTHING")
-            .bind(workspace).bind(self.session).bind(&row.queue_id).bind(&row.message_id).bind(&self.access.actor.account_id).bind(authorized_actor(self.access)).bind(position).bind(row.hold_for_turn_end).bind(ciphertext).bind(self.now).execute(&mut **self.tx).await?;
-        if inserted.rows_affected() != 1 {
+        let added = transitions::waiting_tx(
+            &mut **self.tx,
+            &transitions::Row {
+                workspace,
+                session: self.session,
+                queue_id: &row.queue_id,
+                message_id: &row.message_id,
+                actor_id: &self.access.actor.account_id,
+                actor: authorized_actor(self.access),
+                hold_for_turn_end: row.hold_for_turn_end,
+                ciphertext,
+                origin: Some(row.origin.as_str()),
+                now: self.now,
+            },
+        )
+        .await?;
+        if !added {
             return Err(error("cloud_task_queue_identity_conflict"));
         }
         if !row.input.attachments.is_empty() {
@@ -317,12 +321,13 @@ impl QueueStore for PgQueue<'_, '_> {
 }
 
 impl RuntimeControl {
-    pub(super) async fn task_queue_action_tx(
+    pub(in crate::runtime) async fn task_queue_action_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         workspace: &Value,
         access: &Access,
         request: &wire::Request,
+        origin: Origin,
         now: i64,
     ) -> Result<Option<Value>, ApiError> {
         let id = required(workspace, "workspace_id")?;
@@ -350,6 +355,7 @@ impl RuntimeControl {
                     message_id: message_id.clone(),
                     input: input.clone(),
                     hold_for_turn_end: *hold_for_turn_end,
+                    origin,
                 };
                 chat_queue::queue(queue, row)
                     .await
@@ -524,7 +530,7 @@ impl RuntimeControl {
                     based_on, explicit, ..
                 } = &request.action
                 {
-                    let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
+                    let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
                     if current.is_none() {
                         let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('queued','starting','running','waiting-input'))")
                             .bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_one(&mut **tx).await?;
@@ -635,7 +641,11 @@ impl RuntimeControl {
                     sqlx::query("UPDATE zuse_rust_task_command_execution SET priority=1,wait_for_control_id=$3 WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&request.command_id).bind(&control).execute(&mut **tx).await?;
                     accepted
                 };
-                sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3").bind(id).bind(session).bind(queue_id).bind(&request.command_id).bind(now).execute(&mut **tx).await?;
+                if !transitions::sent_tx(&mut **tx, id, session, queue_id, &request.command_id, now)
+                    .await?
+                {
+                    return Err(queue.gone());
+                }
                 let mut result = result;
                 result["id"] = json!(queue_id);
                 result["messageId"] = json!(message);
@@ -661,6 +671,7 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
             message_id: id.clone(),
             input: Self::edit(text, attachments),
             hold_for_turn_end: false,
+            origin: Origin::App,
         };
         (id, row)
     }
@@ -679,9 +690,17 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
     }
     async fn claim(&mut self, id: &str) {
         let workspace = self.id().unwrap();
-        let claimed = sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id='scenario-claim' WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'")
-            .bind(workspace).bind(self.session).bind(id).execute(&mut **self.tx).await.unwrap();
-        assert_eq!(claimed.rows_affected(), 1, "the drain claims an open row");
+        let sent = transitions::sent_tx(
+            &mut **self.tx,
+            workspace,
+            self.session,
+            id,
+            "scenario-claim",
+            self.now,
+        )
+        .await
+        .unwrap();
+        assert!(sent, "the drain claims an open row");
     }
     async fn order(&mut self) -> Vec<String> {
         let workspace = self.id().unwrap();

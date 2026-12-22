@@ -3,10 +3,10 @@
 use super::*;
 use crate::access::Access;
 use sqlx::Row;
+use super::messages::{Origin, transitions};
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
 mod catalogs;
-pub use admission::Submit;
 pub(in crate::runtime) mod agents;
 pub(super) mod dispatch;
 mod drain;
@@ -18,7 +18,7 @@ mod read;
 mod sessions;
 pub(in crate::runtime) use sessions::{launch_config, launch_sandbox};
 mod usage_resume;
-mod validation;
+pub(in crate::runtime) mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");
 /// Runtime paths are resolved on the guest; this ciphertext persists the
 /// selected task policy independently of expiring launch intents. Its access
@@ -40,7 +40,7 @@ pub(super) struct Policy {
     pub catalogs:
         std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels>,
 }
-fn error(code: &'static str) -> ApiError {
+pub(in crate::runtime) fn error(code: &'static str) -> ApiError {
     ApiError::conflict(code)
 }
 /// The first model option that isn't an option id and choice `model`'s cloud
@@ -75,7 +75,7 @@ fn invalid_model_option<'a>(
         })
         .map(|(name, _)| name.as_str())
 }
-fn context(owner: &str, id: &str, session: &str, kind: &str, key: &str) -> String {
+pub(in crate::runtime) fn context(owner: &str, id: &str, session: &str, kind: &str, key: &str) -> String {
     format!("task-command-v2:{owner}:{id}:{session}:{kind}:{key}")
 }
 pub(crate) fn command_mode(row: &Value) -> bool {
@@ -84,7 +84,7 @@ pub(crate) fn command_mode(row: &Value) -> bool {
         && row["request_config"]["rustCommandMailboxEnabled"] == true
         && row["request_config"]["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
 }
-fn authorized_actor(access: &Access) -> Option<Value> {
+pub(in crate::runtime) fn authorized_actor(access: &Access) -> Option<Value> {
     access
         .command_principal()
         .map(|principal| zuse_protocol::cloud_commands::CommandActor::Member(principal).to_value())

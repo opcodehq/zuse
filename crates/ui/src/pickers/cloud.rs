@@ -657,6 +657,7 @@ impl Pickers {
                                 model_options: choice.model_options.clone(),
                                 sandbox: choice.sandbox,
                                 payer,
+                                plan: None,
                             }
                         };
                     let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {

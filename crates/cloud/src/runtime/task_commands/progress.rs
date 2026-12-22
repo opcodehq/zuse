@@ -160,14 +160,25 @@ impl RuntimeControl {
         if !transition(existing["state"].as_str().unwrap_or(""), reported) {
             return Err(error("cloud_task_progress_terminal_or_invalid_transition"));
         }
-        let state = serde_json::to_value(reported)
-            .map_err(|_| ApiError::bad_request("cloud_task_progress_invalid"))?;
         // A turn still waiting for the user's answer does no work: repeating
         // that (older computers heartbeat it every minute) is no command
         // write and no activity, so idle sleep is not held off by it.
         let still_waiting = still_waiting(existing["state"].as_str(), reported);
-        sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END WHERE workspace_id=$1 AND command_id=$2")
-            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&error_code).bind(now).bind(still_waiting).execute(&mut *tx).await?;
+        let state = transitions::report_tx(
+            &mut *tx,
+            id,
+            transitions::Reported {
+                command: &report.command_id,
+                state: reported,
+                revision: report.revision,
+                digest,
+                turn: report.turn_id.as_deref(),
+                code: error_code.as_deref(),
+                unchanged: still_waiting,
+            },
+            now,
+        )
+        .await?;
         if matches!(
             reported,
             wire::ExecutionState::Running | wire::ExecutionState::WaitingInput

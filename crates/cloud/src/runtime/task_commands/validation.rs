@@ -16,7 +16,7 @@ pub(super) fn relative(value: &str) -> bool {
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
-pub(super) fn input(input: &wire::Input) -> Result<(), ApiError> {
+pub(in crate::runtime) fn input(input: &wire::Input) -> Result<(), ApiError> {
     if input.text.len() > wire::MAX_TEXT_BYTES
         || input.attachments.len() + input.computer_files.len()
             > zuse_protocol::cloud_assets::MAX_ASSETS

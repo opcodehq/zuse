@@ -255,30 +255,16 @@ impl RuntimeControl {
             &body,
         );
         let id = format!("zapper-report-{}", hash(&format!("{child}\n{command}")));
-        let request = wire::Request {
-            command_id: id.clone(),
-            session_id: coordinator,
-            action: wire::Action::Queue {
-                queue_id: id.clone(),
-                message_id: format!("{id}-message"),
-                input: wire::Input {
-                    run_selection: None,
-                    text,
-                    attachments: vec![],
-                    computer_files: vec![],
-                    file_refs: vec![],
-                    skill_refs: vec![],
-                    annotations: vec![],
-                    as_goal: false,
-                    source: None,
-                },
-                hold_for_turn_end: false,
-            },
-            wake: wire::WakePolicy::ExplicitResume,
+        let message = super::messages::NewMessage {
+            session: coordinator,
+            command: id.clone(),
+            id: format!("{id}-message"),
+            input: wire::Input::text(text),
+            origin: super::messages::Origin::Thread,
         };
         let result = match Self::computer_access(&row) {
             Ok(access) => match self
-                .task_command_submit(&parent, &access, request, now)
+                .accept_message(&parent, &access, message, now)
                 .await
             {
                 Ok(_) => {

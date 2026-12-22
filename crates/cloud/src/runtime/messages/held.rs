@@ -1,0 +1,142 @@
+//! Why a message waits, as data. A code that is not listed is never a reason
+//! to wait at the moment of sending: the sender gets it as the answer.
+//!
+//! Codes are the stored and wire strings apps already read (`queueError`,
+//! `waitingFor`); the reason is what a message record shows.
+use zuse_protocol::{
+    cloud_handoff, cloud_runtime_updates as updates,
+    cloud_task_commands::{QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED},
+};
+
+/// When a code holds a message.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum When {
+    /// Also at the moment of sending: only the computer is in the way.
+    Always,
+    /// Only once it waits. The person sending is there to be answered, so at
+    /// the moment of sending these refuse.
+    Waiting,
+}
+use When::{Always, Waiting};
+
+/// The computer's runtime needs someone to look at it.
+pub(in crate::runtime) const RECOVERY_REQUIRED: &str = "cloud_task_queue_runtime_recovery_required";
+pub(super) const NEEDS_ATTENTION: &str = "computer-needs-attention";
+const PLAN: &str = "plan-or-credits-needed";
+const ACCESS: &str = "sender-access-changed";
+const MOVING: &str = "moving-to-another-computer";
+
+const HELD: &[(&str, &str, When)] = &[
+    (QUEUE_COMPUTER_ASLEEP, "computer-asleep", Always),
+    (updates::RUNTIME_UPDATING, "computer-updating", Always),
+    (updates::RUNTIME_UPDATE_UNAVAILABLE, NEEDS_ATTENTION, Always),
+    (updates::CODEX_UPDATING, "agent-updating", Always),
+    (updates::CODEX_UPDATE_REQUIRED, NEEDS_ATTENTION, Waiting),
+    (updates::RESTARTING, "computer-restarting", Always),
+    (updates::RECREATING, "computer-recreating", Always),
+    (RECOVERY_REQUIRED, NEEDS_ATTENTION, Always),
+    // A wake that could not start.
+    ("cloud_lifecycle_transition_unavailable", NEEDS_ATTENTION, Always),
+    ("cloud_lifecycle_runtime_update_required", NEEDS_ATTENTION, Always),
+    ("cloud_lifecycle_quiescence_required", NEEDS_ATTENTION, Always),
+    ("cloud_lifecycle_generation_invalid", NEEDS_ATTENTION, Always),
+    ("cloud_transcript_store_unavailable", NEEDS_ATTENTION, Always),
+    (QUEUE_PAUSED, "paused-by-person", Waiting),
+    (cloud_handoff::IN_PROGRESS, MOVING, Waiting),
+    (cloud_handoff::CHAT_MOVED, MOVING, Waiting),
+    ("workspace_plan_required", PLAN, Waiting),
+    ("cloud_entitlement_required", PLAN, Waiting),
+    ("cloud_billing_hold", PLAN, Waiting),
+    ("cloud_billing_period_missing", PLAN, Waiting),
+    ("cloud_usage_hold", PLAN, Waiting),
+    ("cloud_usage_plan_required", PLAN, Waiting),
+    ("cloud_member_limit_reached", PLAN, Waiting),
+    ("workspace_machine_limit_reached", PLAN, Waiting),
+    ("workspace_agreement_expired", PLAN, Waiting),
+    ("cloud_task_queue_author_changed", ACCESS, Waiting),
+    ("workspace_sharing_changed", ACCESS, Waiting),
+];
+
+/// Whether a send that met `code` is accepted and waits.
+pub(super) fn holds_a_new_message(code: &str) -> bool {
+    HELD.iter().any(|(held, _, when)| *held == code && *when == Always)
+}
+
+/// What a waiting message's record says for `code`. A code nobody listed is
+/// still shown as something to look at, never dropped.
+pub(super) fn reason(code: &str) -> &'static str {
+    HELD.iter()
+        .find(|(held, ..)| *held == code)
+        .map_or(NEEDS_ATTENTION, |(_, reason, _)| reason)
+}
+
+/// The code apps read for a hold (`queueError`, `waitingFor`). A wake that
+/// could not start is new to released apps; to them the computer is asleep,
+/// which they word.
+pub(super) fn queue_error(code: &'static str) -> &'static str {
+    if code.starts_with("cloud_lifecycle_") || code == "cloud_transcript_store_unavailable" {
+        QUEUE_COMPUTER_ASLEEP
+    } else {
+        code
+    }
+}
+
+/// What keeps this computer from taking any message now, whatever it is.
+/// Asleep is not one: a message wakes it.
+pub(super) fn computer(row: &serde_json::Value) -> Option<&'static str> {
+    use super::super::{lifecycle, recreation, repair};
+    if recreation::leases_blocked(row) {
+        // Brings the computer back up by itself.
+        Some(updates::RECREATING)
+    } else if lifecycle::valid_memory_recovery(row) {
+        Some(RECOVERY_REQUIRED)
+    } else if repair::restarting(row) {
+        Some(updates::RESTARTING)
+    } else if repair::leases_blocked(row) {
+        Some(RECOVERY_REQUIRED)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reason_to_wait_is_listed_once() {
+        let mut codes: Vec<_> = HELD.iter().map(|(code, ..)| code).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), HELD.len());
+    }
+
+    #[test]
+    fn a_send_is_held_for_the_computer_and_refused_for_the_sender() {
+        for code in [
+            QUEUE_COMPUTER_ASLEEP,
+            updates::RUNTIME_UPDATING,
+            updates::CODEX_UPDATING,
+            updates::RESTARTING,
+            updates::RECREATING,
+            "cloud_lifecycle_quiescence_required",
+        ] {
+            assert!(holds_a_new_message(code), "{code}");
+        }
+        for code in [
+            "workspace_plan_required",
+            "cloud_entitlement_required",
+            "cloud_billing_hold",
+            "cloud_task_model_not_installed",
+            "cloud_task_command_idempotency_conflict",
+            "cloud_workspace_unavailable",
+            "agent_connection_required",
+            cloud_handoff::CHAT_MOVED,
+            "never seen before",
+        ] {
+            assert!(!holds_a_new_message(code), "{code}");
+        }
+        assert_eq!(reason("cloud_entitlement_required"), PLAN);
+        assert_eq!(reason("never seen before"), NEEDS_ATTENTION);
+    }
+}

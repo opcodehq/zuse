@@ -474,7 +474,7 @@ impl RuntimeControl {
         if canonical {
             self.task_fence_previous_executions_tx(
                 &mut tx,
-                id,
+                &row,
                 generation,
                 &request.storage_incarnation_id,
                 now,

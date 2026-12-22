@@ -347,10 +347,7 @@ impl RuntimeControl {
                 &target,
                 authorized,
                 &request,
-                task_commands::Submit {
-                    queue_while_waiting: true,
-                    slack: false,
-                },
+                super::messages::Origin::Thread,
                 now,
             )
             .await?;

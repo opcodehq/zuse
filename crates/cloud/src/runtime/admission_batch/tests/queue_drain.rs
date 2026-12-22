@@ -517,10 +517,7 @@ async fn slack_requests_keep_their_label_only_on_computers_that_read_it(
                 "crypto",
                 access,
                 slack(id),
-                crate::runtime::task_commands::Submit {
-                    slack: true,
-                    ..Default::default()
-                },
+                crate::runtime::messages::Origin::Chat,
                 now,
             )
             .await

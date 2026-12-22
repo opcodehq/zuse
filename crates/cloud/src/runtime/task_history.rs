@@ -357,7 +357,7 @@ impl RuntimeControl {
             None
         };
         let access = fresh.as_ref().map_or(access, |(access, _)| access);
-        let (row, admissions, conversations, queue_paused, mut result) = {
+        let (row, admissions, messages, conversations, queue_paused, mut result) = {
             let mut tx = self.pool.begin().await?;
             sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .execute(&mut *tx)
@@ -398,6 +398,7 @@ impl RuntimeControl {
             let mut admissions = self
                 .task_command_admissions_tx(&mut tx, &row, session)
                 .await?;
+            let messages = self.message_records_tx(&mut tx, &row, session).await?;
             if !super::task_commands::command_mode(&row)
                 && before.is_none()
                 && row["initial_session_id"] == session
@@ -574,7 +575,7 @@ impl RuntimeControl {
                 }
             };
             tx.commit().await?;
-            (row, admissions, conversations, queue_paused, body)
+            (row, admissions, messages, conversations, queue_paused, body)
         };
 
         let workspace_view = if options.include_workspace {
@@ -608,6 +609,9 @@ impl RuntimeControl {
                     .ok()
                     == Some(crate::access::Permission::Edit)
             );
+            result["messages"] = json!(messages);
+            result["messageRecordVersion"] =
+                json!(zuse_protocol::cloud_task_commands::MESSAGE_RECORD_VERSION);
             result["registeredConversations"] = json!(conversations);
             result["queuePaused"] = json!(queue_paused);
         }

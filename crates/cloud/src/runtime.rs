@@ -51,6 +51,7 @@ mod launch_report;
 pub mod lifecycle;
 pub(crate) mod machine_layout;
 pub mod mailbox;
+pub mod messages;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;

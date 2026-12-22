@@ -1,15 +1,8 @@
-//! Claim the final queued revision only after reauthorizing its original author.
+//! When a conversation's waiting messages are tried again. What sending one
+//! takes is `messages/promote.rs`.
 //! Jobs survive missed in-process hints; no object or identity HTTP holds SQL locks.
 use super::*;
-// Live message-bearing Steer inference uses the control transport lane;
-// its lifetime, rather than its delivery ACK, governs conversation controls.
-use zuse_protocol::cloud_task_commands::{
-    QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED,
-};
 use zuse_protocol::session_commands::SessionCommandPayload;
-/// Why a queue holds, as written to its drain's `last_error`; cleared once
-/// none applies.
-const QUEUE_HELD: [&str; 3] = [QUEUE_PAUSED, QUEUE_REVIEW_REQUIRED, QUEUE_COMPUTER_ASLEEP];
 impl RuntimeControl {
     pub(in crate::runtime) async fn enqueue_task_drain_tx(
         &self,
@@ -44,7 +37,7 @@ impl RuntimeControl {
         let _ = self.mailbox_changes.send(std::sync::Arc::from(""));
         super::super::lifecycle::wakeup::send();
     }
-    pub(super) async fn queued_run_tx(
+    pub(in crate::runtime) async fn queued_run_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -94,7 +87,7 @@ impl RuntimeControl {
         }
         // Files uploaded straight to the computer run as their paths there;
         // the computer checks each is one of its own uploads.
-        serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
+        serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"plan":input.run_selection.as_ref().and_then(|v| v.plan).unwrap_or(false),"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
     }
     pub(in crate::runtime) fn open_queue_input(
         &self,
@@ -144,8 +137,16 @@ impl RuntimeControl {
         self.run_task_drain_job(job, now).await
     }
     async fn run_task_drain_job(&self, job: Value, now: i64) -> Result<bool, ApiError> {
-        let result = self.promote_task_queue(&job, now).await;
+        let result = self.promote_next(&job, now).await;
         if let Err(error) = result {
+            super::super::messages::transitions::hold_first_tx(
+                &mut *self.pool.acquire().await?,
+                required(&job, "workspace_id")?,
+                required(&job, "session_id")?,
+                Some(error.code),
+                now,
+            )
+            .await?;
             sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=$5 WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(required(&job,"workspace_id")?).bind(required(&job,"session_id")?).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(error.code).execute(&self.pool).await?;
             return Ok(true);
         }
@@ -189,151 +190,5 @@ impl RuntimeControl {
                 );
             }
         });
-    }
-    async fn promote_task_queue(&self, job: &Value, now: i64) -> Result<(), ApiError> {
-        let id = required(job, "workspace_id")?;
-        let session = required(job, "session_id")?;
-        let preview:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1").bind(id).bind(session).fetch_optional(&self.pool).await?;
-        let Some(preview) = preview else {
-            sqlx::query("DELETE FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).execute(&self.pool).await?;
-            return Ok(());
-        };
-        let actor = required(&preview, "actor_id")?;
-        let fresh = self.scope_access(id, Some(actor), true).await?;
-        let mut tx = self.pool.begin().await?;
-        let (workspace, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
-        let personal = Access {
-            actor: crate::auth::Principal {
-                account_id: actor.into(),
-            },
-            owner_id: required(&workspace, "account_id")?.into(),
-            scope: crate::access::Scope::Personal,
-            membership: None,
-        };
-        if fresh.is_none()
-            && (personal.owner_id != actor || personal.owner_id.starts_with("organization:"))
-        {
-            return Err(error("cloud_task_queue_author_changed"));
-        }
-        let access = fresh.as_ref().map_or(&personal, |(a, _)| a);
-        self.authorize_task_command_row(&workspace, access, true)?;
-        crate::billing::workspace_plan::require_plan(&mut *tx, &access.owner_id, now).await?;
-        crate::billing::require_member_capacity(
-            &mut tx,
-            &access.owner_id,
-            crate::billing::turn_member(
-                &workspace,
-                access.membership.as_ref().map(|member| member.id.as_str()),
-            ),
-            now,
-        )
-        .await?;
-        if super::super::recreation::leases_blocked(&workspace) {
-            // Kept queued; sent once the recreation is ready.
-            return Err(error(zuse_protocol::cloud_runtime_updates::RECREATING));
-        }
-        if super::super::repair::restarting(&workspace) {
-            // Kept queued; sent once the restart is done.
-            return Err(error(zuse_protocol::cloud_runtime_updates::RESTARTING));
-        }
-        if super::super::repair::leases_blocked(&workspace)
-            || super::super::lifecycle::valid_memory_recovery(&workspace)
-        {
-            return Err(error("cloud_task_queue_runtime_recovery_required"));
-        }
-
-        if fresh
-            .as_ref()
-            .is_some_and(|(_, policy)| !policy.matches(&workspace))
-        {
-            return Err(error("workspace_sharing_changed"));
-        }
-        let current:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND state='queued' ORDER BY position,queue_id LIMIT 1 FOR UPDATE").bind(id).bind(session).fetch_optional(&mut *tx).await?;
-        let Some(item) = current else {
-            tx.rollback().await?;
-            return Ok(());
-        };
-        if item["queue_id"] != preview["queue_id"]
-            || item["revision"] != preview["revision"]
-            || item["actor_id"] != preview["actor_id"]
-            || item["actor"]
-                != serde_json::to_value(authorized_actor(access))
-                    .map_err(|_| error("cloud_task_queue_author_changed"))?
-        {
-            return Err(error("cloud_task_queue_author_changed"));
-        }
-        // A stale edit lease is still a review gate. Paused/sleeping machines
-        // retain their queue without creating a lifecycle or allocation action.
-        let paused:bool=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'").bind(id).bind(session).fetch_one(&mut *tx).await?;
-        let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND (e.state IN ('queued','starting','running','waiting-input') OR (e.state='outcome-unknown' AND NOT e.unknown_reviewed)))").bind(id).bind(session).fetch_one(&mut *tx).await?;
-        let handoff = crate::runtime::handoff::fence_tx(&mut tx, id, session, now).await?;
-        if paused
-            || busy
-            || handoff.is_some()
-            || !item["edit_lease_hash"].is_null()
-            || workspace["desired_state"] != "ready"
-        {
-            // Say why the queue holds, so every app shows it next to the
-            // queued messages instead of leaving them silently waiting.
-            let held = if let Some(code) = handoff {
-                Some(code)
-            } else if paused {
-                Some(QUEUE_PAUSED)
-            } else if busy && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut *tx).await? {
-                Some(QUEUE_REVIEW_REQUIRED)
-            } else if workspace["desired_state"] != "ready" {
-                Some(QUEUE_COMPUTER_ASLEEP)
-            } else {
-                None
-            };
-            sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=CASE WHEN $5::text IS NOT NULL THEN $5 WHEN last_error=ANY($6) THEN NULL ELSE last_error END WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).bind(held).bind(&QUEUE_HELD[..]).execute(&mut *tx).await?;
-            tx.commit().await?;
-            return Ok(());
-        }
-        let input = self.open_queue_input(&workspace, session, &item)?;
-        self.verify_launch_assets(
-            &mut tx,
-            required(&workspace, "account_id")?,
-            id,
-            &input.attachments,
-        )
-        .await?;
-        let message = required(&item, "message_id")?;
-        let command = format!(
-            "queue:{}",
-            self.master.digest_api(
-                &context(
-                    required(&workspace, "account_id")?,
-                    id,
-                    session,
-                    "queue-revision",
-                    required(&item, "queue_id")?
-                ),
-                &item["revision"].as_i64().unwrap_or(0).to_string()
-            )
-        );
-        let payload = self
-            .queued_run_tx(&mut tx, &workspace, session, message, &input)
-            .await?;
-        self.task_seal_queued_tx(
-            &mut tx,
-            &workspace,
-            access,
-            &command,
-            session,
-            message,
-            &payload,
-            &input.attachments,
-            None,
-            input.source.as_ref(),
-            now,
-        )
-        .await?;
-        sqlx::query("UPDATE zuse_rust_task_command_queue SET state='claimed',claimed_command_id=$4,updated_at=$5 WHERE workspace_id=$1 AND session_id=$2 AND queue_id=$3 AND state='queued'").bind(id).bind(session).bind(required(&item,"queue_id")?).bind(&command).bind(now).execute(&mut *tx).await?;
-        // Sent: whatever it was waiting for is over.
-        sqlx::query("UPDATE zuse_rust_task_command_drains SET next_attempt_at=$4,last_error=NULL WHERE workspace_id=$1 AND session_id=$2 AND revision=$3").bind(id).bind(session).bind(job["revision"].as_i64().unwrap_or(0)).bind(now+30_000).execute(&mut *tx).await?;
-        tx.commit().await?;
-        self.notify_task_drain();
-        Ok(())
     }
 }

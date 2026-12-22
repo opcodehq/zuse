@@ -12113,6 +12113,7 @@ impl Composer {
                                     model_options,
                                     sandbox: resolved.sandbox,
                                     payer: None,
+                                    plan: None,
                                 })
                             } else {
                                 None

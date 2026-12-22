@@ -1,0 +1,30 @@
+//! One record per message, one way in, one writer per transition
+//! (internal-docs/foundation/one-message-pipeline.md).
+//!
+//! ```text
+//!  accepted ─▶ held(reason) ◀─▶ accepted ─▶ delivered ─▶ started ─▶ finished
+//!     │            │                                        ├────▶ failed
+//!     └────────────┴──▶ cancelled                           ├────▶ cancelled
+//!                                                           └────▶ interrupted
+//! ```
+//!
+//! The queue row is the message and its execution row is the latest attempt.
+//! [`state::state_of`] derives the state from those facts; it is never stored.
+//! Only [`transitions`] writes the two tables' `state` columns, which
+//! [`writers_lint`] checks: liveness, the backstop, Stop, handoff and the
+//! mailbox call it with what they learned.
+use super::*;
+pub(in crate::runtime) use super::task_commands::{authorized_actor, context, error};
+
+mod accept;
+pub(in crate::runtime) mod held;
+mod promote;
+mod read;
+mod state;
+pub(in crate::runtime) mod transitions;
+#[cfg(test)]
+mod writers_lint;
+
+pub(in crate::runtime) use accept::{Accepted, input_of, is_message};
+pub use accept::{NewMessage, Origin};
+pub const MIGRATION: &str = include_str!("../../migrations/0116_message_record.sql");

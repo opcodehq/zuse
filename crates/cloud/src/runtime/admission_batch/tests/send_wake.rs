@@ -87,10 +87,7 @@ async fn send(
     let mut request = run(id, cid, &[], false);
     request.wake = w::WakePolicy::ExplicitResume;
     // The desktop shows server-queued messages, so it asks to queue while waiting.
-    let queue = crate::runtime::task_commands::Submit {
-        queue_while_waiting: true,
-        slack: false,
-    };
+    let queue = crate::runtime::messages::Origin::App;
     control
         .task_command_submit_with(id, access, request, queue, now)
         .await

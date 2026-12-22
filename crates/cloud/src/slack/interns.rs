@@ -1,4 +1,5 @@
 //! Server-owned channel bindings and coordinator delivery. No engine inbox polling.
+use crate::runtime::messages::{NewMessage, Origin};
 use super::*;
 use axum::{
     Json,
@@ -602,29 +603,19 @@ impl Slack {
             .unwrap_or_else(|| format!("{command}-message"));
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         if phase == "enqueue" {
-            let request = wire::Request {
-                command_id: command.clone(),
-                session_id: e.session.clone().ok_or_else(unavailable)?,
-                wake: wire::WakePolicy::ExplicitResume,
-                action: wire::Action::Queue {
-                    queue_id: command.clone(),
-                    message_id: message,
-                    input: wire::Input {
-                        run_selection: None,
-                        text: e.text.clone(),
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        source: None,
-                    },
-                    hold_for_turn_end: false,
-                },
-            };
             runtime
-                .task_command_submit(&workspace, access, request, now())
+                .accept_message(
+                    &workspace,
+                    access,
+                    NewMessage {
+                        session: e.session.clone().ok_or_else(unavailable)?,
+                        command: command.clone(),
+                        id: message,
+                        input: wire::Input::text(e.text.clone()),
+                        origin: Origin::Chat,
+                    },
+                    now(),
+                )
                 .await?;
             self.note(
                 e,

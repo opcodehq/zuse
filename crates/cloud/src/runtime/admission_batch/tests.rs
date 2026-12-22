@@ -62,6 +62,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0102_runtime_canary.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
         include_str!("../../../migrations/0089_member_agent_connections.sql"),
+        include_str!("../../../migrations/0116_message_record.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
@@ -109,7 +110,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     let plan = |id: &str, command: bool| {
         json!({
             "workspaceId":id,"ownerId":"user-test","projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":format!("chat:{id}"),"sessionId":format!("session:{id}"),"branch":format!("task/{id}"),"baseRef":"main","wrappedTranscriptKey":"fixture-ciphertext","idempotencyKey":format!("key:{id}"),"requestConfig":{"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2},"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":"fixture-ciphertext","operationId":format!("allocate:{id}"),"snapshotId":"fixture-snapshot","machineName":format!("machine-{id}"),"storageIncarnationId":format!("disk:{id}"),"sealedBootToken":"fixture-ciphertext","jobId":format!("job:{id}"),"now":now,
-            "initialTaskCommand":{"policyCiphertext":"fixture-ciphertext","sessionCiphertext":"fixture-ciphertext","actorId":"user-test","command":if command {json!({"requestDigest":"fixture-request-digest","envelope":{"fingerprint":"fixture-fingerprint","ciphertext":"fixture-ciphertext"},"envelopeBytes":128,"presentationCiphertext":"fixture-ciphertext","acceptance":{"commandId":format!("launch:{id}"),"durablyAdmitted":true}})}else{Value::Null}}
+            "initialTaskCommand":{"policyCiphertext":"fixture-ciphertext","sessionCiphertext":"fixture-ciphertext","actorId":"user-test","command":if command {json!({"requestDigest":"fixture-request-digest","envelope":{"fingerprint":"fixture-fingerprint","ciphertext":"fixture-ciphertext"},"envelopeBytes":128,"presentationCiphertext":"fixture-ciphertext","messageCiphertext":"fixture-ciphertext","acceptance":{"commandId":format!("launch:{id}"),"durablyAdmitted":true}})}else{Value::Null}}
         })
     };
     let committed = plan("atomic", true);

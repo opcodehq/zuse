@@ -11,13 +11,10 @@
 use super::runtime_outdated::{computer, enqueued, run};
 use super::runtime_updates::{CREDENTIAL, FILE, attach_runtime, attestation, sha};
 use super::*;
-use crate::runtime::task_commands::Submit;
+use crate::runtime::messages::Origin;
 use zuse_protocol::{cloud_runtime_updates as u, cloud_task_commands as w};
 
-const QUEUE: Submit = Submit {
-    queue_while_waiting: true,
-    slack: false,
-};
+const QUEUE: Origin = Origin::App;
 
 async fn queue_page(control: &RuntimeControl, access: &crate::access::Access, id: &str) -> Value {
     control

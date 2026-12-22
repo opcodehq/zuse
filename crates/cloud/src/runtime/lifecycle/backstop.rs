@@ -281,15 +281,19 @@ pub(in crate::runtime) async fn force_sleep_tx(
 /// Mark every turn still recorded as starting, running or waiting for input
 /// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
 /// the next runtime would on its cold start, and tell open apps so each shows
-/// the message for review.
+/// the message was interrupted.
 pub(in crate::runtime) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     now: i64,
 ) -> Result<(), ApiError> {
     let id = row["workspace_id"].as_str().unwrap_or_default();
-    let mut sessions: Vec<String> = sqlx::query_scalar("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown',error_code='runtime-process-lost',unknown_reviewed=false,updated_at=$2 WHERE workspace_id=$1 AND state IN('starting','running','waiting-input') RETURNING session_id")
-        .bind(id).bind(now).fetch_all(&mut **tx).await?;
+    use crate::runtime::messages::transitions::{Lost, lost_tx};
+    let mut sessions: Vec<String> = lost_tx(&mut **tx, id, Lost::ProcessGone, now)
+        .await?
+        .into_iter()
+        .map(|(_, session)| session)
+        .collect();
     sessions.sort();
     sessions.dedup();
     if let Some(owner) = row["account_id"].as_str() {
@@ -299,7 +303,7 @@ pub(in crate::runtime) async fn settle_lost_turns_tx(
         }
     }
     if !sessions.is_empty() {
-        tracing::warn!(workspace = %id, conversations = sessions.len(), "Cloud turn lost with its runtime; waiting for review");
+        tracing::warn!(workspace = %id, conversations = sessions.len(), "Cloud turn interrupted with its runtime");
     }
     Ok(())
 }
