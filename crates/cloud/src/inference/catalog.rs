@@ -18,6 +18,12 @@ pub struct Model {
     /// cover it never see it, and it never falls back to credits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_only: bool,
+    /// The upstream model views images. Only these models accept inline
+    /// images (data URLs); every other model's requests carry a text note in
+    /// place of each image, written by the computer. Off unless the operator
+    /// marks the model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images: bool,
 }
 impl Model {
     /// The picker's row. `unlimited`: the account's plan covers it.
@@ -125,21 +131,33 @@ pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model
     {
         return Err(ApiError::bad_request("unsupported_inference_reasoning"));
     }
-    fn media(value: &Value) -> bool {
+    // An inline image is allowed only for a model marked as viewing images,
+    // and only as a data URL: the upstream never fetches a URL for us.
+    fn media(value: &Value, images: bool) -> bool {
         match value {
             Value::Object(o) => {
-                o.get("type").and_then(Value::as_str).is_some_and(|s| {
-                    matches!(
-                        s,
-                        "input_image" | "input_audio" | "input_file" | "item_reference"
-                    )
-                }) || o.values().any(media)
+                o.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| match s {
+                        "input_image" => {
+                            !images
+                                || !o
+                                    .get("image_url")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|url| url.starts_with("data:image/"))
+                        }
+                        "input_audio" | "input_file" | "item_reference" => true,
+                        _ => false,
+                    })
+                    || o.values().any(|v| media(v, images))
             }
-            Value::Array(a) => a.iter().any(media),
+            Value::Array(a) => a.iter().any(|v| media(v, images)),
             _ => false,
         }
     }
-    if media(&body["input"]) || !(body["input"].is_array() || body["input"].is_string()) {
+    if media(&body["input"], model.images)
+        || !(body["input"].is_array() || body["input"].is_string())
+    {
         return Err(ApiError::bad_request("unsupported_inference_input"));
     }
     if let Some(tools) = body.get("tools") {

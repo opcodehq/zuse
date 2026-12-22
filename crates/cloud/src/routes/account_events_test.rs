@@ -207,7 +207,6 @@ async fn real_account_socket_replays_scoped_events_and_revokes_private_history_w
         store,
         identity: identity.clone(),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["team".into()]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };

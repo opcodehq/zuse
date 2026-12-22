@@ -91,6 +91,9 @@ pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
         "intern_automation" | "intern_slack" | "intern_discord" | "team_memory" => return false,
         _ => {}
     }
+    if sends_email(tool, input) {
+        return true;
+    }
     use zuse_protocol::permission::PermissionAction::*;
     match zuse_protocol::permission::PermissionAction::from_tool_input(tool, input) {
         Command { command } => hard_no_command(&command),
@@ -136,6 +139,79 @@ fn changes_the_intern(action: &InternAction) -> bool {
     }
 }
 
+/// Whether this call sends an email out: an outside tool on a mail service
+/// (or named for email) whose action sends, replies or forwards. It is reached
+/// through the Zuse `mcp_call` (`server`, `tool`) or `plugins_call`
+/// (`address` `service/action`), or called directly as an MCP tool
+/// (`mcp__<server>__<tool>`). Reading, searching and drafting mail run freely
+/// (owner rule: Interns ask only for emails out, pushes to main and
+/// irreversible actions).
+fn sends_email(tool: &str, input: &Value) -> bool {
+    let name = tool.rsplit(':').next().unwrap_or(tool);
+    let bare = zuse_tool(tool);
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
+    let (service, action) = match bare {
+        "mcp_call" if !name.starts_with("mcp__") || name.starts_with("mcp__zuse__") => {
+            (text("server").to_owned(), text("tool").to_owned())
+        }
+        "plugins_call" if !name.starts_with("mcp__") || name.starts_with("mcp__zuse__") => {
+            let address = text("address");
+            match address.rsplit_once('/') {
+                Some((service, action)) => (service.to_owned(), action.to_owned()),
+                None => (String::new(), address.to_owned()),
+            }
+        }
+        _ => match name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+        {
+            Some((server, tool)) if server != "zuse" => (server.to_owned(), tool.to_owned()),
+            _ => return false,
+        },
+    };
+    let words = |text: &str| -> Vec<String> {
+        let mut spaced = String::new();
+        let mut previous_lower = false;
+        for c in text.chars() {
+            if c.is_ascii_uppercase() && previous_lower {
+                spaced.push(' ');
+            }
+            previous_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            spaced.push(if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            });
+        }
+        spaced.split_whitespace().map(str::to_owned).collect()
+    };
+    let mail = |word: &str| {
+        matches!(
+            word,
+            "mail"
+                | "email"
+                | "emails"
+                | "gmail"
+                | "outlook"
+                | "smtp"
+                | "sendgrid"
+                | "mailgun"
+                | "postmark"
+                | "mailchimp"
+        ) || word.ends_with("mail")
+    };
+    let action_words = words(&action);
+    let sends = action_words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "send" | "sends" | "reply" | "replyall" | "forward" | "deliver" | "sendmail"
+        )
+    });
+    let on_mail =
+        words(&service).iter().any(|word| mail(word)) || action_words.iter().any(|word| mail(word));
+    sends && on_mail
+}
+
 fn strings(value: &Value) -> Vec<&str> {
     match value {
         Value::String(text) => vec![text],
@@ -176,7 +252,9 @@ fn program_asks(program: &str, args: &[&str]) -> bool {
             .windows(2)
             .any(|w| w[0] == "of" && w[1].starts_with("/dev/")),
         "git" => pushes_to_main_or_forces(args),
-        "gh" => starts(&["repo", "delete"]),
+        // Merging a pull request lands it on the shared branch: a push to
+        // main by another road.
+        "gh" => starts(&["repo", "delete"]) || starts(&["pr", "merge"]),
         "rm" => {
             args.iter().any(|arg| {
                 (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
@@ -243,7 +321,6 @@ mod tests {
             "git push -u origin fix/seo-titles",
             "git -C /code/shop push origin HEAD:refs/heads/fix",
             "gh pr create --draft --title 'Fix titles'",
-            "gh pr merge 12 --squash",
             "gh pr checks 12",
             "cargo test -p api",
             "npm install",
@@ -270,6 +347,8 @@ mod tests {
             "git -C /code/shop push --force origin fix:main",
             "git push --force",
             "gh repo delete opcodehq/zuse",
+            "gh pr merge 12 --squash",
+            "cd app && gh pr merge --auto --merge",
             "rm -rf ~/code",
             "rm -fr /home/someone",
             "rm -rf /",
@@ -346,7 +425,8 @@ mod tests {
             "claude:mcp__zuse__intern_command",
             &json!({"commandId":"one","internId":"board","action":{"type":"delete"}})
         ));
-        assert!(!asks_owner(
+        // Emails out ask, through every road an agent has to a mail tool.
+        assert!(asks_owner(
             "zuse:mcp_call",
             &json!({"server":"mail","tool":"send"})
         ));
@@ -359,5 +439,73 @@ mod tests {
             "zuse:write_file",
             &json!({"path":"app/.env","content":"x"})
         ));
+    }
+
+    /// Owner rule (ZUSE-298): emails out ask, whichever road the agent takes
+    /// to a mail tool; reading, searching and drafting mail, and other
+    /// services' sends (Slack, a webhook), run freely.
+    #[test]
+    fn an_email_out_asks_and_reading_mail_does_not() {
+        for (tool, input) in [
+            ("zuse:mcp_call", json!({"server":"mail","tool":"send"})),
+            (
+                "zuse:mcp_call",
+                json!({"server":"gmail","tool":"send_message"}),
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"google","tool":"sendEmail"}),
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"outlook","tool":"reply_all"}),
+            ),
+            (
+                "claude:mcp__zuse__mcp_call",
+                json!({"server":"mail","tool":"forward"}),
+            ),
+            (
+                "zuse:plugins_call",
+                json!({"address":"mail/send","arguments":{"to":"a@b.test"}}),
+            ),
+            (
+                "claude:mcp__zuse__plugins_call",
+                json!({"address":"sendgrid/send","arguments":{}}),
+            ),
+            ("claude:mcp__gmail__send_email", json!({"to":"a@b.test"})),
+            ("codex:mcp__resend__send_email", json!({"to":"a@b.test"})),
+        ] {
+            assert!(asks_owner(tool, &input), "{tool} {input}");
+        }
+        for (tool, input) in [
+            (
+                "zuse:mcp_call",
+                json!({"server":"gmail","tool":"search_messages"}),
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"mail","tool":"create_draft"}),
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"slack","tool":"send_message"}),
+            ),
+            (
+                "zuse:mcp_call",
+                json!({"server":"linear","tool":"create_issue"}),
+            ),
+            (
+                "zuse:plugins_call",
+                json!({"address":"mail/list","arguments":{}}),
+            ),
+            ("claude:mcp__gmail__read_thread", json!({"id":"t1"})),
+            ("claude:mcp__slack__send_message", json!({"text":"hi"})),
+            (
+                "claude:mcp__zuse__intern_slack",
+                json!({"action":"post","text":"send an email"}),
+            ),
+        ] {
+            assert!(!asks_owner(tool, &input), "{tool} {input}");
+        }
     }
 }

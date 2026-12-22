@@ -345,6 +345,9 @@ async fn a_intern_thread_computer_runs_on_its_interns_policy() {
     )
     .await;
     assert_eq!(prompts, 0);
+    // Merging a pull request lands it on main: the owner decides (ZUSE-298).
+    let (prompts, replies, _) = thread("cmd:gh pr merge 12 --squash".into()).await;
+    assert_eq!((prompts, replies), (2, vec!["No".into(), "No".into()]));
     // A push to main goes to the owner, never silently either way.
     for command in ["git push origin main", "git push --force origin fix"] {
         let (prompts, replies, _) = thread(format!("cmd:{command}")).await;

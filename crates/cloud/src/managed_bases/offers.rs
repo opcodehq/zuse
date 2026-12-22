@@ -125,7 +125,13 @@ fn offers(
     for (agent, mut catalog) in source.harnesses {
         let harness = catalog.id;
         if let Some(models) = live.get(agent.as_str()) {
-            catalog.merge_live(models.clone());
+            if zuse_protocol::cloud_catalog::advertises_own_models(harness) {
+                // Shown exactly as the local picker shows it. Computers
+                // still accept older ids through their policy's merge.
+                catalog.models = models.clone();
+            } else {
+                catalog.merge_live(models.clone());
+            }
         }
         if native && matches!(agent, AgentId::Codex | AgentId::Grok) {
             // Subscription models run in Zuse's own harness but stay paid
@@ -315,6 +321,65 @@ mod tests {
             .unwrap();
         let ids: Vec<_> = credits.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["managed/z-ai/glm-5.3"]);
+    }
+
+    /// The base's curated Antigravity catalog, as releases ship it.
+    pub(crate) fn curated_antigravity() -> CloudAgentModels {
+        serde_json::from_str(include_str!(
+            "../../../../infra/cloud/managed-base-antigravity-catalog.json"
+        ))
+        .unwrap()
+    }
+
+    /// Prod 2026-12-21: the cloud picker's Antigravity section listed only
+    /// the base's two curated models; the same account listed Gemini 4 Neon
+    /// locally. Once its computer reported what agy advertises, the cloud
+    /// offer lists exactly the local list.
+    #[test]
+    fn an_antigravity_offer_lists_what_the_local_picker_lists() {
+        let local = crate::connections::advertised::local_antigravity_list();
+        assert!(local.iter().any(|m| m.id == "gemini-4-neon"));
+        let source = || Source {
+            harnesses: vec![(AgentId::Antigravity, curated_antigravity())],
+            credits: None,
+        };
+        let conns = [connection(
+            AgentId::Antigravity,
+            "g1",
+            ConnectionOwner::Member,
+        )];
+        let antigravity = |offers: Offers| {
+            offers
+                .offers
+                .into_iter()
+                .find(|o| o.agent == HarnessId::Antigravity)
+                .unwrap()
+        };
+        let before = antigravity(offers(source(), &conns, &BTreeMap::new(), false));
+        let ids: Vec<_> = before.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["gemini-3.7-flash", "gemini-3.1-pro"],
+            "curated until a report"
+        );
+
+        let live = BTreeMap::from([("antigravity", local.clone())]);
+        let after = antigravity(offers(source(), &conns, &live, false));
+        assert_eq!(after.models, local);
+        let neon = after
+            .models
+            .iter()
+            .find(|m| m.id == "gemini-4-neon")
+            .unwrap();
+        assert_eq!(neon.label, "Gemini 4 Neon");
+        assert_eq!(
+            neon.reasoning_levels,
+            [
+                zuse_protocol::ReasoningLevel::Low,
+                zuse_protocol::ReasoningLevel::High
+            ]
+        );
+        assert_eq!(after.default_model.as_deref(), Some("gemini-3.7-flash"));
     }
 
     #[test]

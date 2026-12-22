@@ -25,6 +25,20 @@
 //! an open chat with no reconnect strip; a Slack-started chat. Run them
 //! against a branch with `scripts/real-usage-check.sh <ref>`.
 //!
+//! 11. The same Intern in a team workspace (`team_intern`): the workspace
+//!     switcher picks the staging team, a cloud Intern starts and asks, and
+//!     then a queued message's Send next, an image message, a model change
+//!     and the Interns icon all work with no error notice on screen.
+//!
+//! Flows 12-17 are the owner's everyday scenarios (`owner_scenarios`):
+//! 12. a cloud chat's model changed mid-chat, the next turn running on it;
+//! 13. the same on a cloud Intern after its kickoff;
+//! 14. a message steered into a running turn is delivered into it;
+//! 15. an Intern's question answered while its computer sleeps: accepted,
+//!     the computer wakes and the Intern replies;
+//! 16. the model picker on a sleeping computer lists models and takes one;
+//! 17. a queued message goes with Send next exactly once, no stale revision.
+//!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
 //! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API, and
@@ -40,7 +54,9 @@ use std::time::{Duration, Instant};
 mod cloud_chat;
 mod everyday;
 mod intern;
+mod owner_scenarios;
 mod settings_flows;
+mod team_intern;
 
 const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
 /// The staging account the gate signs in as, and its Cloud project.
@@ -411,7 +427,13 @@ impl Gate<'_> {
                 })
             },
         )?;
-        // Interns are an experiment the account turns on in Settings.
+        self.enable_interns()
+    }
+
+    /// Interns are an experiment each workspace turns on in Settings: turn
+    /// them on for the workspace in front.
+    pub(super) fn enable_interns(&mut self) -> Result<(), String> {
+        let state = self.state.clone();
         let scope = self
             .cx
             .update(|_, cx| state.read(cx).experiment_scope())
@@ -627,4 +649,63 @@ fn flow_9_deploy_shows_no_reconnect(cx: &mut TestAppContext) {
 #[gpui::test]
 fn flow_10_slack_started_chat(cx: &mut TestAppContext) {
     run("10 Slack-started chat", cx, everyday::slack_started_chat);
+}
+
+#[gpui::test]
+fn flow_11_team_intern(cx: &mut TestAppContext) {
+    run("11 Team Intern", cx, team_intern::team_intern);
+}
+
+#[gpui::test]
+fn flow_12_cloud_chat_model_change(cx: &mut TestAppContext) {
+    run(
+        "12 Cloud chat model change",
+        cx,
+        owner_scenarios::cloud_chat_model_change,
+    );
+}
+
+#[gpui::test]
+fn flow_13_intern_model_change(cx: &mut TestAppContext) {
+    run(
+        "13 Cloud Intern model change",
+        cx,
+        owner_scenarios::intern_model_change,
+    );
+}
+
+#[gpui::test]
+fn flow_14_steer_running_turn(cx: &mut TestAppContext) {
+    run(
+        "14 Steer a running turn",
+        cx,
+        owner_scenarios::steer_running_turn,
+    );
+}
+
+#[gpui::test]
+fn flow_15_intern_answer_while_asleep(cx: &mut TestAppContext) {
+    run(
+        "15 Intern question answered while asleep",
+        cx,
+        owner_scenarios::intern_answer_while_asleep,
+    );
+}
+
+#[gpui::test]
+fn flow_16_models_while_asleep(cx: &mut TestAppContext) {
+    run(
+        "16 Model list on a sleeping computer",
+        cx,
+        owner_scenarios::models_while_asleep,
+    );
+}
+
+#[gpui::test]
+fn flow_17_queue_send_next_once(cx: &mut TestAppContext) {
+    run(
+        "17 Queue Send next once",
+        cx,
+        owner_scenarios::queue_send_next_once,
+    );
 }

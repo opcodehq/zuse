@@ -118,7 +118,7 @@ async fn grant_fixture() -> GrantFixture {
     );
     let identity = Arc::new(MembershipGate(AtomicBool::new(false)));
     control
-        .configure_scope_authority(identity.clone(), None, vec!["team".into()])
+        .configure_scope_authority(identity.clone(), None, true)
         .unwrap();
     let rsa = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
     let public=json!({"kty":"RSA","n":B64.encode(rsa.n().to_bytes_be()),"e":B64.encode(rsa.e().to_bytes_be())}).to_string();

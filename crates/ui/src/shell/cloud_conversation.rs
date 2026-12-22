@@ -112,9 +112,17 @@ pub(super) fn resolve_cloud_harness(
 }
 
 fn prompt_tab_title(prompt: &str) -> Option<String> {
-    let display = zuse_protocol::file_mentions::mention_display_text(prompt);
+    let task = zuse_protocol::presentation::intern_threads::without_delegation_header(prompt);
+    let display = zuse_protocol::file_mentions::mention_display_text(task);
     let first_line = display.trim().lines().next()?;
     Some(first_line.chars().take(60).collect())
+}
+
+/// A saved cloud title as a tab shows it: a delegated thread's title named
+/// from its header (before servers stripped it) shows nothing of it.
+fn saved_tab_title(title: &str) -> Option<String> {
+    let task = zuse_protocol::presentation::intern_threads::without_delegation_header(title);
+    (!task.trim().is_empty()).then(|| zuse_protocol::file_mentions::mention_display_text(task))
 }
 
 /// Whether the agent has replied (with text) after the latest user message.
@@ -490,8 +498,7 @@ impl CloudConversation {
             .is_some_and(|first| first != target.initial_session);
         let title = config["title"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(zuse_protocol::file_mentions::mention_display_text)
+            .and_then(saved_tab_title)
             .or_else(|| first_message.as_deref().and_then(prompt_tab_title));
         let title_is_placeholder = title.is_none();
         let title = title.unwrap_or_else(|| if added { "New chat" } else { "Cloud chat" }.into());
@@ -1205,6 +1212,7 @@ impl CloudConversation {
             .find(|chat| chat.id == self.target.initial_session)?
             .title
             .as_deref()
+            .map(zuse_protocol::presentation::intern_threads::without_delegation_header)
             .filter(|title| !title.trim().is_empty())
     }
 
@@ -1869,12 +1877,42 @@ impl CloudConversation {
     pub(super) fn gate_live(&self, cx: &App) -> bool {
         self.live_connected(cx)
     }
+    /// The chat reads its computer as asleep.
+    pub(super) fn gate_asleep(&self, cx: &App) -> bool {
+        self.availability(cx).sleeping()
+    }
+    /// The computer menu's Sleep, as a person chooses it.
+    pub(super) fn gate_request_sleep(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CloudConversationEvent::Sleep);
+    }
     pub(super) fn gate_availability(&self, cx: &App) -> String {
         let availability = self.availability(cx);
         format!(
             "lifecycle={:?} tools={:?} failure={:?}",
             availability.lifecycle, availability.tools, availability.failure
         )
+    }
+    /// Read the saved history again, as opening the chat does: the answer
+    /// carries the server's record of this conversation.
+    pub(super) fn gate_reread_history(&mut self, cx: &mut Context<Self>) {
+        self.refresh_history(cx);
+    }
+    /// A fresh history read has been applied and none is running or owed.
+    pub(super) fn gate_history_settled(&self) -> bool {
+        self.history.fresh_received && self.history_read.is_none() && !self.read_again
+    }
+    /// The model in this chat's settings, which seed its composer, and the
+    /// model in the server's record of the conversation as the last history
+    /// read listed it (`registeredConversations`).
+    pub(super) fn gate_models(&self) -> (Option<String>, Option<String>) {
+        let settings = self.config["model"].as_str().map(str::to_owned);
+        let server = self
+            .registered
+            .iter()
+            .find(|chat| chat.id == self.target.initial_session)
+            .and_then(|chat| chat.config.as_ref())
+            .and_then(|config| config.model.clone());
+        (settings, server)
     }
 }
 

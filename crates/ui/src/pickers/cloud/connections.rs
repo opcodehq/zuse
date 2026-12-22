@@ -309,6 +309,11 @@ impl ConnectionChoices {
         known
     }
 
+    /// The connection last picked for `harness` in the current scope, if any.
+    pub(super) fn remembered(&self, harness: HarnessId) -> Option<String> {
+        self.agents.get(&harness).cloned()
+    }
+
     pub(super) fn resolve(
         &mut self,
         context: &Value,

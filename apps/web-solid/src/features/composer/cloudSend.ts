@@ -57,6 +57,105 @@ export const queueParams = (id: Identity, text: string, selection: RunSelection,
   chatId: id.chatId, commandId: id.commandId, queueId: id.commandId, messageId: id.messageId, text, runSelection: selection, attachments, holdForTurnEnd: true,
 });
 
+const ASSET_PREFIX = "cloud-asset://";
+function decodeAssetRef(ref: string): Record<string, unknown> | null {
+  if (!ref.startsWith(ASSET_PREFIX)) return null;
+  const encoded = ref.slice(ASSET_PREFIX.length).split("/")[0];
+  if (!encoded || encoded.length > 4096) return null;
+  try {
+    const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function partitionAttachments(refs: string[]): { assets: Record<string, unknown>[]; computerFiles: string[] } {
+  const assets: Record<string, unknown>[] = [];
+  const computerFiles: string[] = [];
+  for (const ref of refs) {
+    const asset = decodeAssetRef(ref);
+    if (asset) assets.push(asset);
+    else if (ref.startsWith("/")) computerFiles.push(ref);
+  }
+  return { assets, computerFiles };
+}
+
+/**
+ * Typed `CLOUD_TASK_COMMAND` request (`zuse_protocol::cloud_task_commands::Request`)
+ * sent directly to server admission, bypassing `task_commands::normalize()`.
+ */
+export function taskCommandRequest(
+  id: Identity,
+  kind: SendKind,
+  text: string,
+  prompt: string,
+  selection: RunSelection,
+  attachments: string[] = [],
+): Record<string, unknown> {
+  const { assets, computerFiles } = partitionAttachments(attachments);
+  if (kind === "queue") {
+    return {
+      commandId: id.commandId,
+      sessionId: id.chatId,
+      wake: "preserve-sleep",
+      action: {
+        type: "queue",
+        queueId: id.commandId,
+        messageId: id.messageId,
+        holdForTurnEnd: true,
+        input: {
+          runSelection: selection,
+          text,
+          attachments: assets,
+          computerFiles,
+          fileRefs: [],
+          skillRefs: [],
+          annotations: [],
+          asGoal: false,
+        },
+      },
+    };
+  }
+  if (kind === "steer") {
+    return {
+      commandId: id.commandId,
+      sessionId: id.chatId,
+      wake: "preserve-sleep",
+      action: {
+        type: "submit",
+        messageId: id.messageId,
+        payload: { kind: "steer", prompt, messageId: id.messageId },
+        attachments: [],
+      },
+    };
+  }
+  return {
+    commandId: id.commandId,
+    sessionId: id.chatId,
+    wake: "explicit-resume",
+    action: {
+      type: "submit",
+      messageId: id.messageId,
+      payload: {
+        kind: "run",
+        messageId: id.messageId,
+        request: {
+          prompt,
+          ...selection,
+          cwd: ".",
+          autoApprove: selection.sandbox === "danger-full-access",
+          resume: null,
+          attachments: computerFiles,
+        },
+      },
+      attachments: assets,
+    },
+  };
+}
+
 /** The revision a queue change names. Hosts other than the cloud keep none. */
 export const rowRevision = (row: { revision?: unknown } | null | undefined): { revision?: number } =>
   typeof row?.revision === "number" && row.revision > 0 ? { revision: row.revision } : {};

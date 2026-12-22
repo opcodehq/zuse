@@ -1534,7 +1534,7 @@ impl Tools {
         });
         all.push(ToolDef {
             name: "intern_slack",
-            description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
+            description: "Read and post in Slack. channels lists your linked channels plus other channels the bot can read. read lists recent messages (omit channel to read all linked channels, or pass a channel id to read any channel the bot is in; since in ms leaves out older conversations). thread reads one conversation by its first message's ts. post sends a message as you in a linked channel (pass channel when linked to multiple channels; pass thread to reply). To attach images or documents (for example a rendered card image) pass their absolute paths in files: up to 10 png, jpg, gif, webp, pdf, txt, md, csv, json, log, docx, xlsx or pptx files of at most 25 MB each, uploaded from this computer straight to Slack. If Slack can't take the files the text still posts and says so. Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 unanswered posts in a channel posting pauses there until someone replies or mentions you.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["internId","action"],
@@ -1544,7 +1544,8 @@ impl Tools {
                     "channel":{"type":"string","description":"Channel id (or name). Required for post when linked to multiple channels; optional for read/thread."},
                     "since":{"type":"integer"},
                     "thread":{"type":"string","description":"A message's ts."},
-                    "text":{"type":"string","maxLength":12000}
+                    "text":{"type":"string","maxLength":12000},
+                    "files":{"type":"array","maxItems":10,"items":{"type":"string"},"description":"Absolute paths of files to attach to a post."}
                 }
             }),
         });
@@ -1684,7 +1685,8 @@ impl Tools {
             | crate::publications::CONFIGURE_PREVIEW
             | crate::publications::PUBLISH
             | crate::publications::LIST
-            | crate::publications::UNPUBLISH => {
+            | crate::publications::UNPUBLISH
+            | crate::publications::SET_VISIBILITY => {
                 if !self.has(name) {
                     return Err("Preview and publishing tools require a cloud chat".into());
                 }
@@ -3206,6 +3208,7 @@ mod tests {
             serde_json::json!({"internId":"z","action":"read","since":1}),
             serde_json::json!({"internId":"z","action":"thread","thread":"1.2"}),
             serde_json::json!({"internId":"z","action":"post","text":"hi"}),
+            serde_json::json!({"internId":"z","action":"post","text":"hi","files":["/tmp/card.png"]}),
         ] {
             serde_json::from_value::<InternSlackAction>(args).unwrap();
         }
@@ -3559,6 +3562,7 @@ mod tests {
             ("publish_output", methods::PUBLISH_OUTPUT),
             ("list_publications", methods::LIST_PUBLICATIONS),
             ("unpublish_output", methods::UNPUBLISH_OUTPUT),
+            ("set_output_visibility", methods::SET_OUTPUT_VISIBILITY),
         ] {
             assert!(tools.has(name));
             let response = tools
@@ -3573,9 +3577,19 @@ mod tests {
             Origin::default(),
         )))
         .with_cloud_computers(true);
+        // The computer learns which chat (and so which Intern) asked.
+        assert_eq!(capture.0.lock().unwrap()[1].1["chatId"], "chat");
+        assert_eq!(capture.0.lock().unwrap()[4].1["chatId"], "chat");
         assert!(!outside.has("publish_output"));
+        assert!(!outside.has("set_output_visibility"));
         assert!(outside.call("publish_output", json!({})).await.is_err());
-        assert_eq!(capture.0.lock().unwrap().len(), 4);
+        assert!(
+            outside
+                .call("set_output_visibility", json!({}))
+                .await
+                .is_err()
+        );
+        assert_eq!(capture.0.lock().unwrap().len(), 5);
     }
 
     #[tokio::test]

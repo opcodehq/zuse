@@ -912,7 +912,7 @@ impl Engine {
                 used_tokens: prompt::estimate(&messages),
                 window_tokens: limits.usable,
             });
-            self.reserve().await?;
+            crate::broker::reserve(self).await?;
             let item_id = id();
             let host = self.0.host.clone();
             let completed_item = item_id.clone();
@@ -1560,7 +1560,7 @@ impl Engine {
             let prefix = prompt::render(&agent.history[..covered], agent.checkpoint.as_ref());
             let mut best: Option<(String, u64)> = None;
             for attempt in 0..2 {
-                self.reserve().await?;
+                crate::broker::reserve(self).await?;
                 let mut messages = prefix.clone();
                 messages.push(Message::text(Role::User, format!(
                     "Summarize this context for continuation in at most {} tokens. Preserve the original task, requirements, decisions, unresolved work, instructions, paths, and tool outcomes. Do not claim pending work is complete. Omit raw tool output and repetition. {}",

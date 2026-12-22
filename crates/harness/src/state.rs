@@ -80,6 +80,10 @@ impl Message {
 pub struct Image {
     pub media_type: String,
     pub data: String,
+    /// Where the attachment is saved on the computer, so a model that cannot
+    /// view images is told where to find it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mail {
@@ -94,11 +98,13 @@ impl Mail {
             return Message::text(Role::User, self.text.clone());
         }
         let mut content = vec![json!({"type":"text","text":self.text})];
-        content.extend(
-            self.images
-                .iter()
-                .map(|i| json!({"type":"image","image":i.data,"mediaType":i.media_type})),
-        );
+        content.extend(self.images.iter().map(|i| {
+            let mut part = json!({"type":"image","image":i.data,"mediaType":i.media_type});
+            if let Some(path) = &i.path {
+                part["path"] = json!(path);
+            }
+            part
+        }));
         Message {
             role: Role::User,
             content: Value::Array(content).into(),

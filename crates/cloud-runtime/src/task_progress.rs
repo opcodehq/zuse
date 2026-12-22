@@ -1,5 +1,6 @@
 //! A durable factual progress outbox; never a command replay mechanism.
 use crate::Authority;
+use crate::mailbox::Start;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -39,10 +40,21 @@ pub struct Publisher {
     background_live: AtomicBool,
 }
 impl Publisher {
+    /// Open after a cold start: see [`Self::open_with`].
     pub fn open(
         database: &Path,
         boot: &CloudRuntimeBootstrap,
         core: &Arc<EngineCore>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with(database, boot, core, Start::Cold)
+    }
+    /// Open the outbox for a process that began with `start`, settling the
+    /// commands an earlier process left unfinished.
+    pub fn open_with(
+        database: &Path,
+        boot: &CloudRuntimeBootstrap,
+        core: &Arc<EngineCore>,
+        start: Start,
     ) -> Result<Arc<Self>> {
         ensure!(
             boot.extra.get("commandAdmissionVersion") == Some(&json!(2)),
@@ -75,16 +87,65 @@ impl Publisher {
         // An admission ACK is not proof of execution. A cold process may have
         // died with an admitted local queue entry, so retire that entry before
         // recording uncertainty; opening the preparation gate must never replay it.
-        let stale: Vec<(String, String, String)> = {
-            let mut rows = db.prepare("SELECT command_id,session_id,fingerprint FROM zuse_task_execution_progress WHERE workspace_id=?1 AND generation=?2 AND disk=?3 AND process_nonce<>?4 AND state IN ('starting','running','waiting-input')")?;
+        let lost: Vec<(String, String, String, Option<String>, String)> = {
+            let mut rows = db.prepare("SELECT command_id,session_id,fingerprint,message_id,state FROM zuse_task_execution_progress WHERE workspace_id=?1 AND generation=?2 AND disk=?3 AND process_nonce<>?4 AND state IN ('starting','running','waiting-input')")?;
             let collected = rows
                 .query_map(
                     params![out.workspace, out.generation, out.disk, PROCESS.as_str()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )?
                 .collect::<rusqlite::Result<_>>()?;
             collected
         };
+        // A turn waiting for the answer to a question the runtime update
+        // carried is not lost: it still waits, and its answer resumes it
+        // under the same message. This process owns it now.
+        let (carried, stale): (Vec<_>, Vec<_>) =
+            lost.into_iter()
+                .partition(|(_, session, _, message, state)| {
+                    state == "waiting-input"
+                        && message.is_some()
+                        && core.chat_runtime.carried_question_message(session).as_ref()
+                            == message.as_ref()
+                });
+        for (command, ..) in &carried {
+            db.execute(
+                "UPDATE zuse_task_execution_progress SET process_nonce=?2 WHERE command_id=?1",
+                params![command, PROCESS.as_str()],
+            )?;
+        }
+        let stale: Vec<(String, String, String)> = stale
+            .into_iter()
+            .map(|(command, session, fingerprint, ..)| (command, session, fingerprint))
+            .collect();
+        // After a planned update swap the previous process closed execution
+        // before it stopped, so a command it admitted that no drain claimed
+        // never reached an agent. It is carried, and runs once here, instead
+        // of ending "outcome unknown" with no reply (ZUSE-303). A claimed
+        // command keeps the quarantine: its agent may have started it.
+        let (carried, stale): (Vec<_>, Vec<_>) = if start == Start::AfterUpdateSwap {
+            let mut carried = Vec::new();
+            let mut lost = Vec::new();
+            for row in stale {
+                if carried_across_swap(&db, core, &row)? {
+                    carried.push(row);
+                } else {
+                    lost.push(row);
+                }
+            }
+            (carried, lost)
+        } else {
+            (Vec::new(), stale)
+        };
+        for (command, session, _) in &carried {
+            db.execute(
+                "UPDATE zuse_task_execution_progress SET process_nonce=?2 WHERE command_id=?1",
+                params![command, PROCESS.as_str()],
+            )?;
+            // Open its conversation so the first drain after preparation runs it.
+            core.chat_runtime.reopen(session)?;
+            tracing::info!(%command, "Message admitted before an update swap is carried");
+        }
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
                 core.chat_runtime
@@ -550,6 +611,46 @@ fn renewal_fence(error: &anyhow::Error) -> bool {
         })
 }
 
+/// Whether a command the previous process admitted is carried across a
+/// planned update swap: nothing claimed it, and its admission either stands
+/// (queued here, acknowledged applied) or is replayed by the mailbox (its
+/// receipt has no acknowledgment yet).
+fn carried_across_swap(
+    db: &Connection,
+    core: &EngineCore,
+    (command, session, fingerprint): &(String, String, String),
+) -> Result<bool> {
+    if core.workspace.chat(session)?.is_none()
+        || !core.chat_runtime.unclaimed(session, command, fingerprint)?
+    {
+        return Ok(false);
+    }
+    let receipt: Option<Option<String>> = match db
+        .query_row(
+            "SELECT acknowledgment FROM zuse_cloud_command_receipts WHERE command_id=?1",
+            [command],
+            |row| row.get(0),
+        )
+        .optional()
+    {
+        Ok(receipt) => receipt,
+        // No receipt table: nothing was ever delivered through the mailbox.
+        Err(_) => None,
+    };
+    Ok(match receipt {
+        Some(None) => true,
+        Some(Some(ack)) => {
+            serde_json::from_str::<Value>(&ack)
+                .ok()
+                .and_then(|ack| ack.get("state").and_then(Value::as_str).map(str::to_owned))
+                .as_deref()
+                == Some("applied")
+                && core.chat_runtime.admitted(session, command, fingerprint)?
+        }
+        None => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,6 +850,242 @@ mod tests {
             ),
             "older immutable report remains ordered before uncertainty"
         );
+        reopened.shutdown().await;
+    }
+    /// The previous process registered and admitted `command`, then an
+    /// update swap replaced it. `ack`: the receipt its mailbox saved (`None`:
+    /// still admitting). `claimed`: a drain marked it processed (the swap
+    /// fell between drain and turn start).
+    async fn swapped_after_admission(
+        dir: &Path,
+        ack: Option<&str>,
+        claimed: bool,
+    ) -> (Arc<EngineCore>, Arc<Publisher>) {
+        let core = setup(dir).await;
+        let database = EngineProfile::legacy_personal(dir, "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        let payload = payload(dir);
+        progress.register(&payload, "hmac-sha256:fixture").unwrap();
+        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
+        core.chat_runtime
+            .admit("session", entry, None)
+            .await
+            .unwrap();
+        let db = progress.connect().unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_cloud_command_receipts (command_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,storage_incarnation_id TEXT NOT NULL,fingerprint TEXT NOT NULL,envelope TEXT NOT NULL,lease_json TEXT NOT NULL,acknowledgment TEXT,delivered INTEGER NOT NULL DEFAULT 0);").unwrap();
+        db.execute(
+            "INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,session_id,storage_incarnation_id,fingerprint,envelope,lease_json,acknowledgment,delivered) VALUES('command','task','session','disk','fixture','{}','{}',?1,1)",
+            [ack.map(|state| json!({"commandId":"command","leaseToken":"lease","fingerprint":"fixture","state":state}).to_string())],
+        )
+        .unwrap();
+        if claimed {
+            db.execute(
+                "INSERT INTO processed_commands(command_id,processed_at) VALUES('command',1)",
+                [],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "UPDATE zuse_task_execution_progress SET process_nonce='swapped-out-process'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        core.shutdown().await;
+        drop(core);
+        drop(progress);
+        let reopened = setup(dir).await;
+        let progress =
+            Publisher::open_with(&database, &boot(), &reopened, Start::AfterUpdateSwap).unwrap();
+        (reopened, progress)
+    }
+    fn progress_state(progress: &Publisher) -> String {
+        progress
+            .connect()
+            .unwrap()
+            .query_row("SELECT state FROM zuse_task_execution_progress", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+    /// INVARIANT UPD-20 (ZUSE-303, 2026-12-22: an image message sent seconds
+    /// before an in-place update never ran and got no reply): the swap lands
+    /// between admission and drain. The command never reached an agent, so
+    /// the next process carries it and runs it exactly once; it is not
+    /// retired as "outcome unknown".
+    #[tokio::test]
+    async fn a_command_admitted_before_an_update_swap_runs_once_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reopened, progress) =
+            swapped_after_admission(dir.path(), Some("applied"), false).await;
+        assert_eq!(progress_state(&progress), "starting", "carried, not lost");
+        reopened
+            .chat_runtime
+            .complete_preparation(reopened.chat_runtime.preparation_epoch())
+            .unwrap();
+        let handle = reopened.chat_runtime.reopen("session").unwrap();
+        reopened.chat_runtime.drain("session").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while progress_state(&progress) != "completed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the carried command runs to completion");
+        // A second drain (the boot kick) never runs it again.
+        reopened.chat_runtime.drain("session").await.unwrap();
+        let entries = handle.doc().read_entries().unwrap();
+        let replies = entries
+            .iter()
+            .filter(|entry| entry.role == zuse_doc::MessageRole::Assistant)
+            .count();
+        let prompts = entries
+            .iter()
+            .filter(|entry| entry.role == zuse_doc::MessageRole::User)
+            .count();
+        assert_eq!((prompts, replies), (1, 1), "exactly one turn ran");
+        let mut reports = Vec::new();
+        while let Some(report) = progress.next().unwrap() {
+            reports.push(serde_json::to_value(report.state).unwrap());
+            progress
+                .acknowledged(
+                    &report,
+                    &json!({"commandId":report.command_id,"revision":report.revision}),
+                )
+                .unwrap();
+        }
+        assert!(
+            !reports.contains(&json!("outcome-unknown")),
+            "never reported lost: {reports:?}"
+        );
+        assert_eq!(reports.last(), Some(&json!("completed")), "{reports:?}");
+        reopened.shutdown().await;
+    }
+    /// The execution row is never failed by a planned swap (ZUSE-303,
+    /// 2026-12-22 gate 51019633513: an image message's row ended
+    /// `failed`/`unknown` seconds before the swap committed). A drain that
+    /// meets the closed swap boundary leaves the command unclaimed and
+    /// reports nothing; the successor runs it once and reports it completed.
+    #[tokio::test]
+    async fn a_drain_at_the_swap_boundary_never_fails_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        // The swap takes its boundary while the computer is idle.
+        let parked = core
+            .chat_runtime
+            .try_park_for_update()
+            .expect("an idle computer parks");
+        // The command lands behind the boundary (admitted just before it).
+        let payload = payload(dir.path());
+        progress.register(&payload, "hmac-sha256:fixture").unwrap();
+        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
+        handle.doc().queue_command(&entry).unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+        assert_eq!(progress_state(&progress), "starting", "not failed");
+        assert!(
+            handle
+                .doc()
+                .read_commands()
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "command"
+                    && row.status == zuse_doc::SessionCommandStatus::Pending),
+            "left unclaimed for the next process"
+        );
+        assert!(
+            core.chat_runtime
+                .unclaimed("session", "command", "hmac-sha256:fixture")
+                .unwrap()
+        );
+        drop(parked);
+        progress
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET process_nonce='swapped-out-process'",
+                [],
+            )
+            .unwrap();
+        let db = progress.connect().unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_cloud_command_receipts (command_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,storage_incarnation_id TEXT NOT NULL,fingerprint TEXT NOT NULL,envelope TEXT NOT NULL,lease_json TEXT NOT NULL,acknowledgment TEXT,delivered INTEGER NOT NULL DEFAULT 0);").unwrap();
+        db.execute(
+            "INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,session_id,storage_incarnation_id,fingerprint,envelope,lease_json,acknowledgment,delivered) VALUES('command','task','session','disk','fixture','{}','{}',?1,1)",
+            [json!({"commandId":"command","leaseToken":"lease","fingerprint":"fixture","state":"applied"}).to_string()],
+        )
+        .unwrap();
+        drop(db);
+        drop(handle);
+        core.shutdown().await;
+        drop(core);
+        drop(progress);
+        let reopened = setup(dir.path()).await;
+        let progress =
+            Publisher::open_with(&database, &boot(), &reopened, Start::AfterUpdateSwap).unwrap();
+        reopened
+            .chat_runtime
+            .complete_preparation(reopened.chat_runtime.preparation_epoch())
+            .unwrap();
+        reopened.chat_runtime.reopen("session").unwrap();
+        reopened.chat_runtime.drain("session").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while progress_state(&progress) != "completed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the successor runs it to completion");
+        let mut reports = Vec::new();
+        while let Some(report) = progress.next().unwrap() {
+            reports.push(serde_json::to_value(report.state).unwrap());
+            progress
+                .acknowledged(
+                    &report,
+                    &json!({"commandId":report.command_id,"revision":report.revision}),
+                )
+                .unwrap();
+        }
+        assert!(
+            !reports.contains(&json!("failed")) && !reports.contains(&json!("outcome-unknown")),
+            "{reports:?}"
+        );
+        reopened.shutdown().await;
+    }
+    /// The swap lands while the previous process was still admitting the
+    /// command (its receipt has no acknowledgment): the row is carried for
+    /// the mailbox, which replays the admission after the swap.
+    #[tokio::test]
+    async fn a_command_still_admitting_at_an_update_swap_is_carried_for_its_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reopened, progress) = swapped_after_admission(dir.path(), None, false).await;
+        assert_eq!(progress_state(&progress), "starting");
+        reopened.shutdown().await;
+    }
+    /// The swap lands between drain and turn start: the command was claimed,
+    /// so its agent may have started. It stays quarantined (at most once).
+    #[tokio::test]
+    async fn a_command_claimed_before_an_update_swap_stays_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reopened, progress) = swapped_after_admission(dir.path(), Some("applied"), true).await;
+        assert_eq!(progress_state(&progress), "outcome-unknown");
+        reopened.shutdown().await;
+    }
+    /// An admission the server was told failed is not run behind its back.
+    #[tokio::test]
+    async fn a_command_acknowledged_outcome_unknown_is_not_carried() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reopened, progress) =
+            swapped_after_admission(dir.path(), Some("outcome-unknown"), false).await;
+        assert_eq!(progress_state(&progress), "outcome-unknown");
         reopened.shutdown().await;
     }
     #[tokio::test]

@@ -153,8 +153,79 @@ pub enum InternSlackAction {
         /// Reply in this conversation instead of starting one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
+        /// Absolute paths of files on the Intern's computer to attach. The
+        /// engine uploads them and sends only `uploads`; paths never leave
+        /// the computer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        /// Engine to cloud: the sealed tickets [`InternSlackAction::PrepareFiles`]
+        /// returned, for files whose bytes reached Slack. Servers from before
+        /// files ignore it and post the text alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uploads: Vec<String>,
+    },
+    /// Engine to cloud, before a post with files: Slack upload URLs the
+    /// computer sends the bytes to directly. The bytes never pass through
+    /// Zuse's servers.
+    PrepareFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        files: Vec<SlackFile>,
     },
 }
+/// A file an Intern attaches to a Slack post: its name and size in bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackFile {
+    pub name: String,
+    pub size: u64,
+}
+/// The largest file an Intern may attach to a Slack post.
+pub const SLACK_FILE_BYTES: u64 = 25 * 1024 * 1024;
+/// The most files one Slack post may carry.
+pub const SLACK_FILES_PER_POST: usize = 10;
+/// The file types an Intern may attach: images and common documents.
+pub const SLACK_FILE_TYPES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "log", "docx", "xlsx",
+    "pptx",
+];
+/// Why a file can't be attached to a Slack post, in words for the agent;
+/// `None` when it can. Both the engine and the cloud service check it.
+pub fn slack_file_refusal(file: &SlackFile) -> Option<String> {
+    let name = file.name.trim();
+    if name.is_empty()
+        || name.len() > 255
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Some(format!("\"{name}\" is not a usable file name."));
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !SLACK_FILE_TYPES.contains(&extension.as_str()) {
+        return Some(format!(
+            "{name}: only images and common documents can be posted ({}).",
+            SLACK_FILE_TYPES.join(", ")
+        ));
+    }
+    if file.size == 0 {
+        return Some(format!("{name} is empty."));
+    }
+    if file.size > SLACK_FILE_BYTES {
+        return Some(format!(
+            "{name} is larger than {} MB.",
+            SLACK_FILE_BYTES / 1024 / 1024
+        ));
+    }
+    None
+}
+/// What a post says when its files could not be attached because the Slack
+/// install predates the `files:write` permission.
+pub const SLACK_FILES_NEED_REINSTALL: &str = "(The attached files could not be posted: a Slack admin needs to reinstall Zuse in Slack to allow files.)";
+/// What a post says when its files could not be attached for another reason.
+pub const SLACK_FILES_FAILED: &str = "(The attached files could not be posted.)";
 /// Runtime or engine to cloud: one Slack action for a linked Intern.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -285,7 +356,7 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
 
 #[cfg(test)]
 mod project_ready_tests {
-    use super::project_ready;
+    use super::*;
     use serde_json::json;
 
     #[test]
@@ -305,5 +376,32 @@ mod project_ready_tests {
         assert!(!project_ready(
             &json!({"prepared": true, "supportsSlack": true})
         ));
+    }
+
+    #[test]
+    fn only_images_and_documents_under_the_cap_can_be_posted() {
+        let file = |name: &str, size| SlackFile {
+            name: name.into(),
+            size,
+        };
+        assert!(slack_file_refusal(&file("card.PNG", 1)).is_none());
+        assert!(slack_file_refusal(&file("report.pdf", SLACK_FILE_BYTES)).is_none());
+        for refused in [
+            file("card.png", SLACK_FILE_BYTES + 1),
+            file("card.png", 0),
+            file("tool.exe", 1),
+            file("no-extension", 1),
+            file("../card.png", 1),
+            file("", 1),
+        ] {
+            assert!(slack_file_refusal(&refused).is_some(), "{refused:?}");
+        }
+        // Old servers read a post without files exactly as before.
+        let post: InternSlackAction =
+            serde_json::from_value(json!({"action":"post","text":"hi"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(post).unwrap(),
+            json!({"action":"post","text":"hi"})
+        );
     }
 }

@@ -59,7 +59,6 @@ pub struct AppState {
     pub store: Store,
     pub identity: Arc<dyn Identity>,
     pub organizations_enabled: bool,
-    pub organization_ids: Arc<Vec<String>>,
     pub runtime: Option<Arc<RuntimeControl>>,
     pub gateway: Arc<Hub>,
 }
@@ -109,26 +108,11 @@ impl AppState {
         headers: &HeaderMap,
         kind: AccessKind,
     ) -> Result<Access, ApiError> {
-        let mut organizations = self.organization_ids.as_ref().clone();
-        if self.organizations_enabled {
-            if let Some(org) = headers
-                .get("x-zuse-workspace")
-                .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.strip_prefix("organization:"))
-            {
-                if !organizations.iter().any(|id| id == org)
-                    && self.store.registered_workspace_organization(org).await?
-                {
-                    organizations.push(org.to_owned());
-                }
-            }
-        }
         let access = access::authorize(
             self.identity.as_ref(),
             headers,
             kind,
             self.organizations_enabled,
-            &organizations,
         )
         .await?;
         Ok(access)
@@ -187,7 +171,6 @@ mod gateway_listener_tests {
                 store: Store::from_pool(pool),
                 identity: Arc::new(UnusedIdentity),
                 organizations_enabled: false,
-                organization_ids: Arc::new(vec![]),
                 runtime: None,
                 gateway: Arc::new(Hub::default()),
             },
@@ -877,6 +860,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",
                 post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/agent-models",
+                post(task_commands::advertised_models).layer(DefaultBodyLimit::max(64 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/usage-resume",
@@ -2100,11 +2087,15 @@ async fn entitlements(
     if query.subscription_status_only {
         let access = state.access(&headers, AccessKind::Membership).await?;
         let now = chrono::Utc::now().timestamp_millis();
-        let subscribed = state
-            .store
-            .has_cloud_subscription(&access.owner_id, now)
-            .await?;
-        return Ok(Json(json!({"subscribed": subscribed})));
+        let mut conn = state.store.pool.acquire().await?;
+        let ent =
+            crate::billing::workspace_plan::entitlement(&mut conn, &access.owner_id, now).await?;
+        return Ok(Json(json!({
+            "subscribed": ent.subscription_visible,
+            "canRunCloud": ent.can_run_cloud,
+            "canUseCredits": ent.can_use_credits,
+            "executionBlock": ent.execution_block,
+        })));
     }
     let access = state.access(&headers, AccessKind::Billing).await?;
     Ok(Json(
@@ -2586,6 +2577,7 @@ fn command_sender(lease: &zuse_protocol::cloud_commands::RuntimeLease) -> Option
 fn unnamed_command_senders(page: &zuse_protocol::cloud_commands::LeasePage) -> Vec<String> {
     page.leases
         .iter()
+        .chain(&page.expired)
         .filter(|lease| lease.command.author.is_none())
         .filter_map(command_sender)
         .collect()
@@ -2594,7 +2586,7 @@ fn name_command_senders(
     page: &mut zuse_protocol::cloud_commands::LeasePage,
     author_of: impl Fn(&str) -> Option<Value>,
 ) {
-    for lease in &mut page.leases {
+    for lease in page.leases.iter_mut().chain(page.expired.iter_mut()) {
         if lease.command.author.is_none()
             && let Some(author) = command_sender(lease).and_then(|subject| author_of(&subject))
         {
@@ -3965,27 +3957,15 @@ async fn github_browser_access(
             .owner
             .strip_prefix("organization:")
             .ok_or_else(|| ApiError::forbidden("github_browser_scope_mismatch"))?;
-        if !state.organizations_enabled
-            || (!state
-                .organization_ids
-                .iter()
-                .any(|id| id == organization_id)
-                && !state
-                    .store
-                    .registered_workspace_organization(organization_id)
-                    .await?)
-        {
-            return Err(ApiError::forbidden("organization_workspaces_disabled"));
-        }
-        let member = state
-            .identity
-            .membership(&actor.account_id, organization_id)
-            .await?;
-        if member.status != "active"
-            || member.user_id != actor.account_id
-            || member.organization_id != organization_id
-            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
-                .is_some_and(|role| role.can_run())
+        let member = access::organization_member(
+            state.identity.as_ref(),
+            state.organizations_enabled,
+            &actor.account_id,
+            organization_id,
+        )
+        .await?;
+        if !zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+            .is_some_and(|role| role.can_run())
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
@@ -4805,7 +4785,6 @@ mod http_compression_and_etag_tests {
             store,
             identity: Arc::new(RejectIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::default(),
             runtime: None,
             gateway: Arc::new(Hub::default()),
         };

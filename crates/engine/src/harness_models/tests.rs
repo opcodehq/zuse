@@ -367,6 +367,12 @@ async fn managed_wire_forwards_tools_and_retries_only_transport_failures() {
 async fn managed_models(
     responses: axum::routing::MethodRouter,
 ) -> (HarnessModels, tokio::task::JoinHandle<()>) {
+    managed_models_on(responses, NativeTransport::new().unwrap()).await
+}
+async fn managed_models_on(
+    responses: axum::routing::MethodRouter,
+    transport: NativeTransport,
+) -> (HarnessModels, tokio::task::JoinHandle<()>) {
     let router = Router::new()
         .route("/v1/inference/models",get(|| async {Json(json!({"data":[{"id":"fixture/model","label":"Fixture","contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))}))
         .route("/v1/inference/responses", responses);
@@ -380,12 +386,9 @@ async fn managed_models(
         mismatch: AtomicBool::new(false),
         lifetime: CancellationToken::new(),
     });
-    let models = HarnessModels::configured(
-        source,
-        Arc::new(NativeTransport::new().unwrap()),
-        [String::new(), String::new()],
-    )
-    .unwrap();
+    let models =
+        HarnessModels::configured(source, Arc::new(transport), [String::new(), String::new()])
+            .unwrap();
     models
         .set_hosted_managed_inference(
             "computer".into(),
@@ -428,6 +431,126 @@ fn completed_stream(text: &str) -> axum::response::Response {
         format!("data: {delta}\n\ndata: {done}\n\n"),
     )
         .into_response()
+}
+/// SILENT-5: an SSE reply that opens like a real one, then carries only
+/// keepalive comments for as long as the computer listens.
+fn keepalive_stream() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use futures::StreamExt;
+    let created = json!({"type":"response.created","response":{"id":"resp_stall"}});
+    let opening = futures::stream::iter([
+        Ok::<_, std::io::Error>(format!("data: {created}\n\n")),
+        Ok(format!(
+            "data: {}\n\n",
+            json!({"type":"response.in_progress"})
+        )),
+    ]);
+    let pings = futures::stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Some((Ok(": ping\n\n".to_owned()), ()))
+    });
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "text/event-stream")],
+        axum::body::Body::from_stream(opening.chain(pings)),
+    )
+        .into_response()
+}
+fn stall_limits() -> zuse_harness::transport::Limits {
+    let bound = Duration::from_millis(300);
+    zuse_harness::transport::Limits {
+        reservation: Duration::from_secs(1),
+        headers: bound,
+        first_progress: bound,
+        progress_idle: bound,
+        reasoning: bound,
+        silence: Duration::from_secs(1),
+    }
+}
+// SILENT-5 (staging gate 51059637385, flow 11): a new Intern's kickoff on a
+// credit model waited seven minutes on a stream that carried no model
+// events. The stall is asked once more, and the second answer shows.
+#[tokio::test]
+async fn a_managed_stream_of_keepalives_stalls_and_is_asked_again() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models_on(
+        post(move || {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    keepalive_stream()
+                } else {
+                    completed_stream("hello")
+                }
+            }
+        }),
+        NativeTransport::new().unwrap().with_limits(stall_limits()),
+    )
+    .await;
+    let shown = Arc::new(Mutex::new(String::new()));
+    let mut request = input(
+        "managed-root",
+        "managed-root",
+        "managed/fixture/model",
+        Arc::new(Budget::default()),
+    );
+    let sink = shown.clone();
+    request.text = Arc::new(move |delta| lock(&sink).push_str(&delta));
+    tokio::time::timeout(Duration::from_secs(10), models.request(request))
+        .await
+        .expect("keepalives must not hold the turn")
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*lock(&shown), "hello");
+    models.shutdown().await;
+    server.abort();
+}
+/// SILENT-5: a model that stalls twice ends the turn with words the app
+/// shows ("The model stopped responding"), never silence.
+#[tokio::test]
+async fn a_managed_model_that_stalls_twice_fails_visibly() {
+    use axum::routing::post;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models_on(
+        post(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move { keepalive_stream() }
+        }),
+        NativeTransport::new().unwrap().with_limits(stall_limits()),
+    )
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        models.request(input(
+            "managed-root",
+            "managed-root",
+            "managed/fixture/model",
+            Arc::new(Budget::default()),
+        )),
+    )
+    .await
+    .expect("a stalled model must end the turn");
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, Error::Model { code, .. } if code == "managed_inference_model_stalled"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("The model stopped responding. Try again."),
+        "{error}"
+    );
+    assert_eq!(
+        zuse_protocol::failure_class::FailureClass::classify(&error.to_string()),
+        zuse_protocol::failure_class::FailureClass::Stalled
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    models.shutdown().await;
+    server.abort();
 }
 // INF-13: the 2026-12-21 first turn on a new computer lost its stream when
 // the gateway socket dropped before the model said anything.
@@ -533,6 +656,129 @@ async fn managed_refusals_are_not_retried_and_transport_retries_are_bounded() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(models.request(request).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 4);
+    models.shutdown().await;
+    server.abort();
+}
+
+/// ZUSE-303: on a credit model that cannot view images, an image message
+/// failed before reaching the server (`unsupported_images`), and so did
+/// every later message of the chat, because the image stays in its history.
+/// Both turns now reach the model, the image as a note; a model the catalog
+/// marks as viewing images still receives it.
+#[tokio::test]
+async fn an_image_never_fails_a_credit_model_turn_or_the_turns_after_it() {
+    use axum::routing::post;
+    let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = bodies.clone();
+    let row = |id: &str, images: bool| {
+        json!({"id":id,"label":id,"contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],
+            "inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000,"images":images})
+    };
+    let catalog = json!({"data":[row("fixture/model", false), row("fixture/vision", true)]});
+    let router = Router::new()
+        .route(
+            "/v1/inference/models",
+            get(move || {
+                let catalog = catalog.clone();
+                async move { Json(catalog) }
+            }),
+        )
+        .route(
+            "/v1/inference/responses",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    // The server's own rule: inline images only for a model
+                    // marked as viewing them.
+                    let image = body.to_string().contains("input_image");
+                    lock(&seen).push(body.clone());
+                    if image && body["model"] != "fixture/vision" {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"error":{"code":"unsupported_inference_input"}})),
+                        )
+                            .into_response();
+                    }
+                    completed_stream("ok")
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = Arc::new(Source {
+        rows: Mutex::new(vec![]),
+        mismatch: AtomicBool::new(false),
+        lifetime: CancellationToken::new(),
+    });
+    let models = HarnessModels::configured(
+        source,
+        Arc::new(NativeTransport::new().unwrap()),
+        [String::new(), String::new()],
+    )
+    .unwrap();
+    models
+        .set_hosted_managed_inference(
+            "computer".into(),
+            origin,
+            Arc::new(crate::harness_managed::FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
+    // The image message, as the runtime builds it from an attachment.
+    let image_turn = zuse_harness::Mail {
+        id: "m1".into(),
+        text: "What is in [Image 1]?".into(),
+        images: vec![zuse_harness::Image {
+            media_type: "image/png".into(),
+            data: "aW1hZ2UtYnl0ZXM=".into(),
+            path: Some("/home/zuse/uploads/Image_1.png".into()),
+        }],
+    }
+    .message();
+    let reply = zuse_harness::Message::text(zuse_harness::Role::Assistant, "ok");
+    let next_turn = zuse_harness::Message::text(zuse_harness::Role::User, "Thanks, and now?");
+    for (model, history) in [
+        ("managed/fixture/model", vec![image_turn.clone()]),
+        (
+            "managed/fixture/model",
+            vec![image_turn.clone(), reply.clone(), next_turn.clone()],
+        ),
+        ("managed/fixture/vision", vec![image_turn.clone()]),
+    ] {
+        let mut request = input(
+            "managed-root",
+            "managed-root",
+            model,
+            Arc::new(Budget::default()),
+        );
+        request.messages = Arc::new(history);
+        let output = models
+            .request(request)
+            .await
+            .unwrap_or_else(|error| panic!("{model} turn failed: {error}"));
+        assert_eq!(output.text, "ok");
+    }
+    let bodies = lock(&bodies).clone();
+    assert_eq!(bodies.len(), 3, "every turn reached the server once");
+    for body in &bodies[..2] {
+        let wire = body.to_string();
+        assert!(
+            !wire.contains("aW1hZ2UtYnl0ZXM="),
+            "image bytes sent: {wire}"
+        );
+        assert!(wire.contains(
+            "[Image not shown: fixture/model can't view images. Saved at /home/zuse/uploads/Image_1.png."
+        ));
+        assert!(wire.contains("What is in [Image 1]?"));
+    }
+    assert!(bodies[1].to_string().contains("Thanks, and now?"));
+    let vision = bodies[2].to_string();
+    assert!(vision.contains("data:image/png;base64,aW1hZ2UtYnl0ZXM="));
+    assert!(!vision.contains("Image not shown"));
     models.shutdown().await;
     server.abort();
 }

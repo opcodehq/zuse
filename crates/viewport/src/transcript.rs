@@ -85,6 +85,7 @@ impl WorkspaceView {
                     reasoning: config.reasoning,
                     model_options: config.model_options.clone(),
                     sandbox: config.sandbox,
+                    payer: None,
                 },
             ))
         });

@@ -272,6 +272,48 @@ impl Pickers {
         }
     }
 
+    /// The composer's model chip as shown: its label and the model behind it.
+    pub(crate) fn gate_chip(&self, cx: &App) -> (Option<String>, Option<String>) {
+        let selection = self.selection(cx);
+        (selection.label(), selection.model_id.map(str::to_owned))
+    }
+
+    /// The model picker's rows as it lists them: `(model id, selected)`.
+    pub(crate) fn gate_model_rows(&self, cx: &App) -> Vec<(String, bool)> {
+        let selected = self.selection(cx).model_id.map(str::to_owned);
+        self.model_rows(cx)
+            .iter()
+            .filter(|row| !row.selected_only)
+            .map(|row| {
+                (
+                    row.model.id.clone(),
+                    selected.as_deref() == Some(row.model.id.as_str()),
+                )
+            })
+            .collect()
+    }
+
+    /// Click the model row `model_id`, as a person does in the picker.
+    pub(crate) fn gate_pick_model(
+        &mut self,
+        model_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let row = self
+            .model_rows(cx)
+            .iter()
+            .find(|row| row.model.id == model_id && !row.selected_only)
+            .cloned()
+            .ok_or_else(|| format!("the model picker does not list {model_id}"))?;
+        if self.pick_model_row(&row, cx) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the model picker refused {model_id} (agent locked)"
+            ))
+        }
+    }
+
     /// Load the Cloud destinations, as opening the Run on picker does.
     pub(crate) fn gate_load_cloud(&mut self, cx: &mut Context<Self>) {
         self.ensure_cloud(cx);
@@ -607,12 +649,15 @@ impl Pickers {
             binding.choice.as_ref().is_some_and(|choice| {
                 binding.running_choice.as_ref().is_none_or(|running| {
                     let selection =
-                        |choice: &ChatConfig| zuse_protocol::cloud_task_commands::RunSelection {
-                            harness: choice.harness,
-                            model: choice.model.clone().unwrap_or_default(),
-                            reasoning: choice.reasoning,
-                            model_options: choice.model_options.clone(),
-                            sandbox: choice.sandbox,
+                        |choice: &ChatConfig, payer: Option<zuse_protocol::cloud_launch::Payer>| {
+                            zuse_protocol::cloud_task_commands::RunSelection {
+                                harness: choice.harness,
+                                model: choice.model.clone().unwrap_or_default(),
+                                reasoning: choice.reasoning,
+                                model_options: choice.model_options.clone(),
+                                sandbox: choice.sandbox,
+                                payer,
+                            }
                         };
                     let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {
                         catalog
@@ -620,7 +665,8 @@ impl Pickers {
                             .iter()
                             .find(|agent| agent.id == running.harness)
                     });
-                    !selection(choice).steers_into(&selection(running), catalog)
+                    !selection(choice, self.cloud_task_payer())
+                        .steers_into(&selection(running, None), catalog)
                 })
             })
         })
@@ -631,6 +677,44 @@ impl Pickers {
             choice,
             self.cloud.catalog.as_ref(),
         ))
+    }
+    /// Resolve the explicit `Payer` for the currently selected cloud model from
+    /// the loaded `Offers` (returns `None` when offers aren't published yet).
+    pub(crate) fn cloud_task_payer(&self) -> Option<zuse_protocol::cloud_launch::Payer> {
+        use zuse_protocol::cloud_launch::{Billing, OfferPayer, Payer};
+        let choice = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .and_then(|b| b.choice.as_ref())?;
+        let model = choice.model.as_deref()?;
+        if matches!(Billing::of(choice.harness, model), Some(Billing::Credits)) {
+            return Some(Payer::Credits);
+        }
+        let target_agent = Billing::of(choice.harness, model)
+            .and_then(Billing::agent)
+            .unwrap_or(choice.harness);
+        let preferred_conn = self
+            .cloud
+            .connection_choices
+            .borrow()
+            .remembered(target_agent);
+        self.cloud
+            .offers
+            .offers
+            .iter()
+            .filter(|offer| offer.agent == target_agent && offer.resolve(model).is_some())
+            .find_map(|offer| match &offer.payer {
+                OfferPayer::Connection { connection_id, .. }
+                    if preferred_conn.is_none()
+                        || preferred_conn.as_deref() == Some(connection_id.as_str()) =>
+                {
+                    Some(Payer::Connection {
+                        connection_id: connection_id.clone(),
+                    })
+                }
+                _ => None,
+            })
     }
     /// Change a bound cloud task's access mode; its next message carries it.
     pub(crate) fn set_cloud_task_sandbox(
@@ -844,7 +928,18 @@ impl Pickers {
             .cloud
             .task_binding
             .as_ref()
-            .map(|b| b.target.workspace.clone());
+            .map(|b| b.target.workspace.clone())
+            .or_else(|| {
+                on_cloud_computer
+                    .then(|| {
+                        self.state
+                            .read(cx)
+                            .engine()
+                            .and_then(|engine| engine.cloud_target())
+                            .map(|target| target.workspace)
+                    })
+                    .flatten()
+            });
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             engine
                 .client()

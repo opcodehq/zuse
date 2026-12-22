@@ -56,6 +56,12 @@ impl crate::auth::Identity for Identity {
     ) -> Result<crate::auth::Membership, ApiError> {
         Err(ApiError::forbidden("membership_revoked"))
     }
+    async fn account_memberships(
+        &self,
+        _account: &str,
+    ) -> Result<Vec<crate::auth::Membership>, ApiError> {
+        Ok(vec![])
+    }
 }
 async fn request(app: &Router, path: &str, body: Option<Value>) -> (StatusCode, Value) {
     let mut request = Request::builder()
@@ -150,7 +156,6 @@ async fn fixture() -> (
         store: crate::store::Store::from_pool(pool.clone()),
         identity: Arc::new(Identity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: Some(Arc::new(runtime)),
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
@@ -185,9 +190,30 @@ async fn fixture() -> (
     };
     (admin, pool, schema, slack, calls)
 }
-async fn mock_get(axum::extract::Path(method): axum::extract::Path<String>) -> axum::Json<Value> {
+async fn mock_get(
+    axum::extract::Path(method): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::Json<Value> {
     axum::Json(match method.as_str() {
-        "users.info" => json!({"ok":true,"user":{"profile":{"display_name":"Ada Lovelace"}}}),
+        // Everyone is a person in T_WORKSPACE except a bot, a guest and
+        // someone from another team (Slack Connect).
+        "users.info" => match query.get("user").map(String::as_str) {
+            Some("U_DIOGO") => {
+                json!({"ok":true,"user":{"id":"U_DIOGO","team_id":"T_WORKSPACE","profile":{"display_name":"Diogo"}}})
+            }
+            Some("U_ROBOT") => {
+                json!({"ok":true,"user":{"id":"U_ROBOT","team_id":"T_WORKSPACE","is_bot":true,"profile":{"display_name":"Robot"}}})
+            }
+            Some("U_GUEST") => {
+                json!({"ok":true,"user":{"id":"U_GUEST","team_id":"T_WORKSPACE","is_restricted":true,"profile":{"display_name":"Guest"}}})
+            }
+            Some("U_EXTERNAL") => {
+                json!({"ok":true,"user":{"id":"U_EXTERNAL","team_id":"T_PARTNER","profile":{"display_name":"Partner"}}})
+            }
+            _ => {
+                json!({"ok":true,"user":{"team_id":"T_WORKSPACE","profile":{"display_name":"Ada Lovelace"}}})
+            }
+        },
         "conversations.info" => {
             json!({"ok":true,"channel":{"name":"engineering","is_member":true,"is_private":false}})
         }
@@ -1821,13 +1847,20 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
         .await
         .unwrap();
     slack.work_once().await.unwrap();
-    assert!(calls.lock().unwrap().iter().any(|(m, b)| {
-        m == "chat.postMessage"
-            && b["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Connect your Slack account")
-    }));
+    // A personal Intern stays its owner's: an unlinked person is told why,
+    // never asked to connect Slack.
+    let posts: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "chat.postMessage")
+        .map(|(_, b)| b["text"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert!(
+        posts.iter().any(|text| text == interns::PERSONAL),
+        "{posts:?}"
+    );
+    assert!(!posts.iter().any(|text| text.contains("Connect your Slack")));
     finish(admin, pool, schema).await;
 }
 
@@ -2111,7 +2144,7 @@ async fn a_private_channel_is_read_only_for_its_members() {
                         json!({"ok":true,"channel":{"name":"secret","is_member":true,"is_private":true}}),
                     );
                 }
-                mock_get(axum::extract::Path(method)).await
+                mock_get(axum::extract::Path(method), Default::default()).await
             },
         ),
     );
@@ -2301,6 +2334,243 @@ async fn a_teammate_messages_a_team_intern_from_slack_and_an_outsider_is_refused
     finish(admin, pool, schema).await;
 }
 
+/// A team Intern linked to a channel where Alice owns it, and nobody else
+/// in the Slack workspace has linked a Zuse account.
+async fn unlinked_team_intern(slack: &Slack, pool: &PgPool) {
+    team_authority(slack, pool, true).await;
+    link(slack).await;
+    sqlx::raw_sql(
+        "UPDATE zuse_rust_slack_installs SET scope_owner='organization:org-team';
+         DELETE FROM zuse_rust_slack_members;
+         UPDATE api_cloud_workspaces SET account_id='organization:org-team',request_config=request_config||'{\"computerPurpose\":\"zapper\",\"rustActorId\":\"user-alice\",\"sharingPolicy\":{\"audience\":\"private\",\"permission\":\"view\",\"creatorSubject\":\"user-alice\",\"creatorMembershipId\":\"m-user-alice\",\"grants\":[],\"revision\":1}}'::jsonb WHERE workspace_id='ws-bob'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    publish_intern_as(slack, "organization:org-team").await;
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','organization:org-team','ws-bob','team-bot')")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+fn mention_from(user: &str, id: &str, ts: &str) -> Value {
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event_id"] = json!(id);
+    mention["event"]["channel"] = json!("C_TASKS");
+    mention["event"]["user"] = json!(user);
+    mention["event"]["ts"] = json!(ts);
+    mention["event"]["event_ts"] = json!(ts);
+    mention["event"]["text"] = json!("<@U_ZUSE> wiz 2.0 pick this up");
+    mention
+}
+async fn job_event(slack: &Slack, id: &str) -> (String, Event) {
+    let (phase, payload): (String, String) =
+        sqlx::query_as("SELECT phase,payload FROM zuse_rust_slack_jobs WHERE event_id=$1")
+            .bind(id)
+            .fetch_one(&slack.pool)
+            .await
+            .unwrap();
+    (
+        phase,
+        slack
+            .open(&job_context("T_WORKSPACE", id), &payload)
+            .unwrap(),
+    )
+}
+fn slack_posts(calls: &std::sync::Mutex<Vec<(String, Value)>>) -> Vec<String> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "chat.postMessage" || m == "chat.update")
+        .map(|(_, b)| b["text"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// Anyone in the installed Slack workspace may message a team Intern without
+/// linking a Zuse account. The request runs as the Intern's owner, through
+/// the same admission as the owner's own message, and keeps who asked: the
+/// Slack user on the request and their name in what the Intern reads. A
+/// plain reply in the Intern's thread from them works the same way.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn anyone_in_the_slack_workspace_messages_a_team_intern_as_its_owner() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    slack.app.identity = Arc::new(TeamIdentity);
+    unlinked_team_intern(&slack, &pool).await;
+
+    let mention = mention_from("U_DIOGO", "Ev_DIOGO", "1793296800.000100");
+    ingress(&slack, &mention.to_string()).await;
+    slack.work_once().await.unwrap();
+    let (phase, event) = job_event(&slack, "Ev_DIOGO").await;
+    assert_eq!(phase, "enqueue", "{:?}", slack_posts(&calls));
+    assert_eq!(event.user, "U_DIOGO");
+    assert!(event.workspace_member);
+    assert_eq!(event.workspace.as_deref(), Some("ws-bob"));
+    assert_eq!(event.intern.as_deref(), Some("team-bot"));
+    let request = zuse_protocol::slack::InternRequest::parse(&event.text).unwrap();
+    assert_eq!(
+        (
+            request.author,
+            request.channel,
+            request.thread,
+            request.text
+        ),
+        (
+            "Diogo",
+            "C_TASKS",
+            "1793296800.000100",
+            "wiz 2.0 pick this up"
+        )
+    );
+    // Admitted and recorded as the Intern's owner.
+    let (account, actor): (String, String) = sqlx::query_as(
+        "SELECT account_id,actor_id FROM zuse_rust_slack_threads WHERE channel_id='C_TASKS' AND thread_ts='1793296800.000100'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (account.as_str(), actor.as_str()),
+        ("organization:org-team", "user-alice")
+    );
+    assert!(
+        !slack_posts(&calls)
+            .iter()
+            .any(|text| text.contains("Connect your Slack") || text == interns::OUTSIDER),
+        "{:?}",
+        slack_posts(&calls)
+    );
+
+    // The first request is being followed; a reply in its thread needs no
+    // mention and runs the same way.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET phase='poll',next_at=$1")
+        .bind(now() + 3_600_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut reply = mention.clone();
+    reply["event_id"] = json!("Ev_DIOGO_REPLY");
+    reply["event"]["type"] = json!("message");
+    reply["event"]["channel_type"] = json!("channel");
+    reply["event"]["thread_ts"] = json!("1793296800.000100");
+    reply["event"]["ts"] = json!("1793296805.000100");
+    reply["event"]["event_ts"] = json!("1793296805.000100");
+    reply["event"]["text"] = json!("also check the flaky test");
+    ingress(&slack, &reply.to_string()).await;
+    step(&slack, "Ev_DIOGO_REPLY").await;
+    let (phase, event) = job_event(&slack, "Ev_DIOGO_REPLY").await;
+    assert_eq!(phase, "enqueue", "{:?}", slack_posts(&calls));
+    assert_eq!(event.user, "U_DIOGO");
+    let request = zuse_protocol::slack::InternRequest::parse(&event.text).unwrap();
+    assert_eq!(
+        (request.author, request.thread, request.text),
+        ("Diogo", "1793296800.000100", "also check the flaky test")
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Only people in the installed Slack workspace count: someone from another
+/// team in a shared channel, or a guest, is told plainly why and nothing is
+/// created. Bots are never answered, whether Slack marks the event or only
+/// the user.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn outsiders_are_refused_and_bots_ignored_by_a_team_intern() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    slack.app.identity = Arc::new(TeamIdentity);
+    unlinked_team_intern(&slack, &pool).await;
+    let threads = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    for (user, id, ts) in [
+        ("U_EXTERNAL", "Ev_EXTERNAL", "1793296810.000100"),
+        ("U_GUEST", "Ev_GUEST", "1793296811.000100"),
+    ] {
+        ingress(&slack, &mention_from(user, id, ts).to_string()).await;
+        step(&slack, id).await;
+        let (phase, _) = job_event(&slack, id).await;
+        assert_eq!(phase, "done");
+    }
+    let posts = slack_posts(&calls);
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|text| *text == interns::OUTSIDER)
+            .count(),
+        2,
+        "{posts:?}"
+    );
+    assert!(!posts.iter().any(|text| text.contains("Connect your Slack")));
+    assert_eq!(threads().await, 0);
+
+    // A message Slack marks as a bot's never becomes a job.
+    let mut bot_message = mention_from("U_ROBOT", "Ev_BOT_ID", "1793296812.000100");
+    bot_message["event"]["bot_id"] = json!("B_OTHER");
+    ingress(&slack, &bot_message.to_string()).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_slack_jobs WHERE event_id='Ev_BOT_ID'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    // A bot user Slack doesn't mark on the event ends silently.
+    let before = slack_posts(&calls).len();
+    ingress(
+        &slack,
+        &mention_from("U_ROBOT", "Ev_ROBOT", "1793296813.000100").to_string(),
+    )
+    .await;
+    step(&slack, "Ev_ROBOT").await;
+    let (phase, _) = job_event(&slack, "Ev_ROBOT").await;
+    assert_eq!(phase, "done");
+    assert_eq!(slack_posts(&calls).len(), before);
+    assert_eq!(threads().await, 0);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[test]
+fn only_full_members_of_the_installed_team_count_as_its_people() {
+    use interns::SlackSender as S;
+    let kind = |user: Value| interns::sender_kind(&user, "T_WORKSPACE");
+    assert_eq!(kind(json!({"team_id":"T_WORKSPACE"})), S::Member);
+    assert_eq!(kind(json!({"team_id":"T_PARTNER"})), S::Outsider);
+    assert_eq!(kind(json!({})), S::Outsider);
+    assert_eq!(
+        kind(json!({"team_id":"T_WORKSPACE","is_restricted":true})),
+        S::Outsider
+    );
+    assert_eq!(
+        kind(json!({"team_id":"T_WORKSPACE","is_ultra_restricted":true})),
+        S::Outsider
+    );
+    assert_eq!(
+        kind(json!({"team_id":"T_WORKSPACE","deleted":true})),
+        S::Outsider
+    );
+    assert_eq!(
+        kind(json!({"team_id":"T_WORKSPACE","is_stranger":true})),
+        S::Outsider
+    );
+    assert_eq!(
+        kind(json!({"team_id":"T_WORKSPACE","is_bot":true})),
+        S::Ignored
+    );
+    assert_eq!(
+        kind(json!({"team_id":"T_PARTNER","is_app_user":true})),
+        S::Ignored
+    );
+}
+
 #[test]
 fn saved_slack_settings_become_the_same_preference_as_a_picker_pick() {
     use zuse_protocol::{HarnessId, cloud_launch::Payer};
@@ -2327,7 +2597,7 @@ async fn team_authority(slack: &Slack, pool: &PgPool, paid: bool) {
         .runtime
         .as_ref()
         .unwrap()
-        .configure_scope_authority(Arc::new(TeamIdentity), None, vec!["org-team".into()])
+        .configure_scope_authority(Arc::new(TeamIdentity), None, true)
         .unwrap();
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE IF NOT EXISTS api_github_join_policies(organization_id text,installation_id bigint,data jsonb); ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS period_start bigint; ALTER TABLE api_cloud_billing_periods ADD COLUMN IF NOT EXISTS plan_id text")
         .execute(pool)
@@ -2665,6 +2935,393 @@ async fn a_intern_without_the_customize_scope_shows_the_apps_status() {
             .iter()
             .all(|b| b.get("username").is_none() && b.get("icon_url").is_none())
     );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// 2026-12-21, Legion's #crypto: a mention woke the team computer, which
+/// renewed its credential and reconnected; the just-started turn ended
+/// `cancelled / turn-interrupted` and the thread got "The task could not
+/// finish" with a warning. A turn the computer interrupted is sent again
+/// once, under a new stable command id; only a second interruption fails,
+/// and every failure reads by its cause (SLACK-18), never as a code.
+#[test]
+fn an_interrupted_request_is_sent_again_once_and_failures_read_by_cause() {
+    use crate::intern_chat::{
+        ACCESS_CHANGED, AGENT_SIGN_IN, INTERRUPTED, STOPPED, STOPPED_EARLY, TRY_AGAIN, TaskEnd,
+        task_end,
+    };
+    let status = |execution: Option<&str>, delivery: &str, code: Option<&str>| json!({"executionState":execution,"deliveryState":delivery,"errorCode":code,"createdAt":1});
+    let interrupted = status(Some("cancelled"), "applied", Some("turn-interrupted"));
+    assert_eq!(task_end(&interrupted, false, false), TaskEnd::Requeue);
+    assert_eq!(
+        task_end(&interrupted, false, true),
+        TaskEnd::Failed(INTERRUPTED)
+    );
+    // A person pressed Stop: theirs, never sent again.
+    assert_eq!(
+        task_end(&interrupted, true, false),
+        TaskEnd::Failed(STOPPED)
+    );
+    for lost in [
+        "runtime-process-lost",
+        "runtime-execution-replaced",
+        "runtime_lost",
+    ] {
+        for execution in ["failed", "outcome-unknown"] {
+            let lost = status(Some(execution), "applied", Some(lost));
+            assert_eq!(task_end(&lost, false, false), TaskEnd::Requeue, "{lost}");
+            assert_eq!(task_end(&lost, false, true), TaskEnd::Failed(INTERRUPTED));
+        }
+    }
+    let revoked = json!({"executionState":null,"deliveryState":"rejected","deliveryCategory":"organization-access-revoked"});
+    assert_eq!(
+        task_end(&revoked, false, false),
+        TaskEnd::Failed(ACCESS_CHANGED)
+    );
+    assert_eq!(
+        task_end(
+            &status(Some("failed"), "applied", Some("auth_failed")),
+            false,
+            false
+        ),
+        TaskEnd::Failed(AGENT_SIGN_IN)
+    );
+    assert_eq!(
+        task_end(&status(None, "expired", None), false, false),
+        TaskEnd::Failed(TRY_AGAIN)
+    );
+    for code in ["harness_crash", "network", "unknown", "something-new"] {
+        assert_eq!(
+            task_end(&status(Some("failed"), "applied", Some(code)), false, false),
+            TaskEnd::Failed(STOPPED_EARLY)
+        );
+    }
+    for running in [
+        status(Some("running"), "leased", None),
+        status(Some("completed"), "applied", None),
+    ] {
+        assert_eq!(task_end(&running, false, false), TaskEnd::Going);
+    }
+    for text in [INTERRUPTED, STOPPED, STOPPED_EARLY, AGENT_SIGN_IN] {
+        assert!(
+            !text.contains('_') && !text.contains("could not finish"),
+            "{text}"
+        );
+    }
+
+    // The retry has its own stable command id, so a pass that runs twice
+    // admits it once; questions from either send belong to the request.
+    let mut e: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
+    let first = super::worker::request_command(&e);
+    e.attempt = 1;
+    let retry = super::worker::request_command(&e);
+    assert_eq!(retry, format!("{first}-retry1"));
+    assert_eq!(super::worker::request_command(&e), retry);
+    assert!(super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{first}-message")
+    ));
+    assert!(super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{retry}-message")
+    ));
+    assert!(!super::worker::request_turn(
+        "T1",
+        "Ev2",
+        &format!("{retry}-message")
+    ));
+    assert!(!super::worker::request_turn(
+        "T1",
+        "Ev1",
+        &format!("{first}-retry-message")
+    ));
+    // Older servers read a queued job without the new fields.
+    let saved = serde_json::to_value(&e).unwrap();
+    assert_eq!(saved["attempt"], 1);
+    let fresh: Event = serde_json::from_value(json!({"team":"T1","id":"Ev1","channel":"C1","user":"U1","ts":"1.0","thread":"1.0","text":"hi"})).unwrap();
+    assert!(
+        serde_json::to_value(&fresh)
+            .unwrap()
+            .get("attempt")
+            .is_none()
+    );
+}
+
+/// A Slack that records every call, GET query, JSON body or form alike, and
+/// answers the file upload methods; `scope` off answers them `missing_scope`.
+async fn file_slack(
+    slack: Slack,
+) -> (
+    Slack,
+    Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let scope = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (observed, granted) = (calls.clone(), scope.clone());
+    let mock = Router::new().route(
+        "/{method}",
+        axum::routing::any(
+            move |axum::extract::Path(method): axum::extract::Path<String>,
+                  uri: axum::http::Uri,
+                  bytes: axum::body::Bytes| {
+                let (calls, granted) = (observed.clone(), granted.clone());
+                async move {
+                    let form = |raw: &[u8]| {
+                        Value::Object(
+                            url::form_urlencoded::parse(raw)
+                                .map(|(k, v)| (k.into_owned(), json!(v.into_owned())))
+                                .collect(),
+                        )
+                    };
+                    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                        if bytes.is_empty() {
+                            form(uri.query().unwrap_or("").as_bytes())
+                        } else {
+                            form(&bytes)
+                        }
+                    });
+                    calls.lock().unwrap().push((method.clone(), body));
+                    let scoped = granted.load(std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(match method.as_str() {
+                        "files.getUploadURLExternal" | "files.completeUploadExternal"
+                            if !scoped =>
+                        {
+                            json!({"ok":false,"error":"missing_scope"})
+                        }
+                        "files.getUploadURLExternal" => {
+                            json!({"ok":true,"upload_url":"https://files.slack.com/upload/v1/F_CARD","file_id":"F_CARD"})
+                        }
+                        "conversations.info" => {
+                            json!({"ok":true,"channel":{"name":"tasks","is_member":true,"is_private":false}})
+                        }
+                        "chat.postMessage" => json!({"ok":true,"ts":"1793296801.000001"}),
+                        _ => json!({"ok":true}),
+                    })
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+    (
+        Slack {
+            api_origin: origin,
+            ..slack
+        },
+        calls,
+        scope,
+    )
+}
+
+/// A cloud Intern linked to #tasks whose computer presents its own credential.
+async fn linked_cloud_intern(slack: &Slack) {
+    link(slack).await;
+    grant_all_scopes(slack).await;
+    publish_intern(slack).await;
+    sqlx::query("UPDATE api_cloud_workspaces SET runtime_credential_hash=$1,request_config=request_config||$2 WHERE workspace_id='ws-bob'")
+        .bind(hash("bob"))
+        .bind(json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeBootstrapReceipt":{"workspaceId":"ws-bob","generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now()+600_000,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+}
+
+const RUNTIME_SLACK: &str = "/v1/cloud/workspaces/ws-bob/runtime/slack";
+
+fn intern_request(request: Value, id: &str) -> Value {
+    json!({"zapperId":"team-bot","request":request,"messageId":id})
+}
+
+fn called(calls: &std::sync::Mutex<Vec<(String, Value)>>, method: &str) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == method)
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+/// An Intern's image reaches its thread through Slack's external upload: the
+/// service hands out Slack's upload URL (the computer sends the bytes there
+/// itself), then shares the file in the same thread as the text.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_intern_posts_an_image_in_a_thread_through_slacks_upload_url() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, _) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let prepared = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"prepareFiles","files":[{"name":"card.png","size":1024}]}),
+            "",
+        ),
+    )
+    .await;
+    let upload = &prepared["uploads"][0];
+    assert_eq!(
+        upload["uploadUrl"],
+        "https://files.slack.com/upload/v1/F_CARD"
+    );
+    assert_eq!(
+        called(&calls, "files.getUploadURLExternal"),
+        [json!({"filename":"card.png","length":"1024"})]
+    );
+    let ticket = upload["ticket"].as_str().unwrap().to_owned();
+
+    // A ticket that wasn't handed out for this channel shares nothing.
+    let (status, _) = request(
+        &app,
+        RUNTIME_SLACK,
+        Some(intern_request(
+            json!({"action":"post","text":"forged","uploads":["not-a-ticket"]}),
+            "forged",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(called(&calls, "chat.postMessage").is_empty());
+
+    let posted = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"post","text":"Today's card","thread":"1793296900.000001","uploads":[ticket]}),
+            "asked-1",
+        ),
+    )
+    .await;
+    assert_eq!(posted["posted"], true);
+    assert_eq!(posted["files"], "posted");
+    let text = called(&calls, "chat.postMessage");
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0]["thread_ts"], "1793296900.000001");
+    let complete = called(&calls, "files.completeUploadExternal");
+    assert_eq!(complete.len(), 1);
+    assert_eq!(complete[0]["channel_id"], "C_TASKS");
+    assert_eq!(complete[0]["thread_ts"], "1793296900.000001");
+    let files: Value = serde_json::from_str(complete[0]["files"].as_str().unwrap()).unwrap();
+    assert_eq!(files, json!([{"id":"F_CARD","title":"card.png"}]));
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// An install from before `files:write` still posts the text: the upload is
+/// answered with a note to reinstall, and Slack refusing a share posts that
+/// note in the conversation.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_install_without_files_write_still_posts_the_text_with_a_reinstall_note() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, scope) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let prepare = intern_request(
+        json!({"action":"prepareFiles","files":[{"name":"card.png","size":1024}]}),
+        "",
+    );
+    let need_reinstall = |reply: &Value| {
+        assert_eq!(reply["files"], "needsReinstall", "{reply}");
+        assert_eq!(
+            reply["note"],
+            zuse_protocol::slack::SLACK_FILES_NEED_REINSTALL
+        );
+        assert_eq!(reply["uploads"], json!([]));
+    };
+
+    // Recorded scopes lack it: Slack isn't asked at all.
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=replace(granted_scopes,',files:write','')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    need_reinstall(&request_json(&app, RUNTIME_SLACK, prepare.clone()).await);
+    assert!(called(&calls, "files.getUploadURLExternal").is_empty());
+
+    // Recorded scopes are stale: Slack's `missing_scope` decides.
+    grant_all_scopes(&slack).await;
+    scope.store(false, std::sync::atomic::Ordering::SeqCst);
+    need_reinstall(&request_json(&app, RUNTIME_SLACK, prepare.clone()).await);
+    assert_eq!(called(&calls, "files.getUploadURLExternal").len(), 1);
+
+    // The scope goes away between upload and share: the text is out, and the
+    // note follows it in its conversation.
+    scope.store(true, std::sync::atomic::Ordering::SeqCst);
+    let ticket = request_json(&app, RUNTIME_SLACK, prepare).await["uploads"][0]["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    scope.store(false, std::sync::atomic::Ordering::SeqCst);
+    let posted = request_json(
+        &app,
+        RUNTIME_SLACK,
+        intern_request(
+            json!({"action":"post","text":"Today's card","uploads":[ticket]}),
+            "asked-1",
+        ),
+    )
+    .await;
+    assert_eq!(posted["posted"], true);
+    assert_eq!(posted["files"], "needsReinstall");
+    let posts = called(&calls, "chat.postMessage");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["text"], "Today's card");
+    assert_eq!(
+        posts[1]["text"],
+        zuse_protocol::slack::SLACK_FILES_NEED_REINSTALL
+    );
+    assert_eq!(posts[1]["thread_ts"], "1793296801.000001");
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Only images and common documents up to the cap, ten at most, get an
+/// upload URL.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn files_outside_the_type_and_size_limits_get_no_upload_url() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let (slack, calls, _) = file_slack(slack).await;
+    linked_cloud_intern(&slack).await;
+    let app = slack.clone().router();
+    let too_many: Vec<Value> = (0..=zuse_protocol::slack::SLACK_FILES_PER_POST)
+        .map(|i| json!({"name":format!("card-{i}.png"),"size":1}))
+        .collect();
+    for files in [
+        json!([{"name":"card.png","size":zuse_protocol::slack::SLACK_FILE_BYTES + 1}]),
+        json!([{"name":"tool.exe","size":10}]),
+        json!([{"name":"../card.png","size":10}]),
+        json!([]),
+        Value::Array(too_many),
+    ] {
+        let (status, reply) = request(
+            &app,
+            RUNTIME_SLACK,
+            Some(intern_request(
+                json!({"action":"prepareFiles","files":files}),
+                "",
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{files} {reply}");
+    }
+    assert!(called(&calls, "files.getUploadURLExternal").is_empty());
+    drop(app);
     drop(slack);
     finish(admin, pool, schema).await;
 }

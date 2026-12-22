@@ -72,6 +72,7 @@ async fn lease(State(state): State<Arc<Server>>, Json(request): Json<Value>) -> 
         nonterminal_count: 0,
         mailbox_revision: 1,
         fence_required: false,
+        expired: Vec::new(),
     })
 }
 struct Fixture {

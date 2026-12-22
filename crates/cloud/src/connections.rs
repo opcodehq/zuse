@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 use zuse_protocol::cloud_connections::*;
+pub(crate) mod advertised;
 pub mod credentials;
 pub mod discovery;
 pub mod due;

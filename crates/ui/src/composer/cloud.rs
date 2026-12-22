@@ -539,10 +539,15 @@ impl Composer {
             self.refuse(Refusal::CloudChoiceIncomplete, cx);
             return None;
         }
+        let payer = self.pickers.read(cx).cloud_task_payer();
         let sandbox = resolved.sandbox;
         let queue = kind == SendKind::Queue;
         let action = if queue {
-            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":{"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox}},"holdForTurnEnd":true})
+            let mut run_selection = json!({"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox});
+            if let Some(payer) = payer {
+                run_selection["payer"] = json!(payer);
+            }
+            json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":run_selection},"holdForTurnEnd":true})
         } else {
             json!({"type":"submit","messageId":message,"payload":{"kind":"run","messageId":message,"request":{
                 "prompt":prompt,"harness":harness,"model":model,"reasoning":resolved.reasoning,
@@ -964,7 +969,7 @@ impl Composer {
     }
     /// Where a cloud conversation's commands go: `None` for a chat on a
     /// computer this app reaches directly.
-    pub(super) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
+    pub(crate) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
         self.cloud.native.as_ref().map(|task| task.target.clone())
     }
 
@@ -1099,7 +1104,7 @@ impl Composer {
                             // Saved: the row stays until the server's queue lists it.
                             let session=target.initial_session.clone();let revision=value["data"]["revision"].as_i64().unwrap_or(1);
                             this.state.update(cx,|state,cx|{
-                                state.cloud_queue_revisions.insert((session.clone(),id.to_owned()),revision);
+                                state.remember_queued_revision(&session,id,revision);
                                 state.set_optimistic_queued(&session,id,crate::state::OptimisticState::Saved(chrono::Utc::now().timestamp_millis()));
                                 cx.notify();
                             });

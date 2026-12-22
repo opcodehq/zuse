@@ -3,7 +3,7 @@ use crate::mailbox::{reject, require};
 use anyhow::Result;
 use zuse_protocol::{HarnessId, RunRequest, cloud::CloudRuntimeBootstrap};
 
-fn agent_key(harness: HarnessId) -> Option<&'static str> {
+pub(super) fn agent_key(harness: HarnessId) -> Option<&'static str> {
     match harness {
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
@@ -41,16 +41,16 @@ pub(super) fn resolve(
             catalogs.contains_key(agent_key(initial).unwrap()),
             "cloud_command_agent_catalog_invalid",
         )?;
-        for (key, catalog) in &catalogs {
-            require(
-                agent_key(catalog.id) == Some(key.as_str())
-                    && catalog.has_models_and_valid_default(),
-                "cloud_command_agent_catalog_invalid",
-            )?;
-        }
+        // Validate the selected catalog itself rather than failing every turn
+        // when an unrelated catalog (e.g. credits-only `zuse`) has an empty
+        // `default_model`.
         let catalog = catalogs
             .get(selected_key)
             .ok_or_else(|| reject("cloud_command_agent_changed"))?;
+        require(
+            agent_key(catalog.id) == Some(selected_key) && !catalog.models.is_empty(),
+            "cloud_command_agent_catalog_invalid",
+        )?;
         require(
             request
                 .model
@@ -156,6 +156,30 @@ mod tests {
                 |_| true
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn unrelated_catalog_with_empty_default_does_not_reject_valid_turn() {
+        let mut boot = boot();
+        // Credits-only zuse catalog intentionally has no default_model.
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["zuse"] = json!({
+            "id": "zuse",
+            "name": "Zuse",
+            "defaultModel": "",
+            "models": [{"id": "managed/vendor/credit-model", "label": "Credit Model"}]
+        });
+        assert_eq!(
+            resolve(&boot, &request(HarnessId::Codex, "codex-model"), |_| true).unwrap(),
+            HarnessId::Codex
+        );
+        assert_eq!(
+            resolve(
+                &boot,
+                &request(HarnessId::Zuse, "managed/vendor/credit-model"),
+                |_| true
+            )
+            .unwrap(),
+            HarnessId::Zuse
         );
     }
 }

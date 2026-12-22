@@ -25,6 +25,8 @@ mod website;
 pub use website::{website_ready, website_target};
 mod intern_prompt;
 mod question_tray;
+#[cfg(all(test, feature = "release-gate"))]
+mod release_gate;
 mod skill_completion;
 pub(crate) use background_tray::InternThreadRow;
 pub(crate) use intern_prompt::InternDecisionAnswer;
@@ -10997,7 +10999,12 @@ impl Composer {
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
-            access_unconfirmed: !offline && self.permission_blocked(cx),
+            // A cloud Intern's send goes to the server carrying its run
+            // selection (model, reasoning, access) from the picks shown; it
+            // never waits on its computer confirming the chat's saved choices.
+            access_unconfirmed: !offline
+                && engine.and_then(|engine| engine.cloud_target()).is_none()
+                && self.permission_blocked(cx),
             references: offline || self.reference_delivery_supported(cx),
             connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
@@ -11078,7 +11085,15 @@ impl Composer {
         // connection drops the chat's confirmed configuration, and it is read
         // again before the held message goes (see `release_held_send`).
         let held_offline = state.computer_offline() && !self.native_cloud_task();
+        // A cloud Intern's sends go to the server with their run selection
+        // (model, reasoning, access) read from the picks shown, so a pick
+        // still being written to its computer never holds the message back.
+        let intern_on_server = !self.native_cloud_task()
+            && state
+                .engine()
+                .is_some_and(|engine| engine.cloud_target().is_some());
         if !held_offline
+            && !intern_on_server
             && state.configuration_blocked()
             && (!self.native_cloud_task() || state.configuration_write_unsettled())
         {
@@ -11574,7 +11589,12 @@ impl Composer {
         // A steer is queued and then taken into the running turn.
         let queue = kind != SendKind::Run;
         let steer = kind == SendKind::Steer;
+        // A cloud computer's queue is the server's: its files travel as
+        // assets beside the text and its computer writes the attachment
+        // trailer itself, so the text never carries one (it would show twice
+        // and hide the images in the sent message).
         let clean_queue_attachment_text = staged.is_empty()
+            || engine.cloud_target().is_some()
             || (engine
                 .engine_info()
                 .supports(capabilities::MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1)
@@ -11600,17 +11620,19 @@ impl Composer {
         // Appshot XML attributes require escaped final paths. The engine's plain
         // string replacement of pending refs cannot safely rewrite those, so
         // rich captures use the existing upload-before-send path.
-        let queued_flow = !queue && staged_appshots.is_empty() && !staged.is_empty() && {
-            let state = self.state.read(cx);
-            let local_ok = local_device_id
-                .as_deref()
-                .is_some_and(|id| state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN));
-            let host_ok = !host_is_remote
-                || host_device_id
+        let is_cloud_target = engine.cloud_target().is_some();
+        let queued_flow =
+            !is_cloud_target && !queue && staged_appshots.is_empty() && !staged.is_empty() && {
+                let state = self.state.read(cx);
+                let local_ok = local_device_id
                     .as_deref()
                     .is_some_and(|id| state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN));
-            local_ok && host_ok
-        };
+                let host_ok = !host_is_remote
+                    || host_device_id.as_deref().is_some_and(|id| {
+                        state.device_version_at_least(id, QUEUED_ATTACHMENTS_MIN)
+                    });
+                local_ok && host_ok
+            };
         // Upload identities minted NOW: in the queued flow the `pending://`
         // ref IS the persisted transport until the host rewrites it, so the
         // id must exist before any bytes move.
@@ -12042,28 +12064,122 @@ impl Composer {
                     } else {
                         queue_body.as_str()
                     };
+                    // A cloud computer's queue is the server's: send typed
+                    // CLOUD_TASK_COMMAND directly so Intern and Cloud Computer
+                    // turns never go through legacy normalize() and always
+                    // preserve their selected model/reasoning/options.
+                    let partition_cloud_attachments = |paths: &[String]| {
+                        use base64::Engine as _;
+                        let mut assets = Vec::new();
+                        let mut computer_files = Vec::new();
+                        for path in paths {
+                            if let Some(encoded) = path
+                                .strip_prefix("cloud-asset://")
+                                .and_then(|v| v.split('/').next())
+                                .filter(|v| !v.is_empty() && v.len() <= 4096)
+                                && let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                    .decode(encoded)
+                                && let Ok(asset) =
+                                    serde_json::from_slice::<zuse_protocol::cloud_assets::Asset>(
+                                        &bytes,
+                                    )
+                            {
+                                assets.push(asset);
+                            } else if path.starts_with('/') {
+                                computer_files.push(path.clone());
+                            }
+                        }
+                        (assets, computer_files)
+                    };
+                    if let Some(target) = engine.cloud_target() {
+                        let (assets, computer_files) =
+                            partition_cloud_attachments(&attachment_paths);
+                        let command_id = uuid::Uuid::new_v4().to_string();
+                        let run_selection =
+                            if let (Some(harness), Some(model)) =
+                                (resolved.harness, resolved.model.as_ref())
+                            {
+                                let mut model_options = resolved.model_options.clone();
+                                if prompt_suggestions {
+                                    model_options.insert(
+                                        zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
+                                        serde_json::Value::Bool(true),
+                                    );
+                                }
+                                Some(zuse_protocol::cloud_task_commands::RunSelection {
+                                    harness,
+                                    model: model.clone(),
+                                    reasoning: resolved.reasoning,
+                                    model_options,
+                                    sandbox: resolved.sandbox,
+                                    payer: None,
+                                })
+                            } else {
+                                None
+                            };
+                        let request = zuse_protocol::cloud_task_commands::Request {
+                            command_id: command_id.clone(),
+                            session_id: chat_id.clone(),
+                            wake: zuse_protocol::cloud_task_commands::WakePolicy::PreserveSleep,
+                            action: zuse_protocol::cloud_task_commands::Action::Queue {
+                                queue_id: command_id.clone(),
+                                message_id: message_id.clone(),
+                                hold_for_turn_end: true,
+                                input: zuse_protocol::cloud_task_commands::Input {
+                                    run_selection,
+                                    text: queue_text.to_string(),
+                                    attachments: assets,
+                                    computer_files,
+                                    file_refs: Vec::new(),
+                                    skill_refs: Vec::new(),
+                                    annotations: Vec::new(),
+                                    as_goal: false,
+                                    source: None,
+                                },
+                            },
+                        };
+                        let reply = crate::cloud_delivery::send(
+                            &target,
+                            cx.background_executor(),
+                            methods::CLOUD_TASK_COMMAND,
+                            serde_json::json!({ "request": request }),
+                        )
+                        .await
+                        .map_err(|e| format!("Send failed: {e}"))?;
+                        let queue_id = reply
+                            .get("id")
+                            .or_else(|| reply.get("queueId"))
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or(&command_id);
+                        // The server names the row's revision: Send next and
+                        // Steer act on it before any queue read lists the row
+                        // (ZAP-46), as a cloud chat's do.
+                        if let Some(revision) = reply
+                            .get("revision")
+                            .or_else(|| reply.pointer("/data/revision"))
+                            .and_then(serde_json::Value::as_i64)
+                        {
+                            let (chat, id) = (chat_id.clone(), queue_id.to_owned());
+                            let _ = this.update(cx, |composer, cx| {
+                                composer.state.update(cx, |state, _| {
+                                    state.remember_queued_revision(&chat, &id, revision)
+                                })
+                            });
+                        }
+                        return Ok(Some(queue_id.to_string()));
+                    }
                     let params = serde_json::json!({
                         "chatId": chat_id,
                         "text": queue_text,
                         "attachments": attachment_paths,
                         "holdForTurnEnd": true,
                     });
-                    // A cloud computer's queue is the server's: the message
-                    // goes again under its own id while the computer's
-                    // runtime restarts or the server deploys.
-                    let reply = match engine.cloud_target() {
-                        Some(target) => {
-                            crate::cloud_delivery::send(
-                                &target,
-                                cx.background_executor(),
-                                methods::QUEUE_MESSAGE,
-                                params,
-                            )
-                            .await
-                        }
-                        None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
-                    }
-                    .map_err(|e| format!("Send failed: {e}"))?;
+                    let reply = engine
+                        .client()
+                        .call(methods::QUEUE_MESSAGE, params)
+                        .await
+                        .map_err(|e| format!("Send failed: {e}"))?;
                     let queue_id = reply
                         .get("id")
                         .and_then(serde_json::Value::as_str)
@@ -12083,45 +12199,108 @@ impl Composer {
                         serde_json::Value::Bool(true),
                     );
                 }
-                let command = SessionCommandPayload::Run {
-                    request: RunRequest {
-                        plan: resolved.plan,
-                        mcp: None,
-                        prompt: content.clone(),
-                        harness: resolved.harness,
-                        model: resolved.model.clone(),
-                        reasoning: resolved.reasoning,
-                        model_options,
-                        cwd,
-                        sandbox: resolved.sandbox,
-                        auto_approve: resolved.sandbox == SandboxLevel::DangerFullAccess,
-                        resume: None,
-                        attachments: attachment_paths,
-                        worktree: run_worktree,
-                    },
-                    message_id: message_id.clone(),
-                };
-                let command = serde_json::to_value(&command)
-                    .map_err(|e| format!("Send failed: {e}"))?;
-                let mut params = serde_json::json!({ "chatId": chat_id, "command": command });
-                if !transfers.is_empty() {
-                    params["transfers"] = serde_json::Value::Array(transfers);
-                }
-                // Deadline-bounded: QueueCommand is a local write (in-process
-                // or IPC), but a deferred engine handle can park forever. On a
-                // cloud computer the server admits it, and it goes again under
-                // its own id while the computer's runtime restarts or the
-                // server deploys (see `cloud_delivery`).
                 let queued = match engine.cloud_target() {
-                    Some(target) => crate::cloud_delivery::send(
-                        &target,
-                        cx.background_executor(),
-                        methods::QUEUE_COMMAND,
-                        params,
-                    )
-                    .await
-                    .map_err(|e| e.to_string()),
+                    Some(target) => {
+                        use base64::Engine as _;
+                        let mut assets = Vec::new();
+                        let mut computer_files = Vec::new();
+                        for path in &attachment_paths {
+                            if let Some(encoded) = path
+                                .strip_prefix("cloud-asset://")
+                                .and_then(|v| v.split('/').next())
+                                .filter(|v| !v.is_empty() && v.len() <= 4096)
+                                && let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                    .decode(encoded)
+                                && let Ok(asset) =
+                                    serde_json::from_slice::<zuse_protocol::cloud_assets::Asset>(
+                                        &bytes,
+                                    )
+                            {
+                                assets.push(asset);
+                            } else if path.starts_with('/') {
+                                computer_files.push(path.clone());
+                            }
+                        }
+                        // The files go as assets and computer files beside
+                        // the prompt; the computer writes their trailer
+                        // itself. A trailer in the prompt too would show twice
+                        // and hide the images in the sent message.
+                        let prompt = if attachment_paths.is_empty() {
+                            content.clone()
+                        } else {
+                            let appshot_paths = staged.iter().zip(&attachment_paths)
+                                .map(|(attachment, path)| (attachment.id.clone(), path.clone())).collect();
+                            let body = appshots::with_appshots(&text, &staged_appshots, &appshot_paths);
+                            if body.trim().is_empty() {
+                                attachments::attachment_only_text(&attachment_paths).to_owned()
+                            } else {
+                                body
+                            }
+                        };
+                        let request = zuse_protocol::cloud_task_commands::Request {
+                            command_id: uuid::Uuid::new_v4().to_string(),
+                            session_id: chat_id.clone(),
+                            wake: zuse_protocol::cloud_task_commands::WakePolicy::ExplicitResume,
+                            action: zuse_protocol::cloud_task_commands::Action::Submit {
+                                message_id: message_id.clone(),
+                                payload: SessionCommandPayload::Run {
+                                    request: RunRequest {
+                                        plan: resolved.plan,
+                                        mcp: None,
+                                        prompt,
+                                        harness: resolved.harness,
+                                        model: resolved.model.clone(),
+                                        reasoning: resolved.reasoning,
+                                        model_options,
+                                        cwd: ".".to_string(),
+                                        sandbox: resolved.sandbox,
+                                        auto_approve: resolved.sandbox
+                                            == SandboxLevel::DangerFullAccess,
+                                        resume: None,
+                                        attachments: computer_files,
+                                        worktree: None,
+                                    },
+                                    message_id: message_id.clone(),
+                                },
+                                attachments: assets,
+                                based_on: None,
+                            },
+                        };
+                        crate::cloud_delivery::send(
+                            &target,
+                            cx.background_executor(),
+                            methods::CLOUD_TASK_COMMAND,
+                            serde_json::json!({ "request": request }),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    }
                     None => {
+                        let command = SessionCommandPayload::Run {
+                            request: RunRequest {
+                                plan: resolved.plan,
+                                mcp: None,
+                                prompt: content.clone(),
+                                harness: resolved.harness,
+                                model: resolved.model.clone(),
+                                reasoning: resolved.reasoning,
+                                model_options,
+                                cwd,
+                                sandbox: resolved.sandbox,
+                                auto_approve: resolved.sandbox == SandboxLevel::DangerFullAccess,
+                                resume: None,
+                                attachments: attachment_paths,
+                                worktree: run_worktree,
+                            },
+                            message_id: message_id.clone(),
+                        };
+                        let command = serde_json::to_value(&command)
+                            .map_err(|e| format!("Send failed: {e}"))?;
+                        let mut params =
+                            serde_json::json!({ "chatId": chat_id, "command": command });
+                        if !transfers.is_empty() {
+                            params["transfers"] = serde_json::Value::Array(transfers);
+                        }
                         attachments::call_with_timeout(
                             &engine,
                             cx.background_executor(),
@@ -13753,7 +13932,16 @@ impl Composer {
         // through the server's command queue like its every other command
         // (it reaches the computer attached or not); any other chat's goes to
         // the engine running it.
-        let delivery = if let Some(target) = self.cloud_command_target() {
+        // A cloud Intern (and its threads) reads its computer through a relayed
+        // engine; its answer still goes to the server, which wakes a sleeping
+        // computer and hands it over (the relay is down while it sleeps).
+        let cloud_target = self.cloud_command_target().or_else(|| {
+            self.state
+                .read(cx)
+                .engine()
+                .and_then(|engine| engine.cloud_target())
+        });
+        let delivery = if let Some(target) = cloud_target {
             InputAnswerDelivery::Cloud(target, input_answer_cloud_request(&chat_id, command))
         } else if let Some(engine) = self.state.read(cx).engine().cloned() {
             InputAnswerDelivery::Engine(
@@ -13772,7 +13960,8 @@ impl Composer {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let result = delivery.send().await;
+            let executor = cx.background_executor().clone();
+            let result = delivery.send(executor).await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
             })
@@ -17223,11 +17412,13 @@ impl InputAnswerDelivery {
     fn grace(&self) -> Duration {
         match self {
             Self::Engine(..) => Duration::from_secs(2),
-            Self::Cloud(..) => Duration::from_secs(45),
+            // Long enough for a sleeping computer to wake (about two minutes
+            // on Boxd) and take the answer.
+            Self::Cloud(..) => Duration::from_secs(300),
         }
     }
 
-    async fn send(self) -> Result<(), String> {
+    async fn send(self, executor: gpui::BackgroundExecutor) -> Result<(), String> {
         match self {
             Self::Engine(engine, params) => engine
                 .client()
@@ -17237,18 +17428,25 @@ impl InputAnswerDelivery {
                 .map_err(|error| error.to_string()),
             Self::Cloud(target, request) => {
                 let command = request["commandId"].clone();
-                let value = target
-                    .controller
-                    .client()
-                    .call_scoped(
-                        methods::CLOUD_TASK_COMMAND,
-                        serde_json::json!({"workspaceId": target.workspace,
-                            "expectedAccountId": target.subject,
-                            "expectedOrganizationId": target.organization,
-                            "request": request}),
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let params = serde_json::json!({"workspaceId": target.workspace,
+                    "expectedAccountId": target.subject,
+                    "expectedOrganizationId": target.organization,
+                    "request": request});
+                // Delivered like a message: the same command id until the
+                // server admits it, across a restart, a deploy or a new
+                // computer still registering the conversation.
+                let value = crate::cloud_delivery::deliver(
+                    || {
+                        target
+                            .controller
+                            .client()
+                            .call_scoped(methods::CLOUD_TASK_COMMAND, params.clone())
+                    },
+                    |wait| executor.timer(wait),
+                    || executor.now(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
                 let admitted = value["accountId"] == target.subject.as_str()
                     && value["organizationId"].as_str() == target.organization.as_deref()
                     && value["data"]["commandId"] == command

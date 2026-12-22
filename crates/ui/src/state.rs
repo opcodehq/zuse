@@ -67,6 +67,12 @@ struct BootAttempt {
     /// A sleeping cloud computer is being woken.
     waking: Option<uuid::Uuid>,
     wake_error: Option<String>,
+    /// The woken computer's status watch, held until the attach that
+    /// follows the wake ends. The controller keeps a computer's connection
+    /// only while someone watches it: dropped at "ready", it closed the
+    /// connection the wake had just opened, and the attach opened another
+    /// (prod 2026-12-21, gateway `peer_closed` 2 s after the resume).
+    wake_hold: Option<zuse_rpc::RpcSubscription>,
     /// The attempt in flight opens a computer that woke on its own
     /// ([`AppState::cloud_computer_changed`]): nobody asked, so a failure
     /// leaves it shown as it was, with no wake error.
@@ -1107,6 +1113,13 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
 /// into the transcript (same client-minted id as the [`AppState::echoes`]
 /// dedup); past [`UNDELIVERED_GRACE_MS`] it surfaces as the explicit
 /// failed/retry state instead.
+///
+/// Its delivery clock runs only while its computer can take it: a cloud
+/// computer asleep, waking, starting or reconnecting stops the clock, and
+/// its return starts the grace again from that moment
+/// ([`AppState::sync_delivery_clocks`]). A wake is never "Not delivered"
+/// (prod 2026-12-21: a ~2 minute wake used up the grace that started at
+/// Send, so the message read "Not delivered" as the computer came back).
 #[derive(Debug, Clone)]
 struct RejectedPendingSend {
     command_id: String,
@@ -1114,11 +1127,17 @@ struct RejectedPendingSend {
 }
 
 #[derive(Debug, Clone)]
-struct PendingSend {
+pub(crate) struct PendingSend {
     message_id: String,
+    /// When Send was pressed: the working line's timer base.
     started: DateTime<Utc>,
     rejected: Option<RejectedPendingSend>,
     retried_command_id: Option<String>,
+    /// Where the delivery clock starts: Send, or the moment its computer
+    /// last came back up.
+    clock_from: DateTime<Utc>,
+    /// Its computer has been coming up since then: the clock is stopped.
+    away_since: Option<DateTime<Utc>>,
 }
 
 /// How long an unadopted send reads as Working/Sending (or Queued when the
@@ -1127,12 +1146,21 @@ struct PendingSend {
 /// no visible trace of the send at all — the exact hole the 2026-08-19
 /// incident fell into.
 pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
-/// How long a message to a cloud computer coming up (asleep, waking,
-/// starting) reads as on its way: the wake's own limit (150 s, see
-/// `wake_cloud_computer`) plus the grace every send gets once its computer
-/// can take it ([`UNDELIVERED_GRACE_MS`]). A wake that hangs past it reads
-/// as "Not delivered" with Retry, never "Sending" forever.
+/// How long a cloud computer may stay coming up (asleep, waking, starting,
+/// reconnecting) while a message waits for it: the wake's own limit (150 s,
+/// see `wake_cloud_computer`) plus [`UNDELIVERED_GRACE_MS`]. Only a computer
+/// that never comes back reads as "Not delivered" with Retry, never
+/// "Sending" forever; once it is back, the message gets its full grace.
 pub const COMING_UP_GRACE_MS: i64 = 150_000 + UNDELIVERED_GRACE_MS;
+/// How long a turn that completed keeps its working line while its reply
+/// is still on its way here. A computer read through a relay (another
+/// computer, a cloud Intern's) reports the turn settled before its
+/// transcript frame lands; the line bridges that, never longer than this.
+pub const REPLY_LANDING_MS: i64 = 15_000;
+/// How long a message the computer has not answered yet keeps the working
+/// line before its session says anything: the time a turn takes to start
+/// (wake, admission, the agent starting). Past it, the session decides.
+pub const REPLY_AWAIT_MS: i64 = 30_000;
 
 /// The one-shot timer behind [`AppState::watch_clock_transitions`].
 #[derive(Default)]
@@ -3876,6 +3904,7 @@ impl AppState {
     /// phantom Working→Idle edge in it rang the done-chime on send (user
     /// report 2026-08-05).
     pub fn begin_pending_send(&mut self, chat_id: &str, message_id: &str, now: DateTime<Utc>) {
+        let away_since = self.cloud_computer_coming_up().then_some(now);
         self.pending_sends.insert(
             chat_id.to_string(),
             PendingSend {
@@ -3883,8 +3912,55 @@ impl AppState {
                 started: now,
                 rejected: None,
                 retried_command_id: None,
+                clock_from: now,
+                away_since,
             },
         );
+    }
+
+    /// Hand a waiting message's overlay to its real send. The overlay is
+    /// the message's own, not a turn running: left in place it made the
+    /// chat read busy, so the message went to the queue, held for a turn
+    /// that never came (prod 2026-12-21). `None` when another send owns it.
+    pub(crate) fn take_pending_send(
+        &mut self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Option<PendingSend> {
+        if self
+            .pending_sends
+            .get(chat_id)
+            .is_none_or(|p| p.message_id != message_id)
+        {
+            return None;
+        }
+        self.pending_sends.remove(chat_id)
+    }
+
+    /// Put back an overlay [`Self::take_pending_send`] took, when its send
+    /// did not go after all. Never over a newer send's.
+    pub(crate) fn restore_pending_send(&mut self, chat_id: &str, pending: PendingSend) {
+        self.pending_sends
+            .entry(chat_id.to_owned())
+            .or_insert(pending);
+    }
+
+    /// Stop every waiting send's delivery clock while its computer is coming
+    /// up, and start its grace again from the moment the computer is back.
+    /// Runs after every change ([`Self::watch_clock_transitions`]); the reads
+    /// ([`Self::delivery_overdue`]) are already right before it runs.
+    pub(crate) fn sync_delivery_clocks(&mut self, now: DateTime<Utc>) {
+        let away = self.cloud_computer_coming_up();
+        for pending in self.pending_sends.values_mut() {
+            match (away, pending.away_since) {
+                (true, None) => pending.away_since = Some(now),
+                (false, Some(_)) => {
+                    pending.away_since = None;
+                    pending.clock_from = pending.clock_from.max(now);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Delivery receipts outlive navigation, but may only watch a saved chat.
@@ -4079,9 +4155,7 @@ impl AppState {
     pub fn send_pending(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
         self.pending_sends.get(chat_id).is_some_and(|p| {
             p.rejected.is_none()
-                && (now.signed_duration_since(p.started).num_milliseconds() <= UNDELIVERED_GRACE_MS
-                    || self.chat_delivery_degraded(chat_id)
-                    || self.waits_for_cloud_computer(p, now))
+                && (!self.delivery_overdue(p, now) || self.chat_delivery_degraded(chat_id))
         }) && !self.cloud_wake_failed()
     }
 
@@ -4090,12 +4164,9 @@ impl AppState {
     /// delivered — retry") instead of either faking progress or silently
     /// forgetting the send ever happened.
     pub fn send_undelivered(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
-        self.pending_sends.get(chat_id).is_some_and(|p| {
-            p.rejected.is_some()
-                || self.cloud_wake_failed()
-                || (now.signed_duration_since(p.started).num_milliseconds() > UNDELIVERED_GRACE_MS
-                    && !self.waits_for_cloud_computer(p, now))
-        })
+        self.pending_sends
+            .get(chat_id)
+            .is_some_and(|p| p.rejected.is_some() || self.delivery_overdue(p, now))
     }
 
     /// Host-provided reason when the pending send's queued command was
@@ -4109,24 +4180,38 @@ impl AppState {
             .as_deref()
     }
 
-    /// A send still on its way to a cloud computer coming up, within
-    /// [`COMING_UP_GRACE_MS`].
-    fn waits_for_cloud_computer(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
-        self.cloud_computer_coming_up()
-            && now
-                .signed_duration_since(pending.started)
-                .num_milliseconds()
-                <= COMING_UP_GRACE_MS
+    /// The one delivery clock. A send is overdue when its computer's wake
+    /// failed, when its computer stayed coming up past
+    /// [`COMING_UP_GRACE_MS`], or when its computer could take it for longer
+    /// than [`UNDELIVERED_GRACE_MS`]. Time spent coming up never counts
+    /// toward the grace: a computer back after a long wake gives the message
+    /// its full grace from then.
+    fn delivery_overdue(&self, pending: &PendingSend, now: DateTime<Utc>) -> bool {
+        let since = |at: DateTime<Utc>| now.signed_duration_since(at).num_milliseconds();
+        if self.cloud_wake_failed() {
+            return true;
+        }
+        if self.cloud_computer_coming_up() {
+            return since(pending.away_since.unwrap_or(pending.clock_from)) > COMING_UP_GRACE_MS;
+        }
+        // Just back, and its clock not restarted yet: the grace starts now.
+        if pending.away_since.is_some() {
+            return false;
+        }
+        since(pending.clock_from) > UNDELIVERED_GRACE_MS
     }
 
     /// Retry pressed: restart the grace clock so the overlay returns to its
     /// Sending/Queued phase while the re-kicked delivery runs.
     pub fn retry_pending_send(&mut self, chat_id: &str, now: DateTime<Utc>) {
+        let away_since = self.cloud_computer_coming_up().then_some(now);
         if let Some(p) = self.pending_sends.get_mut(chat_id) {
             if let Some(rejected) = p.rejected.take() {
                 p.retried_command_id = Some(rejected.command_id);
             }
             p.started = now;
+            p.clock_from = now;
+            p.away_since = away_since;
         }
     }
 
@@ -4140,10 +4225,7 @@ impl AppState {
             .get(chat_id)
             .filter(|p| {
                 p.rejected.is_none()
-                    && (now.signed_duration_since(p.started).num_milliseconds()
-                        <= UNDELIVERED_GRACE_MS
-                        || self.chat_delivery_degraded(chat_id)
-                        || self.waits_for_cloud_computer(p, now))
+                    && (!self.delivery_overdue(p, now) || self.chat_delivery_degraded(chat_id))
             })
             .filter(|_| !self.cloud_wake_failed())
             .map(|p| p.started)
@@ -4213,6 +4295,17 @@ impl AppState {
         self.rebuild_queue();
     }
 
+    /// The revision the server gave a row this app just queued in `chat`,
+    /// before any queue read lists it. One place for a cloud chat's and a
+    /// cloud computer's (an Intern's) sends.
+    pub(crate) fn remember_queued_revision(&mut self, chat: &str, id: &str, revision: i64) {
+        if revision > 0 {
+            self.cloud_queue_revisions
+                .entry((chat.to_owned(), id.to_owned()))
+                .or_insert(revision);
+        }
+    }
+
     /// [`Self::queue`]: the host's rows, minus rows just removed here, then
     /// this app's queued cloud messages the host doesn't list yet, in the
     /// order they were sent. A message leaves the optimistic list once the
@@ -4261,9 +4354,12 @@ impl AppState {
         let removed = &self.removed_queued;
         let dispatched = &self.dispatched_queued;
         let hidden = |id: &str| removed.contains_key(id) || dispatched.contains_key(id);
+        // An Intern's own deliveries (worker reports, wakes, schedules) wait
+        // in the same queue behind the running turn, but nobody typed them:
+        // they are delivered as usual and never listed as the user's.
         let mut queue: Vec<_> = host
             .iter()
-            .filter(|row| !hidden(&row.id))
+            .filter(|row| !hidden(&row.id) && !is_internal_queued(row))
             .cloned()
             .collect();
         if let Some(chat) = self.selected_chat.as_deref()
@@ -4289,6 +4385,17 @@ impl AppState {
         if self.queue != queue {
             self.queue = queue;
         }
+    }
+
+    /// Where the host's queue holds the row shown at `index` in
+    /// [`Self::queue`], which leaves out rows the host still lists (an
+    /// Intern's own deliveries, rows just sent or removed). A move names the
+    /// host's position; `index` itself when the host doesn't list the row.
+    pub(crate) fn host_queue_index(&self, index: usize) -> usize {
+        self.queue
+            .get(index)
+            .and_then(|shown| self.host_queue.iter().position(|row| row.id == shown.id))
+            .unwrap_or(index)
     }
 
     /// Show a message the user just queued in a cloud chat at once.
@@ -4789,6 +4896,81 @@ impl AppState {
         self.sessions.iter().find(|s| s.chat_id == chat_id)
     }
 
+    /// The turn in `chat` completed (`last_completed_turn_at`, set only for
+    /// a turn that finished, never for Stop or a failure) under
+    /// [`REPLY_LANDING_MS`] ago, and the chat in front shows no reply to its
+    /// newest message yet. Its working line stays until the reply is drawn
+    /// (ZAP-48): a relayed computer's session row settles before its
+    /// transcript frame lands, and the line used to vanish for seconds.
+    pub(crate) fn reply_landing(&self, chat: &str, now: DateTime<Utc>) -> bool {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return false;
+        }
+        let Some(session) = self.session_for(chat) else {
+            return false;
+        };
+        if session.status != zuse_protocol::SessionStatus::Idle {
+            return false;
+        }
+        let Some(completed) = session.last_completed_turn_at else {
+            return false;
+        };
+        // A host clock ahead of this one counts as just now.
+        let age = now
+            .signed_duration_since(completed)
+            .num_milliseconds()
+            .max(0);
+        age < REPLY_LANDING_MS && !reply_drawn(&self.transcript)
+    }
+
+    /// The newest message in `chat` (the chat in front) was sent under
+    /// [`REPLY_AWAIT_MS`] ago and its host has not reported anything since:
+    /// no turn yet, none completed, no Stop, no failure. A turn is about to
+    /// run for it, so the working line and Stop show from the moment it is
+    /// sent until the session takes over, never an empty pane (ZAP-48,
+    /// 2026-12-21: a team cloud Intern showed only the bubble for seconds).
+    pub(crate) fn reply_awaited(&self, chat: &str, now: DateTime<Utc>) -> bool {
+        if self.selected_chat.as_deref() != Some(chat) {
+            return false;
+        }
+        let Some(asked) = self.newest_unanswered_at() else {
+            return false;
+        };
+        let age = now.timestamp_millis() - asked;
+        if !(0..REPLY_AWAIT_MS).contains(&age.max(0)) || asked <= 0 {
+            return false;
+        }
+        self.session_for(chat).is_none_or(|session| {
+            session.status == zuse_protocol::SessionStatus::Idle
+                && session.updated_at.timestamp_millis() <= asked
+                && session
+                    .last_completed_turn_at
+                    .is_none_or(|at| at.timestamp_millis() <= asked)
+        })
+    }
+
+    /// When the chat in front's newest message with no reply drawn was sent:
+    /// a message shown before its host confirmed it (an echo), else the
+    /// transcript's newest user message when nothing answers it yet.
+    fn newest_unanswered_at(&self) -> Option<i64> {
+        let echo = self
+            .pending_echoes()
+            .iter()
+            .filter(|entry| entry.role == zuse_model::MessageRole::User)
+            .map(|entry| entry.created_at)
+            .max();
+        echo.or_else(|| {
+            if reply_drawn(&self.transcript) {
+                return None;
+            }
+            self.transcript
+                .iter()
+                .rev()
+                .find(|entry| entry.role == zuse_model::MessageRole::User)
+                .map(|entry| entry.created_at)
+        })
+    }
+
     /// Staleness-checked status dot for a chat row. A send in flight reads as
     /// Working (see [`Self::display_status_for`]).
     pub fn indicator_for(&self, chat_id: &str, now: DateTime<Utc>) -> Indicator {
@@ -4860,10 +5042,29 @@ impl AppState {
             .values()
             .filter(|pending| pending.rejected.is_none())
             .flat_map(|pending| {
-                [UNDELIVERED_GRACE_MS, COMING_UP_GRACE_MS]
-                    .map(|grace| pending.started + chrono::TimeDelta::milliseconds(grace + 1))
+                [
+                    (pending.clock_from, UNDELIVERED_GRACE_MS),
+                    (
+                        pending.away_since.unwrap_or(pending.clock_from),
+                        COMING_UP_GRACE_MS,
+                    ),
+                ]
+                .map(|(from, grace)| from + chrono::TimeDelta::milliseconds(grace + 1))
             });
-        stale.chain(offline).chain(grace)
+        // A completed turn's line bridging its reply goes at its deadline.
+        let landing = self.sessions.iter().filter_map(|session| {
+            session
+                .last_completed_turn_at
+                .map(|at| at + chrono::TimeDelta::milliseconds(REPLY_LANDING_MS))
+        });
+        let awaited = self
+            .newest_unanswered_at()
+            .and_then(|at| DateTime::<Utc>::from_timestamp_millis(at + REPLY_AWAIT_MS));
+        stale
+            .chain(offline)
+            .chain(grace)
+            .chain(landing)
+            .chain(awaited)
     }
 
     /// Notify this entity at every clock-driven transition, so each state
@@ -4889,6 +5090,7 @@ impl AppState {
 
     fn arm_clock_transition(&mut self, cx: &mut Context<Self>) {
         let now = clock_now();
+        self.sync_delivery_clocks(now);
         self.clock.checked_at = Some(now);
         let wake = self.next_clock_transition(now);
         if wake == self.clock.wake_at && self.clock.task.is_some() {
@@ -5671,6 +5873,9 @@ impl AppState {
                     return;
                 }
                 s.boot_attempt.in_flight = None;
+                // The attach holds the computer's connection now (or failed):
+                // the wake's watch has done its part.
+                s.hold_wake(None, cx);
                 let quiet = std::mem::take(&mut s.boot_attempt.quiet);
                 match outcome {
                     Ok(handle) => {
@@ -5825,10 +6030,10 @@ impl AppState {
         let state = state.downgrade();
         let wake = Tokio::spawn(cx, wake_cloud_computer(target));
         cx.spawn(async move |cx| {
-            let failure = match wake.await {
-                Ok(Ok(())) => None,
-                Ok(Err(message)) => Some(message),
-                Err(error) => Some(error.to_string()),
+            let (hold, failure) = match wake.await {
+                Ok(Ok(hold)) => (Some(hold), None),
+                Ok(Err(message)) => (None, Some(message)),
+                Err(error) => (None, Some(error.to_string())),
             };
             let Some(state) = state.upgrade() else {
                 return;
@@ -5844,6 +6049,7 @@ impl AppState {
                     cx.notify();
                     return false;
                 }
+                s.hold_wake(hold, cx);
                 s.computer_asleep()
             });
             if attach {
@@ -5858,6 +6064,15 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// Keep (or, with `None`, let go of) a woken computer's status watch.
+    /// The previous one is dropped on the Tokio runtime, where its cancel
+    /// frame is always delivered.
+    fn hold_wake(&mut self, hold: Option<zuse_rpc::RpcSubscription>, cx: &mut Context<Self>) {
+        if let Some(previous) = std::mem::replace(&mut self.boot_attempt.wake_hold, hold) {
+            Tokio::spawn(cx, async move { drop(previous) }).detach();
+        }
     }
 
     pub(crate) fn computer_wake_error(&self) -> Option<&str> {
@@ -7392,8 +7607,10 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
 }
 
 /// Ask a sleeping cloud computer to resume and wait until it is ready.
-/// The error says why it did not come up.
-async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
+/// Returns the status watch, which keeps the woken computer's connection
+/// open until the caller lets go of it. The error says why it did not come
+/// up.
+async fn wake_cloud_computer(target: CloudTarget) -> Result<zuse_rpc::RpcSubscription, String> {
     let ready = async {
         let mut stream = target
             .controller
@@ -7409,9 +7626,12 @@ async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
             )
             .await
             .map_err(|error| error.to_string())?;
-        while let Some(status) = stream.recv().await {
+        loop {
+            let Some(status) = stream.recv().await else {
+                break;
+            };
             match status["state"].as_str() {
-                Some("ready") => return Ok(()),
+                Some("ready") => return Ok(stream),
                 Some("failed" | "blocked" | "error") => {
                     return Err(status["message"]
                         .as_str()
@@ -7661,6 +7881,30 @@ fn spawn_transcript_watch(
                 return;
             }
         }
+    })
+}
+
+/// A queued row an Intern delivers by itself, such as a worker thread's report
+/// or a coordinator wake, rather than one a person typed.
+fn is_internal_queued(row: &zuse_doc::QueuedMessage) -> bool {
+    zuse_protocol::presentation::intern_message::is_internal_delivery(&row.id, &row.text)
+}
+
+/// Whether the transcript shows a reply to its newest user message: an
+/// assistant entry after it with text to read. A transcript with no user
+/// message has nothing waiting.
+pub(crate) fn reply_drawn(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
+    let Some(asked) = transcript
+        .iter()
+        .rposition(|entry| entry.role == zuse_model::MessageRole::User)
+    else {
+        return true;
+    };
+    transcript[asked + 1..].iter().any(|entry| {
+        entry.role == zuse_model::MessageRole::Assistant
+            && entry.parts.iter().any(|part| {
+                matches!(part, zuse_model::MessagePart::Text { text, .. } if !text.trim().is_empty())
+            })
     })
 }
 
@@ -8823,6 +9067,56 @@ mod tests {
         }
     }
 
+    /// ZAP-48. The bridge between a completed turn and its reply has a
+    /// deadline, and only a completed turn opens it: Stop or a failure
+    /// (which never stamp `last_completed_turn_at`) shows no line.
+    #[test]
+    fn a_completed_turn_bridges_its_reply_only_until_the_deadline() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        state.transcript = vec![user_entry("asked")];
+        let session = |completed: Option<DateTime<Utc>>| zuse_protocol::Session {
+            last_completed_turn_automatic: false,
+            last_completed_turn_at: completed,
+            last_urgent_at: None,
+            last_completed_turn: completed.map(|_| "turn".into()),
+            running_subagents: 0,
+            awaiting_input: None,
+            background_tasks: Vec::new(),
+            notice: None,
+            prompt_suggestion: None,
+            chat_id: "c".into(),
+            device_id: "dev".into(),
+            status: zuse_protocol::SessionStatus::Idle,
+            started_at: None,
+            updated_at: now,
+        };
+        state.sessions = vec![session(Some(now))];
+        assert!(state.reply_landing("c", now));
+        assert!(!state.reply_landing("other", now));
+        assert!(
+            !state.reply_landing("c", now + TimeDelta::milliseconds(REPLY_LANDING_MS)),
+            "never past its deadline"
+        );
+        assert_eq!(
+            state.next_clock_transition(now),
+            Some(now + TimeDelta::milliseconds(REPLY_LANDING_MS)),
+            "the line goes at its deadline without a frame"
+        );
+        state.sessions = vec![session(None)];
+        assert!(!state.reply_landing("c", now), "Stop or a failure");
+        state.sessions = vec![session(Some(now))];
+        let mut answer = user_entry("answer");
+        answer.role = zuse_doc::MessageRole::Assistant;
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "t".into(),
+            text: "Here it is.".into(),
+        }];
+        state.transcript.push(answer);
+        assert!(!state.reply_landing("c", now), "drawn");
+    }
+
     fn user_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
@@ -9326,6 +9620,58 @@ mod tests {
         ids.iter()
             .map(|id| ((*id).to_owned(), format!("message-{id}")))
             .collect()
+    }
+
+    /// Worker reports, coordinator wakes and schedule deliveries wait in an
+    /// Intern's queue like anything else, but the user never typed them: the
+    /// queue above the composer (its rows, count and Send next) leaves them
+    /// out, local or cloud, while a person's messages stay.
+    #[test]
+    fn an_interns_internal_delivery_never_shows_in_the_users_queue() {
+        use zuse_protocol::presentation::intern_message::{
+            InternSender, SenderPerson, from_sender,
+        };
+        let sender = |person: Option<SenderPerson>| InternSender {
+            intern_id: "ded8f0df".into(),
+            chat_id: "zapper-worker-1".into(),
+            name: "Audit titles".into(),
+            avatar: None,
+            activity: person.is_none(),
+            person,
+        };
+        let report = from_sender(&sender(None), "Status: done\nTurn: t1");
+        let teammate = from_sender(
+            &sender(Some(SenderPerson {
+                subject: "user-bruno".into(),
+                email: None,
+                image_url: None,
+            })),
+            "Can you also check the footer?",
+        );
+        let rows = || {
+            vec![
+                queued_row("mine", "Then open a pull request"),
+                queued_row("wake", &report),
+                queued_row("zapper-report-4f2a", "Status: done"),
+                queued_row("teammate", &teammate),
+            ]
+        };
+        // A local Intern's queue.
+        let mut state = AppState::new();
+        state.selected_chat = Some("zapper-ded8f0df-0".into());
+        state.apply_queue(rows());
+        assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
+        // A cloud Intern's queue, read from the server.
+        let mut state = AppState::new();
+        state.selected_chat = Some("zapper-ded8f0df-0".into());
+        state.apply_cloud_queue_read(
+            rows(),
+            message_ids(&["mine", "wake", "zapper-report-4f2a", "teammate"]),
+            Some(0),
+        );
+        assert_eq!(queue_ids(&state), vec!["mine", "teammate"]);
+        // A move names the host's position, past the hidden rows.
+        assert_eq!(state.host_queue_index(1), 3);
     }
 
     /// The server's queue read can land before or after the message reaches

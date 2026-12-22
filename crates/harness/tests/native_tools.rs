@@ -194,6 +194,7 @@ async fn pdfs_and_attached_files_are_readable_without_widening_file_access() {
             Image {
                 media_type: "application/octet-stream".into(),
                 data: STANDARD.encode(bytes),
+                path: None,
             },
         );
     };
@@ -298,6 +299,7 @@ async fn image_attachments_use_exact_immutable_capabilities_without_widening_fil
         Image {
             media_type: "image/png".into(),
             data: "aW1tdXRhYmxlIHNuYXBzaG90".into(),
+            path: None,
         },
     );
     // Replacing the registered path with a symlink must not read its target.
@@ -352,6 +354,7 @@ async fn image_attachments_use_exact_immutable_capabilities_without_widening_fil
         Image {
             media_type: "image/png".into(),
             data: "c2Vuc2l0aXZl".into(),
+            path: None,
         },
     );
     assert!(

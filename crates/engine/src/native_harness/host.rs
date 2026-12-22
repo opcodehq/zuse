@@ -719,6 +719,7 @@ mod simulator_tests {
         let image = Image {
             media_type: "image/png".into(),
             data: STANDARD.encode(b"original image"),
+            path: None,
         };
         let store = zuse_harness::native::RootStore::acquire(profile.path(), "image-root").unwrap();
         let first = callbacks();
@@ -765,6 +766,7 @@ mod simulator_tests {
         let image = Image {
             media_type: "image/png".into(),
             data: "aW5pdGlhbA==".into(),
+            path: None,
         };
         first
             .attached_images

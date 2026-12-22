@@ -47,9 +47,11 @@ new chats start shared with the whole workspace as `view`.
 Any signed-in user can create a workspace when the server has
 `ORGANIZATION_WORKSPACES_ENABLED=true`. `POST /v1/workspaces` takes a name and an
 idempotency key. The key derives the WorkOS external ID, so a retry after a lost
-response finds the same organization instead of creating a second one. Created
-workspaces register themselves; organizations that existed before need to be
-listed in `ZUSE_CLOUD_ORGANIZATION_IDS`.
+response finds the same organization instead of creating a second one. Every
+team the user actively belongs to in WorkOS gets a workspace, whether it was
+created here or before; there is no organization allow-list. The one gate is
+`access::organization_member` (enabled deployment and an active WorkOS
+membership), followed by each route's role check, the workspace plan and seats.
 
 New users without a workspace choose to create one or join one; nothing is
 created for them automatically.
@@ -182,8 +184,8 @@ The code ships with workspaces off. Before enabling them on a deployment:
 
 - create the WorkOS role slugs listed above;
 - run the database installer so migrations 0071–0084 are applied;
-- set `ORGANIZATION_WORKSPACES_ENABLED=true` and, for existing organizations,
-  `ZUSE_CLOUD_ORGANIZATION_IDS`;
+- set `ORGANIZATION_WORKSPACES_ENABLED=true` (every team then gets workspaces;
+  `ZUSE_CLOUD_ORGANIZATION_IDS` is no longer read);
 - test invitations and member removal against the real WorkOS setup, including an
   interrupted response.
 

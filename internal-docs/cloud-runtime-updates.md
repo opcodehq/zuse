@@ -200,12 +200,56 @@ kept a computer awake and every update at 0 bytes for 15 hours).
 | Idle sleep (server SQL, runtime activity beat, command heartbeats) | working turns only |
 | Background download and staging | working turns only, at most `BACKGROUND_GATE_MAX` (30 min); staging never interrupts a turn |
 | CLI bundle adoption | a working turn of the *same* agent only; other agents' turns and waiting turns run from their own retained bundle |
-| In-place runtime swap (exec) | every turn in flight, waiting ones included: exec would lose the question |
+| In-place runtime swap (exec) | working turns and live state a restart cannot bring back; a question waiting for its answer is carried, not waited for |
 
 A computer sleeps with a pending question: memory sleep keeps the waiting turn
 (`settle_retained_turns` skips it), and an answer is a waking send that resumes
-the same turn. A staged runtime then swaps at the next moment with no turn in
-flight, or after the next cold start.
+the same turn.
+
+An in-place swap cannot keep the agent that asked (exec ends it), so it
+carries the question instead (2026-12-21, ZUSE-87: waiting for the answer held
+a staged update until the supervisor was restarted by hand).
+`ChatRuntime::try_park_for_update` closes execution and saves each waiting
+question beside the run journal: the message that asked, its run request and
+the open request ids. After the restart, boot recovery settles the reply
+without an "interrupted" note and leaves the question open in the transcript;
+the task-progress publisher keeps the command `waiting-input`. The answer,
+which the mailbox holds while the swap runs, is taken exactly once and resumes
+the agent's conversation (same session id) as the next turn of the same
+message, so the server sees `waiting-input → running → completed`. A swap that
+does not happen forgets the carry and the live turn keeps waiting. Only a
+question is carried: a permission or plan prompt, background work, an
+undelivered steer, a live voice call, or a conversation with no session id
+still holds the swap (`ChatRuntime::update_would_interrupt`). If the new
+runtime is rolled back to one from before carrying, the question is recovered
+the old way ("Run interrupted by computer restart").
+
+Messages cross the swap exactly once (2026-12-22, ZUSE-303: an image message
+sent three seconds before a swap never ran). The successor knows it was
+started by a planned swap because it holds the swap token
+(`mailbox::process_start`). Execution was closed before the old process
+stopped, so a command nothing claimed never reached an agent:
+
+- a command still being admitted (its receipt has no ACK) is left alone by
+  cold recovery and admitted again by the mailbox under the same id, then
+  acknowledged applied with its lease;
+- a command admitted but not yet drained keeps its progress row, and the
+  first drain after preparation runs it once.
+
+A claimed command (the swap fell between drain and turn start), any command
+after a crash or a cold start, and a lease from an older generation are still
+quarantined as `outcome-unknown`. Admission that finds execution parked waits
+for it to reopen until its lease ends. When the server targets a newer
+release, the staged older one is withdrawn from the swap at once, so a
+computer goes straight to the newest release instead of restarting twice.
+
+A lease can also go to a process that no longer exists: the server's long
+poll keeps running after the swap closed its connection, and it may lease the
+next command into the void. When that lease expires the mailbox is fenced for
+the generation. The fenced lease page lists those expired leases with their
+tokens, and the runtime answers each one, with nothing in flight: it replays
+the saved receipt, or admits a command it never received and acknowledges it
+under that lease.
 
 This is a refinement of "update on wake": if the swap happens on wake, every
 update costs the user a cold agent. A swap at sleep costs them nothing. The
@@ -255,7 +299,14 @@ launch after its first sleep without memory.
   if a launch fails while the root journal holds a committed update that the
   gate refuses and the previous binary passes, the server discards staged
   releases, writes the standard `rollback.json`, and launches once more. If
-  that fails, the error code is `cloud_runtime_launch_incompatible`.
+  that fails, the error code is `cloud_runtime_launch_incompatible`. Only a
+  launch whose classified code proves the binary cannot start
+  (`launcher_harness_release_refused`, exit 126/127) may roll back; a
+  supervisor refusal such as `runtime_supervisor_resume_unconfirmed` comes
+  from a running runtime and is retried with the same binary (ZUSE-302). The
+  lifecycle worker records a rollback like a `rolled-back` attestation (the
+  pin follows the restored binary, one failure counted), so the next update
+  check offers the target again.
 - **Next base image:** the gate should accept a runtime the root helper
   committed (journal `committed`, `sha256(binary) == journal.sha256`) when
   the signed release declares compatibility with the harness release's

@@ -251,7 +251,6 @@ mod tests {
             store,
             identity: Arc::new(Identity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: None,
             gateway: Arc::new(crate::gateway::Hub::default()),
         };

@@ -23,15 +23,21 @@ async fn publication_uploads_verify_bytes_before_activation_and_outlive_computer
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    // Every Access policy the provider is asked to save, in order.
+    let decisions = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let saved = decisions.clone();
     let app = axum::Router::new().fallback(
-        |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+        move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| async move {
             let path = uri.path();
             let result = if method == axum::http::Method::GET {
                 json!([])
             } else if path.ends_with("/access/apps") {
                 json!({"id":"11111111-1111-4111-8111-111111111111","aud":"test-audience"})
             } else if path.ends_with("/policies") {
-                serde_json::from_slice(&body).unwrap()
+                let policy: Value = serde_json::from_slice(&body).unwrap();
+                let decision = policy["decision"].as_str().unwrap_or_default().to_owned();
+                saved.lock().unwrap().push(decision);
+                policy
             } else {
                 json!({})
             };
@@ -190,6 +196,110 @@ async fn publication_uploads_verify_bytes_before_activation_and_outlive_computer
         code(change(request(6), uncommitted).await),
         "publication_version_uncommitted"
     );
+
+    // The computer that published it switches it itself, through the same
+    // change as the admin switch: the Access bypass goes on and comes off,
+    // and reads say the Intern did it.
+    let by_computer = |request_id: String, expected_revision: i64, visibility: Visibility| {
+        control.publication_runtime_visibility(
+            WS,
+            "runtime-fixture",
+            id,
+            RuntimeVisibilityRequest {
+                request_id,
+                expected_revision,
+                visibility,
+                actor_name: Some("Captain\n".into()),
+            },
+        )
+    };
+    let forged = control.publication_runtime_visibility(
+        WS,
+        "forged",
+        id,
+        RuntimeVisibilityRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 6,
+            visibility: Visibility::Public,
+            actor_name: None,
+        },
+    );
+    assert_eq!(code(forged.await), "workspace_runtime_fenced");
+    decisions.lock().unwrap().clear();
+    let public_request = uuid::Uuid::new_v4().to_string();
+    let made_public = by_computer(public_request.clone(), 6, Visibility::Public)
+        .await
+        .unwrap();
+    assert_eq!(made_public.visibility, Visibility::Public);
+    assert_eq!(made_public.revision, 7);
+    assert_eq!(
+        made_public.recipients,
+        ["user-recipient"],
+        "recipients kept"
+    );
+    let actor = made_public.visibility_changed_by.clone().unwrap();
+    assert_eq!(actor.kind, ActorKind::Computer);
+    assert_eq!(actor.id, WS);
+    assert_eq!(
+        actor.name.as_deref(),
+        Some("Captain"),
+        "control characters dropped"
+    );
+    assert_eq!(*decisions.lock().unwrap(), ["bypass"]);
+    let replay = by_computer(public_request, 6, Visibility::Public).await;
+    assert_eq!(replay.unwrap().revision, 7, "a retry replays its receipt");
+    assert_eq!(
+        decisions.lock().unwrap().len(),
+        1,
+        "and leaves Access alone"
+    );
+    let read = control.publication_get(&owner, id).await.unwrap();
+    assert_eq!(read.visibility_changed_by, Some(actor.clone()));
+    let runtime_read = control.publication_runtime_list(WS, "runtime-fixture");
+    assert_eq!(
+        runtime_read.await.unwrap()["publications"][0]["visibilityChangedBy"]["name"],
+        "Captain"
+    );
+    let resolved = control.publication_resolve(&host, "/", false).await;
+    assert_eq!(resolved.unwrap()["visibility"], "public");
+    let made_private = by_computer(uuid::Uuid::new_v4().to_string(), 7, Visibility::Private)
+        .await
+        .unwrap();
+    assert_eq!(made_private.visibility, Visibility::Private);
+    assert_eq!(made_private.revision, 8);
+    assert_eq!(*decisions.lock().unwrap(), ["bypass", "allow"]);
+    // Another computer's publication is refused before Access is touched.
+    let foreign_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO zuse_rust_publications(publication_id,owner_id,workspace_id,source_policy,name,hostname,access_audience,access_team_domain,created_at,updated_at) VALUES($1,'user-test','other-computer','{}','Other',$2,'a','t',1,1)").bind(&foreign_id).bind(format!("p-{foreign_id}.publish.example")).execute(&fixture.pool).await.unwrap();
+    let foreign = control.publication_runtime_visibility(
+        WS,
+        "runtime-fixture",
+        &foreign_id,
+        RuntimeVisibilityRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 1,
+            visibility: Visibility::Public,
+            actor_name: None,
+        },
+    );
+    assert_eq!(code(foreign.await), "publication_workspace_mismatch");
+    assert_eq!(decisions.lock().unwrap().len(), 2);
+    sqlx::query("DELETE FROM zuse_rust_publications WHERE publication_id=$1")
+        .bind(&foreign_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    // An admin's later switch is recorded as theirs.
+    let by_admin = Change::Visibility {
+        visibility: Visibility::Private,
+        recipients: None,
+    };
+    let by_admin = change(request(8), by_admin).await.unwrap();
+    let admin = by_admin.visibility_changed_by.unwrap();
+    assert_eq!(
+        (admin.kind, admin.id.as_str()),
+        (ActorKind::Person, "user-test")
+    );
     sqlx::query(
         "UPDATE api_cloud_workspaces SET runtime_credential_hash='replaced' WHERE workspace_id=$1",
     )
@@ -215,12 +325,17 @@ async fn publication_uploads_verify_bytes_before_activation_and_outlive_computer
     let versions = control.publication_versions(&owner, id).await.unwrap();
     assert_eq!(versions["versions"].as_array().unwrap().len(), 3);
 
-    let unpublish = request(6);
+    let unpublish = request(9);
     let removed = change(unpublish.clone(), Change::Unpublish).await.unwrap();
     assert_eq!(removed.state, "unpublished");
-    assert_eq!(removed.revision, 7);
+    assert_eq!(removed.revision, 10);
+    assert_eq!(
+        removed.visibility_changed_by.unwrap().kind,
+        ActorKind::Person,
+        "other changes keep who last switched visibility"
+    );
     let replayed = change(unpublish.clone(), Change::Unpublish).await.unwrap();
-    assert_eq!(replayed.revision, 7);
+    assert_eq!(replayed.revision, 10);
     let reused = MutationRequest {
         expected_revision: 999,
         ..unpublish
@@ -341,7 +456,7 @@ async fn preview_settings_stop_and_startup_are_durable_without_passive_activity(
         Err("workspace_scope_authority_required")
     );
     control
-        .configure_scope_authority(identity.clone(), None, vec!["org-test".into()])
+        .configure_scope_authority(identity.clone(), None, true)
         .unwrap();
     assert_eq!(
         subjects(team.clone()).await.unwrap(),

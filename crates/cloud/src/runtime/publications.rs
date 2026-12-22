@@ -165,7 +165,13 @@ struct Row {
     state: String,
     revision: i64,
     active_version_id: Option<String>,
+    /// Read from the latest visibility receipt (see [`WITH_ACTOR`]).
+    #[serde(default)]
+    visibility_changed_by: Option<VisibilityActor>,
 }
+/// A publication row plus who last switched its visibility, taken from the
+/// newest `visibility` receipt so no column has to be kept in step.
+const WITH_ACTOR: &str = "to_jsonb(p)||jsonb_build_object('visibility_changed_by',(SELECT a.result->'visibilityChangedBy' FROM zuse_rust_publication_audit a WHERE a.publication_id=p.publication_id AND a.action='visibility' ORDER BY a.revision DESC LIMIT 1))";
 impl Row {
     fn publication(&self) -> Publication {
         Publication {
@@ -178,6 +184,18 @@ impl Row {
             version_id: self.active_version_id.clone(),
             source_workspace_id: self.workspace_id.clone(),
             recipients: self.recipients.clone(),
+            can_change_visibility: false,
+            visibility_changed_by: self.visibility_changed_by.clone(),
+        }
+    }
+    /// The publication as `access` reads it, saying whether they may switch
+    /// it between private and public (the visibility route's own rule:
+    /// administration access and edit permission on its source).
+    fn publication_for(&self, access: &Access) -> Publication {
+        Publication {
+            can_change_visibility: may_change_visibility(access)
+                && self.authorize(access, true).is_ok(),
+            ..self.publication()
         }
     }
     fn authorize(&self, access: &Access, edit: bool) -> Result<(), ApiError> {
@@ -205,9 +223,9 @@ impl Row {
 }
 /// Locks the publication for update; a deleted owner's publications are frozen.
 async fn find(db: &mut PgConnection, id: &str) -> Result<Option<Row>, ApiError> {
-    let row: Option<Json<Row>> = sqlx::query_scalar(
-        "SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE publication_id=$1 FOR UPDATE",
-    )
+    let row: Option<Json<Row>> = sqlx::query_scalar(&format!(
+        "SELECT {WITH_ACTOR} FROM zuse_rust_publications p WHERE publication_id=$1 FOR UPDATE OF p"
+    ))
     .bind(id)
     .fetch_optional(&mut *db)
     .await?;
@@ -464,7 +482,7 @@ impl RuntimeControl {
         ensure_active(&mut db, &access.owner_id).await?;
         let rows = rows(&mut db, &access.owner_id, workspace).await?;
         Ok(
-            json!({"publications":rows.iter().filter(|r|r.authorize(access,false).is_ok()).map(Row::publication).collect::<Vec<_>>()}),
+            json!({"publications":rows.iter().filter(|r|r.authorize(access,false).is_ok()).map(|r|r.publication_for(access)).collect::<Vec<_>>()}),
         )
     }
     pub async fn publication_runtime_list(
@@ -487,7 +505,7 @@ impl RuntimeControl {
         self.publication_config()?;
         let row = lock(&mut *self.pool.acquire().await?, id).await?;
         row.authorize(access, false)?;
-        Ok(row.publication())
+        Ok(row.publication_for(access))
     }
     pub async fn publication_versions(&self, access: &Access, id: &str) -> Result<Value, ApiError> {
         self.publication_get(access, id).await?;
@@ -506,9 +524,13 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let row = lock(&mut tx, id).await?;
         row.authorize(access, true)?;
-        let result = self
-            .apply_change(&mut tx, &row, &access.actor.account_id, &r, change)
-            .await?;
+        let actor = VisibilityActor {
+            kind: ActorKind::Person,
+            id: access.actor.account_id.clone(),
+            name: None,
+            at: 0,
+        };
+        let result = self.apply_change(&mut tx, &row, actor, &r, change).await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -525,18 +547,58 @@ impl RuntimeControl {
         let row = lock(&mut tx, id).await?;
         row.runtime_owner(&source)?;
         let result = self
-            .apply_change(&mut tx, &row, workspace, &r, Change::Unpublish)
+            .apply_change(
+                &mut tx,
+                &row,
+                computer(workspace, None),
+                &r,
+                Change::Unpublish,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    /// The computer that created a publication switches it between private
+    /// and public with its own credential, through the same change (and
+    /// Access policy update) as a person's switch. Recipients stay as they are.
+    pub async fn publication_runtime_visibility(
+        &self,
+        workspace: &str,
+        credential: &str,
+        id: &str,
+        r: RuntimeVisibilityRequest,
+    ) -> Result<Publication, ApiError> {
+        self.publication_config()?;
+        ids(&[id, &r.request_id])?;
+        let (mut tx, source) = self.runtime_workspace(workspace, credential, true).await?;
+        let row = lock(&mut tx, id).await?;
+        row.runtime_owner(&source)?;
+        let request = MutationRequest {
+            request_id: r.request_id,
+            expected_revision: r.expected_revision,
+        };
+        let change = Change::Visibility {
+            visibility: r.visibility,
+            recipients: None,
+        };
+        let actor = computer(workspace, r.actor_name.as_deref());
+        let result = self
+            .apply_change(&mut tx, &row, actor, &request, change)
             .await?;
         tx.commit().await?;
         Ok(result)
     }
     /// The Access policy changes while the row stays locked, so concurrent
     /// visibility changes cannot leave the provider and the row disagreeing.
+    /// Every caller (a person through the admin route, the owning computer
+    /// through its runtime route) goes through here, so the Access bypass is
+    /// added and removed in one place. A visibility change records `actor`
+    /// on its result, which later reads show as who made it public or private.
     async fn apply_change(
         &self,
         tx: &mut PgConnection,
         row: &Row,
-        actor: &str,
+        mut actor: VisibilityActor,
         r: &MutationRequest,
         change: Change,
     ) -> Result<Publication, ApiError> {
@@ -584,8 +646,14 @@ impl RuntimeControl {
                 activate(tx, id, &version_id).await?
             }
         };
-        let result = updated.publication();
-        audit(tx, &r.request_id, action, &fingerprint, actor, &result).await?;
+        let mut result = updated.publication();
+        result.visibility_changed_by = if action == "visibility" {
+            actor.at = now();
+            Some(actor.clone())
+        } else {
+            row.visibility_changed_by.clone()
+        };
+        audit(tx, &r.request_id, action, &fingerprint, &actor.id, &result).await?;
         Ok(result)
     }
     /// Whether a signed-in viewer may read a private publication.
@@ -647,6 +715,40 @@ impl RuntimeControl {
         Ok(result)
     }
 }
+/// Whether `access` holds what the visibility route requires
+/// (`AccessKind::Administration`): a personal account's owner, or an admin
+/// of the team. Agents switch only their own computer's publications, through
+/// its credential and the runtime visibility route.
+fn may_change_visibility(access: &Access) -> bool {
+    match access.scope {
+        crate::access::Scope::Personal => {
+            access.membership.is_none() && access.actor.account_id == access.owner_id
+        }
+        crate::access::Scope::Organization { .. } => access
+            .workspace_role()
+            .is_some_and(zuse_protocol::workspace_account::WorkspaceRole::can_manage),
+    }
+}
+/// The computer as the actor of a change; `name` is the Intern it reported,
+/// kept short and printable because it is only shown.
+fn computer(workspace: &str, name: Option<&str>) -> VisibilityActor {
+    let name = name
+        .map(|n| {
+            n.chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .filter(|n| !n.is_empty());
+    VisibilityActor {
+        kind: ActorKind::Computer,
+        id: workspace.to_owned(),
+        name,
+        at: 0,
+    }
+}
 /// The manifest entry that answers a request path, or `None` for the listing
 /// of a multi-file publication without an index. Single-page applications get
 /// their index for extensionless routes.
@@ -683,7 +785,7 @@ async fn rows(
     owner: &str,
     workspace: Option<&str>,
 ) -> Result<Vec<Row>, ApiError> {
-    let rows: Vec<Json<Row>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM zuse_rust_publications p WHERE owner_id=$1 AND ($2::text IS NULL OR workspace_id=$2) ORDER BY created_at DESC LIMIT 128").bind(owner).bind(workspace).fetch_all(db).await?;
+    let rows: Vec<Json<Row>> = sqlx::query_scalar(&format!("SELECT {WITH_ACTOR} FROM zuse_rust_publications p WHERE owner_id=$1 AND ($2::text IS NULL OR workspace_id=$2) ORDER BY created_at DESC LIMIT 128")).bind(owner).bind(workspace).fetch_all(db).await?;
     Ok(rows.into_iter().map(|Json(row)| row).collect())
 }
 
@@ -728,6 +830,57 @@ mod tests {
         r.files[0].size = 1;
         r.request_id = r.request_id.to_uppercase();
         assert!(validate(&r).is_err());
+    }
+    /// Only a person with administration access (a personal account's owner,
+    /// a team's owner or admin) is offered the private/public switch, the
+    /// same rule the visibility route enforces. A team member who can run
+    /// but not manage, and a member of another team, are not.
+    #[test]
+    fn only_owners_and_team_admins_may_switch_a_publication_public() {
+        use crate::{
+            access::Scope,
+            auth::{Membership, MembershipRole, Principal},
+        };
+        let personal = |actor: &str| Access {
+            actor: Principal {
+                account_id: actor.into(),
+            },
+            scope: Scope::Personal,
+            owner_id: "user-owner".into(),
+            membership: None,
+        };
+        assert!(may_change_visibility(&personal("user-owner")));
+        assert!(!may_change_visibility(&personal("user-other")));
+        let team = |role: &str, org: &str| Access {
+            actor: Principal {
+                account_id: "user-member".into(),
+            },
+            scope: Scope::Organization {
+                organization_id: "org-a".into(),
+            },
+            owner_id: "organization:org-a".into(),
+            membership: Some(Membership {
+                id: "member-1".into(),
+                user_id: "user-member".into(),
+                organization_id: org.into(),
+                status: "active".into(),
+                role: MembershipRole { slug: role.into() },
+            }),
+        };
+        assert!(may_change_visibility(&team("owner", "org-a")));
+        assert!(may_change_visibility(&team("admin", "org-a")));
+        assert!(!may_change_visibility(&team("member", "org-a")));
+        assert!(!may_change_visibility(&team("developer", "org-a")));
+        assert!(!may_change_visibility(&team("admin", "org-b")));
+        // The flag is additive: older apps read a publication without it.
+        let row: Publication = serde_json::from_value(json!({"id":"p","name":"n","url":"u","visibility":"private","state":"active","revision":1,"versionId":null,"sourceWorkspaceId":"w"})).unwrap();
+        assert!(!row.can_change_visibility);
+        assert!(
+            serde_json::to_value(&row)
+                .unwrap()
+                .get("canChangeVisibility")
+                .is_none()
+        );
     }
     #[test]
     fn requests_resolve_to_files_listings_and_application_routes() {

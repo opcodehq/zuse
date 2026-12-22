@@ -14,12 +14,21 @@ waits behind a turn that will never end.
   staging, gate probe.)
 - A new cloud Intern never introduces itself; its coordinator chat stays
   empty. (2026-12-17, staging, gate flow 1.)
+- An Intern on a credit model is sent an image: nothing comes back, and every
+  message after it in that chat fails the same way, with no error shown.
+  (2026-12-22, staging, release gate; ZUSE-303.)
+- A new team Intern on a credit model starts its kickoff: the first transcript
+  entries appear, then nothing for about seven minutes. No question, no
+  error, no end of turn; it moved again only when the next message arrived.
+  (2026-12-22, staging, gate run 51059637385 flow 11.)
 
 ## Occurrences
 
 | Date | PR/commit | What broke | Fix attempt |
 |---|---|---|---|
 | 2026-12-17 | none yet; found by gate flows 1, 2 and 3 on staging | From about 09:10Z every new cloud computer's first turn on `chatgpt/gpt-6.1-sol` (Zuse native harness, paid by the Codex connection) failed on the computer with "This model is unavailable. Choose a model from the current catalog." (`zuse_engine::sessions` WARN `run failed to start`). The same pick passed at 08:00Z. A/B on staging ruled out the server build (bc63c03d and the #1046 combo both fail) and the runtime registration (5aa5fabc current with nothing pending also fails). The server recorded the `launch:` command as `outcome-unknown` / `unknown`; the desktop showed lifecycle Running with no error; a second message 150 s later never reached the server. In a launched Intern the failed run left entries in the coordinator chat, so the introduction was skipped and the Intern never spoke. | Open. Cause outside the deploys (the live model list the native harness reads for the Codex connection, or the connection itself) is under investigation. Fix shape below. |
+| 2026-12-22 | `swarajbachu/managed-models-never-fail-on-images` (on #1231); ZUSE-303 investigation; gate runs 51011199625 and 51019633513 | On Interns using credit models (`managed/kimi-k2.6` and the rest), an image message failed and so did every later message of that conversation: the gate saw the execution rows `failed` / `unknown` for the image message and for each one after it. `ManagedModels::credential` built every credit route with `images: false`; the request builder (`harness/src/transport/request.rs`) refused any history holding an image on such a route with `unsupported_images`; the runtime inlines attachments into the user message, which stays in the durable history, so every later request carried it and failed too. The code matched no failure class, so the app showed nothing. | The request builder replaces each image (inline or in a tool result) with a one-line note naming the model and the saved path, so the request succeeds and the agent tells the user it couldn't see it. Credit models carry an `images` flag from the server catalog (off unless the operator marks the model; the server then accepts data-URL images for it only). `unsupported_*` refusals classify as `unsupported_input` ("This model can't do that"), never `unknown`. |
+| 2026-12-22 | `swarajbachu/model-stalls-retry-then-show` (on #1232 / #1218); gate run 51059637385 flow 11 attempt 1 | A new team Intern on `managed/kimi-k2.6` published its first transcript entries and then produced nothing for about seven minutes; the server logged no warning, the computer's logs were gone. Reading the managed path end to end: the per-chunk stream timer (120 s) reset on any bytes, and our inference proxy forwards upstream SSE bytes verbatim, comments included (`crates/cloud/src/inference/stream.rs` `push`). An upstream that queues the request and sends keepalive comments, or lifecycle events such as `response.created` / `response.in_progress`, kept the stream "alive" on the computer (and kept the server's own 120 s read-idle from firing, so it logged nothing) until the server's 15-minute stream deadline. Secondary: a stall that did time out (`model_headers_timeout`, 120 s) was retried twice, so three stalls in a row were six silent minutes; admission, the request budget and the inference token waits had no bound of their own. | Progress-based watchdog in the transport: the stream inactivity clock moves only on model events (text, reasoning, tool calls, output items, completion), never on keepalives, comments, pings or lifecycle events. Bounds: headers 90 s; first model event within 90 s of headers (150 s with reasoning asked for); none for 120 s mid-stream (150 s with reasoning); 120 s of no bytes at all. Admission, budget and token waits are bounded at 30 s. A stall before anything visible is asked once more (`STALL_RETRIES`), in the broker and the managed loop alike; a second stall ends the turn with "The model stopped responding. Try again." (class `stalled`). Nothing is replayed after visible text. |
 
 ## Root causes
 
@@ -35,6 +44,15 @@ waits behind a turn that will never end.
    incomplete fails the turn for good.
 4. **The server treats a first turn that ends `outcome-unknown` as nothing.**
    It is not turned into a failed message the user can retry.
+5. **A capability refusal in the request builder is permanent for the chat.**
+   Anything checked against the whole history (images) fails every later turn
+   once it is in the history, and its code (`unsupported_images`) had no
+   failure class, so it read as `unknown` (ZUSE-303).
+6. **A stream counted bytes, not model progress.** Any bytes reset the
+   inactivity timer, so keepalive comments and lifecycle events from an
+   upstream that is queuing (forwarded verbatim by our proxy) held a turn
+   open with nothing on screen, and timed-out stalls were retried twice at
+   120 s each.
 
 ## Fixes that worked / fixes that didn't
 
@@ -53,12 +71,22 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 |---|---|---|---|
 | SILENT-1 | A turn whose run fails to start ends with an error the user sees, and the chat stops showing it as working. | `crates/engine/tests/e2e.rs` `start_failure_lands_in_the_transcript` (the error entry, and `failed` / `not_started` so nothing holds the chat); `crates/ui/src/composer/tray.rs` `a_cloud_turn_that_ends_errored_shows_its_error_with_retry`; `crates/ui/src/shell/cloud_conversation.rs` `a_failed_run_settles_its_message_without_a_reply` (#1047) | ADDED |
 | SILENT-2 | A model missing from a stale inventory is looked up again before the turn fails. | `crates/engine/src/native_harness/tests.rs` `a_model_missing_from_the_cached_inventory_is_read_again_once`, `a_model_that_stays_missing_refuses_the_turn_as_not_started` (#1047) | ADDED |
+| SILENT-3 | An image never fails a turn, or the turns after it, on a model that can't view images: it reaches the model as a note; a model marked as viewing images still gets it. | `crates/harness/src/transport/tests.rs` `images_reach_a_route_without_vision_as_a_note_not_a_failure` (all four protocols); `crates/engine/src/harness_models/tests.rs` `an_image_never_fails_a_credit_model_turn_or_the_turns_after_it`; `crates/cloud/src/inference/tests.rs` `inline_images_are_accepted_only_for_a_model_that_views_them` | ADDED |
+| SILENT-4 | A turn the model refuses for a capability (`unsupported_images`, `unsupported_tools`, `unsupported_reasoning`) has a readable class, never `unknown`. | `crates/protocol/src/failure_class.rs` `unsupported_model_input_has_a_readable_class` | ADDED |
+| SILENT-5 | A model stream stays alive only while the model makes progress: keepalives, comments, pings and lifecycle events never reset the inactivity clock, and every wait on the model path (admission, budget, token, headers, first event, mid-stream) has a bound. | `crates/harness/src/transport/stall_tests.rs` `keepalives_never_count_as_model_progress`, `lifecycle_and_ping_events_are_not_progress`, `slow_reasoning_with_progress_never_times_out` | ADDED |
+| SILENT-6 | A model that stalls before anything is shown is asked once more; a second stall ends the turn with "The model stopped responding. Try again." (class `stalled`), never silence; nothing is replayed after visible text. | `crates/harness/src/transport/stall_tests.rs` `a_keepalive_only_stream_stalls_and_is_asked_again`, `a_request_that_hangs_before_headers_is_asked_again_and_succeeds`, `two_stalls_end_the_request_with_a_visible_failure`, `a_stall_after_visible_text_is_never_replayed`; `crates/engine/src/harness_models/tests.rs` `a_managed_stream_of_keepalives_stalls_and_is_asked_again`, `a_managed_model_that_stalls_twice_fails_visibly`; `crates/protocol/src/failure_class.rs` `a_stalled_model_request_reads_as_stalled`; `crates/harness/tests/broker.rs` `transient_errors_have_bounded_budgeted_retries` | ADDED |
 
 ## Before you touch turn start, harness model lookup or cloud admission, read this
 
 - Every way a turn can fail before the agent speaks must end in a state the
   desktop renders as finished with an error. A log line is not a state.
 - Never let one failed turn block the next message in the same chat.
+- Never refuse a request for something in the history. What a model can't
+  take is replaced in the outgoing request, in the request builder, so one
+  message can't fail every later turn.
+- Every wait on the model path has a bound, and a stream's inactivity clock
+  moves only on model events. Never reset it on raw bytes: proxies and
+  providers send keepalives while a request is queued.
 - Gate flows 1 to 3 catch this only as a timeout; read the computer's
   `rust-runtime.log` for `run failed to start` when they time out.
 

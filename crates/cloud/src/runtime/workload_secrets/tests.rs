@@ -283,6 +283,7 @@ async fn exercise_inference_grant(
         price_version: "v1".into(),
         reasoning: vec![],
         plan_only: false,
+        images: false,
     };
     let store = crate::store::Store::from_pool(pool.clone()).with_inference(
         Inference::new("fixture-key".into(), vec![model], None).unwrap(),
@@ -333,7 +334,6 @@ async fn exercise_inference_grant(
         runtime: Some(Arc::new(control)),
         identity: Arc::new(FixtureIdentity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["other".into()]),
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
     // Treat the entire guest as readable: a shell exports the decrypted grant
@@ -677,7 +677,7 @@ async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_on
     let signer=TicketSigner::from_jwk(&json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([72;32]),"x":B64.encode(signing.verifying_key().as_bytes())}).to_string(),"https://fixture.example").unwrap();
     let control = RuntimeControl::from_pool(pool.clone(), master, signer);
     control
-        .configure_scope_authority(std::sync::Arc::new(Members), None, vec!["team".into()])
+        .configure_scope_authority(std::sync::Arc::new(Members), None, true)
         .unwrap();
     let developer = member_access("developer", "alice", "membership-alice");
     let member = member_access("member", "bob", "membership-bob");

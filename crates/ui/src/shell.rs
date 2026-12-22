@@ -6081,6 +6081,9 @@ impl ChatSurface {
             TranscriptEvent::OpenChildChat { chat_id } => {
                 self.open_child_chat_tab(chat_id, cx);
             }
+            TranscriptEvent::OpenInternThread { thread, title } => {
+                self.open_intern_thread_beside(thread, title.clone(), cx);
+            }
             TranscriptEvent::OpenInternAutomation { automation_id } => {
                 let automation_id = automation_id.clone();
                 self.defer_root(cx, move |shell, cx| {

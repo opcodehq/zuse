@@ -59,8 +59,8 @@ async fn organizations(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    // Discovery lists only this deployment's enabled organizations. Each entry
-    // requires a fresh active membership; the list itself grants no authority.
+    // Discovery lists the actor's active organizations. The list itself grants
+    // no authority: every workspace request checks the membership again.
     let mut personal = headers.clone();
     personal.insert(
         "x-zuse-workspace",
@@ -68,26 +68,17 @@ async fn organizations(
     );
     let access = state.access(&personal, AccessKind::Content).await?;
     let mut organizations = Vec::new();
-    if state.organizations_enabled {
-        for id in state.organization_ids.iter() {
-            let member = match state
-                .identity
-                .membership(&access.actor.account_id, id)
-                .await
-            {
-                Ok(member) => member,
-                Err(error) if error.status == StatusCode::FORBIDDEN => continue,
-                Err(error) => return Err(error),
-            };
-            // Every role with content access uses workspace plugins.
-            if member.status == "active"
-                && WorkspaceRole::parse(&member.role.slug).is_some_and(WorkspaceRole::can_run)
-            {
-                let name = state.identity.organization_name(id).await?;
-                organizations
-                    .push(serde_json::json!({"id":id,"name":name,"role":member.role.slug}));
-            }
-        }
+    // Every role with content access uses workspace plugins.
+    for member in crate::access::runnable_organizations(
+        state.identity.as_ref(),
+        state.organizations_enabled,
+        &access.actor.account_id,
+    )
+    .await?
+    {
+        let id = member.organization_id;
+        let name = state.identity.organization_name(&id).await?;
+        organizations.push(serde_json::json!({"id":id,"name":name,"role":member.role.slug}));
     }
     Ok(Json(Value::Array(organizations)))
 }

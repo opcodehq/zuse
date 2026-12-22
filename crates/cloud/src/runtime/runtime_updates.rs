@@ -42,6 +42,10 @@ pub const TIMED_OUT: &str = "runtime_update_timed_out";
 /// cannot cold-launch: recreating onto the current base is the update.
 pub const REQUIRES_RECREATION: &str = "runtime_update_requires_recreation";
 
+/// The attempt's error code when the server rolled its update back after a
+/// launch that proved the image cannot run it (`launch_repair`).
+pub const LAUNCH_ROLLED_BACK: &str = "runtime_update_launch_rolled_back";
+
 /// Longest an update check waits for the computer's row lock. Well inside
 /// the server's whole budget for a check
 /// ([`wire::CHECK_SERVER_BUDGET_MS`]).
@@ -430,6 +434,82 @@ impl RuntimeControl {
             }),
             needs_recreation,
         })
+    }
+
+    /// Record a rollback the server performed at launch
+    /// ([`super::launch_repair::take_rollback`]) the way a guest's own
+    /// `rolled-back` attestation is recorded: the pin follows the binary the
+    /// computer now runs, the attempt counts one failure, and the offer reads
+    /// `rolled-back`. The next update check then offers the target again
+    /// under a new attempt, so the computer re-attempts the current runtime
+    /// at its next idle point instead of staying on the old one unnoticed
+    /// (2026-12-22: the pin kept saying 0.29.1 over a 0.28.6 binary). After
+    /// [`MAX_FAILURES`] real incompatibilities it stops offering that release.
+    pub(super) async fn record_launch_rollback(
+        &self,
+        id: &str,
+        rollback: &super::launch_repair::Rollback,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        let mut config = row["request_config"].clone();
+        let attempt = config["runtimeRelease"]["attemptId"]
+            .as_str()
+            .map(str::to_owned);
+        // Only the pin the rollback undid moves; a newer pin stays.
+        let repinned =
+            config["runtimeRelease"]["sha256"].as_str() == Some(rollback.from_sha256.as_str());
+        if repinned {
+            if config["initialRuntimeBootstrap"]["runtimeSha256"].as_str()
+                == Some(rollback.to_sha256.as_str())
+            {
+                if let Some(object) = config.as_object_mut() {
+                    object.remove("runtimeRelease");
+                }
+            } else {
+                config["runtimeRelease"] = json!({
+                    "sha256": rollback.to_sha256,
+                    "version": rollback.to_version,
+                    "appliedAt": now,
+                    "rolledBackFrom": rollback.from_sha256,
+                });
+            }
+            sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
+                .bind(id)
+                .bind(&config)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let counted = super::update_attempts::failure(
+            &mut tx,
+            id,
+            "runtime",
+            attempt.as_deref(),
+            LAUNCH_ROLLED_BACK,
+            now,
+        )
+        .await?
+        .is_some();
+        sqlx::query("UPDATE zuse_rust_runtime_updates SET state='rolled-back',error_code=$3,urgency='background',attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND target_sha256=$2")
+            .bind(id)
+            .bind(&rollback.from_sha256)
+            .bind(LAUNCH_ROLLED_BACK)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        tracing::warn!(
+            workspace = %id,
+            from = rollback.from_version.as_deref().unwrap_or("unknown"),
+            to = rollback.to_version.as_deref().unwrap_or("unknown"),
+            repinned,
+            counted,
+            code = LAUNCH_ROLLED_BACK,
+            "Recorded a runtime rollback made at launch; the current runtime is offered again"
+        );
+        Ok(())
     }
 
     /// `GET /v1/cloud/workspaces/{id}/runtime/update` for the computer's runtime.

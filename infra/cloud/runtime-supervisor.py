@@ -252,11 +252,20 @@ class Supervisor:
             # A memory-preserving resume wakes the same core. The guest's own
             # signed lifecycle protocol remains the authority to reopen execution.
             if request['retained']:
-                result=subprocess.run([str(self.binary),'--workspace-id',identity['workspaceId'],
-                    '--generation',str(identity['generation']),'--storage-incarnation-id',identity['storageIncarnationId'],
-                    '--data-dir',str(self.data),'notify-resume','--operation-id',operation],
-                    env=self.base_env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8)
-                require(result.returncode==0,'runtime_supervisor_resume_unconfirmed')
+                try:
+                    code=subprocess.run([str(self.binary),'--workspace-id',identity['workspaceId'],
+                        '--generation',str(identity['generation']),'--storage-incarnation-id',identity['storageIncarnationId'],
+                        '--data-dir',str(self.data),'notify-resume','--operation-id',operation],
+                        env=self.base_env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8).returncode
+                except subprocess.TimeoutExpired:code=None
+                if code!=0:
+                    # A re-delivery of an operation this core already
+                    # acknowledged: the core took the first wake and is busy
+                    # authorizing it, so its wake socket still exists but no
+                    # longer answers (2026-12-22, ZUSE-302). The first ACK
+                    # stands; the server's lifecycle decides readiness.
+                    require(operation in receipts,'runtime_supervisor_resume_unconfirmed')
+                    log('runtime_resume_redelivery_unconfirmed',operationId=operation,exitCode=code)
             else:require(operation in receipts,'runtime_supervisor_runtime_busy')
         else:
             # A dead Rust parent does not imply its setsid/native/tool children

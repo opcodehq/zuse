@@ -18,9 +18,10 @@
 //!
 //! The server also records why a turn failed or ended unknown as a fixed
 //! class (`failureClass`: model at capacity, agent sign-in, a stalled turn…).
-//! The row names it, and a newest turn that *failed* for such a reason with
-//! nothing in the transcript saying so (the server ended it, or the computer
-//! lost it) gets the same row with Retry, which sends the text again.
+//! The row names it, and a newest turn that *failed* with nothing in the
+//! transcript saying so (the server ended it, or the computer lost it) gets
+//! the same row with Retry, which sends the text again; without a known
+//! reason the row says the message didn't go through.
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX;
@@ -51,6 +52,16 @@ impl Unknown {
     /// The class's title and next step, when it has specific wording.
     fn wording(&self) -> Option<Wording> {
         self.class.and_then(FailureClass::wording)
+    }
+    /// What a failed message's row says. A failure without a known reason
+    /// still gets a row: the turn ended and nothing in the conversation says
+    /// so (2026-12-22, ZUSE-303: a message failed with `unknown` and the app
+    /// showed nothing at all).
+    fn failed_wording(&self) -> Wording {
+        self.wording().unwrap_or(Wording {
+            title: "Message didn't go through",
+            next: "The computer couldn't run it. Retry to send it again.",
+        })
     }
 }
 
@@ -139,7 +150,7 @@ impl Composer {
                         .is_some_and(|command| !command.is_empty() && !settled.contains(command))
             })
             .map(Unknown::from_row)
-            .filter(|failed| failed.wording().is_some() && failed.text.is_some());
+            .filter(|failed| failed.text.is_some());
         if self.cloud.unknown.current != found || self.cloud.unknown.failed != failed {
             if let Some(found) = found.as_ref() {
                 self.show_cloud_unknown_files(found, cx);
@@ -339,11 +350,12 @@ impl Composer {
         }
         cx.notify();
     }
-    /// The newest message failed for a known reason that nothing else in the
-    /// conversation explains: say why, with Retry and Dismiss.
+    /// The newest message failed and nothing else in the conversation
+    /// explains it: say why (or that it didn't go through), with Retry and
+    /// Dismiss.
     fn cloud_failed_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         let failed = self.cloud.unknown.failed.as_ref()?;
-        let Wording { title, next } = failed.wording()?;
+        let Wording { title, next } = failed.failed_wording();
         {
             let state = self.state.read(cx);
             // The agent's own error is in the transcript: its row says it.
@@ -988,6 +1000,30 @@ mod tests {
         composer.update(cx, |c, cx| {
             c.apply_cloud_admissions(&turn("cancelled"), cx);
             assert!(!c.run_live(cx), "the turn ended: no Stop");
+        });
+    }
+
+    /// REGRESSION (2026-12-22, ZUSE-303): a message the computer failed with
+    /// no known reason (`failureClass: unknown`) left the conversation silent.
+    /// It now gets the failed row with Retry, like a known failure.
+    #[gpui::test]
+    fn a_message_failed_for_no_known_reason_still_offers_retry(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
+        let rows = json!([{"sessionId":"session","commandId":"image","messageId":"image-message",
+            "text":"Reply with the main color of the attached image","attachments":[],"createdAt":1,
+            "executionState":"failed","errorCode":"unknown","failureClass":"unknown"}]);
+        composer.update(cx, |c, cx| {
+            c.observe_cloud_unknown(&rows, cx);
+            let failed = c
+                .cloud
+                .unknown
+                .failed
+                .clone()
+                .expect("the failure is shown");
+            assert_eq!(failed.command, "image");
+            assert_eq!(failed.failed_wording().title, "Message didn't go through");
         });
     }
 }

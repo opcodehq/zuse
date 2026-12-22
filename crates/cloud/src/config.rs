@@ -11,7 +11,6 @@ pub struct Config {
     pub workos_client_id: String,
     pub workos_api_key: Option<String>,
     pub organizations_enabled: bool,
-    pub organization_ids: Vec<String>,
     pub allowed_origins: Vec<String>,
     pub gateway_max_sockets: usize,
     pub gateway_queued_bytes: usize,
@@ -69,13 +68,6 @@ impl Config {
             workos_api_key: env::var("WORKOS_API_KEY").ok().filter(|s| !s.is_empty()),
             organizations_enabled: env::var("ORGANIZATION_WORKSPACES_ENABLED")
                 .is_ok_and(|v| v == "true"),
-            organization_ids: env::var("ZUSE_CLOUD_ORGANIZATION_IDS")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
             allowed_origins,
         })
     }

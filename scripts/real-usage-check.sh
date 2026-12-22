@@ -3,15 +3,16 @@
 # release gate and run the gate's flows against staging. The gate drives the
 # real desktop Shell, its UI state and the embedded engine, signed in to the
 # staging owner, and asserts on what the window shows
-# (crates/ui/src/shell/release_gate.rs, flows 1-10).
+# (crates/ui/src/shell/release_gate.rs, flows 1-17).
 #
 #   scripts/real-usage-check.sh <ref>                    # every flow
 #   scripts/real-usage-check.sh --flows "2 6" <ref>      # some flows
 #   scripts/real-usage-check.sh --strict <ref>           # known failures count too
 #
 # The ref's own desktop and gate are what run: nothing is merged in. A ref
-# cut before flows 6-10 landed runs its flows 1-5, and any of 6-10 asked for
-# are reported NOT RUN (rebase the ref onto main to get them).
+# cut before flows 6-10 landed runs its flows 1-5, one cut before flow 11
+# runs its 1-10, one cut before flows 12-17 runs its 1-11, and the flows it
+# lacks are reported NOT RUN (rebase the ref onto main to get them).
 #
 # Staging access, as for scripts/desktop-release-gate.sh (never printed):
 # ZUSE_GATE_SSH_KEY_FILE (locally .context/deploy-access/desktop-gate_ed25519)
@@ -39,9 +40,10 @@ set -uo pipefail
 declare -A expected=(
   [7]="a cloud Intern's worker thread stays on Thread is starting: the server refused create-thread (cloud_orchestration_source_config_missing) for a coordinator whose turns all came from the computer; #1046 (drop this once flow 7 passes on main)"
   [8]="team computers replace a healthy socket every ~17 s; #1037 (skips until staging has a team)"
+  [11]="a team cloud Intern's queue Send next, image send and model change are refused; #1195 (drop this once flow 11 passes on main)"
 )
 
-flows="1 2 3 4 5 6 7 8 9 10"
+flows="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17"
 strict=0
 ref=
 while [ $# -gt 0 ]; do
@@ -117,7 +119,13 @@ echo "Checking $ref ($(git log -1 --format='%h %s'))"
 runnable=$flows
 if [ ! -f crates/ui/src/shell/release_gate/everyday.rs ]; then
   runnable=$(for f in $flows; do [ "$f" -le 5 ] && printf '%s ' "$f"; done)
-  echo "warning: $ref predates flows 6-10; running only its own flows 1-5 (rebase it onto main for the rest)" >&2
+  echo "warning: $ref predates flows 6-11; running only its own flows 1-5 (rebase it onto main for the rest)" >&2
+elif [ ! -f crates/ui/src/shell/release_gate/team_intern.rs ]; then
+  runnable=$(for f in $flows; do [ "$f" -le 10 ] && printf '%s ' "$f"; done)
+  echo "warning: $ref predates flow 11; running only its own flows 1-10 (rebase it onto main for the rest)" >&2
+elif [ ! -f crates/ui/src/shell/release_gate/owner_scenarios.rs ]; then
+  runnable=$(for f in $flows; do [ "$f" -le 11 ] && printf '%s ' "$f"; done)
+  echo "warning: $ref predates flows 12-17; running only its own flows 1-11 (rebase it onto main for the rest)" >&2
 fi
 if [ -z "${runnable// /}" ]; then
   echo "None of the flows asked for ($flows) exist on $ref; nothing was checked. Rebase it onto main." >&2

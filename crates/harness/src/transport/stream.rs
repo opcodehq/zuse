@@ -60,6 +60,55 @@ impl Sse {
         self.line.is_empty() && self.event.is_empty()
     }
 }
+/// Whether `event` shows the model working: output text, reasoning, tool
+/// calls, output items or completion. Keepalive and lifecycle events
+/// (`ping`, `response.created`, `response.in_progress`, `message_start`,
+/// role-only chunks) do not, so an upstream that only keeps the connection
+/// open cannot hold a turn forever (SILENT-5).
+pub(super) fn progress(protocol: Protocol, event: &Value) -> bool {
+    let text = |value: &Value| value.as_str().is_some_and(|s| !s.is_empty());
+    match protocol {
+        Protocol::Responses => match event["type"].as_str().unwrap_or("") {
+            "response.output_item.added"
+            | "response.output_item.done"
+            | "response.content_part.added"
+            | "response.content_part.done"
+            | "response.reasoning_summary_part.added"
+            | "response.completed" => true,
+            kind => kind.ends_with(".delta") && text(&event["delta"]),
+        },
+        Protocol::Messages => matches!(
+            event["type"].as_str(),
+            Some(
+                "content_block_start"
+                    | "content_block_delta"
+                    | "content_block_stop"
+                    | "message_delta"
+                    | "message_stop"
+            )
+        ),
+        Protocol::GenerateContent => event["candidates"].as_array().is_some_and(|v| {
+            v.iter().any(|c| {
+                c["content"]["parts"]
+                    .as_array()
+                    .is_some_and(|parts| !parts.is_empty())
+                    || c["finishReason"].is_string()
+            })
+        }),
+        Protocol::ChatCompletions => event["choices"].as_array().is_some_and(|v| {
+            v.iter().any(|c| {
+                let delta = &c["delta"];
+                text(&delta["content"])
+                    || text(&delta["reasoning_content"])
+                    || text(&delta["reasoning"])
+                    || delta["tool_calls"]
+                        .as_array()
+                        .is_some_and(|calls| !calls.is_empty())
+                    || c["finish_reason"].is_string()
+            })
+        }),
+    }
+}
 #[derive(Default)]
 pub(super) struct Assembly {
     pub text: String,
@@ -72,6 +121,11 @@ pub(super) struct Assembly {
     pub response_id: Option<String>,
     pub first_token_ms: Option<f64>,
     pub first_content_ms: Option<f64>,
+    /// Model events seen so far (text, reasoning, tool calls, output items,
+    /// completion). Keepalives, comments, pings and lifecycle events such as
+    /// `response.created` never count: a stream carrying only those is not
+    /// making progress ([`progress`]).
+    pub progress: u64,
     started: Option<std::time::Instant>,
 }
 impl Assembly {
@@ -138,6 +192,9 @@ impl Assembly {
         }
         if event.get("error").is_some_and(|error| !error.is_null()) || event["type"] == "error" {
             return Err(provider_error(&event));
+        }
+        if progress(protocol, &event) {
+            self.progress += 1;
         }
         let meaningful = match protocol {
             Protocol::Messages => {

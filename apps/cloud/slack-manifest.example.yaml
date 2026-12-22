@@ -26,6 +26,7 @@ oauth_config:
       - chat:write.public
       - chat:write.customize
       - reactions:write
+      - files:write
 settings:
   event_subscriptions:
     request_url: https://api.example.com/slack/events

@@ -21,26 +21,28 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 36 | 13 | 20 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 47 | 13 | 30 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
-| Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
+| Updates that block work or never apply | [updates.md](updates.md) | 19 | 11 | 7 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 16 | 6 | 7 | 3 (ROLL-2, 3, 14) |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 28 rows (SLACK-19 used three times) | 18 | 9 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 3 | 1 | 4 (VER-5, 6, 7, 8) |
-| Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 5 | 1 | 0 |
+| Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
+| Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
-| Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
+| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 6 | 0 | 6 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 14 | 0 | 13 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 6 | 1 | 3 | 2 (DB-1, 2) |
-| Brief outages told people to set up or reconnect again | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 3 | 0 | 3 | 0 |
+| Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 4 | 0 | 4 | 0 |
+| Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
@@ -51,7 +53,10 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
 | **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
 | **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
-| **Total (excluding reconnect)** | | **172** | **87** | **48** | **37** |
+| **Total (excluding reconnect)** | | **173** | **87** | **49** | **37** |
+| **Total (excluding reconnect)** | | **174** | **87** | **50** | **37** |
+| **Total (excluding reconnect)** | | **175** | **87** | **51** | **37** |
+| **Total (excluding reconnect)** | | **177** | **87** | **53** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
@@ -82,7 +87,8 @@ of them needs a written reason in its PR.
 4. **Every in-progress state has a deadline, and only working counts as busy.**
    Turns, launches, repairs, downloads and lifecycle operations resolve to a
    visible state on their own. Waiting for a person is not work, so it must not
-   keep a computer awake or hold an update. Failure never leaves a provider
+   keep a computer awake or hold an update; an update restart carries a
+   waiting question instead of waiting for its answer. Failure never leaves a provider
    machine running.
 5. **Updates never sit on the message path.** Downloads happen in the
    background, the swap happens at a safe boundary, and a failed update falls

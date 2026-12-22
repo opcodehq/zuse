@@ -41,7 +41,7 @@ fn missing_ack_quarantine_preserves_terminal_receipts_and_rolls_back_cross_scope
     receipts.save(&ack).unwrap();
     receipts.delivered(&ack).unwrap();
     assert_eq!(
-        cold_recovery::quarantine_missing_ack(&path, &bootstrap(2), &key).unwrap(),
+        cold_recovery::quarantine_missing_ack(&path, &bootstrap(2), &key, Start::Cold).unwrap(),
         0
     );
     let db = Connection::open(&path).unwrap();
@@ -61,7 +61,7 @@ fn missing_ack_quarantine_preserves_terminal_receipts_and_rolls_back_cross_scope
     .unwrap();
     let mut other = bootstrap(2);
     other.zuse_account_id = "different-owner".into();
-    assert!(cold_recovery::quarantine_missing_ack(&path, &other, &key).is_err());
+    assert!(cold_recovery::quarantine_missing_ack(&path, &other, &key, Start::Cold).is_err());
     let pending: i64 = db
         .query_row(
             "SELECT count(*) FROM zuse_cloud_command_receipts WHERE acknowledgment IS NULL",
@@ -77,7 +77,7 @@ fn missing_ack_quarantine_preserves_terminal_receipts_and_rolls_back_cross_scope
         .unwrap();
     assert_eq!(claims, 0, "rejected scope must not mutate command claims");
     assert_eq!(
-        cold_recovery::quarantine_missing_ack(&path, &bootstrap(2), &key).unwrap(),
+        cold_recovery::quarantine_missing_ack(&path, &bootstrap(2), &key, Start::Cold).unwrap(),
         1
     );
     let ack: RuntimeAcknowledgment = serde_json::from_str(

@@ -272,11 +272,7 @@ async fn run_organization_fixture(candidate_mode: bool) {
     let github =
         crate::github::native::admission_fixture::connected(&pool, OWNER, "user-member").await;
     control
-        .configure_scope_authority(
-            identity.clone(),
-            Some(github.github.clone()),
-            vec!["org-team".into()],
-        )
+        .configure_scope_authority(identity.clone(), Some(github.github.clone()), true)
         .unwrap();
     let mut store = crate::store::Store::from_pool(pool.clone());
     store.connections = Some(authority);

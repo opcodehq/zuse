@@ -33,13 +33,25 @@ pub(crate) const NOT_CONFIRMED: &str = "Your cloud computer didn't confirm this 
 /// Whether a failed attempt left nothing newly admitted, or got no answer, so
 /// the same request may go again: the connection was down or closed, or the
 /// engine says the server was not reached or failed before answering.
+/// A computer that has not registered the conversation yet admitted nothing
+/// either: a brand-new computer registers an Intern's conversation when it
+/// first publishes the Intern, which can land a moment after its first
+/// question shows.
 pub(crate) fn retryable(error: &RpcError) -> bool {
     match error {
         RpcError::Transport(_) | RpcError::Closed => true,
-        RpcError::Capability(code) => code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE,
-        _ => false,
+        RpcError::Capability(code)
+            if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE =>
+        {
+            true
+        }
+        error => error.to_string().contains(SESSION_NOT_REGISTERED),
     }
 }
+
+/// The server's refusal while the computer has not registered the
+/// conversation a command names.
+const SESSION_NOT_REGISTERED: &str = "cloud_task_session_not_registered";
 
 /// The wait before automatic attempt `n` (1-based): 0.5 s, 1 s, 2 s, 4 s,
 /// then 5 s. A runtime restart or deploy is back in seconds.
@@ -280,5 +292,39 @@ mod tests {
         .unwrap();
         assert_eq!(reply["commandId"], "command-1");
         assert_eq!(*calls.lock().unwrap(), 2);
+    }
+    /// Gate run 51002144051 (2026-12-22): a team Intern's first question
+    /// was answered 0.6 s after it showed, before the new computer had
+    /// registered the Intern's conversation, and the server's
+    /// `cloud_task_session_not_registered` refusal ended the answer. The
+    /// same command goes again until the conversation is registered.
+    #[tokio::test(start_paused = true)]
+    async fn a_command_for_a_conversation_not_registered_yet_goes_again_under_the_same_id() {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = calls.clone();
+        let reply = deliver(
+            move || {
+                let seen = seen.clone();
+                async move {
+                    let n = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push("command-1".into());
+                        seen.len()
+                    };
+                    if n <= 2 {
+                        return Err(RpcError::Failed(
+                            "Cloud couldn't do this right now (cloud_task_session_not_registered). Try again.".into(),
+                        ));
+                    }
+                    Ok(json!({"commandId":"command-1"}))
+                }
+            },
+            tokio::time::sleep,
+            || tokio::time::Instant::now().into_std(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["commandId"], "command-1");
+        assert_eq!(calls.lock().unwrap().len(), 3);
     }
 }

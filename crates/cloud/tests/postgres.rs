@@ -309,7 +309,6 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: true,
-            organization_ids: Arc::new(vec!["org-team".into()]),
             runtime: None,
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },
@@ -566,7 +565,6 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
                 store,
                 identity: Arc::new(TestIdentity),
                 organizations_enabled: false,
-                organization_ids: Arc::new(vec![]),
                 runtime: None,
                 gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
             },
@@ -772,7 +770,6 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
         store: Store::from_pool(pool.clone()),
         identity: Arc::new(TestIdentity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: None,
         gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
     };
@@ -845,10 +842,9 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
         StatusCode::FORBIDDEN
     );
     let subscription = "/v1/billing/entitlements?subscription_status_only=true";
-    assert_eq!(
-        request(&app, subscription, "member", org).await,
-        (StatusCode::OK, json!({"subscribed": true}))
-    );
+    let (status, body) = request(&app, subscription, "member", org).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["subscribed"], json!(true));
     assert_eq!(
         request(&app, subscription, "bob", org).await.0,
         StatusCode::FORBIDDEN
@@ -1085,7 +1081,6 @@ async fn runtime_enrollment_preserves_keys_intent_and_fences_retries() {
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(Arc::new(RuntimeControl::from_pool(
                 pool.clone(),
                 master,
@@ -1450,7 +1445,6 @@ async fn gateway_multiplexes_live_sockets_and_fences_runtime_ownership() {
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(control.clone()),
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },
@@ -1811,7 +1805,6 @@ mod runtime_engine {
                 store: Store::from_pool(pool.clone()),
                 identity: Arc::new(TestIdentity),
                 organizations_enabled: false,
-                organization_ids: Arc::new(vec![]),
                 runtime: Some(control.clone()),
                 gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
             },
@@ -3209,7 +3202,6 @@ for line in sys.stdin:
                     store,
                     identity: Arc::new(TestIdentity),
                     organizations_enabled: false,
-                    organization_ids: Arc::new(vec![]),
                     runtime: Some(control.clone()),
                     gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
                 },
@@ -5086,7 +5078,6 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(control.clone()),
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },
@@ -5272,6 +5263,21 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
         .unwrap();
     assert!(expired.fence_required);
     assert!(expired.leases.is_empty());
+    // ZUSE-303: the fenced page names each expired lease with its token, so
+    // the runtime can answer one it never received instead of staying fenced.
+    let mut named: Vec<(String, String)> = expired
+        .expired
+        .iter()
+        .map(|lease| (lease.command.command_id.clone(), lease.lease_token.clone()))
+        .collect();
+    named.sort();
+    assert_eq!(
+        named,
+        vec![
+            ("command-b".to_owned(), second.leases[0].lease_token.clone()),
+            ("command-c".to_owned(), lease.leases[1].lease_token.clone()),
+        ]
+    );
     // Expired lease with a definitive receipt may finish; it must not be reissued by a live generation.
     let late = RuntimeAcknowledgment {
         command_id: "command-b".into(),
@@ -5477,7 +5483,6 @@ async fn authenticated_creation_is_atomic_idempotent_and_honors_existing_billing
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(control.clone()),
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },
@@ -5711,7 +5716,6 @@ async fn entitled_access_policy_admits_paid_unlisted_accounts_and_refuses_unpaid
                 store: Store::from_pool(pool.clone()),
                 identity: Arc::new(TestIdentity),
                 organizations_enabled: false,
-                organization_ids: Arc::new(vec![]),
                 runtime: Some(control),
                 gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
             },
@@ -5903,7 +5907,6 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
         ),
         identity: Arc::new(TestIdentity),
         organizations_enabled: false,
-        organization_ids: Arc::new(vec![]),
         runtime: Some(control.clone()),
         gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
     };
@@ -6156,7 +6159,6 @@ async fn cloud_billing_summary_usage_and_owned_cap_workflow() {
         store,
         identity: Arc::new(TestIdentity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: None,
         gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
     };
@@ -6438,7 +6440,6 @@ async fn billing_portal_preserves_provider_customer_and_owner() {
         ),
         identity: Arc::new(TestIdentity),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["org-team".into()]),
         runtime: None,
         gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
     };

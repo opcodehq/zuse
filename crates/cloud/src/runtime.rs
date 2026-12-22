@@ -2143,6 +2143,9 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 #[cfg(test)]
 #[path = "runtime/recreation_bootstrap_tests.rs"]
 mod recreation_bootstrap_tests;
+#[cfg(test)]
+#[path = "runtime/team_access_tests.rs"]
+mod team_access_tests;
 
 impl RuntimeControl {
     /// The account a cloud computer's phones bill to, after verifying its runtime
@@ -2337,23 +2340,31 @@ async fn chat_sender(
 
 /// The person each active turn acts as: the sender of the session's most
 /// recent active message, except on a team Intern, whose turns all act as its
-/// owner (`WorkspaceChat::acting_person`). Callers without a session identity
-/// may act only if the active sessions agree on one person.
+/// owner (`WorkspaceChat::acting_person`), including turns no person sent
+/// (a schedule, an automation, a check-in, a wake). Callers without a session
+/// identity may act only if the active sessions agree on one person.
 async fn active_chat_senders(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: Option<&str>,
 ) -> Result<Vec<Option<String>>, ApiError> {
-    let senders = active_message_senders(&mut *conn, workspace, session).await?;
     let row: Option<Value> =
         sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
             .bind(workspace)
             .fetch_optional(&mut *conn)
             .await?;
     let Some(row) = row else {
-        return Ok(senders);
+        return active_message_senders(&mut *conn, workspace, session).await;
     };
     let chat = crate::access::WorkspaceChat::from_row(&row)?;
+    // A team Intern acts as its owner whoever, or whatever, started the
+    // turn. Its scheduled check-in has no human sender and may have no
+    // admitted message at all, which used to refuse its first thread
+    // hand-off (2026-12-21).
+    if chat.team_intern() {
+        return Ok(vec![chat.acting_person(None)?]);
+    }
+    let senders = active_message_senders(&mut *conn, workspace, session).await?;
     let mut acting = Vec::with_capacity(senders.len());
     for sender in senders {
         let person = chat.acting_person(sender)?;

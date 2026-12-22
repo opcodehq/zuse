@@ -166,6 +166,7 @@ mod tests {
             Image {
                 media_type: "image/png".into(),
                 data: STANDARD.encode(b"original bytes"),
+                path: None,
             },
         )]);
         save(Kind::Image, &path, &entries).unwrap();

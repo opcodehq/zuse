@@ -88,7 +88,6 @@ pub async fn authorize(
     headers: &HeaderMap,
     kind: AccessKind,
     organizations_enabled: bool,
-    organization_ids: &[String],
 ) -> Result<Access, ApiError> {
     let raw = headers
         .get("authorization")
@@ -117,18 +116,13 @@ pub async fn authorize(
     let (owner_id, membership) = match &scope {
         Scope::Personal => (actor.account_id.clone(), None),
         Scope::Organization { organization_id } => {
-            if !organizations_enabled || !organization_ids.contains(organization_id) {
-                return Err(ApiError::forbidden("organization_workspaces_disabled"));
-            }
-            let member = identity
-                .membership(&actor.account_id, organization_id)
-                .await?;
-            if member.status != "active"
-                || member.user_id != actor.account_id
-                || member.organization_id != *organization_id
-            {
-                return Err(ApiError::forbidden("organization_access_denied"));
-            }
+            let member = organization_member(
+                identity,
+                organizations_enabled,
+                &actor.account_id,
+                organization_id,
+            )
+            .await?;
             let role = WorkspaceRole::parse(&member.role.slug)
                 .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
             let allowed = match kind {
@@ -152,28 +146,84 @@ pub async fn authorize(
     })
 }
 
-/// Current authority of a member who linked an outside identity (Slack,
-/// Discord), checked again each time that identity acts.
-pub(crate) async fn for_member(
-    app: &crate::routes::AppState,
+/// The one gate for organization workspaces.
+///
+/// Every team the actor actively belongs to gets an organization workspace
+/// while the deployment enables them; there is no static allow-list. The
+/// membership comes fresh from WorkOS, and each caller then checks the role
+/// it needs. Billing (`workspace_plan`) and seats stay separate gates.
+pub(crate) async fn organization_member(
+    identity: &dyn Identity,
+    organizations_enabled: bool,
+    actor: &str,
+    organization: &str,
+) -> Result<Membership, ApiError> {
+    if !organizations_enabled {
+        return Err(ApiError::forbidden("organization_workspaces_disabled"));
+    }
+    let member = identity.membership(actor, organization).await?;
+    if !active_member(&member, actor, organization) {
+        return Err(ApiError::forbidden("organization_access_denied"));
+    }
+    Ok(member)
+}
+
+/// Every organization the actor may run work in, for lists that offer them:
+/// the actor's active WorkOS memberships whose role can run.
+pub(crate) async fn runnable_organizations(
+    identity: &dyn Identity,
+    organizations_enabled: bool,
+    actor: &str,
+) -> Result<Vec<Membership>, ApiError> {
+    if !organizations_enabled {
+        return Ok(vec![]);
+    }
+    let mut members: Vec<Membership> = identity
+        .account_memberships(actor)
+        .await?
+        .into_iter()
+        .filter(|m| {
+            active_member(m, actor, &m.organization_id)
+                && WorkspaceRole::parse(&m.role.slug).is_some_and(|role| role.can_run())
+        })
+        .collect();
+    members.sort_by(|a, b| a.organization_id.cmp(&b.organization_id));
+    members.dedup_by(|a, b| a.organization_id == b.organization_id);
+    Ok(members)
+}
+
+fn active_member(member: &Membership, actor: &str, organization: &str) -> bool {
+    member.status == "active"
+        && member.user_id == actor
+        && member.organization_id == organization
+        && !organization.is_empty()
+}
+
+/// Fresh authority of a member acting through something other than a signed-in
+/// request (a linked Slack or Discord identity, a pull request worker). Any
+/// refusal reads as `denied`.
+pub(crate) async fn member_access(
+    identity: &dyn Identity,
+    organizations_enabled: bool,
     account_id: &str,
     actor_id: &str,
     organization_id: Option<&str>,
     denied: &'static str,
 ) -> Result<Access, ApiError> {
+    let deny = |error: ApiError| {
+        if error.status == axum::http::StatusCode::FORBIDDEN {
+            ApiError::forbidden(denied)
+        } else {
+            error
+        }
+    };
     let (scope, membership) = match organization_id {
         None if account_id == actor_id => (Scope::Personal, None),
-        Some(id)
-            if app.organizations_enabled
-                && app.organization_ids.iter().any(|known| known == id) =>
-        {
-            let member = app.identity.membership(actor_id, id).await?;
-            if member.status != "active"
-                || member.user_id != actor_id
-                || member.organization_id != id
-                || !WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.can_run())
-                || account_id != format!("organization:{id}")
-            {
+        Some(id) if account_id == format!("organization:{id}") => {
+            let member = organization_member(identity, organizations_enabled, actor_id, id)
+                .await
+                .map_err(deny)?;
+            if !WorkspaceRole::parse(&member.role.slug).is_some_and(|role| role.can_run()) {
                 return Err(ApiError::forbidden(denied));
             }
             (
@@ -193,6 +243,26 @@ pub(crate) async fn for_member(
         owner_id: account_id.to_owned(),
         membership,
     })
+}
+
+/// Current authority of a member who linked an outside identity (Slack,
+/// Discord), checked again each time that identity acts.
+pub(crate) async fn for_member(
+    app: &crate::routes::AppState,
+    account_id: &str,
+    actor_id: &str,
+    organization_id: Option<&str>,
+    denied: &'static str,
+) -> Result<Access, ApiError> {
+    member_access(
+        app.identity.as_ref(),
+        app.organizations_enabled,
+        account_id,
+        actor_id,
+        organization_id,
+        denied,
+    )
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1019,3 +1089,6 @@ mod sharing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod team_gate_tests;

@@ -2,8 +2,11 @@ name: Desktop release gate
 
 # The real desktop (Shell, UI state and embedded engine) signed in to
 # staging, doing the core user flows: New Zapper on Cloud, a new Cloud chat,
-# a Cloud chat surviving a dropped connection, Settings → Slack and
-# Settings → Agent accounts. release.yml publishes no platform until this
+# a Cloud chat surviving a dropped connection, Settings → Slack,
+# Settings → Agent accounts, a cloud Intern in a team workspace (11), and
+# the owner's scenarios: model change, steer, answering while asleep, the
+# model list on a sleeping computer and Send next (12-17).
+# release.yml publishes no platform until this
 # passes. Each flow is retried before it fails, and a failure names the flow
 # and the UI state it saw. See scripts/desktop-release-gate.sh.
 on:
@@ -14,9 +17,9 @@ on:
         type: string
         default: ''
       flows:
-        description: Flows to run, space separated (1-10; releases run 1-5)
+        description: Flows to run, space separated (1-17; releases run 1-5 and 11-17)
         type: string
-        default: '1 2 3 4 5'
+        default: '1 2 3 4 5 11 12 13 14 15 16 17'
   workflow_call:
     inputs:
       ref:
@@ -44,7 +47,7 @@ jobs:
       group: desktop-release-gate
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
@@ -84,7 +87,7 @@ jobs:
           # Called by release.yml or run on a v* tag: nothing tested = failed.
           # A manual dispatch keeps infra problems non-blocking.
           ZUSE_GATE_FOR_RELEASE: ${{ (inputs.release || startsWith(github.ref, 'refs/tags/v')) && '1' || '0' }}
-          FLOWS: ${{ inputs.flows || '1 2 3 4 5' }}
+          FLOWS: ${{ inputs.flows || '1 2 3 4 5 11 12 13 14 15 16 17' }}
         run: |
           # shellcheck disable=SC2086
           bash scripts/desktop-release-gate.sh $FLOWS

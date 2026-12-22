@@ -562,6 +562,7 @@ async fn run() -> Result<()> {
         storage.database_path(),
         &bootstrap,
         &command_key,
+        zuse_cloud_runtime::mailbox::process_start(),
     )?;
     let (credentials, updates) = tokio::sync::watch::channel(bootstrap.clone());
     let retained = storage.initialized();
@@ -746,10 +747,11 @@ async fn run() -> Result<()> {
         core.chat_runtime.require_canonical_commands();
     }
     let task_progress = if canonical_task {
-        Some(zuse_cloud_runtime::task_progress::Publisher::open(
+        Some(zuse_cloud_runtime::task_progress::Publisher::open_with(
             storage.database_path(),
             &bootstrap,
             &core,
+            zuse_cloud_runtime::mailbox::process_start(),
         )?)
     } else {
         None
@@ -773,7 +775,14 @@ async fn run() -> Result<()> {
         } else {
             core.rpc_service()
         };
-        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone());
+        let interns = core.interns.clone();
+        // Names the Intern behind a publication's visibility change.
+        let intern_names: zuse_cloud_runtime::publications::InternNames = Arc::new(move |chat: &str| {
+            interns.list().ok()?.into_iter().find(|intern| {
+                intern.coordinator_chat_id == chat || intern.workers.iter().any(|w| w.chat_id == chat)
+            }).map(|intern| intern.config.name)
+        });
+        let rpc = zuse_cloud_runtime::publications::PublicationRpc::new(rpc, authority.clone(), updates.clone(), checkout.clone(), intern_names);
         let rpc = zuse_cloud_runtime::engine::PreparationRpc::new(rpc, core.chat_runtime.clone(), directory.clone());
         // Moving a chat to a device: export only, through signed links.
         // A chat moving in waits for the project's checkout: the

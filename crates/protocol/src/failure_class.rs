@@ -32,6 +32,9 @@ pub enum FailureClass {
     /// The agent refused the turn before anything ran (no model could be
     /// resolved, nothing was spawned). Sending it again is safe.
     NotStarted,
+    /// The model cannot take something the turn asked of it (images, tools,
+    /// a reasoning level). Older apps read it as no known reason.
+    UnsupportedInput,
     Unknown,
 }
 
@@ -43,7 +46,7 @@ pub struct Wording {
 }
 
 impl FailureClass {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ModelCapacity,
         Self::CliModelUnsupported,
         Self::AuthFailed,
@@ -53,6 +56,7 @@ impl FailureClass {
         Self::Timeout,
         Self::Stalled,
         Self::NotStarted,
+        Self::UnsupportedInput,
         Self::Unknown,
     ];
 
@@ -68,6 +72,7 @@ impl FailureClass {
             Self::Timeout => "timeout",
             Self::Stalled => "stalled",
             Self::NotStarted => "not_started",
+            Self::UnsupportedInput => "unsupported_input",
             Self::Unknown => "unknown",
         }
     }
@@ -99,6 +104,18 @@ impl FailureClass {
             || text.contains("unsupported_model")
         {
             Self::CliModelUnsupported
+        } else if any(&[
+            // The request builder's refusals ("Model request failed
+            // (unsupported_tools)"), also behind `managed_inference_`.
+            "unsupported_images",
+            "unsupported_image",
+            "unsupported_tools",
+            "unsupported_reasoning",
+            "unsupported_inference_input",
+            "unsupported_inference_tools",
+            "unsupported_inference_reasoning",
+        ]) {
+            Self::UnsupportedInput
         } else if any(&[
             "at capacity",
             "capacity",
@@ -140,6 +157,11 @@ impl FailureClass {
             "oauth",
         ]) {
             Self::AuthFailed
+        } else if any(&["stopped responding"]) {
+            // Before timeouts: a stalled model request names its code
+            // ("The model stopped responding. Try again.
+            // (model_headers_timeout)").
+            Self::Stalled
         } else if any(&["timed out", "timeout", "deadline exceeded"]) {
             Self::Timeout
         } else if any(&[
@@ -158,8 +180,6 @@ impl FailureClass {
             "could not be reached",
         ]) {
             Self::Network
-        } else if any(&["stopped responding"]) {
-            Self::Stalled
         } else if any(&[
             "exited",
             "exit code",
@@ -219,6 +239,10 @@ impl FailureClass {
                 "Agent didn't start",
                 "Nothing ran on the computer. Retry to send your message again.",
             ),
+            Self::UnsupportedInput => (
+                "This model can't do that",
+                "This model can't take part of this message (an image, tools or that reasoning level). Pick another model, then Retry.",
+            ),
             Self::Unknown => return None,
         };
         Some(Wording { title, next })
@@ -231,7 +255,7 @@ mod tests {
 
     /// The strings the cloud runtime reports, the server stores and maps,
     /// and older apps read from `failureClass`.
-    const WIRE: [(&str, FailureClass); 10] = [
+    const WIRE: [(&str, FailureClass); 11] = [
         ("model_capacity", ModelCapacity),
         ("cli_model_unsupported", CliModelUnsupported),
         ("auth_failed", AuthFailed),
@@ -241,6 +265,7 @@ mod tests {
         ("timeout", Timeout),
         ("stalled", Stalled),
         ("not_started", NotStarted),
+        ("unsupported_input", UnsupportedInput),
         ("unknown", Unknown),
     ];
 
@@ -262,6 +287,47 @@ mod tests {
                 .contains("choose another model")
         );
         assert_eq!(FailureClass::classify("not supported by the tool"), Unknown);
+    }
+
+    /// ZUSE-303: a model refusing part of a turn read as "unknown", so the
+    /// app showed nothing.
+    #[test]
+    fn unsupported_model_input_has_a_readable_class() {
+        for text in [
+            "Model request failed (unsupported_images).",
+            "Model request failed (managed_inference_unsupported_images).",
+            "Model request failed (unsupported_tools).",
+            "Model request failed (unsupported_reasoning).",
+            "Model request failed (unsupported_reasoning_level).",
+            "Model request failed (managed_inference_unsupported_inference_input).",
+        ] {
+            assert_eq!(FailureClass::classify(text), UnsupportedInput, "{text}");
+        }
+        let wording = UnsupportedInput.wording().unwrap();
+        assert!(wording.title.starts_with("This model can't"));
+        assert_eq!(
+            FailureClass::from_error_code(Some("unsupported_input")),
+            Some(UnsupportedInput)
+        );
+    }
+
+    /// SILENT-5: a credit-model turn waited seven minutes on a stream that
+    /// carried no model events. A model that stops responding ends the turn
+    /// as `stalled`, never as silence or an unexplained failure.
+    #[test]
+    fn a_stalled_model_request_reads_as_stalled() {
+        for text in [
+            "The model stopped responding. Try again. (model_stalled)",
+            "The model stopped responding. Try again. (managed_inference_model_stalled)",
+            "The model stopped responding. Try again. (model_headers_timeout)",
+            "The model stopped responding. Try again. (managed_inference_model_stream_timeout)",
+        ] {
+            assert_eq!(FailureClass::classify(text), Stalled, "{text}");
+        }
+        assert_eq!(
+            FailureClass::classify("request timed out after 60s"),
+            Timeout
+        );
     }
 
     #[test]

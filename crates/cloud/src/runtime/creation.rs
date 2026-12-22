@@ -618,6 +618,7 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("cloud_entitlement_required"));
         }
         let mut connection_owner = None;
+        let mut advertised = None;
         if let Some(connection) = &body.agent_connection_id {
             let agent = if matches!(body.agent.as_str(), "claude" | "claude-code") {
                 "claude"
@@ -652,6 +653,17 @@ impl RuntimeControl {
                     &body.model,
                 )
                 .await?;
+            }
+            // What the agent advertised on this account's computers, so a
+            // chat launched on one of those models seals its real name. Read
+            // outside the transaction: a failed read only means the curated
+            // list applies, and must not abort the creation.
+            if agent == "antigravity" {
+                advertised =
+                    crate::connections::advertised::read(&self.pool, &selected, connection, agent)
+                        .await
+                        .ok()
+                        .flatten();
             }
             connection_owner = Some(selected);
         }
@@ -1320,6 +1332,9 @@ impl RuntimeControl {
         if let Some(owner) = connection_owner {
             config["agentConnectionOwnerId"] = json!(owner);
         }
+        if let Some(models) = advertised {
+            config["advertisedAgentModels"] = json!({ body.agent.as_str(): models });
+        }
         if let Some(member) = &access.membership {
             config["rustOrganizationExecutionVersion"] = json!(1);
             // Private unless the workspace chose "Shared with the workspace
@@ -1625,7 +1640,10 @@ impl RuntimeControl {
 /// blocks often open with blank lines or table padding, so the literal first
 /// line is not enough. Only a message with no text falls back to the branch.
 fn launch_title(first_message: Option<&str>, branch: &str) -> String {
+    // A delegated thread is named for its task, never for the header that
+    // tells its agent where the task came from.
     let text = first_message
+        .map(zuse_protocol::presentation::intern_threads::without_delegation_header)
         .map(zuse_protocol::attachment_mentions::attachment_mention_prompt)
         .unwrap_or_default();
     let line = text

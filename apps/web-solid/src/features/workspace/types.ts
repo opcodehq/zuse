@@ -359,6 +359,10 @@ export interface Publication {
   versionId?: string | null;
   recipients?: string[];
   versions?: { id: string }[];
+  /** The reader is the owner or a team admin, who alone may switch it between private and public. */
+  canChangeVisibility?: boolean;
+  /** Who last switched it between private and public: a person through these controls, or the agent on the computer that published it. */
+  visibilityChangedBy?: { kind: "person" | "computer"; id: string; name?: string; at: number };
 }
 
 export interface PublicationVersion {

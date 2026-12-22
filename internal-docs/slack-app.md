@@ -265,7 +265,14 @@ workspace records, independent of the member who made them.
 
 Mentions in a bound channel and replies in its registered Intern threads enter
 the existing durable Slack worker. Each sender's linked account and current
-workspace access are checked again before delivery. Requests include the
+workspace access are checked again before delivery. Anyone in the installed
+Slack workspace may message a team Intern without linking: when `users.info`
+says the sender is a full member of the installed team (not a bot, guest,
+deactivated account or Slack Connect person from another team), the request
+runs as the routed Intern's owner (`WorkspaceChat::acting_person`) through the
+owner's own admission, seat and plan checks, and keeps the sender's Slack user
+id on the job and their name in the request. Personal Interns stay their
+owner's; plain Slack tasks still need a linked member. Requests include the
 Slack display name and team/channel/thread reference
 (`slack::InternRequest`); apps parse that line and show the channel beside the
 sender instead of the ids. The worker queues the
@@ -327,3 +334,13 @@ limits `conversations.history` and `conversations.replies` strictly for some
 apps outside its marketplace; a limited read fails that check-in without holding
 back replies. Private channels use `conversations.members`, covered by
 `groups:read`.
+
+An Intern attaches images and documents to a post by passing their absolute
+paths in `files`. The engine checks them (images and common documents, at most
+25 MB each, ten per post), asks the server for Slack upload URLs
+(`prepareFiles`, which calls `files.getUploadURLExternal`) and sends the bytes
+from the computer straight to Slack. The post carries only sealed tickets, and
+the server shares the files with `files.completeUploadExternal` in the same
+channel or thread. File bytes never pass through the API or Postgres. This
+needs the `files:write` scope: an install without it posts the text with a
+note that an admin must reinstall Zuse in Slack (Settings shows Reconnect).

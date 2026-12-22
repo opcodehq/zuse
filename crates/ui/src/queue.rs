@@ -104,6 +104,60 @@ impl Composer {
     }
 }
 
+/// Where a queue verb goes: a conversation on a computer in Cloud (a cloud
+/// chat, a cloud Intern) sends it to the server through this computer's
+/// controller (`CloudTarget::command`, repeated by `cloud_delivery`), the one
+/// write path both share, whether or not the computer's own engine is
+/// attached; any other chat's goes to its host's engine (ZAP-49).
+#[derive(Clone)]
+pub(crate) enum QueueRoute {
+    Cloud(crate::state::CloudTarget),
+    Engine(crate::state::EngineHandle),
+}
+
+impl QueueRoute {
+    pub(crate) fn is_cloud(&self) -> bool {
+        matches!(self, Self::Cloud(_))
+    }
+
+    pub(crate) async fn call(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+        match self {
+            Self::Cloud(target) => {
+                crate::cloud_delivery::send(target, executor, method, params).await
+            }
+            Self::Engine(engine) => engine.client().call(method, params).await,
+        }
+    }
+}
+
+impl Composer {
+    /// The route of this composer's queue verbs ([`QueueRoute`]): a cloud
+    /// chat's bound task, else the cloud target of the computer this state
+    /// reads (a cloud Intern's, its threads'; the same target `Composer::send`
+    /// admits its sends through), else the host's engine.
+    pub(crate) fn queue_route(&self, cx: &gpui::App) -> Option<QueueRoute> {
+        if let Some(target) = self.cloud_command_target() {
+            return Some(QueueRoute::Cloud(target));
+        }
+        let engine = self.state.read(cx).engine().cloned()?;
+        Some(match engine.cloud_target() {
+            Some(target) => QueueRoute::Cloud(target),
+            None => QueueRoute::Engine(engine),
+        })
+    }
+
+    /// The server takes this conversation's queue verbs, whatever its
+    /// computer runs.
+    fn queue_goes_to_server(&self, cx: &gpui::App) -> bool {
+        self.queue_route(cx).is_some_and(|route| route.is_cloud())
+    }
+}
+
 fn queue_action_failure_message(error: &str, fallback: &str) -> String {
     if error.contains("This queued message uses different agent settings") {
         "This message is still queued. Stop the current turn and use Send now to change its agent or model, or let it run afterward.".into()
@@ -114,6 +168,10 @@ fn queue_action_failure_message(error: &str, fallback: &str) -> String {
         error.into()
     } else if error.trim().is_empty() {
         fallback.into()
+    } else if error.trim().ends_with(['.', '!', '?', ')']) {
+        // The engine's sentence (with its reason) follows ours; never one
+        // wrapped inside the other's parentheses. The copy button copies both.
+        format!("{fallback}. {}", error.trim())
     } else {
         // Never only the generic sentence: the real reason goes with it, and
         // the copy button copies both.
@@ -386,10 +444,11 @@ impl Composer {
         let (items, chat_id, host_supports_actions) = {
             let state = self.state.read(cx);
             let chat_id = state.selected_chat.clone()?;
-            let host_supports_actions = state.chat_host_supports(
-                &chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            );
+            let host_supports_actions = self.queue_goes_to_server(cx)
+                || state.chat_host_supports(
+                    &chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                );
             (state.queue.clone(), chat_id, host_supports_actions)
         };
         self.prepare_queue_previews(&items, window, cx);
@@ -655,10 +714,10 @@ impl Composer {
         let resolved_primary = available_queue_primary_action(
             interaction_blocked,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             !item.attachments.is_empty(),
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         );
         let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNow);
         let primary_id = item.id.clone();
@@ -1428,14 +1487,13 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(id) = self
-            .state
-            .read(cx)
-            .queue
-            .get(from)
-            .map(|item| item.id.clone())
-        else {
-            return;
+        let (id, to_index) = {
+            let state = self.state.read(cx);
+            let Some(id) = state.queue.get(from).map(|item| item.id.clone()) else {
+                return;
+            };
+            // The host's queue may hold rows this one doesn't show.
+            (id, state.host_queue_index(to))
         };
         self.state.update(cx, |state, cx| {
             if from < state.queue.len() {
@@ -1446,7 +1504,7 @@ impl Composer {
         });
         self.queue_rpc(
             methods::MOVE_QUEUED_MESSAGE,
-            serde_json::json!({ "id": id, "toIndex": to }),
+            serde_json::json!({ "id": id, "toIndex": to_index }),
             "Couldn't reorder the queue",
             cx,
         );
@@ -1458,7 +1516,7 @@ impl Composer {
         if self.queue_removing.contains(&id) {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.queue_route(cx) else {
             return;
         };
         let (chat_id, host_device_id, supported) = {
@@ -1466,15 +1524,17 @@ impl Composer {
             let Some(chat_id) = state.selected_chat.clone() else {
                 return;
             };
-            let Some(host_device_id) = state.selected_chat_row().map(|chat| chat.device_id.clone())
-            else {
+            let host_device_id = state.selected_chat_row().map(|chat| chat.device_id.clone());
+            if host_device_id.is_none() && !route.is_cloud() {
                 return;
-            };
-            let supported = state.chat_host_supports(
-                &chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            );
-            (chat_id, host_device_id, supported)
+            }
+            // The server takes a cloud queue's verbs, whatever its computer runs.
+            let supported = route.is_cloud()
+                || state.chat_host_supports(
+                    &chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                );
+            (chat_id, host_device_id.unwrap_or_default(), supported)
         };
         if !supported {
             self.failure = Some("The chat host does not support safe queue removal".into());
@@ -1495,9 +1555,12 @@ impl Composer {
             "targetDeviceId": host_device_id,
         });
         cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(methods::REMOVE_QUEUED_MESSAGE, params)
+            let result = route
+                .call(
+                    cx.background_executor(),
+                    methods::REMOVE_QUEUED_MESSAGE,
+                    params,
+                )
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);
@@ -1593,18 +1656,19 @@ impl Composer {
             if state.selected_chat.as_deref() != Some(chat_id) {
                 return;
             }
-            state.chat_host_supports(
-                chat_id,
-                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-            )
+            self.queue_goes_to_server(cx)
+                || state.chat_host_supports(
+                    chat_id,
+                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                )
         };
         let action = available_queue_primary_action(
             false,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             false,
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         );
         if let Some(action @ (QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext)) = action {
             self.activate_queued_primary(id, action, false, cx);
@@ -1629,20 +1693,21 @@ impl Composer {
             (
                 item.id.clone(),
                 item.delivery_gate.is_some(),
-                state.chat_host_supports(
-                    chat_id,
-                    zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
-                ),
+                self.queue_goes_to_server(cx)
+                    || state.chat_host_supports(
+                        chat_id,
+                        zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+                    ),
                 !item.attachments.is_empty(),
             )
         };
         let Some(action) = available_queue_primary_action(
             delivery_blocked,
             host_supports_actions
-                && (self.native_cloud_task()
+                && (self.queue_goes_to_server(cx)
                     || self.pickers().read(cx).steering_capability(cx).is_some()),
             has_attachments,
-            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
         ) else {
             return;
         };
@@ -2310,7 +2375,7 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.queue_route(cx) else {
             return;
         };
         let (chat_id, host_device_id, host_supports_action) = {
@@ -2322,6 +2387,7 @@ impl Composer {
                 .then(|| state.selected_chat_row().map(|chat| chat.device_id.clone()))
                 .flatten();
             let supported = !queue_action_needs_host(method)
+                || route.is_cloud()
                 || state.chat_host_supports(
                     &chat_id,
                     zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
@@ -2372,8 +2438,8 @@ impl Composer {
         // parking them in a single slot meant the next arrow tap dropped — and
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
-        cx.spawn(
-            async move |this, cx| match engine.client().call(method, params).await {
+        cx.spawn(async move |this, cx| {
+            match route.call(cx.background_executor(), method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.
@@ -2443,9 +2509,101 @@ impl Composer {
                     })
                     .ok();
                 }
-            },
-        )
+            }
+        })
         .detach();
+    }
+}
+
+/// A queued row as the desktop release gate (`crate::shell::release_gate`)
+/// sees it: its id, its text, and the primary action its row shows
+/// ("Send next", "Steer", "Send now"), or "Not sent" for a row that failed.
+#[cfg(all(test, feature = "release-gate"))]
+#[derive(Debug, Clone)]
+pub(crate) struct GateQueueRow {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) action: String,
+}
+
+#[cfg(all(test, feature = "release-gate"))]
+impl Composer {
+    /// The primary action `item`'s row resolves to, as `queue_row` paints it.
+    fn gate_primary_action(
+        &self,
+        item: &QueuedMessage,
+        cx: &gpui::App,
+    ) -> Option<QueuePrimaryAction> {
+        let chat_id = self.state.read(cx).selected_chat.clone()?;
+        let host_supports_actions = self.queue_goes_to_server(cx)
+            || self.state.read(cx).chat_host_supports(
+                &chat_id,
+                zuse_protocol::capabilities::MESSAGE_QUEUE_ACTIONS_V1,
+            );
+        let sending = matches!(
+            self.state
+                .read(cx)
+                .optimistic_queued(&item.id)
+                .map(|row| &row.state),
+            Some(crate::state::OptimisticState::Sending)
+        );
+        available_queue_primary_action(
+            item.delivery_gate.is_some() || self.queue_removing.contains(&item.id) || sending,
+            host_supports_actions
+                && (self.queue_goes_to_server(cx)
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
+            !item.attachments.is_empty(),
+            self.queue_goes_to_server(cx) || self.pickers().read(cx).steers_mid_turn(cx),
+        )
+    }
+
+    /// The queue tray's rows and its header's hold message, as shown.
+    pub(crate) fn gate_queue(&self, cx: &gpui::App) -> (Vec<GateQueueRow>, Option<String>) {
+        let state = self.state.read(cx);
+        let rows = state
+            .queue
+            .iter()
+            .map(|item| {
+                let action = match state.optimistic_queued(&item.id).map(|row| &row.state) {
+                    Some(crate::state::OptimisticState::Failed(why)) => format!("Not sent: {why}"),
+                    _ => match self.gate_primary_action(item, cx) {
+                        Some(action) => action.label().to_owned(),
+                        None => "waiting".to_owned(),
+                    },
+                };
+                GateQueueRow {
+                    id: item.id.clone(),
+                    text: item.text.clone(),
+                    action,
+                }
+            })
+            .collect();
+        let held = state
+            .selected_cloud_queue_error()
+            .and_then(zuse_engine::cloud::task_commands::queue_hold_message)
+            .map(|held| held.to_string());
+        (rows, held)
+    }
+
+    /// Click the row's primary action. Says which it was.
+    pub(crate) fn gate_press_queued(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let item = self
+            .state
+            .read(cx)
+            .queue
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| format!("the queue has no row {id}"))?;
+        let action = self
+            .gate_primary_action(&item, cx)
+            .ok_or("the row's primary action is disabled")?;
+        self.activate_queued_primary(item.id, action, true, cx);
+        Ok(action.label().to_owned())
     }
 }
 
@@ -2453,7 +2611,28 @@ impl Composer {
 mod tests {
     use zuse_rpc::methods;
 
-    use super::{queue_action_needs_host, queue_mutation_acknowledged};
+    use super::{
+        queue_action_failure_message, queue_action_needs_host, queue_mutation_acknowledged,
+    };
+
+    /// ZAP-47. A queue failure reads as our sentence then the engine's,
+    /// never one nested in the other's parentheses (2026-12-21).
+    #[test]
+    fn a_queue_failure_never_nests_parentheses() {
+        let shown = queue_action_failure_message(
+            "The cloud didn't take that change. Check the queue, then try again. (http 500 boom)",
+            "Couldn't send that message",
+        );
+        assert_eq!(
+            shown,
+            "Couldn't send that message. The cloud didn't take that change. Check the queue, then try again. (http 500 boom)"
+        );
+        assert_eq!(shown.matches('(').count(), 1);
+        assert_eq!(
+            queue_action_failure_message("cloud_task_unreachable", "Couldn't send that message"),
+            "Couldn't send that message (cloud_task_unreachable)"
+        );
+    }
 
     #[test]
     fn host_authoritative_queue_actions_route_to_the_host() {

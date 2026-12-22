@@ -4,9 +4,12 @@
 # (crates/ui/src/shell/release_gate.rs). release.yml publishes nothing until
 # it passes.
 #
-#   scripts/desktop-release-gate.sh            # the release flows, 1-5
+#   scripts/desktop-release-gate.sh            # the release flows, 1-5 and 11-17
 #   scripts/desktop-release-gate.sh 2 4        # flows 2 and 4
 #   scripts/desktop-release-gate.sh 6 7 8 9 10 # the everyday flows 1-5 miss
+#   scripts/desktop-release-gate.sh 11         # a cloud Intern in a team workspace
+#   scripts/desktop-release-gate.sh 12 13 14 15 16 17 # the owner's scenarios:
+#                                    model change, steer, sleep, queue
 #
 # To check a branch before merge, scripts/real-usage-check.sh <ref> builds it
 # and runs every flow, with known failures marked.
@@ -32,7 +35,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 flows=("$@")
-[ ${#flows[@]} -gt 0 ] || flows=(1 2 3 4 5)
+[ ${#flows[@]} -gt 0 ] || flows=(1 2 3 4 5 11 12 13 14 15 16 17)
 attempts=${ZUSE_GATE_ATTEMPTS:-2}
 host=${ZUSE_GATE_HOST:-root@5.161.217.85}
 access=/root/e2e/desktop-gate-access.py
@@ -116,13 +119,20 @@ declare -A names=(
   [8]=flow_8_team_chat_stays_connected
   [9]=flow_9_deploy_shows_no_reconnect
   [10]=flow_10_slack_started_chat
+  [11]=flow_11_team_intern
+  [12]=flow_12_cloud_chat_model_change
+  [13]=flow_13_intern_model_change
+  [14]=flow_14_steer_running_turn
+  [15]=flow_15_intern_answer_while_asleep
+  [16]=flow_16_models_while_asleep
+  [17]=flow_17_queue_send_next_once
 )
 failed=0
 infra=0
 for flow in "${flows[@]}"; do
   test=${names[$flow]:-}
   if [ -z "$test" ]; then
-    echo "Unknown flow $flow (flows are 1-10)"
+    echo "Unknown flow $flow (flows are 1-17)"
     exit 2
   fi
   result=failed

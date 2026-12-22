@@ -218,7 +218,6 @@ async fn loopback_native_proxy_keeps_wallet_empty_and_revokes_live_byok() {
             )),
         identity: member.clone(),
         organizations_enabled: true,
-        organization_ids: Arc::new(vec!["team".into()]),
         runtime: None,
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
@@ -234,7 +233,7 @@ async fn loopback_native_proxy_keeps_wallet_empty_and_revokes_live_byok() {
         .with_credential_authority(state.store.connections.as_ref().unwrap().clone()),
     );
     runtime
-        .configure_scope_authority(member.clone(), None, vec!["team".into()])
+        .configure_scope_authority(member.clone(), None, true)
         .unwrap();
     let config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeBootstrapReceipt":{"workspaceId":"private-chat","generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now+600000,"runtimeCredentialKeyThumbprint":"thumb","runtimeSigningKeyThumbprint":"signing","providerAuthMode":"broker-v1","rustActorId":"alice","agent":"claude","agentConnectionId":"key","agentConnectionOwnerId":"organization:team","sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"original-membership"},"rustRuntimeStorage":{"storageIncarnationId":"disk"},"rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":"sandbox","storageIncarnationId":"disk","credentialKeyThumbprint":"thumb","signingKeyThumbprint":"signing"}});
     sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('project','organization:team','repo','https://github.com/example/repo','Project','main','private','public','digest','ready','project',0,0)").execute(&pool).await.unwrap();

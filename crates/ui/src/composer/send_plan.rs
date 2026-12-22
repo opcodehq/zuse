@@ -113,7 +113,7 @@ impl Refusal {
         let text = match self {
             Self::Archived => "Unarchive this thread before sending another message.".into(),
             Self::MovedAway(moved) => moved.to_string(),
-            Self::AccessUnconfirmed => "Confirm this chat’s saved choices before sending. Open the access menu to refresh them.".into(),
+            Self::AccessUnconfirmed => "This chat’s saved choices are still being read from its computer. Try again in a moment.".into(),
             Self::ReferencesNeedUpdate => format!("Update the selected device’s Zuse to send file, command, or skill references. {PRESERVED}"),
             Self::EngineOffline => ENGINE_OFFLINE.into(),
             Self::QueueNeedsUpdate => format!("Update the chat's engine to queue messages during a response. {PRESERVED}"),
@@ -829,6 +829,156 @@ mod tests {
             assert_eq!(c.input.read(cx).text(), "", "it was sent");
         });
         assert!(sent(&mut requests), "the message reached the engine");
+    }
+
+    /// A model picked while the chat's computer is away is never refused.
+    /// The message sent meanwhile waits for the computer, and when it is back
+    /// the pick is saved and the message runs on the picked model.
+    #[gpui::test]
+    fn a_model_picked_while_the_computer_is_away_runs_the_next_message(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::StreamExt as _;
+        use std::sync::{Arc, Mutex};
+        use zuse_protocol::{ChatConfig, ChatConfigPatch, HarnessId, SandboxLevel};
+        use zuse_rpc::{RpcError, RpcReply, RpcService, methods};
+
+        struct Computer {
+            config: Mutex<ChatConfig>,
+            snapshots: tokio::sync::watch::Sender<serde_json::Value>,
+            commands: Mutex<Vec<serde_json::Value>>,
+        }
+        fn snapshot(config: &ChatConfig) -> serde_json::Value {
+            serde_json::json!({"chatId": "chat-1", "deviceId": "studio", "config": config})
+        }
+        #[async_trait::async_trait]
+        impl RpcService for Computer {
+            async fn handle(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<RpcReply, RpcError> {
+                match method {
+                    methods::WATCH_CHAT_CONFIG => {
+                        let rx = self.snapshots.subscribe();
+                        Ok(RpcReply::Stream(
+                            futures::stream::unfold((rx, false), |(mut rx, emitted)| async move {
+                                if emitted {
+                                    rx.changed().await.ok()?;
+                                }
+                                let value = rx.borrow_and_update().clone();
+                                Some((value, (rx, true)))
+                            })
+                            .boxed(),
+                        ))
+                    }
+                    methods::MUTATE if params["op"] == "setChatConfig" => {
+                        let mut config = self.config.lock().unwrap();
+                        *config = serde_json::from_value(params["config"].clone()).unwrap();
+                        self.snapshots.send_replace(snapshot(&config));
+                        Ok(RpcReply::Value(serde_json::json!({"ok": true})))
+                    }
+                    methods::QUEUE_COMMAND => {
+                        self.commands.lock().unwrap().push(params);
+                        Ok(RpcReply::Value(serde_json::json!({"commandId": "run-1"})))
+                    }
+                    _ => Err(RpcError::UnknownMethod(method.into())),
+                }
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let saved = ChatConfig {
+            plan: false,
+            harness: HarnessId::ClaudeCode,
+            model: Some("claude-haiku-4-5".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+        };
+        let computer = Arc::new(Computer {
+            config: Mutex::new(saved.clone()),
+            snapshots: tokio::sync::watch::channel(snapshot(&saved)).0,
+            commands: Mutex::new(Vec::new()),
+        });
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zuse_rpc::memory_client(computer.clone()),
+            ));
+            state.local_device_id = Some("studio".into());
+            state.computer_label = Some("Studio".into());
+            state.chats = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "chat-1", "title": "Release", "deviceId": "studio",
+                    "archived": false, "createdAt": chrono::Utc::now(), "config": saved
+                }))
+                .unwrap(),
+            ];
+            state.selected_chat = Some("chat-1".into());
+            // Away: the chat's saved choices are not confirmed.
+            state.reset_configuration_transport();
+            state.remote_reconnecting = true;
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        cx.run_until_parked();
+
+        let mut picked = saved.clone();
+        picked.model = Some("claude-sonnet-5".into());
+        state.update(cx, |state, cx| {
+            assert!(state.stage_chat_configuration(
+                ChatConfigPatch::model(picked.clone()),
+                picked.clone(),
+                cx
+            ));
+            assert_eq!(state.configuration_notice(), None);
+        });
+        composer.update(cx, |c, cx| {
+            assert_eq!(
+                c.pickers.read(cx).resolved(cx).model.as_deref(),
+                Some("claude-sonnet-5"),
+                "the picker shows the pick at once"
+            );
+            c.input
+                .update(cx, |input, cx| input.set_text("ship it", cx));
+            c.submit_with(super::super::SubmitIntent::Enter, cx);
+            assert_eq!(c.visible_failure(), None);
+            assert!(c.pending_held_send(cx).is_some(), "held for the computer");
+        });
+
+        // Back: the pick is saved, then the held message runs on it.
+        state.update(cx, |state, cx| {
+            state.remote_reconnecting = false;
+            state.reconcile_configuration_watch(cx);
+            cx.notify();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while computer.commands.lock().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the held message never ran"
+            );
+            cx.run_until_parked();
+            runtime.block_on(tokio::task::yield_now());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            *computer.config.lock().unwrap(),
+            picked,
+            "the pick was saved"
+        );
+        let run = serde_json::to_string(&computer.commands.lock().unwrap()[0]).unwrap();
+        assert!(run.contains("ship it"));
+        assert!(
+            run.contains("\"claude-sonnet-5\""),
+            "it runs on the picked model: {run}"
+        );
+        assert!(!run.contains("claude-haiku-4-5"));
     }
 
     #[gpui::test]

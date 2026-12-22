@@ -47,6 +47,14 @@ mod hosted_controller_tests {
         if org.as_deref() == Some("org-a") && user != "actor-a" {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
+        if path == "/v1/workspaces" {
+            let workspaces = if user == "actor-a" {
+                json!([{"id":"org-a"}])
+            } else {
+                json!([])
+            };
+            return axum::Json(json!({"workspaces":workspaces})).into_response();
+        }
         if path == "/v1/cloud/workspaces/workspace/task-commands" {
             let bytes = axum::body::to_bytes(request.into_body(), 128 * 1024)
                 .await
@@ -75,7 +83,6 @@ mod hosted_controller_tests {
             auth,
             scope,
             controller_id: format!("controller-{actor}"),
-            organizations: Arc::new(vec!["org-a".into()]),
             requests: Arc::new(Semaphore::new(32)),
             login_slots: Arc::new(Semaphore::new(4)),
             shared_requests: Arc::new(Semaphore::new(32)),
@@ -141,8 +148,10 @@ mod hosted_controller_tests {
         assert_eq!(observed.lock().unwrap().len(), before);
         assert!(observed.lock().unwrap().iter().all(|row| row.0 == "GET"
             && (row.1 == "/v1/cloud/context"
-                // Selecting a workspace confirms membership with a read of its team.
+                // Selecting a workspace confirms membership with a read of its
+                // team and finds it in the account's workspace list.
                 || row.1 == "/v1/workspace/team"
+                || row.1 == "/v1/workspaces"
                 || row.1.starts_with("/v1/cloud/workspaces/workspace"))));
         assert!(
             observed
@@ -193,6 +202,10 @@ mod hosted_controller_tests {
             .lock()
             .unwrap()
             .push((verb, path.clone(), scope, actor.clone(), body.clone()));
+        if path == "/v1/workspaces" {
+            return axum::Json(json!({"workspaces":[{"id":"org-a"},{"id":"org-b"}]}))
+                .into_response();
+        }
         if path == "/v1/organizations" {
             return axum::Json(json!([
                 {"id":"org-a","name":"Team A","role":"owner"},

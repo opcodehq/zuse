@@ -29,6 +29,11 @@ struct Model {
     reasoning: Vec<String>,
     input_micros_per_million: u64,
     output_micros_per_million: u64,
+    /// The model views images. Absent (an older server, or a model the
+    /// operator has not marked) means it does not: its requests carry a note
+    /// in place of each image rather than failing.
+    #[serde(default)]
+    images: bool,
 }
 struct Cached {
     at: Instant,
@@ -138,11 +143,19 @@ impl ManagedModels {
             Placement::Local => self.credentials.workspace(),
         }
     }
+    /// The inference token, bounded: a grant the server never answers ends
+    /// the request with a readable timeout instead of a silent turn.
     async fn token(&self) -> Result<zeroize::Zeroizing<String>, Error> {
         tokio::select! {
             biased;
             _ = self.cancel.cancelled() => Err(Error::Interrupted),
-            token = self.credentials.token() => token.ok_or(Error::AccountsUnavailable),
+            token = tokio::time::timeout(TOKEN_WAIT, self.credentials.token()) => match token {
+                Ok(token) => token.ok_or(Error::AccountsUnavailable),
+                Err(_) => Err(Error::Model {
+                    code: "managed_inference_token_timeout".into(),
+                    status: None,
+                }),
+            },
         }
     }
     async fn inventory(&self, force: bool) -> Result<Vec<Model>, Error> {
@@ -273,7 +286,7 @@ impl ManagedModels {
             authentication: Authentication::ManagedInference,
             betas: vec![],
             capabilities: Capabilities {
-                images: false,
+                images: model.images,
                 tools: true,
                 reasoning: !model.reasoning.is_empty(),
                 prompt_cache: false,
@@ -303,7 +316,10 @@ impl ManagedModels {
     /// Runs one managed request. A transport failure before anything was
     /// shown is retried (at most [`TRANSPORT_RETRIES`] times, the broker's
     /// backoff): a computer's gateway socket can drop mid-request, and a
-    /// first turn must not fail for it (INF-13). Each retry is a new request;
+    /// first turn must not fail for it (INF-13). A stall (no headers, or no
+    /// model event within the transport's bounds) is retried once
+    /// ([`STALL_RETRIES`]), then fails as "The model stopped responding"
+    /// (SILENT-5). Each retry is a new request;
     /// the server reconciles and releases the one whose consumer went away
     /// (INF-2), and plan requests are never charged. Refusals are never
     /// retried, and nothing is replayed after text or thinking was shown.
@@ -316,7 +332,8 @@ impl ManagedModels {
         use crate::harness_models::AccountCredential;
         use std::sync::atomic::{AtomicBool, Ordering};
         use zuse_harness::broker::{
-            TRANSPORT_RETRIES, observe_emission, retry_backoff, transport_failure,
+            STALL_RETRIES, TRANSPORT_RETRIES, observe_emission, reserve, retry_backoff, stall,
+            transport_failure,
         };
         let (model, credential) = self.credential(&input.model).await?;
         if credential.connection_id != connection_id {
@@ -327,6 +344,7 @@ impl ManagedModels {
         observe_emission(&mut input, &emitted);
         let first_index = input.retry_index;
         let mut retry = 0;
+        let mut stalls = 0;
         let result = loop {
             let mut attempt = input.clone();
             attempt.retry_index = first_index + retry;
@@ -346,8 +364,10 @@ impl ManagedModels {
                     if retry < TRANSPORT_RETRIES
                         && !emitted.load(Ordering::Acquire)
                         && refusal(code).is_none()
-                        && transport_failure(code, status) =>
+                        && transport_failure(code, status)
+                        && !(stall(code) && stalls >= STALL_RETRIES) =>
                 {
+                    stalls += u32::from(stall(code));
                     tracing::info!(
                         computer = %self.computer,
                         code = %code,
@@ -360,7 +380,7 @@ impl ManagedModels {
                         _=input.cancel.cancelled()=>break Err(Error::Interrupted),
                         _=tokio::time::sleep(retry_backoff(retry))=>{}
                     }
-                    input.budget.reserve().await?;
+                    reserve(input.budget.as_ref()).await?;
                     retry += 1;
                 }
                 result => break result,
@@ -381,6 +401,10 @@ impl ManagedModels {
         })
     }
 }
+
+/// The longest a request waits for its inference token. The grant call has
+/// its own ten-second budget; this also covers waiting behind another grant.
+const TOKEN_WAIT: Duration = Duration::from_secs(30);
 
 /// A refusal of a managed request: the server said no before generating
 /// anything, so it is shown as is and never retried.

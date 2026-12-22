@@ -48,7 +48,7 @@ pub(crate) const ICON_ACTION: f32 = 24.0;
 const TEXT_ACTION_HEIGHT: f32 = 28.0;
 const THUMB_RADIUS: f32 = 7.0;
 
-fn is_configuration_notice(
+pub(super) fn is_configuration_notice(
     message: &str,
     key: Option<&str>,
     notice: Option<&(String, String)>,
@@ -1054,7 +1054,7 @@ fn goal_pill(goal: &zuse_protocol::ThreadGoal) -> Option<TrayPill> {
     )
 }
 
-fn send_failure_detail(mut message: &str) -> &str {
+pub(super) fn send_failure_detail(mut message: &str) -> &str {
     while let Some(detail) = message.strip_prefix("Couldn't send:") {
         message = detail.trim_start();
     }
@@ -1425,6 +1425,14 @@ impl Composer {
             let pill = match state.computer_refusal() {
                 Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
                     .subtitle(reason.to_owned()),
+                None if state
+                    .engine()
+                    .and_then(|engine| engine.cloud_target())
+                    .is_some() =>
+                {
+                    TrayPill::new("tray-device-offline", "Catching up…")
+                        .subtitle(crate::computers::run_on::KEEPS_DRAFT)
+                }
                 None => TrayPill::new(
                     "tray-device-offline",
                     crate::computers::run_on::offline_note(&offline_computer_name(state)),

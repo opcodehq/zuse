@@ -1829,6 +1829,8 @@ mod tests {
     struct CloudController {
         paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
+        /// Requests the server admitted (`CloudTaskCommand`).
+        admitted: std::sync::Mutex<Vec<serde_json::Value>>,
         connections: std::sync::atomic::AtomicUsize,
         /// What `CloudHistory` answers (a computer's saved history and its
         /// row), and every read asked of it.
@@ -1883,6 +1885,21 @@ mod tests {
                     .ok_or_else(|| zuse_rpc::RpcError::UnknownMethod(method.to_owned()));
             }
             use std::sync::atomic::Ordering::SeqCst;
+            // The server's admission of a message from a cloud computer's
+            // composer (a cloud chat's or a cloud Intern's, one path): a
+            // foreground run asks it to wake a sleeping computer.
+            if method == methods::CLOUD_TASK_COMMAND {
+                let request = params["request"].clone();
+                if request["wake"] == "explicit-resume" && self.paused.load(SeqCst) {
+                    self.wakes.fetch_add(1, SeqCst);
+                }
+                self.admitted.lock().unwrap().push(request.clone());
+                return Ok(zuse_rpc::RpcReply::Value(json!({
+                    "accountId": params["expectedAccountId"],
+                    "organizationId": params["expectedOrganizationId"],
+                    "data": {"commandId": request["commandId"], "durablyAdmitted": true},
+                })));
+            }
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
@@ -2308,6 +2325,66 @@ mod tests {
             "{working:?}"
         );
         assert_eq!(line(&local, cx), working);
+
+        // The turn completes before its reply's transcript frame lands (the
+        // computer is read through a relay): the line stays, never a blank
+        // gap, until the reply is drawn. (ZAP-48, 2026-12-21)
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                let mut session = state.session_for(&coordinator).unwrap().clone();
+                session.status = zuse_protocol::SessionStatus::Idle;
+                session.started_at = None;
+                session.last_completed_turn = Some("turn-1".into());
+                session.last_completed_turn_at = Some(Utc::now());
+                session.updated_at = Utc::now();
+                state.apply_sessions(vec![session]);
+            });
+        }
+        let landing = Line::Working {
+            since: None,
+            notice: None,
+        };
+        assert_eq!(line(&client, cx), landing, "the reply is still on its way");
+        assert_eq!(line(&local, cx), line(&client, cx));
+        let mut answer = reply("answer");
+        answer.parts = vec![zuse_model::MessagePart::Text {
+            id: "answer-text".into(),
+            text: "Done: keyword list is in the notes.".into(),
+        }];
+        answer.status = Some(zuse_model::MessageStatus::Complete);
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![hello.clone(), hey.clone(), answer.clone()])
+            });
+        }
+        assert_eq!(line(&client, cx), Line::None, "drawn: the line goes");
+        assert_eq!(line(&local, cx), line(&client, cx));
+
+        // The owner sends again: from the moment the message shows until
+        // the computer says anything, the line and Stop show (the session
+        // still reads the last turn), the same on both. (ZAP-48)
+        let mut again = hey.clone();
+        again.id = "again".into();
+        again.created_at = Utc::now().timestamp_millis() + 1_000;
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_transcript(vec![
+                    hello.clone(),
+                    hey.clone(),
+                    answer.clone(),
+                    again.clone(),
+                ])
+            });
+        }
+        let activity = |state: &Entity<AppState>, cx: &mut gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                TurnActivity::local(state, &coordinator, Utc::now())
+            })
+        };
+        let sent = activity(&client, cx);
+        assert_eq!(sent.line, landing, "never an empty pane after a send");
+        assert!(sent.running(), "Stop shows at once");
+        assert_eq!(activity(&local, cx), sent);
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| {
             shell.open_cloud_intern_chat(&coordinator, cx)
@@ -2709,10 +2786,13 @@ mod tests {
         assert_eq!(read["action"], "list");
     }
 
-    /// A cloud Intern's thread opens from its strip on the thread's own
-    /// computer, as the Intern's thread, and streams its live transcript.
+    /// Owner, 2026-12-21: a cloud Intern's thread opened from the Intern
+    /// (its Threads list, an issue, a report) replaced the Intern's chat
+    /// with tabs named "[Delegated by cloud …". It opens beside the
+    /// Intern's chat, read through the thread's own computer, under the name
+    /// the Intern's lists give it, and the Intern stays in front.
     #[gpui::test]
-    fn a_cloud_intern_thread_opens_live_on_its_own_computer(cx: &mut TestAppContext) {
+    fn a_cloud_intern_thread_opens_beside_the_intern_on_its_own_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController::default());
         let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
         let _entered = runtime.enter();
@@ -2722,24 +2802,34 @@ mod tests {
             shell.open_cloud_intern_chat(&coordinator, cx)
         }));
         pump_cloud(&runtime, cx);
-        // The strip's click: its thread, on the computer in front.
         let front = crate::computers::cloud_key("seo-computer");
+        let intern_client =
+            root.read_with(cx, |shell, _| shell.computers.client_of(&front).unwrap());
+        // From the Intern's Threads list: its thread, on the computer in front.
         root.update(cx, |shell, cx| {
             shell.open_intern_chat_on(&front, "intern-worker-1".into(), cx)
         });
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("thread-computer");
-        root.read_with(cx, |shell, cx| assert_eq!(shell.front_key(cx), key));
-        let client = connect_intern_computer(&root, &key, "s-1", cx);
-        pump_cloud(&runtime, cx);
-        client.read_with(cx, |client, _| {
-            assert_eq!(client.selected_chat.as_deref(), Some("s-1"));
-            assert!(
-                client.is_intern_chat("s-1"),
-                "dressed as the Intern's thread"
+        root.read_with(cx, |shell, cx| {
+            assert_eq!(shell.front_key(cx), front, "the Intern stays in front");
+            let tab = shell
+                .chat_surface
+                .read(cx)
+                .chat
+                .subagent_tabs
+                .values()
+                .find(|tab| tab.doc_id == "s-1")
+                .expect("the thread opened beside the chat");
+            assert_eq!(
+                tab.state.entity_id(),
+                shell.computers.client_of(&key).unwrap().entity_id(),
+                "read through its own computer"
             );
-            assert_eq!(client.transcript.len(), 1, "its live transcript");
-            assert_eq!(client.transcript[0].id, "live-s-1");
+            assert_eq!(tab.title.to_string(), "Keyword research");
+        });
+        intern_client.read_with(cx, |client, _| {
+            assert_eq!(client.selected_chat.as_deref(), Some(coordinator.as_str()));
         });
     }
 
@@ -2864,7 +2954,11 @@ mod tests {
                     .any(|echo| format!("{:?}", echo.parts).contains("yoo")),
                 "the message is in the chat"
             );
+            // On its way while the computer wakes: the line (Sending, then
+            // Working) and Stop show from the moment it does (ZAP-41).
             assert!(c.send_pending(&coordinator, Utc::now()), "working line");
+            let activity = crate::turn_activity::TurnActivity::local(c, &coordinator, Utc::now());
+            assert!(activity.running(), "Stop shows: {activity:?}");
         });
         assert!(
             controller.wakes.load(std::sync::atomic::Ordering::SeqCst) >= 1,
@@ -3216,6 +3310,86 @@ mod tests {
                 .is_none()),
             "no row once every thread is done"
         );
+    }
+
+    /// Owner, 2026-12-21: a thread opened from the Intern's page (its
+    /// Threads list or Overview), from a report or a "Delegated to a thread"
+    /// row in its chat, or from anywhere a chat opens, replaced the Intern's
+    /// chat. Every entry point opens it beside the Intern's chat, which
+    /// comes to the front, and names it as the Intern's lists do, never by
+    /// the prompt's delegation header.
+    #[gpui::test]
+    fn a_thread_opened_from_anywhere_opens_beside_its_intern(cx: &mut TestAppContext) {
+        let controller = std::sync::Arc::new(CloudController::default());
+        let (_dir, runtime, root, state, cx) = cloud_intern_window(cx, controller);
+        let _entered = runtime.enter();
+        let intern = seo_intern();
+        let coordinator = intern.coordinator_chat_id.clone();
+        let mut worker = started_chat("intern-worker-1");
+        worker.title = Some("[Delegated by cloud workspace w1 session s1]".into());
+        state.update(cx, |state, cx| {
+            state.interns = vec![intern.clone()];
+            state.apply_chats(vec![started_chat(&coordinator), worker]);
+            state.select_chat(Some(coordinator.clone()), cx);
+        });
+        settings_redraw(cx);
+        let opened_beside = |root: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |shell, cx| {
+                shell
+                    .chat_surface
+                    .read(cx)
+                    .chat
+                    .subagent_tabs
+                    .values()
+                    .filter(|tab| tab.doc_id == "intern-worker-1")
+                    .map(|tab| tab.title.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let close_beside = |root: &Entity<Shell>, cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |shell, cx| {
+                shell.with_chat(cx, |surface, _| {
+                    surface
+                        .chat
+                        .subagent_tabs
+                        .retain(|_, tab| tab.doc_id != "intern-worker-1")
+                })
+            });
+        };
+        // The Intern's page, then its Threads list.
+        root.update(cx, |shell, cx| {
+            shell.set_route(Route::Intern, cx);
+            shell.open_intern_chat_on(crate::computers::LOCAL, "intern-worker-1".into(), cx)
+        });
+        settings_redraw(cx);
+        assert_eq!(opened_beside(&root, cx), ["Keyword research"]);
+        root.read_with(cx, |shell, _| assert!(matches!(shell.route, Route::Chat)));
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.selected_chat.as_deref(),
+                Some(coordinator.as_str()),
+                "the Intern's chat in front, never the thread's page"
+            );
+        });
+        // Anywhere a chat opens (sidebar, search, a saved link).
+        close_beside(&root, cx);
+        root.update(cx, |shell, cx| {
+            shell.open_chat("intern-worker-1".into(), cx)
+        });
+        settings_redraw(cx);
+        assert_eq!(opened_beside(&root, cx), ["Keyword research"]);
+        // A report or a "Delegated to a thread" row in the Intern's chat.
+        close_beside(&root, cx);
+        root.update(cx, |shell, cx| {
+            shell.with_chat(cx, |surface, cx| {
+                surface.open_intern_thread_beside("intern-worker-1", "Keyword research".into(), cx)
+            })
+        });
+        settings_redraw(cx);
+        assert_eq!(opened_beside(&root, cx), ["Keyword research"]);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.selected_chat.as_deref(), Some(coordinator.as_str()));
+        });
     }
 
     /// A finished cloud Intern thread whose computer is asleep, opened from

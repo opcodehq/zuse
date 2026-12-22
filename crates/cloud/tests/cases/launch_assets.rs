@@ -35,7 +35,6 @@ async fn launch_assets_round_trip_before_allocation_and_expired_upload_cleanup()
             store: Store::from_pool(pool.clone()),
             identity: Arc::new(TestIdentity),
             organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
             runtime: Some(control.clone()),
             gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
         },

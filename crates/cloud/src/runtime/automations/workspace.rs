@@ -379,7 +379,7 @@ mod tests {
             email_url: "https://example.test/".parse().unwrap(),
         });
         control
-            .configure_scope_authority(Arc::new(Removed), None, vec!["team".into()])
+            .configure_scope_authority(Arc::new(Removed), None, true)
             .unwrap();
         sqlx::query(
             "INSERT INTO zuse_workspace_automations VALUES

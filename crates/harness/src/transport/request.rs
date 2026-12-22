@@ -75,6 +75,55 @@ fn tool_images(output: &Value) -> bool {
             .any(|p| matches!(p["type"].as_str(), Some("file" | "image")))
     })
 }
+fn has_images(message: &Message) -> bool {
+    parts(message)
+        .iter()
+        .any(|p| p["type"] == "image" || (p["type"] == "tool-result" && tool_images(&p["output"])))
+}
+/// What a model that cannot view images reads in place of one: it says so in
+/// its reply, and can still open the saved file with its tools.
+fn image_not_shown(model: &str, path: Option<&str>) -> String {
+    let saved = path.map(|p| format!(" Saved at {p}.")).unwrap_or_default();
+    format!(
+        "[Image not shown: {model} can't view images.{saved} Tell the user you couldn't see it.]"
+    )
+}
+/// `message` with each image (inline, or in a tool result) replaced by
+/// [`image_not_shown`]. A tool result keeps its text as a plain text output.
+fn without_images(message: &Message, model: &str) -> Message {
+    if !has_images(message) {
+        return message.clone();
+    }
+    let content = parts(message)
+        .iter()
+        .map(|part| match kind(part) {
+            Some("image") => {
+                json!({"type":"text","text":image_not_shown(model, part["path"].as_str())})
+            }
+            Some("tool-result") if tool_images(&part["output"]) => {
+                let text = tool_parts(&part["output"])
+                    .into_iter()
+                    .flatten()
+                    .map(|p| match p["type"].as_str() {
+                        Some("file" | "image") => image_not_shown(model, p["path"].as_str()),
+                        _ => p["text"].as_str().unwrap_or_default().to_owned(),
+                    })
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut part = part.clone();
+                part["output"] = json!({"type":"text","value":text});
+                part
+            }
+            _ => part.clone(),
+        })
+        .collect();
+    Message {
+        role: message.role,
+        content: Value::Array(content).into(),
+        metadata: message.metadata.clone(),
+    }
+}
 fn text_result(output: &Value) -> String {
     if output["type"] == "mixed" {
         return tool_parts(output)
@@ -236,16 +285,23 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
     if !input.tools.is_empty() && !route.capabilities.tools {
         return Err(failed("unsupported_tools"));
     }
-    if input.messages.iter().any(|m| {
-        parts(m).iter().any(|p| {
-            p["type"] == "image" || (p["type"] == "tool-result" && tool_images(&p["output"]))
-        })
-    }) && !route.capabilities.images
-    {
-        return Err(failed("unsupported_images"));
-    }
-    let system = input
-        .messages
+    // A route that cannot view images never fails for one: every image in
+    // the history, past turns included, reaches it as a short note instead.
+    // Refusing here failed the image turn and every later turn of the chat,
+    // because the image stays in the durable history (ZUSE-303).
+    let shown;
+    let messages: &[Message] =
+        if !route.capabilities.images && input.messages.iter().any(has_images) {
+            shown = input
+                .messages
+                .iter()
+                .map(|m| without_images(m, &input.model))
+                .collect::<Vec<_>>();
+            &shown
+        } else {
+            &input.messages
+        };
+    let system = messages
         .iter()
         .filter(|m| m.role == Role::System)
         .map(|m| {
@@ -258,7 +314,7 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
     match route.protocol {
         Protocol::Responses => {
             let mut history = Vec::new();
-            for message in input.messages.iter().filter(|m| m.role != Role::System) {
+            for message in messages.iter().filter(|m| m.role != Role::System) {
                 if let Some(items) = native(message, input, credential) {
                     history.extend(items);
                     continue;
@@ -311,7 +367,7 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
         }
         Protocol::Messages => {
             let mut history = Vec::new();
-            for message in input.messages.iter().filter(|m| m.role != Role::System) {
+            for message in messages.iter().filter(|m| m.role != Role::System) {
                 let content = if let Some(items) = native(message, input, credential) {
                     items
                 } else {
@@ -397,7 +453,7 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
         }
         Protocol::GenerateContent => {
             let mut history = Vec::new();
-            for message in input.messages.iter().filter(|m| m.role != Role::System) {
+            for message in messages.iter().filter(|m| m.role != Role::System) {
                 let content = if let Some(items) = native(message, input, credential) {
                     items
                 } else {
@@ -449,7 +505,7 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
         }
         Protocol::ChatCompletions => {
             let mut history = vec![json!({"role":"system","content":system})];
-            for message in input.messages.iter().filter(|m| m.role != Role::System) {
+            for message in messages.iter().filter(|m| m.role != Role::System) {
                 let mut content = Vec::new();
                 let mut reasoning = String::new();
                 let origin = message.metadata.get("zuseOrigin");

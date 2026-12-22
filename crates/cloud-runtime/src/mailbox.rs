@@ -350,14 +350,40 @@ pub struct Mailbox {
     organization: Option<String>,
     canonical: bool,
     swap_token: std::sync::Mutex<Option<String>>,
+    /// This process replaced the previous one in a planned in-place update
+    /// swap; see [`Start`].
+    start: Start,
     push: Arc<zuse_rpc::cloud::CommandPush>,
+}
+/// How this runtime process began. After a planned in-place update swap the
+/// previous process stopped at a boundary it chose: execution was closed, so
+/// a command it admitted but never claimed did not reach an agent and is
+/// carried, not declared lost. After any other start (a crash, a cold boot)
+/// that cannot be known, and such a command is quarantined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Cold,
+    AfterUpdateSwap,
 }
 // Captured by the guest's single-threaded main, before it clears the environment.
 static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
+static STARTED_BY_UPDATE_SWAP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub fn initialize_swap_token(token: Option<String>) {
+    let _ = STARTED_BY_UPDATE_SWAP.set(token.is_some());
     let _ = STARTUP_SWAP_TOKEN.set(std::sync::Mutex::new(token));
+}
+
+/// How this process began: the previous runtime execs its successor with a
+/// swap token only from a planned in-place update swap.
+pub fn process_start() -> Start {
+    if STARTED_BY_UPDATE_SWAP.get().copied().unwrap_or(false) {
+        Start::AfterUpdateSwap
+    } else {
+        Start::Cold
+    }
 }
 
 impl Mailbox {
@@ -397,8 +423,14 @@ impl Mailbox {
                 .zuse_account_id
                 .strip_prefix("organization:")
                 .map(str::to_owned),
+            start: process_start(),
             push: zuse_rpc::cloud::command_push().clone(),
         })
+    }
+    /// Recover receipts as a process that began with `start`.
+    pub fn with_start(mut self, start: Start) -> Self {
+        self.start = start;
+        self
     }
     /// Take lease hints from `push` instead of this process's gateway.
     pub fn with_command_push(mut self, push: Arc<zuse_rpc::cloud::CommandPush>) -> Self {
@@ -430,6 +462,29 @@ impl Mailbox {
                 .map(Some),
         }
     }
+    /// Admit, waiting out a closed execution boundary. An update swap that
+    /// gave up (or a CLI adoption) reopens it within seconds; until the lease
+    /// ends that is not a failure, and must not leave the message "outcome
+    /// unknown" when nothing ran (ZUSE-303).
+    async fn admit_until_open(
+        &self,
+        command: &DecodedCommand,
+        fingerprint: &str,
+        created_at: i64,
+        lease: &RuntimeLease,
+    ) -> Result<Option<zuse_protocol::intern_relay::Reply>> {
+        loop {
+            match self.admit(command, fingerprint, created_at).await {
+                Err(error)
+                    if execution_parked(&error)
+                        && now_ms() + PARKED_RETRY_MS < lease.lease_deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(PARKED_RETRY_MS as u64)).await;
+                }
+                result => return result,
+            }
+        }
+    }
     async fn recover(&self) -> Result<()> {
         for lease in self.receipts.unfinished()? {
             ensure!(
@@ -437,6 +492,22 @@ impl Mailbox {
                     && lease.storage_incarnation_id == self.incarnation,
                 "runtime-receipt-invalid"
             );
+            // A planned update swap closed execution before the previous
+            // process stopped, so a command it was still admitting never
+            // reached an agent: admit it again under its identity (the queue
+            // keeps one entry per command) instead of losing it (ZUSE-303).
+            if self.start == Start::AfterUpdateSwap
+                && lease.runtime_generation == self.generation
+                && lease.provider_sandbox_id == self.sandbox
+            {
+                tracing::info!(
+                    command = %lease.command.command_id,
+                    kind = %lease.command.kind,
+                    "Message admission interrupted by an update swap; admitting it again"
+                );
+                self.admit_lease(&lease, false).await?;
+                continue;
+            }
             if let Ok(_payload) = self.decode(&lease.command) {
                 self.executor
                     .quarantine(
@@ -472,7 +543,18 @@ impl Mailbox {
             self.receipts.save(&ack)?;
             return Ok(Some(ack));
         }
-        if now_ms() >= lease.lease_deadline {
+        self.admit_lease(lease, true).await
+    }
+    /// Admit a bound lease and save its acknowledgment. `live` is a lease
+    /// this process just took: it must still be valid when admission starts
+    /// and ends. A lease replayed after an update swap was valid when the
+    /// previous process took it, and the server leased nothing since.
+    async fn admit_lease(
+        &self,
+        lease: &RuntimeLease,
+        live: bool,
+    ) -> Result<Option<RuntimeAcknowledgment>> {
+        if live && now_ms() >= lease.lease_deadline {
             tracing::warn!(
                 command = %lease.command.command_id,
                 kind = %lease.command.kind,
@@ -502,24 +584,25 @@ impl Mailbox {
                 let (iv, ciphertext) = self
                     .key
                     .encrypt(&lease.command, result.to_string().as_bytes())?;
-                if now_ms() >= lease.lease_deadline {
+                if live && now_ms() >= lease.lease_deadline {
                     return Ok(None);
                 }
                 let identity = execution_identity(&lease.command, self.organization.as_deref())?;
-                let admission = self.admit(&payload, &identity, lease.command.created_at);
-                let result = if self.canonical {
+                let admission =
+                    self.admit_until_open(&payload, &identity, lease.command.created_at, lease);
+                let result = if self.canonical || !live {
                     // Inputs may require object I/O. A stale delivery lease must
                     // not silently admit new work after that wait. Timeout keeps
                     // the persisted receipt uncertain, never eligible for replay.
-                    tokio::time::timeout(
-                        Duration::from_millis(
-                            lease.lease_deadline.saturating_sub(now_ms()).max(0) as u64
-                        ),
-                        admission,
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("runtime_admission_lease_expired"))
-                    .and_then(|result| result)
+                    let budget = if live {
+                        lease.lease_deadline.saturating_sub(now_ms()).max(0)
+                    } else {
+                        REPLAY_ADMISSION_MS
+                    };
+                    tokio::time::timeout(Duration::from_millis(budget as u64), admission)
+                        .await
+                        .map_err(|_| anyhow::anyhow!("runtime_admission_lease_expired"))
+                        .and_then(|result| result)
                 } else {
                     admission.await
                 };
@@ -651,6 +734,7 @@ impl Mailbox {
         }
 
         let mut pacer = pacing::Pacer::new(self.push.clone());
+        let mut reclaimed = std::collections::BTreeSet::new();
         loop {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -700,6 +784,9 @@ impl Mailbox {
                 Err(error) => return Err(error),
             };
             if page.fence_required {
+                if self.reclaim_expired(&page.expired, &mut reclaimed).await? {
+                    continue;
+                }
                 bail!("runtime_mailbox_fence_required");
             }
             self.swap_token.lock().unwrap().take();
@@ -712,6 +799,44 @@ impl Mailbox {
                 let _ = self.apply(&lease).await?;
             }
         }
+    }
+    /// Answer this computer's leases that expired unanswered, which fence
+    /// the whole mailbox. A lease with a receipt replays its acknowledgment.
+    /// A lease without one never reached this process (the server granted it
+    /// to a poll whose process was gone, as across an in-place update swap):
+    /// nothing ran, so it is admitted now under its identity. Call only with
+    /// no admission in flight. Returns whether any lease was answered.
+    async fn reclaim_expired(
+        &self,
+        expired: &[RuntimeLease],
+        answered_before: &mut std::collections::BTreeSet<String>,
+    ) -> Result<bool> {
+        let mut answered = false;
+        for lease in expired {
+            // Each lease is answered once per run; a fence that outlives its
+            // answer is a real fence.
+            if !answered_before.insert(lease.command.command_id.clone())
+                || lease.command.workspace_id != self.workspace
+                || lease.runtime_generation != self.generation
+                || lease.provider_sandbox_id != self.sandbox
+                || lease.storage_incarnation_id != self.incarnation
+            {
+                continue;
+            }
+            if let Some(mut ack) = self.receipts.bind(lease)? {
+                ack.lease_token = lease.lease_token.clone();
+                self.receipts.save(&ack)?;
+            } else {
+                tracing::info!(
+                    command = %lease.command.command_id,
+                    kind = %lease.command.kind,
+                    "Message leased to a poll this process never received; admitting it now"
+                );
+                self.admit_lease(lease, false).await?;
+            }
+            answered = true;
+        }
+        Ok(answered)
     }
     async fn interrupt_admission(&self, lease: &RuntimeLease) -> Result<RuntimeAcknowledgment> {
         // Reuse a committed receipt if admission won the race. Otherwise the
@@ -754,6 +879,7 @@ impl Mailbox {
         let mut pending: FuturesUnordered<BoxFuture<'_, Result<String>>> = FuturesUnordered::new();
         let mut preparing: BTreeMap<String, (String, CancellationToken)> = BTreeMap::new();
         let mut pacer = pacing::Pacer::new(self.push.clone());
+        let mut reclaimed = std::collections::BTreeSet::new();
         loop {
             while let Some(Some(done)) = pending.next().now_or_never() {
                 preparing.remove(&done?);
@@ -852,6 +978,15 @@ impl Mailbox {
                 "runtime_mailbox_page_unbounded"
             );
             if page.fence_required {
+                // Answer expired leases only with nothing in flight here, so
+                // a lease without a receipt is one this process never saw.
+                if !pending.is_empty() {
+                    crate::supervisor::wait(&cancel, 1).await;
+                    continue;
+                }
+                if self.reclaim_expired(&page.expired, &mut reclaimed).await? {
+                    continue;
+                }
                 bail!("runtime_mailbox_fence_required");
             }
             for lease in page.leases {
@@ -939,6 +1074,15 @@ impl Mailbox {
 use zuse_protocol::cloud_commands::CommandPrincipal as CommandActor;
 mod sender;
 use sender::{execution_identity, member_source, session_source};
+/// How often admission retries while execution is parked for an update.
+const PARKED_RETRY_MS: i64 = 250;
+/// Admission budget for a lease replayed after an update swap.
+const REPLAY_ADMISSION_MS: i64 = 30_000;
+fn execution_parked(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string() == "runtime_execution_parked")
+}
 fn code(error: &anyhow::Error) -> Option<&'static str> {
     error.downcast_ref::<Failure>().map(|v| v.code)
 }
@@ -1119,3 +1263,6 @@ mod rejection_tests;
 
 #[cfg(test)]
 mod push_tests;
+
+#[cfg(test)]
+mod swap_replay_tests;

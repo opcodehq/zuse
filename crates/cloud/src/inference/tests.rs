@@ -13,6 +13,7 @@ fn model() -> Model {
         price_version: "fixture-v1".into(),
         reasoning: vec!["max".into()],
         plan_only: false,
+        images: false,
     }
 }
 fn body() -> Value {
@@ -331,6 +332,46 @@ fn validation_rejects_unpriced_and_server_executed_features() {
     free.input_micros_per_million = 0;
     free.output_micros_per_million = 0;
     assert_eq!(catalog::prepare(body(), &[free]).unwrap().2, 1);
+}
+/// Inline images reach only a model the catalog marks as viewing them, and
+/// only as data URLs (ZUSE-303).
+#[test]
+fn inline_images_are_accepted_only_for_a_model_that_views_them() {
+    let with = |url: &str| {
+        let mut request = body();
+        request["input"] = json!([{"role":"user","content":[
+            {"type":"input_text","text":"What is this?"},
+            {"type":"input_image","image_url":url}]}]);
+        request
+    };
+    let data = "data:image/png;base64,aW1hZ2U=";
+    let vision = Model {
+        images: true,
+        ..model()
+    };
+    assert!(catalog::prepare(with(data), &[model()]).is_err());
+    assert!(catalog::prepare(with(data), &[vision.clone()]).is_ok());
+    assert!(catalog::prepare(with("https://example.test/image"), &[vision.clone()]).is_err());
+    // A tool result's image counts the same.
+    let mut request = body();
+    request["input"] = json!([{"type":"function_call_output","call_id":"c","output":[
+        {"type":"input_image","image_url":data}]}]);
+    assert!(catalog::prepare(request.clone(), &[model()]).is_err());
+    assert!(catalog::prepare(request, &[vision]).is_ok());
+    // The flag is off unless the operator sets it, and is listed when on.
+    let models: Vec<Model> = serde_json::from_value(json!([
+        {"id":"a","label":"A","contextWindowTokens":10,"maxOutputTokens":1,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v"},
+        {"id":"b","label":"B","contextWindowTokens":10,"maxOutputTokens":1,"inputMicrosPerMillion":1,"outputMicrosPerMillion":1,"priceVersion":"v","images":true}
+    ]))
+    .unwrap();
+    assert!(!models[0].images && models[1].images);
+    assert!(
+        serde_json::to_value(&models[0])
+            .unwrap()
+            .get("images")
+            .is_none()
+    );
+    assert_eq!(serde_json::to_value(&models[1]).unwrap()["images"], true);
 }
 #[test]
 fn inference_catalog_accepts_up_to_512_models() {

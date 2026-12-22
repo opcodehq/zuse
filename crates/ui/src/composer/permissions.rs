@@ -1,9 +1,6 @@
 //! Access picks configure the current chat and become the global new-chat default.
 use super::*;
-use crate::localization::message as tr;
 use crate::{icons, popover};
-use zuse_i18n::messages as msg;
-
 use zuse_protocol::presentation::{ACCESS_LEVELS as LEVELS, access_details};
 fn label(level: SandboxLevel) -> &'static str {
     access_details(level).label
@@ -123,12 +120,6 @@ impl Composer {
     pub(super) fn permission_blocked(&self, cx: &App) -> bool {
         self.state.read(cx).configuration_blocked()
     }
-    fn refresh_permission(&mut self, cx: &mut Context<Self>) {
-        self.state
-            .update(cx, |state, cx| state.refresh_selected_configuration(cx));
-        self.permission_open = false;
-        cx.notify();
-    }
     fn on_permission_key(
         &mut self,
         event: &KeyDownEvent,
@@ -146,12 +137,7 @@ impl Composer {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             "enter" | "space" if !event.is_held => {
-                if self.permission_open
-                    && self.state.read(cx).configuration_blocked()
-                    && !self.native_cloud_task()
-                {
-                    self.refresh_permission(cx);
-                } else if self.permission_open {
+                if self.permission_open {
                     self.choose_permission(LEVELS[self.permission_active], window, cx);
                 } else {
                     self.permission_open = true;
@@ -190,10 +176,6 @@ impl Composer {
         let harness = resolved.harness;
         let selected = effective(resolved.sandbox, harness.as_ref());
         let pending = self.state.read(cx).configuration_saving();
-        let unconfirmed = !self.cached_cloud()
-            && !self.native_cloud_task()
-            && !pending
-            && self.state.read(cx).configuration_blocked();
         let hover_key: SharedString = format!("composer-permission-{}", cx.entity_id()).into();
         let tint = level_tint(selected, theme)
             .unwrap_or_else(|| motion::hover_blend(&hover_key, theme.text_muted, theme.text));
@@ -220,8 +202,9 @@ impl Composer {
                     .justify_center()
                     .rounded(px(7.))
                     .cursor_pointer()
-                    // An unconfirmed or saving mode dims until it settles.
-                    .when(pending || unconfirmed, |view| view.opacity(0.5))
+                    // A saving mode dims until it settles. A mode picked while
+                    // the computer is away is already the chat's mode.
+                    .when(pending, |view| view.opacity(0.5))
                     .bg(if self.permission_open {
                         theme.muted_fill().opacity(0.7)
                     } else {
@@ -344,26 +327,6 @@ impl Composer {
                         cx.notify();
                     }))
                     .children(rows);
-                let menu = menu.when(unconfirmed, |view| {
-                    view.child(
-                        div()
-                            .id("refresh-saved-permissions")
-                            .debug_selector(|| "refresh-saved-permissions".into())
-                            .role(Role::Button)
-                            .aria_label(tr(cx, msg::native::refresh_saved_chat_choices))
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .py(px(8.))
-                            .text_size(crate::typography::text_xs())
-                            .text_color(popup_theme.accent)
-                            .child(if pending {
-                                ("Reading saved chat choices…").to_string()
-                            } else {
-                                crate::localization::text("native-refresh_saved_chat_choices", cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_permission(cx))),
-                    )
-                });
                 view.child(popover::anchored_menu_above(
                     "composer-permission-popup",
                     menu.into_any_element(),
@@ -447,7 +410,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn permission_choice_persists_globally_and_existing_chat_is_preserved_offline(
+    fn permission_choice_persists_globally_and_applies_to_an_offline_chat(
         cx: &mut gpui::TestAppContext,
     ) {
         let (directory, handle) = composer_focus_window(cx);
@@ -487,19 +450,16 @@ mod tests {
                     composer.pickers.read(cx).resolved(cx).sandbox,
                     SandboxLevel::Auto
                 );
+                // Its computer is not connected: the pick is still the
+                // chat's choice at once, waiting to be saved, with no notice.
                 composer.choose_permission(SandboxLevel::DangerFullAccess, window, cx);
                 assert_eq!(
                     composer.pickers.read(cx).resolved(cx).sandbox,
-                    SandboxLevel::Auto
+                    SandboxLevel::DangerFullAccess
                 );
-                assert!(
-                    composer
-                        .failure
-                        .as_deref()
-                        .unwrap()
-                        .contains("Connect to the execution host")
-                );
-                assert_eq!(composer.failure_key.as_deref(), Some("saved"));
+                assert!(composer.failure.is_none());
+                assert!(composer.state.read(cx).configuration_notice().is_none());
+                assert!(!composer.state.read(cx).configuration_saving());
                 assert_eq!(
                     crate::settings::default_permission_mode(cx).sandbox(),
                     SandboxLevel::DangerFullAccess

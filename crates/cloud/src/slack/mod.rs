@@ -1,6 +1,8 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
 mod channel;
+mod context;
+mod files;
 mod formatting;
 mod http;
 mod interns;
@@ -47,6 +49,7 @@ pub(super) const BOT_SCOPES: &[&str] = &[
     "chat:write.public",
     "chat:write.customize",
     "reactions:write",
+    "files:write",
 ];
 /// The [`BOT_SCOPES`] an install lacks. `None` is an install from before
 /// scopes were recorded: nothing is known to be granted.
@@ -327,14 +330,7 @@ impl Slack {
         Ok(())
     }
     async fn access(&self, headers: &axum::http::HeaderMap) -> Result<Access, ApiError> {
-        crate::access::authorize(
-            self.app.identity.as_ref(),
-            headers,
-            AccessKind::Content,
-            self.app.organizations_enabled,
-            &self.app.organization_ids,
-        )
-        .await
+        self.app.access(headers, AccessKind::Content).await
     }
     async fn member_access(&self, member: &Member) -> Result<Access, ApiError> {
         crate::access::for_member(
@@ -387,7 +383,10 @@ impl Slack {
         body: Value,
     ) -> Result<Result<Value, String>, ApiError> {
         let url = format!("{}/{method}", self.api_origin);
-        let request = if (method.starts_with("chat.") && method != "chat.getPermalink")
+        // Slack's file upload methods take form fields, not JSON.
+        let request = if method.starts_with("files.") {
+            self.http.post(url).form(&body)
+        } else if (method.starts_with("chat.") && method != "chat.getPermalink")
             || method.starts_with("reactions.")
             || method.starts_with("assistant.")
             || method == "conversations.join"
@@ -505,6 +504,11 @@ struct Event {
     generation: String,
     #[serde(default)]
     revision: String,
+    /// The sender has no linked Zuse member and Slack confirmed they are a
+    /// person in the installed workspace (not a bot, guest or someone from
+    /// another team). Checked once, then carried to every later pass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    workspace_member: bool,
     #[serde(default)]
     source: Option<zuse_protocol::slack::MessageSource>,
     #[serde(default)]
@@ -523,6 +527,14 @@ struct Event {
     context: Vec<String>,
     #[serde(default)]
     context_cursor: Option<String>,
+    /// Earlier thread messages left out of `context` to keep it within its
+    /// size limit; the request says how many.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    context_omitted: usize,
+    /// Which send of this request is running: 0 for the first, 1 once its
+    /// computer interrupted the first and it was sent again (at most once).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    attempt: usize,
     /// Slack shows this request as received with a reaction and a loading
     /// status, so no interim progress messages are posted in the thread.
     #[serde(default)]
@@ -542,6 +554,9 @@ struct Event {
     /// every pass, never stored.
     #[serde(skip)]
     customize: bool,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
