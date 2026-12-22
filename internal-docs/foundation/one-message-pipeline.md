@@ -22,7 +22,7 @@ Words used here:
 ## 0. Summary
 
 ```text
- composer   Intern panel   web client        chat apps  automations  threads  pull requests
+ composer   Intern panel   web clients   phones, chat apps, automations, threads, pull requests
     |            |             |                  |          |          |           |
     +------ submit (engine) ---+                  |          |          |           |
            |             |                        |          |          |           |
@@ -42,8 +42,8 @@ Words used here:
    queue, the execution row, the transcript and the computer's ledger. `command_id` is what
    changes. So `message_id` becomes the identity and `command_id` becomes an internal attempt id.
 2. The one wire action already exists too. Chat apps, pull request mentions and thread reports
-   send `Action::Queue` with an explicit wake. The desktop is the caller that uses something else
-   (`Submit{Run}`). The desktop moves to what the server's own callers use.
+   send `Action::Queue` with an explicit wake. The desktop, web and phone apps use a second one
+   (`Submit{Run}`) for a message that runs at once. They move to what the server's own callers use.
 3. The queue row becomes the message record. No new table (section 3a).
 4. Message state is computed from recorded facts by one function. It is never stored twice.
 5. A conversation's settings are the ones the server already stores in the session's
@@ -111,8 +111,20 @@ Words used here:
 | Report | `cloud-runtime/src/task_progress.rs:407` | `task_commands/progress.rs:58` updates `_execution` |
 | Show | `cloud/src/runtime/task_history.rs:586` `commandAdmissions` | app merges it with the transcript and its own bubbles |
 
-`viewport/src/cloud.rs`, `viewport/src/queue.rs` and `viewport/src/cloud/commands.rs` (the web
-client) also build requests. That is a further sender the diagnosis did not list.
+**F. Other apps.** The diagnosis did not list these. Each has its own request builder, and three are
+not Rust:
+
+| App | Where | Differences |
+| --- | --- | --- |
+| Browser views in Rust | `viewport/src/cloud.rs`, `queue.rs`, `cloud/commands.rs` | through an engine |
+| Web app | `apps/web-solid/src/features/composer/cloudSend.ts` | a typed form and the legacy shapes; queue does not wake |
+| Android | `apps/android/core/.../MessageQueue.kt:83` | straight to the server; always `queueWhileWaiting`; queue **does** wake |
+| iOS | `apps/ios/Sources/ZuseCore/{CloudTaskCommands,MessageQueue}.swift` | same as Android |
+| Earlier phone app | `apps/mobile/src/rpc/actions.ts:448` | the older `messages.send` command, sealed by the client |
+
+So a queued message wakes a sleeping computer from a phone and not from the desktop. The queue
+builders in the web, Android and iOS apps have no `plan` and no payer. Android and iOS write a pick
+to the computer's chat row (`setChatConfig`), never to the server.
 
 ### 1.2 How many ids, writers and clocks
 
@@ -178,6 +190,7 @@ changes on a cloud chat, flows 12 and 16) sits on top of this gap.
 | The id changes on promotion | The **command** id changes. The message id is stable and unique per conversation in both tables. | No new id. |
 | The server learns an Intern's conversation from the computer | Half true. The id is a pure function of the Intern id (`protocol/src/interns.rs:49`) and the server uses it in `sessions.rs:53`. Only the row is missing. | Insert the row at creation. |
 | Conversation ids should be minted by the server | New plain conversations are minted by the client and registered up front (`Action::CreateSession`). That is idempotent and works before a reply arrives. | Ids are **registered** by the server at creation, not minted by it. |
+| Every surface uses one engine-side module | Phones have no engine. They talk to the server, or to a computer over the paired channel. | The engine module serves desktop and web. Phones share the request builder and the server's record (4.5). |
 | Settings travel with the message, so the computer needs nothing else | Intern introductions, wakes and scheduled runs are started by the computer. No message carries their settings. | Settings also need a push to the computer (4.7). |
 | The app renders state from the server record only | Turns the computer starts have no server record, and reporting them would make a server round trip a condition of running. | The record covers messages. Computer-started turns stay transcript facts. |
 | Record `started` durably before the first model request | Correct if "durably" means the computer's disk. Waiting for the server would stall turns during a deploy. | Durable on the computer first, reported after. |
@@ -187,6 +200,7 @@ changes on a cloud chat, flows 12 and 16) sits on top of this gap.
 
 ## 2. Rules the design must keep
 
+- Released phone apps keep working too. They update through stores, so old ones last longest.
 - The released desktop (0.29.3) and older runtimes keep working against the new server. The new
   desktop keeps working with old runtimes and with a rolled-back server.
 - New behaviour is chosen by capability, never by comparing versions. Wire changes are additive.
@@ -471,12 +485,20 @@ What it hides: request building, one retry policy, the per-conversation order th
 keeps in `later`, resolving a lost reply by sending the same id, the stale-revision retry
 (`task_commands.rs:186`), and the outbox. The outbox is a table in the engine's document store, so a
 message not yet confirmed survives quitting the app. Today it lives in a composer entity and does
-not.
+not. The hosted engine has no local files (`cloud/hosted.rs:1`), so in a browser the outbox lasts as
+long as the page's session.
 
 `composer/send_plan.rs` stays as it is. It decides run, queue or steer and fills `intent`. The two
 new RPC methods between UI and engine are `SubmitMessage` and `WatchMessages`; both ends ship
 together. A device paired to another computer uses them only when that engine lists the methods,
 otherwise the local adapter uses `QUEUE_COMMAND` and `QUEUE_MESSAGE` as today.
+
+**Phones.** They have no engine, so the part they can share is smaller: the function that turns a
+`Submission` into the request. It goes in `zuse-protocol` (`message_request(&Submission) -> Request`),
+is used by the relayed adapter, and is exposed to both phone apps by `crates/mobile-bridge`, which
+already shares connection decisions with them. Retry on a phone stays in the phone app, under the
+same message id and the budgets in 4.11. Everything else they need is on the server: hold, wake,
+order, retry of a failed message, and the record they render.
 
 ### 4.6 The two adapters
 
@@ -497,8 +519,8 @@ no account in this path.
 
 **Relayed.** Posts the request in 4.4 through the engine's signed-in client and reads `messages`.
 It runs in the desktop engine and in the hosted engine (`engine/src/cloud/hosted.rs`) that serves the
-web client, so `viewport` stops building requests. It is the only code that knows about server
-versions:
+web clients, so `viewport` and `apps/web-solid` stop building requests. It is the only code that
+knows about server versions:
 
 - no `messageRecordVersion`: build records from `commandAdmissions` and the queue page; turn Retry
   into a new message; review an unknown outcome when the server demands it.
@@ -554,7 +576,9 @@ Rules:
 **Pushing to the computer.** The lease poll sends `settingsAfter`. The reply lists settings with a
 higher revision. The runtime writes them to its chat row and, for an Intern's coordinator, applies
 the existing `Configure` command so wakes, introductions and scheduled runs use them. The row on the
-computer is a cache with one writer. A sleeping computer gets the change on its first poll after
+computer is a cache. A pick that arrives there directly (`setChatConfig` from a released phone or
+desktop) is forwarded to the server as a pick instead of being kept only on the row; without that,
+the next push would silently undo it. A sleeping computer gets the change on its first poll after
 waking, before it leases a message. The runtime also applies settings before starting an Intern turn
 by itself.
 
@@ -566,6 +590,8 @@ by itself.
 | Plain cloud chat | engine, server row, event to other devices, computer at its next poll |
 | Cloud Intern, team Intern | the same path; the computer updates `coordinator_model` |
 | New chat | draft only; becomes the conversation's settings when it is created |
+| Phone, new | the server's pick endpoint |
+| Phone, released | the computer's row, forwarded to the server by a new runtime |
 | Offline desktop | cached value shown with the pick over it; one unconfirmed pick is kept and sent on reconnect, or carried by the next message |
 | Chat app or automation | does not pick; reads the conversation's |
 
@@ -719,6 +745,7 @@ estimates.
 | 2 | `carried_across_swap` special case, cold quarantine branch in `cloud-runtime/src/mailbox.rs`, blanket fence for capable runtimes | ~250 |
 | 3 | `runtime_mode` rewrite, settings write at promotion, coordinator model copy in `rpc.rs`, registration retry gate for coordinators | ~200 |
 | 4 | `ui/src/cloud_delivery.rs` (330), `composer/cloud/outbox.rs` (537), `unknown.rs` (1,029), `waiting.rs` (478), `runtime_update.rs` (1,195), `wake.rs` (9), most of `refused.rs` (~450 of 593); send and dispatch in `composer/cloud.rs` (~900); cloud Intern branch in `composer.rs` (~220); request building in `viewport` (~150) | ~5,300 |
+| 4b | builders in `cloudSend.ts` (~120 of 202), `MessageQueue.kt` (~70 of 205), the two Swift files (~80 of 202) | ~270 |
 | 5 | `CloudTaskChoices` and `TaskBinding` in `pickers/cloud.rs` (~700 of 2,442), cloud half of `chat_configuration.rs` (~450 of 937), config merge in `cloud_conversation.rs` (~100) | ~1,250 |
 | 6 | per-encoder history failures in `request.rs` | ~60 |
 | 7 | `normalize` and legacy method shapes in `engine/src/cloud/task_commands.rs` (~500), `submit/relayed/older_server.rs` (~200), old server adapters, review gate, sealed `messages.send` path in `slack/worker.rs` (~90), `queueWhileWaiting` | ~1,100 |
@@ -756,10 +783,16 @@ the same pull request, because it waits for the support window.
 - Ships alone: a pick in 0.29.3 is still recorded only by sending, now without defect 1.4.6.
 
 **Phase 4. Desktop: `submit`.** (about +1,900 / -5,300)
-- Module, outbox table, both adapters, RPC methods. Composer, Intern panel and web client cut over.
+- Module, outbox table, both adapters, RPC methods. Composer, Intern panel and `viewport` cut over.
 - Local queue rows carry settings. Bubbles render from `watch`.
 - Rollback: previous desktop. It ignores the outbox table; a message still in it is sent when the
   newer version returns, or discarded by the person. The release notes must say so.
+
+**Phase 4b. Web and phones.** (about +400 / -270)
+- The web app calls `SubmitMessage` and `WatchMessages`. Phones use the shared builder, read
+  `messages`, and pick through the server.
+- Rollback: previous web build. A phone release cannot be recalled, so it ships after phase 4 has run
+  in production, and it keeps the requests of today when the server lacks `messageRecordVersion`.
 
 **Phase 5. Desktop: one settings store.** (about +500 / -1,250)
 - `watch_settings` and `pick` with local and server adapters. Pickers read only from them.
@@ -769,6 +802,7 @@ the same pull request, because it waits for the support window.
 - Independent of the others and safe to ship first, since it needs only a runtime and desktop build.
 
 **Phase 7. Remove the window.** (about -1,100, separate pull request)
+- Phones decide the date. The adapters for their requests are the last to go.
 - When the "cloud legacy path" log lines in `task_commands.rs`, and a new counter on each old server
   adapter, stay at zero for the agreed time.
 
@@ -788,6 +822,9 @@ is deployed first.
 | new | new | old | Full record and settings. Messages carry their settings, so picks work for everything a person sends. **Limit:** turns an Intern starts by itself keep the previous model until the runtime updates, which happens in the background. A restart interrupts messages that were delivered but not started. Retry uses a new message id, chosen by the server. |
 | new | new | new | Target. |
 
+Released phones behave as the "old desktop" rows, with one difference: their picks go to the computer's
+row, so with an old runtime they reach the server only when the next message is sent, as today.
+
 Other mixes:
 
 - **Two desktops on one account.** The old one edits the queue at a revision; the rules are shared,
@@ -804,7 +841,7 @@ Other mixes:
 
 | Failure | Invariants | Why it cannot be written |
 | --- | --- | --- |
-| Surfaces build different requests | ZAP-49, SLACK-13 | One builder in the engine, one `accept_message` on the server. No other module can name the request type. |
+| Surfaces build different requests | ZAP-49, SLACK-13 | One builder and one `accept_message`. In Rust no other module can name the request type. The web app has no builder. Phones call the shared one, held by request fixtures rather than by the type system. |
 | A send runs twice after a lost reply | SLACK-9, UPD-20 | The id is minted before the first attempt and no function takes a new one. |
 | A message disappears while a computer updates or restarts | UPD-01, UPD-02, ZAP-41 | Those are held reasons. Refusal has no variant for them. |
 | Two answers for a conversation's settings | ZAP-20, CONFIG-1 | One row, one read function. |
@@ -829,7 +866,8 @@ they add fields and an attempt that old runtimes must not receive).
 - Runtime: kill at each step between admission and the end, then restart. Assert one model request
   at most, and the state from 4.10.
 - `sendable`: for each protocol, any generated history encodes without a history error.
-- Old-peer fixtures: 0.29.3 requests against the new server, and today's lease page in the new
+- Phone tests on both platforms: the shared builder's output equals the Rust fixtures.
+- Old-peer fixtures: 0.29.3 desktop, web, Android and iOS requests against the new server, and today's lease page in the new
   runtime.
 
 ### 8.3 Fast local stack
@@ -863,8 +901,8 @@ before phase 1 ships, in particular an Intern send while its computer updates (s
 
 ## 9. Decisions for the owner
 
-1. **Does a queued message wake a sleeping computer?** Recommend yes. Today a message queued to an
-   Intern waits until something else wakes it. With yes, every message you send gets an answer. It
+1. **Does a queued message wake a sleeping computer?** Recommend yes. Today it does from a phone, and
+   not from the desktop or web, where it waits until something else wakes the computer. With yes, every message you send gets an answer. It
    costs computer time for a message you may have meant for later.
 2. **What happens to a turn the computer was running when it died?** Recommend showing "This was
    interrupted" with Retry, and never repeating it automatically, because it may already have changed
@@ -879,6 +917,7 @@ before phase 1 ships, in particular an Intern send while its computer updates (s
    shown when it was sent. A person can edit a queued message to change it.
 6. **How long do we support older apps?** Recommend until no request has used an old path for 30
    days, and at least two desktop releases. After that an older app is asked to update when it sends.
+   Phones will set the date, because people update them last.
 
 ## 10. Risks and what could not be determined
 
@@ -897,20 +936,25 @@ before phase 1 ships, in particular an Intern send while its computer updates (s
   capacity check runs before the wake, and one message asks for one wake.
 - **`metadata.config` has two writers during the window**: a pick and an old app's send. The latest
   wins, which is what the rule says, but a person using both versions may see a pick undone.
-- **Phase 4 is large.** About half of it is removal, and the web client and Intern panel move in the
+- **Phase 4 is large.** About half of it is removal, and `viewport` and the Intern panel move in the
   same commit. If it must be split, move Interns first: they have the simpler path.
+
+- **Forwarding a pick from the computer's row can loop.** The runtime must forward only a pick made by
+  an app, never the write it made itself when the server pushed settings.
 
 **Not determined**
 
 - How 0.29.3 draws an Intern message that the new server holds instead of refusing. Plain chats turn
   the bubble into a queued row by design (`queue_waiting_run_tx`). The Intern composer does not send
   the flag, so this has not happened to it. It needs the real 0.29.3 app against a phase 1 server.
-- Whether the hosted engine for the web client has storage that survives a restart. If not, its
-  outbox lasts as long as the process.
 - How often each old path is used in production. The log lines exist; no logs were read for this.
 - Whether any runtime still in use predates server admission and needs the sealed `messages.send`
   path in `slack/worker.rs:881`.
 - Whether every reader of sender usage accepts an ended attempt whose `message_id` was cleared by a
   retry. The write at `billing/turn_attribution.rs:32` needs the id only when the turn starts; the
   readers were not all checked. Phase 2 must check them before it adds retry.
+- Whether every way a phone reaches a cloud computer passes through the runtime's `SetChatConfig`
+  handler.
+- Whether `apps/mobile` still has users. It sends `messages.send`, so phase 7 can remove that path only
+  when it has none.
 - PR #1235 is open. If its flow numbers or fault switches change, section 8.3 must follow.
