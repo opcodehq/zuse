@@ -1,19 +1,57 @@
 #!/usr/bin/env python3
-"""Provider CLI wire adapter for the deterministic loopback model."""
+"""Stand-in for the provider CLI: its stream-json wire, driven by a scripted model.
+
+The process stays up between turns, as the CLI does: it answers control
+requests (initialize, set_model, interrupt), takes each stdin user message
+through queued, started and completed, and replays it. What the model "says"
+is decided here from the message alone, first match wins:
+
+- a rate limit or a fault the fixture reports for this turn (`/fixture/model`);
+- `live-call-tool` with an `mcp__…` word: that MCP tool is called for real;
+- "question tool": one sentence of hello, then one question through the
+  question tool; the reply after the answer repeats the answer;
+- "Run the shell command `X`": a shell call that shows as running. `sleep N`
+  is not slept through: it ends when a message arrives for the turn, or after
+  N seconds, so a steer or a queued message is taken up at the next step,
+  as the CLI does, without the wait. Any other command runs for real;
+- "single word: X": the reply is X, followed by the model that answered and
+  any "code word" a steered message asked for;
+- anything else: the fixture's reply.
+
+A message with an image attached adds how many images the model read.
+"""
 import json
 import os
 from pathlib import Path
-import sys
+import queue
+import re
 import subprocess
+import sys
+import threading
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
+
+DEFAULT_MODEL = "claude-sonnet-4-6"
+OUT = threading.Lock()
 
 
 def emit(frame_type, **fields):
-    print(json.dumps({"type": frame_type, **fields}), flush=True)
+    with OUT:
+        print(json.dumps({"type": frame_type, **fields}), flush=True)
 
 
-def request(prompt, tool):
+def argument(name):
+    for index, word in enumerate(sys.argv):
+        if word == name and index + 1 < len(sys.argv):
+            return sys.argv[index + 1]
+        if word.startswith(name + "="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def request(prompt, tool, model, images):
     authority = os.environ["ZUSE_LOCAL_DIRECTORY_ORIGIN"].rstrip("/")
     connection = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
                   or "account-login")
@@ -21,7 +59,8 @@ def request(prompt, tool):
         marker = os.environ.get("TEAM_LIVE_SECRET_PROBE")
         scope = {"fixture-shared": "shared", "fixture-personal": "personal"}.get(marker, "absent")
         prompt += f" [{scope}]"
-    payload = json.dumps({"prompt": prompt, "connection": connection, "tool": tool}).encode()
+    payload = json.dumps({"prompt": prompt, "connection": connection, "tool": tool,
+                          "model": model, "images": images}).encode()
     try:
         with urlopen(Request(authority + "/fixture/model", payload,
                              {"Content-Type": "application/json"}), timeout=5) as response:
@@ -70,46 +109,229 @@ def call_tool(tool, arguments):
             process.terminate()
 
 
+class Stopped(Exception):
+    """The turn in flight was interrupted, or a message asked to replace it."""
+
+
+class Cli:
+    def __init__(self):
+        self.inbox = queue.Queue()
+        self.waiting = []          # stdin user messages no turn has taken up yet
+        self.answers = {}          # our control requests the host has answered
+        self.closed = False
+        self.interrupted = False
+        self.model = argument("--model") or DEFAULT_MODEL
+        self.session = argument("--resume") or f"team-live-{uuid4().hex}"
+        self.asks = (argument("--permission-mode") or "default") == "default"
+        self.replays = "--replay-user-messages" in sys.argv
+        self.tools = argument("--tools") != ""   # a title run launches with none
+        self.started = False
+        self.requests = 0
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in sys.stdin:
+            if line.strip():
+                self.inbox.put(json.loads(line))
+        self.inbox.put(None)
+
+    def pump(self, timeout=None):
+        """Take one stdin frame, or none within `timeout`."""
+        try:
+            frame = self.inbox.get(timeout=timeout)
+        except queue.Empty:
+            return
+        if frame is None:
+            self.closed = True
+        elif frame["type"] == "control_request":
+            self.control(frame)
+        elif frame["type"] == "control_response":
+            response = frame.get("response", {})
+            self.answers[response.get("request_id")] = response.get("response") or {}
+        elif frame["type"] == "user":
+            self.lifecycle(frame, "queued")
+            self.waiting.append(frame)
+
+    def control(self, frame):
+        body = frame.get("request", {})
+        answer = {}
+        if body.get("subtype") == "initialize":
+            answer = {"models": [{"value": DEFAULT_MODEL, "displayName": "Sonnet"}], "commands": []}
+        elif body.get("subtype") == "set_model":
+            self.model = body.get("model") or DEFAULT_MODEL
+        elif body.get("subtype") == "interrupt":
+            self.interrupted = True
+            if body.get("cancel_queued"):
+                for message in self.waiting:
+                    self.lifecycle(message, "cancelled")
+                self.waiting.clear()
+        emit("control_response", response={"subtype": "success", "request_id": frame["request_id"],
+                                           "response": answer})
+
+    @staticmethod
+    def lifecycle(message, state):
+        if message.get("uuid"):
+            emit("command_lifecycle", command_uuid=message["uuid"], state=state)
+
+    def wait(self, done, seconds=None):
+        """Pump until `done()`; a stop or a closed stdin ends the turn instead."""
+        until = None if seconds is None else time.monotonic() + seconds
+        while not done():
+            if self.interrupted or self.closed:
+                raise Stopped
+            if any(message.get("priority") == "now" for message in self.waiting):
+                raise Stopped
+            left = None if until is None else until - time.monotonic()
+            if left is not None and left <= 0:
+                return False
+            self.pump(left)
+        return True
+
+    def ask(self, tool, tool_input):
+        """A permission or question request to the host; returns its answer."""
+        self.requests += 1
+        request_id = f"team-live-request-{self.requests}"
+        emit("control_request", request_id=request_id,
+             request={"subtype": "can_use_tool", "tool_name": tool, "input": tool_input})
+        self.wait(lambda: request_id in self.answers)
+        return self.answers.pop(request_id)
+
+    def say(self, text):
+        emit("stream_event", event={"type": "content_block_delta",
+                                    "delta": {"type": "text_delta", "text": text}})
+        emit("assistant", message={"role": "assistant", "model": self.model,
+                                   "content": [{"type": "text", "text": text}]})
+
+    def use(self, name, tool_input):
+        tool_id = f"toolu_{uuid4().hex}"
+        emit("assistant", message={"role": "assistant", "model": self.model, "content": [
+            {"type": "tool_use", "id": tool_id, "name": name, "input": tool_input}]})
+        return tool_id
+
+    @staticmethod
+    def result_of(tool_id, content, failed=False):
+        emit("user", message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_id, "content": content,
+             "is_error": failed}]})
+
+    def take_up(self, message):
+        self.lifecycle(message, "started")
+        if self.replays and message.get("uuid"):
+            emit("user", uuid=message["uuid"], isReplay=True, parent_tool_use_id=None,
+                 message=message["message"])
+
+    def end(self, reply=None, error=None):
+        fields = {"session_id": self.session, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        if error is None:
+            emit("result", subtype="success", is_error=False, result=reply, **fields)
+        else:
+            emit("result", subtype="error_during_execution", is_error=True, errors=[error], **fields)
+
+    def run(self):
+        while True:
+            if not self.waiting:
+                if self.closed:
+                    return
+                self.pump()
+                continue
+            message = self.waiting.pop(0)
+            self.interrupted = False
+            taken = [message]
+            try:
+                self.turn(message, taken)
+                state = "completed"
+            except Stopped:
+                self.end(error="[ede_diagnostic] turn aborted by the host")
+                state = "cancelled"
+            for each in taken:
+                self.lifecycle(each, state)
+
+    def turn(self, message, taken):
+        if not self.started:
+            self.started = True
+            emit("system", subtype="init", model=self.model, cwd=os.getcwd(),
+                 session_id=self.session, tools=["Bash", "AskUserQuestion"])
+        self.take_up(message)
+        content = message["message"]["content"]
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        text = "\n".join(block.get("text", "") for block in blocks if block.get("type") == "text")
+        images = sum(block.get("type") == "image" for block in blocks)
+        tool = next((word for word in text.split() if word.startswith("mcp__")), None)
+        answer = request(text, tool, self.model, images)
+        if "resetsAt" in answer:
+            emit("rate_limit_event", rate_limit_info={
+                "status": "rejected", "rateLimitType": "five_hour", "resetsAt": answer["resetsAt"]})
+            return self.end(error="rate_limit")
+        if answer.get("tool"):
+            _, _, raw = text.partition("live-tool-args=")
+            arguments = json.JSONDecoder().raw_decode(raw.lstrip())[0] if raw.strip() else {}
+            tool_id = self.use(answer["tool"], arguments)
+            result = call_tool(answer["tool"], arguments)
+            self.result_of(tool_id, result.get("content", []), result.get("isError", False))
+        if text == "live-fork-push":
+            push = subprocess.run([str(Path(__file__).resolve().with_name("git-fixture.sh")),
+                                   "push", "https://github.com/bruno/test.git",
+                                   "HEAD:refs/heads/team-live-round2"],
+                                  capture_output=True, text=True, timeout=30)
+            answer["reply"] = f"Fixture fork push exited {push.returncode}."
+        reply = answer["reply"]
+        if self.tools and "question tool" in text:
+            reply = self.question()
+        steered = []
+        if self.tools and (command := re.search(r"Run the shell command `([^`]+)`", text)):
+            steered = self.shell(command.group(1), taken)
+        words = re.findall(r"single word: (\w+)", text)
+        for each in steered:
+            words += re.findall(r"single word: (\w+)", each)
+            words += re.findall(r"code word (\w+)", each)
+        if words:
+            reply = f"{' '.join(words)} (answered by {self.model})"
+        if images:
+            reply += f" I read {images} attached image{'s' if images != 1 else ''}."
+        self.say(reply)
+        self.end(reply)
+
+    def question(self):
+        self.say("Hello, I am the scripted Intern of the loopback stack.")
+        asked = {"questions": [{
+            "header": "Start", "question": "Where should I start?", "multiSelect": False,
+            "options": [{"label": "Review the open work", "description": "Read what is waiting"},
+                        {"label": "Nothing today", "description": "Stay idle"}]}]}
+        tool_id = self.use("AskUserQuestion", asked)
+        allowed = self.ask("AskUserQuestion", asked)
+        answers = (allowed.get("updatedInput") or {}).get("answers") or {}
+        chosen = "; ".join(str(value) for value in answers.values()) or "no answer"
+        self.result_of(tool_id, f"The owner answered: {chosen}")
+        return f"Hello back. Your answer was: {chosen}"
+
+    def shell(self, command, taken):
+        """Run `command` as the shell tool; returns the messages steered in while it ran."""
+        tool_input = {"command": command, "description": "Scripted shell call"}
+        tool_id = self.use("Bash", tool_input)
+        if self.asks and self.ask("Bash", tool_input).get("behavior") != "allow":
+            self.result_of(tool_id, "The owner did not allow this command.", failed=True)
+            return []
+        nap = re.fullmatch(r"sleep (\d+(?:\.\d+)?)", command.strip())
+        if nap:
+            self.wait(lambda: bool(self.waiting), float(nap.group(1)))
+            output = ""
+        else:
+            ran = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
+            output = (ran.stdout + ran.stderr).strip()
+        self.result_of(tool_id, output)
+        steered = []
+        while self.waiting:
+            message = self.waiting.pop(0)
+            self.take_up(message)
+            taken.append(message)
+            content = message["message"]["content"]
+            steered.append(content if isinstance(content, str) else "\n".join(
+                block.get("text", "") for block in content if block.get("type") == "text"))
+        return steered
+
+
 if "--version" in sys.argv:
     print("2.1.228")
     sys.exit(0)
 
-for line in sys.stdin:
-    frame = json.loads(line)
-    if frame["type"] == "control_request":
-        emit("control_response", response={"subtype": "success", "request_id": frame["request_id"],
-             "response": {"models": [{"value": "claude-sonnet-4-6", "displayName": "Sonnet"}],
-                          "commands": []}})
-        continue
-    if frame["type"] != "user":
-        continue
-    content = frame["message"]["content"]
-    text = content if isinstance(content, str) else "\n".join(
-        item.get("text", "") for item in content if item.get("type") == "text")
-    tool = next((word for word in text.split() if word.startswith("mcp__")), None)
-    answer = request(text, tool)
-    if "resetsAt" in answer:
-        emit("rate_limit_event", rate_limit_info={"status": "rejected", "rateLimitType": "five_hour",
-                                                "resetsAt": answer["resetsAt"]})
-        emit("result", subtype="error_during_execution", is_error=True, errors=["rate_limit"])
-        break
-    if answer["tool"]:
-        _, _, raw = text.partition("live-tool-args=")
-        arguments = json.JSONDecoder().raw_decode(raw.lstrip())[0] if raw.strip() else {}
-        emit("assistant", message={"content": [{"type": "tool_use", "id": "team-live-tool",
-                                                "name": answer["tool"], "input": arguments}]})
-        result = call_tool(answer["tool"], arguments)
-        emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "team-live-tool",
-                                           "content": result.get("content", []),
-                                           "is_error": result.get("isError", False)}]})
-    if text == "live-fork-push":
-        push = subprocess.run([str(Path(__file__).resolve().with_name("git-fixture.sh")),
-                               "push", "https://github.com/bruno/test.git",
-                               "HEAD:refs/heads/team-live-round2"],
-                              capture_output=True, text=True, timeout=30)
-        answer["reply"] = f"Fixture fork push exited {push.returncode}."
-    emit("stream_event", event={"type": "content_block_delta",
-                                "delta": {"type": "text_delta", "text": answer["reply"]}})
-    emit("result", subtype="success", is_error=False, result=answer["reply"],
-         usage={"input_tokens": 1, "output_tokens": 1}, session_id="team-live-provider-session")
-    break
+Cli().run()
