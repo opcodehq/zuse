@@ -118,9 +118,9 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
         let (ran_first, _) = gate.prompts(&first)?;
         let (ran_second, _) = gate.prompts(&second)?;
+        let shown = gate.screen().brief();
         gate.note(format!(
-            "the interrupted message ran {ran_first} times; {}",
-            gate.screen().brief()
+            "the interrupted message ran {ran_first} times; {shown}"
         ));
         gate.expect(
             "both messages are in the conversation once",
