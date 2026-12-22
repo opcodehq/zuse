@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -22,7 +23,8 @@ from services import CLIENT, PAYMENT_SECRET, PEOPLE, SOLO_WORKSPACE, WORKSPACE, 
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("ZUSE_TEAM_LIVE_STATE", ROOT / ".context/live-test-1208")).resolve()
-TARGET = ROOT / ".context/native-typecheck-target"
+# CARGO_TARGET_DIR (CI, the build box) or the checkout's own target directory.
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / ".context/native-typecheck-target").resolve()
 DIST = ROOT / ".context/dist-live"
 PORT = int(os.environ.get("ZUSE_TEAM_LIVE_PORT", "18540"))
 API = f"http://127.0.0.1:{PORT}"
@@ -111,7 +113,7 @@ def local_environment(closure_workspaces=()):
         "ZUSE_LOCAL_BASE_REPORT": str(STATE / "local-base-certification.json"),
         "ZUSE_LOCAL_BASE_PUBLIC_KEY": str(STATE / "local-base-signing.pub"),
         "ZUSE_LOCAL_BASE_SIGNATURE": str(STATE / "local-base-certification.sig"),
-        "ZUSE_CLOUD_TEST_GUEST_BIN": str(HERE / "guest.sh"),
+        "ZUSE_CLOUD_TEST_GUEST_BIN": str(guest_wrapper()),
         "WORKOS_CLIENT_ID": CLIENT, "ZUSE_WORKOS_CLIENT_ID": CLIENT,
         "WORKOS_ISSUER": DIRECTORY, "WORKOS_JWKS_URL": f"{DIRECTORY}/sso/jwks/{CLIENT}",
         "WORKOS_API_KEY": "sk_team_live_directory",
@@ -152,10 +154,37 @@ def local_environment(closure_workspaces=()):
     }
 
 
+def guest_wrapper():
+    """The provider starts the guest with a cleared environment, so the
+    wrapper carries the paths of this checkout and this build."""
+    wrapper = STATE / "guest.sh"
+    wrapper.write_text(f"""#!/usr/bin/env bash
+# Written by launch.py. The provider captures guest diagnostics on stderr.
+set -euo pipefail
+export CLAUDE_CODE_EXECUTABLE={shlex.quote(str(HERE / "model-cli.py"))}
+export ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP=1
+guest_args=("$@")
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --api-url)
+            export ZUSE_API_URL="$2" ZUSE_CLOUD_API_URL="$2"
+            ;;
+        --workspace-root)
+            cd -- "$2"
+            ;;
+    esac
+    shift
+done
+exec {shlex.quote(str(GUEST))} "${{guest_args[@]}}" >&2
+""")
+    wrapper.chmod(0o700)
+    return wrapper
+
+
 def prepare_database():
-    cluster = ROOT / ".context/workspaces-postgres"
+    cluster = Path(os.environ.get("ZUSE_TEAM_LIVE_POSTGRES") or ROOT / ".context/workspaces-postgres")
     if not (cluster / "data/PG_VERSION").exists():
-        cluster.mkdir(exist_ok=True)
+        cluster.mkdir(parents=True, exist_ok=True)
         subprocess.run(["initdb", "-D", str(cluster / "data"), "--auth=trust", "--username=zuse_test"],
                        check=True)
     status = subprocess.run(["pg_ctl", "-D", str(cluster / "data"), "status"], capture_output=True)
