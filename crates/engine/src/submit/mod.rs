@@ -69,9 +69,17 @@ pub(crate) trait Route: Send + Sync {
     async fn submit(&self, message: &Submission) -> Result<OutgoingState, RouteError>;
     /// Act on a message the conversation has.
     async fn act(&self, act: &Act) -> Result<Value, RouteError>;
-    /// The message the conversation has, ready to be sent once more, for
-    /// conversations that can't retry one themselves.
-    async fn again(&self, act: &Act) -> Result<Submission, RouteError>;
+    /// Try a message the conversation has once more.
+    async fn again(&self, act: &Act) -> Result<Again, RouteError>;
+}
+
+/// What trying a message again came to.
+#[derive(Debug)]
+pub(crate) enum Again {
+    /// The conversation runs it again under its own id.
+    Same,
+    /// The conversation can't; this copy of it is to be sent.
+    New(Box<Submission>),
 }
 
 /// Accepted messages stay listed this long, so a watcher that looks away for
@@ -268,9 +276,14 @@ impl Submit {
                 Ok(serde_json::json!({ "messageId": act.message_id }))
             }
             (Verb::Retry, None) => {
-                let again = self.0.route.again(&act).await?;
-                let id = again.id.clone();
-                self.send(again).map_err(RouteError::Refused)?;
+                let id = match self.0.route.again(&act).await? {
+                    Again::Same => act.message_id,
+                    Again::New(again) => {
+                        let id = again.id.clone();
+                        self.send(*again).map_err(RouteError::Refused)?;
+                        id
+                    }
+                };
                 Ok(serde_json::json!({ "messageId": id }))
             }
             (Verb::Dismiss | Verb::Cancel { .. }, Some(held)) => {
@@ -287,7 +300,6 @@ impl Submit {
                 }
                 Ok(serde_json::json!({ "removed": true }))
             }
-            (Verb::Dismiss, None) => Ok(serde_json::json!({ "removed": false })),
             (_, Some(_)) => Err(RouteError::Refused(
                 "This message is still being sent. Try again in a moment.".into(),
             )),

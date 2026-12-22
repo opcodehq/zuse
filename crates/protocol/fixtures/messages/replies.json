@@ -1,0 +1,39 @@
+{
+  "accepted": {
+    "id": "message-1",
+    "messageId": "message-1",
+    "revision": 1,
+    "state": "queued",
+    "commandId": "message-1",
+    "durablyAdmitted": true,
+    "message": { "messageId": "message-1", "state": "accepted", "attempt": 1, "revision": 1 }
+  },
+  "held": {
+    "commandId": "message-1",
+    "durablyAdmitted": true,
+    "message": {
+      "messageId": "message-1",
+      "state": "held",
+      "heldReason": "computer-updating",
+      "attempt": 1,
+      "revision": 1
+    }
+  },
+  "before-message-records": {
+    "commandId": "message-1",
+    "durablyAdmitted": true,
+    "state": "queued"
+  },
+  "from-a-newer-server": {
+    "commandId": "message-1",
+    "durablyAdmitted": true,
+    "message": {
+      "messageId": "message-1",
+      "state": "teleporting",
+      "heldReason": "solar-flare",
+      "attempt": 2,
+      "revision": 9,
+      "mood": "calm"
+    }
+  }
+}

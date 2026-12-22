@@ -7,12 +7,17 @@ use crate::{
     HarnessId, ReasoningLevel, RunRequest, SandboxLevel, WorktreeSpec,
     cloud_assets::Asset,
     cloud_launch::Payer,
-    cloud_task_commands::{Action, Input, Request, RunSelection, WakePolicy},
-    methods,
+    cloud_task_commands::{Input, Request, RunSelection},
+    messages, methods,
     session_commands::{AttachmentTransfer, SessionCommandPayload},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub use crate::messages::Intent;
+
+// The engine's calls carry what the server's contract ([`crate::messages`])
+// leaves to the engine: whose computer it is, and where a local turn runs.
 
 /// Which conversation, and the account and computer it belongs to when the
 /// server owns it. Without `cloud` it is on the engine the app talks to.
@@ -29,17 +34,6 @@ pub struct CloudPlace {
     pub account_id: String,
     pub organization_id: Option<String>,
     pub workspace_id: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Intent {
-    /// Start a turn.
-    Run,
-    /// Wait for the running turn to end.
-    Queue,
-    /// Go into the running turn.
-    JoinTurn,
 }
 
 /// A file the message carries. Never its bytes.
@@ -199,41 +193,14 @@ pub struct WatchMessages {
     pub conversation: Conversation,
 }
 
-/// The request a server with message records takes. The message id is also
-/// the command and queue id, so a lost reply is resolved by sending it again,
-/// and a sleeping computer is woken for a queued message too.
+/// The request a server with message records takes.
 pub fn message_request(message: &Submission) -> Request {
-    let action = if message.intent == Intent::JoinTurn && message.files.is_empty() {
-        Action::Submit {
-            message_id: message.id.clone(),
-            payload: SessionCommandPayload::Steer {
-                prompt: message.text.clone(),
-                message_id: Some(message.id.clone()),
-            },
-            attachments: vec![],
-            based_on: None,
-        }
-    } else {
-        Action::Queue {
-            queue_id: message.id.clone(),
-            message_id: message.id.clone(),
-            // A steer can't carry files: with them it is the next turn.
-            hold_for_turn_end: message.intent != Intent::Run,
-            input: message_input(message),
-        }
-    };
-    // A steer is for a turn that runs, so its computer is awake; the server
-    // refuses one that asks for a wake.
-    let wake = match action {
-        Action::Submit { .. } => WakePolicy::PreserveSleep,
-        _ => WakePolicy::ExplicitResume,
-    };
-    Request {
-        command_id: message.id.clone(),
-        session_id: message.conversation.chat_id.clone(),
-        action,
-        wake,
-    }
+    messages::message_request(
+        &message.conversation.chat_id,
+        &message.id,
+        message_input(message),
+        message.intent,
+    )
 }
 pub fn message_input(message: &Submission) -> Input {
     let mut input = Input::text(message.text.clone());
@@ -375,15 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn a_steer_joins_the_turn_and_one_with_files_waits_for_it() {
+    fn a_steer_joins_the_turn_with_its_files() {
         let mut steer = message(Intent::JoinTurn);
-        let request = serde_json::to_value(message_request(&steer)).unwrap();
-        assert_eq!(request["action"]["payload"]["kind"], "steer");
-        assert_eq!(request["wake"], "preserve-sleep");
         steer.files = vec![FileRef::Path("/data/uploads/1-a.png".into())];
         let request = serde_json::to_value(message_request(&steer)).unwrap();
-        assert_eq!(request["action"]["type"], "queue");
-        assert_eq!(request["action"]["holdForTurnEnd"], true);
+        assert_eq!(request["action"]["joinTurn"], true);
+        assert_eq!(request["action"]["holdForTurnEnd"], false);
         assert_eq!(
             request["action"]["input"]["computerFiles"],
             json!(["/data/uploads/1-a.png"])

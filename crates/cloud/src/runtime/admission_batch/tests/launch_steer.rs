@@ -96,6 +96,7 @@ pub(super) async fn exercise(
                     source: None,
                 },
                 hold_for_turn_end: true,
+                join_turn: false,
             },
         );
         let send = req(

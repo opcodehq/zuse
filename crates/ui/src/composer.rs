@@ -49,11 +49,11 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use zuse_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use zuse_protocol::submit::{Intent, Place, Submission};
 use zuse_protocol::{
     FileSearchMatch, HarnessId, RunRequest, SandboxLevel, SlashCommand, UserInputAnswer,
     UserInputQuestion, capabilities,
 };
-use zuse_protocol::submit::{Intent, Place, Submission};
 use zuse_rpc::{RpcError, methods};
 
 use crate::appshots::{self, CapturedAppshot};
@@ -74,10 +74,10 @@ mod editing;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
+mod away_send;
 mod project_creation;
 mod send_plan;
 pub(crate) mod tray;
-mod away_send;
 pub use chip::ChipKind;
 use chip::*;
 pub(crate) use chip::{
@@ -11177,7 +11177,7 @@ impl Composer {
         if self.is_native_cloud() || self.cached_cloud() {
             return false;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return false;
         };
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
@@ -11199,18 +11199,16 @@ impl Composer {
             self.failure_key = Some(chat_id);
             return true;
         }
+        let message_id = uuid::Uuid::new_v4().to_string();
         let command = SessionCommandPayload::ChatCommand {
             name: name.to_owned(),
-            message_id: uuid::Uuid::new_v4().to_string(),
+            message_id: message_id.clone(),
             text: format!("/{name}"),
         };
-        let Ok(command) = serde_json::to_value(&command) else {
-            return false;
-        };
-        let params = serde_json::json!({ "chatId": chat_id, "command": command });
+        let verb = zuse_protocol::submit::Verb::Control { command };
         let failure_chat = chat_id.clone();
         self.action_task = Some(cx.spawn(async move |this, cx| {
-            if let Err(err) = engine.client().call(methods::QUEUE_COMMAND, params).await {
+            if let Err(err) = route.act(&chat_id, &message_id, verb).await {
                 this.update(cx, |composer, cx| {
                     composer.failure = Some(format!("Couldn't run /mcp: {err}").into());
                     composer.failure_key = Some(failure_chat);
@@ -16805,13 +16803,6 @@ mod tests {
             multiline: false,
             multi_select: multi,
         }
-    }
-
-    #[test]
-    fn interrupt_payload_keeps_the_captured_chat() {
-        let params = interrupt_params("chat-a");
-        assert_eq!(params["chatId"], "chat-a");
-        assert_eq!(params["command"]["kind"], "interrupt");
     }
 
     #[gpui::test]

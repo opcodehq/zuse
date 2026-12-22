@@ -68,6 +68,23 @@ pub(in crate::runtime) fn is_message(action: &wire::Action) -> bool {
     )
 }
 
+/// The message or queue id a request is about.
+pub(in crate::runtime) fn named(action: &wire::Action) -> Option<&str> {
+    use wire::Action::*;
+    match action {
+        Queue { message_id, .. } | Retry { message_id } | Dismiss { message_id } => {
+            Some(message_id)
+        }
+        Submit { message_id, .. } if is_message(action) => Some(message_id),
+        Edit { queue_id, .. }
+        | Delete { queue_id, .. }
+        | Move { queue_id, .. }
+        | SendNow { queue_id, .. }
+        | SteerNow { queue_id, .. } => Some(queue_id),
+        _ => None,
+    }
+}
+
 impl RuntimeControl {
     /// Accept a message from anywhere on the server. It wakes the computer.
     pub async fn accept_message(
@@ -86,6 +103,7 @@ impl RuntimeControl {
                 message_id: message.id,
                 input: message.input,
                 hold_for_turn_end: false,
+                join_turn: false,
             },
         };
         self.task_command_submit_with(workspace, sender, request, message.origin, now)
@@ -146,6 +164,16 @@ impl RuntimeControl {
                 Settings::of(selection),
             )
             .await?;
+        }
+        if held.is_none()
+            && let Some(acceptance) = self
+                .join_turn_tx(tx, row, sender, request, origin, now)
+                .await?
+        {
+            return Ok(Accepted {
+                acceptance,
+                held: None,
+            });
         }
         if !matches!(
             held,
@@ -252,6 +280,57 @@ impl RuntimeControl {
             acceptance: json!({"id":queue_id,"messageId":message,"revision":revision,"state":"queued","waitingFor":held.map(held::queue_error),"queuedItemId":queue_id}),
             held,
         })
+    }
+
+    /// A message meant for the running turn, just accepted as a waiting one,
+    /// joins it. `None` when it does not fit that turn or the computer can't
+    /// take it now: it stays the next turn.
+    async fn join_turn_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        sender: &crate::access::Access,
+        request: &wire::Request,
+        origin: Origin,
+        now: i64,
+    ) -> Result<Option<Value>, ApiError> {
+        let wire::Action::Queue {
+            queue_id,
+            join_turn: true,
+            ..
+        } = &request.action
+        else {
+            return Ok(None);
+        };
+        let join = wire::Request {
+            command_id: request.command_id.clone(),
+            session_id: request.session_id.clone(),
+            wake: request.wake,
+            action: wire::Action::SteerNow {
+                explicit: true,
+                queue_id: queue_id.clone(),
+                revision: 1,
+                based_on: None,
+            },
+        };
+        let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
+        match self
+            .send_waiting_now_tx(&mut attempt, row, sender, &join, origin, now)
+            .await
+        {
+            Ok(acceptance) => {
+                attempt.commit().await?;
+                Ok(Some(acceptance))
+            }
+            Err(refused)
+                if refused.code.starts_with("cloud_task_steer_")
+                    || held::holds_a_new_message(refused.code) =>
+            {
+                attempt.rollback().await?;
+                Ok(None)
+            }
+            Err(refused) => Err(refused),
+        }
     }
 
     /// Seal a waiting message for its computer and wake it. Both or neither: a
@@ -603,6 +682,7 @@ fn waiting_form(request: &wire::Request) -> Result<Cow<'_, wire::Request>, ApiEr
             message_id: message_id.clone(),
             input,
             hold_for_turn_end: true,
+            join_turn: false,
         },
         wake: request.wake,
     }))

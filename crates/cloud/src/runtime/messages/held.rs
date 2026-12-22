@@ -6,6 +6,7 @@
 use zuse_protocol::{
     cloud_handoff, cloud_runtime_updates as updates,
     cloud_task_commands::{QUEUE_COMPUTER_ASLEEP, QUEUE_PAUSED},
+    messages::held,
 };
 
 /// When a code holds a message.
@@ -21,19 +22,19 @@ use When::{Always, Waiting};
 
 /// The computer's runtime needs someone to look at it.
 pub(in crate::runtime) const RECOVERY_REQUIRED: &str = "cloud_task_queue_runtime_recovery_required";
-pub(super) const NEEDS_ATTENTION: &str = "computer-needs-attention";
-const PLAN: &str = "plan-or-credits-needed";
-const ACCESS: &str = "sender-access-changed";
-const MOVING: &str = "moving-to-another-computer";
+pub(super) const NEEDS_ATTENTION: &str = held::COMPUTER_NEEDS_ATTENTION;
+const PLAN: &str = held::PLAN_OR_CREDITS_NEEDED;
+const ACCESS: &str = held::SENDER_ACCESS_CHANGED;
+const MOVING: &str = held::MOVING;
 
 const HELD: &[(&str, &str, When)] = &[
-    (QUEUE_COMPUTER_ASLEEP, "computer-asleep", Always),
-    (updates::RUNTIME_UPDATING, "computer-updating", Always),
+    (QUEUE_COMPUTER_ASLEEP, held::COMPUTER_ASLEEP, Always),
+    (updates::RUNTIME_UPDATING, held::COMPUTER_UPDATING, Always),
     (updates::RUNTIME_UPDATE_UNAVAILABLE, NEEDS_ATTENTION, Always),
-    (updates::CODEX_UPDATING, "agent-updating", Always),
+    (updates::CODEX_UPDATING, held::AGENT_UPDATING, Always),
     (updates::CODEX_UPDATE_REQUIRED, NEEDS_ATTENTION, Waiting),
-    (updates::RESTARTING, "computer-restarting", Always),
-    (updates::RECREATING, "computer-recreating", Always),
+    (updates::RESTARTING, held::COMPUTER_RESTARTING, Always),
+    (updates::RECREATING, held::COMPUTER_RECREATING, Always),
     (RECOVERY_REQUIRED, NEEDS_ATTENTION, Always),
     // A wake that could not start.
     (
@@ -61,7 +62,7 @@ const HELD: &[(&str, &str, When)] = &[
         NEEDS_ATTENTION,
         Always,
     ),
-    (QUEUE_PAUSED, "paused-by-person", Waiting),
+    (QUEUE_PAUSED, held::PAUSED_BY_PERSON, Waiting),
     (cloud_handoff::IN_PROGRESS, MOVING, Waiting),
     (cloud_handoff::CHAT_MOVED, MOVING, Waiting),
     ("workspace_plan_required", PLAN, Waiting),
@@ -80,14 +81,14 @@ const HELD: &[(&str, &str, When)] = &[
 /// Whether a send that met `code` is accepted and waits.
 pub(super) fn holds_a_new_message(code: &str) -> bool {
     HELD.iter()
-        .any(|(held, _, when)| *held == code && *when == Always)
+        .any(|(listed, _, when)| *listed == code && *when == Always)
 }
 
 /// What a waiting message's record says for `code`. A code nobody listed is
 /// still shown as something to look at, never dropped.
 pub(super) fn reason(code: &str) -> &'static str {
     HELD.iter()
-        .find(|(held, ..)| *held == code)
+        .find(|(listed, ..)| *listed == code)
         .map_or(NEEDS_ATTENTION, |(_, reason, _)| reason)
 }
 

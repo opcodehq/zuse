@@ -349,6 +349,7 @@ impl RuntimeControl {
                 message_id,
                 input,
                 hold_for_turn_end,
+                ..
             } => {
                 let row = NewRow {
                     queue_id: queue_id.clone(),

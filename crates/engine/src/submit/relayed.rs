@@ -1,6 +1,6 @@
 //! A conversation on a cloud computer: the server takes the message, whether
 //! or not the computer runs.
-use super::{Act, OutgoingState, Route, RouteError, Submission};
+use super::{Act, Again, OutgoingState, Route, RouteError, Submission};
 use crate::cloud::{self, CloudApi, identity::CloudIdentity};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -8,6 +8,7 @@ use std::{future::Future, sync::Arc};
 use zuse_protocol::{
     cloud_task_commands::{self as wire, Request},
     message_budget as budget,
+    messages::{self, MessageReceipt, MessageRecord, act_request},
     session_commands::SessionCommandPayload,
     submit::{CloudPlace, FileRef, Intent, Settings, Verb, engine_act, message_request},
 };
@@ -63,6 +64,41 @@ impl Relayed {
         .await
         .map(|reply| reply["data"].clone())
         .map_err(Failure::of)
+    }
+}
+
+impl Relayed {
+    async fn history(
+        &self,
+        api: &Arc<CloudApi>,
+        place: &CloudPlace,
+        act: &Act,
+    ) -> Result<Value, RouteError> {
+        api.message_history(&self.auth, place, &act.conversation.chat_id)
+            .await
+            .map_err(|error| Failure::of(error).into())
+    }
+    /// The server's record of a message; `None` from a server without them.
+    async fn record(
+        &self,
+        api: &Arc<CloudApi>,
+        place: &CloudPlace,
+        act: &Act,
+    ) -> Result<Option<MessageRecord>, RouteError> {
+        let mut history = self.history(api, place, act).await?;
+        if history["messageRecordVersion"].as_u64().unwrap_or(0)
+            < u64::from(messages::MESSAGE_RECORD_VERSION)
+        {
+            return Ok(None);
+        }
+        let records: Vec<MessageRecord> = serde_json::from_value(history["messages"].take())
+            .map_err(|error| {
+                tracing::warn!(%error, "message records could not be read");
+                RouteError::NoAnswer("unreadable message records".into())
+            })?;
+        Ok(records
+            .into_iter()
+            .find(|record| record.message_id == act.message_id))
     }
 }
 
@@ -135,17 +171,22 @@ impl From<Failure> for RouteError {
     }
 }
 
-fn accepted(reply: &Value, intent: Intent) -> OutgoingState {
+fn accepted(reply: &Value, message: &Submission) -> OutgoingState {
     let text = |key: &str| reply[key].as_str().map(str::to_owned);
+    // Without a receipt the server is older.
+    let receipt: Option<MessageReceipt> =
+        serde_json::from_value(reply["message"].clone()).unwrap_or_default();
     OutgoingState::Accepted {
-        queue_id: text("queuedItemId").or_else(|| {
-            (intent == Intent::Queue)
-                .then(|| text("id").or_else(|| text("commandId")))
-                .flatten()
-        }),
-        revision: reply["revision"].as_i64(),
+        queue_id: text("queuedItemId")
+            .or_else(|| (message.intent == Intent::Queue).then(|| message.id.clone())),
+        revision: receipt
+            .as_ref()
+            .map(|receipt| receipt.revision)
+            .or_else(|| reply["revision"].as_i64()),
         command_id: text("executionCommandId").or_else(|| text("commandId")),
-        waiting_for: text("waitingFor"),
+        waiting_for: receipt
+            .and_then(|receipt| receipt.held_reason)
+            .or_else(|| text("waitingFor")),
     }
 }
 
@@ -162,7 +203,7 @@ impl Route for Relayed {
         } else {
             older_server::submit(self, api, place, message).await?
         };
-        Ok(accepted(&reply, message.intent))
+        Ok(accepted(&reply, message))
     }
 
     async fn act(&self, act: &Act) -> Result<Value, RouteError> {
@@ -171,9 +212,19 @@ impl Route for Relayed {
             let request = control(act, command);
             return insist(|| async { Ok(self.post(api, place, &request).await?) }).await;
         }
-        let (method, mut params) = engine_act(act).ok_or_else(|| {
-            RouteError::Refused("This message can't be changed any more.".into())
-        })?;
+        if act.verb == Verb::Dismiss {
+            let Some(record) = self.record(api, place, act).await? else {
+                return Ok(json!({ "removed": false }));
+            };
+            let request = act_request(
+                &uuid::Uuid::new_v4().to_string(),
+                &record,
+                messages::Verb::Dismiss,
+            );
+            return insist(|| async { Ok(self.post(api, place, &request).await?) }).await;
+        }
+        let (method, mut params) = engine_act(act)
+            .ok_or_else(|| RouteError::Refused("This message can't be changed any more.".into()))?;
         // One action, however many attempts it takes.
         params["cloudCommandId"] = json!(uuid::Uuid::new_v4().to_string());
         insist(|| async {
@@ -195,12 +246,20 @@ impl Route for Relayed {
         .await
     }
 
-    async fn again(&self, act: &Act) -> Result<Submission, RouteError> {
+    async fn again(&self, act: &Act) -> Result<Again, RouteError> {
         let (api, place) = self.place(&act.conversation)?;
-        let history = api
-            .message_history(&self.auth, place, &act.conversation.chat_id)
-            .await
-            .map_err(|error| RouteError::from(Failure::of(error)))?;
+        if let Some(record) = self.record(api, place, act).await?
+            && record.can_retry
+        {
+            let request = act_request(
+                &uuid::Uuid::new_v4().to_string(),
+                &record,
+                messages::Verb::Retry,
+            );
+            insist(|| async { Ok(self.post(api, place, &request).await?) }).await?;
+            return Ok(Again::Same);
+        }
+        let history = self.history(api, place, act).await?;
         let row = history["commandAdmissions"]
             .as_array()
             .into_iter()
@@ -209,7 +268,7 @@ impl Route for Relayed {
             .ok_or_else(|| {
                 RouteError::Refused("This message is no longer available to send again.".into())
             })?;
-        sent_again(act, row)
+        sent_again(act, row).map(|message| Again::New(Box::new(message)))
     }
 }
 

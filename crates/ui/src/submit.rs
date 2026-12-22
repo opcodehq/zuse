@@ -243,11 +243,7 @@ impl Route {
     }
 
     /// A queue verb by its engine method.
-    pub(crate) async fn queue_verb(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, RpcError> {
+    pub(crate) async fn queue_verb(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let target = match self {
             Self::Engine(engine) => return engine.client().call(method, params).await,
             Self::Cloud(target) => target,

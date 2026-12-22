@@ -711,6 +711,7 @@ fn queue_request(id: &str, input: w::Input) -> w::Request {
             message_id: format!("m:{id}"),
             input,
             hold_for_turn_end: true,
+            join_turn: false,
         },
         wake: w::WakePolicy::PreserveSleep,
     }

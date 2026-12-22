@@ -116,6 +116,7 @@ fn continuation(
                     source: None,
                 },
                 hold_for_turn_end: false,
+                join_turn: false,
             },
         ));
     }

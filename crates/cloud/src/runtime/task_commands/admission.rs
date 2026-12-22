@@ -16,6 +16,7 @@ fn human_message(action: &wire::Action) -> bool {
                 | SessionCommandPayload::ChatCommand { .. },
             ..
         } | wire::Action::Queue { .. }
+            | wire::Action::Retry { .. }
     )
 }
 impl RuntimeControl {
@@ -207,6 +208,7 @@ impl RuntimeControl {
                     | zuse_protocol::session_commands::SessionCommandPayload::StopBackgroundTask { .. },
                 ..
             } | wire::Action::Delete { .. }
+                | wire::Action::Dismiss { .. }
                 | wire::Action::CancelEdit { .. }
                 | wire::Action::PauseQueue { paused: true }
         ) {
@@ -452,6 +454,13 @@ impl RuntimeControl {
         let mut acceptance = accepted.acceptance;
         acceptance["commandId"] = json!(request.command_id);
         acceptance["durablyAdmitted"] = json!(true);
+        if let Some(key) = messages::named(&request.action)
+            && let Some(message) = self
+                .message_receipt_tx(tx, id, &request.session_id, key)
+                .await?
+        {
+            acceptance["message"] = json!(message);
+        }
         if thaws_queue(&request.action) {
             // Stop pauses the queue so it cannot run on by itself. A new
             // message from the user is the deliberate action that resumes it,
@@ -532,6 +541,17 @@ impl RuntimeControl {
                     return Err(error("cloud_task_unknown_outcome_not_found"));
                 }
                 json!({"reviewed":true,"interruptedCommandId":interrupted_command_id})
+            }
+            wire::Action::Dismiss { message_id } => {
+                let attempt: Option<String> = sqlx::query_scalar("SELECT command_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
+                    .bind(id).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
+                let attempt =
+                    attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
+                transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
+                json!({"dismissed":true})
+            }
+            wire::Action::Retry { .. } => {
+                return Err(error("cloud_task_message_not_retryable"));
             }
             _ => self
                 .task_queue_action_tx(tx, row, access, request, origin, now)

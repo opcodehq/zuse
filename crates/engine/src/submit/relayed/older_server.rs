@@ -5,8 +5,30 @@ use SessionCommandPayload as Payload;
 use zuse_protocol::{RunRequest, SandboxLevel};
 
 /// What such a server takes for `message`. A turn asks for its run directly:
-/// its queue never started one on an idle computer at once.
+/// its queue never started one on an idle computer at once. A steer is its own
+/// command, which can't carry files: with them it waits for the turn.
 fn request(message: &Submission) -> Request {
+    if message.intent == Intent::JoinTurn {
+        if !message.files.is_empty() {
+            return waiting(message);
+        }
+        return Request {
+            command_id: message.id.clone(),
+            session_id: message.conversation.chat_id.clone(),
+            // Its turn runs, so its computer is awake; a steer that asks for
+            // a wake is refused.
+            wake: wire::WakePolicy::PreserveSleep,
+            action: wire::Action::Submit {
+                message_id: message.id.clone(),
+                payload: Payload::Steer {
+                    prompt: message.text.clone(),
+                    message_id: Some(message.id.clone()),
+                },
+                attachments: vec![],
+                based_on: None,
+            },
+        };
+    }
     let mut request = message_request(message);
     let selection = message.settings.as_ref().and_then(Settings::selection);
     if let (Intent::Run, Some(selection)) = (message.intent, selection) {
@@ -43,12 +65,15 @@ fn request(message: &Submission) -> Request {
     }
     request
 }
-/// A steer the turn did not take waits for it instead.
-fn queued(message: &Submission) -> Request {
-    let mut request = message_request(&Submission {
+fn waiting(message: &Submission) -> Request {
+    message_request(&Submission {
         intent: Intent::Queue,
         ..message.clone()
-    });
+    })
+}
+/// A steer the turn did not take waits for it instead.
+fn queued(message: &Submission) -> Request {
+    let mut request = waiting(message);
     // The refused steer used the message's own id for its command.
     request.command_id = format!("{}:queued", message.id);
     request
@@ -168,6 +193,17 @@ mod tests {
         let sent = serde_json::to_value(request(&plain)).unwrap();
         assert_eq!(sent["action"]["type"], "queue");
         assert_eq!(sent["action"]["holdForTurnEnd"], false);
+    }
+    #[test]
+    fn a_steer_is_its_own_command_unless_it_carries_files() {
+        let mut steer = message(Intent::JoinTurn);
+        let sent = serde_json::to_value(request(&steer)).unwrap();
+        assert_eq!(sent["action"]["type"], "queue");
+        assert_eq!(sent["action"]["holdForTurnEnd"], true);
+        steer.files.clear();
+        let sent = serde_json::to_value(request(&steer)).unwrap();
+        assert_eq!(sent["action"]["payload"]["kind"], "steer");
+        assert_eq!(sent["wake"], "preserve-sleep");
     }
     #[test]
     fn only_unreviewed_lost_messages_are_reviewed() {

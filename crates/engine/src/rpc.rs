@@ -1084,11 +1084,7 @@ impl EngineRpc {
     /// A message for a cloud computer. One for this engine is its own queue
     /// call ([`zuse_protocol::submit::engine_call`]), counted and guarded as
     /// every other caller's.
-    async fn submit(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    async fn submit(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         if !crate::cloud::beta_enabled() {
             return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }

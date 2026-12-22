@@ -109,7 +109,10 @@ impl zuse_serve::hosted::Factory for Factory {
         let auth = CloudIdentity::hosted(account.clone(), receiver);
         let closed = CancellationToken::new();
         let submit = crate::submit::Submit::new(
-            Arc::new(crate::submit::relayed::Relayed::new(Some(api.clone()), auth.clone())),
+            Arc::new(crate::submit::relayed::Relayed::new(
+                Some(api.clone()),
+                auth.clone(),
+            )),
             None,
         );
         let service = Arc::new(Controller {

@@ -19,10 +19,10 @@ use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_rpc::methods;
 
 use crate::composer::Composer;
-use crate::submit::Route;
 use crate::icons::{self, icon};
 use crate::motion::{self, AnimationExt as _, TAB_SLIDE};
 use crate::settings::shortcuts::modifier_send_label;
+use crate::submit::Route;
 use crate::terminal::panel::{drop_index, slide_offset};
 use crate::theme::Theme;
 

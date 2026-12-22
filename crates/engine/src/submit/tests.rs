@@ -37,8 +37,8 @@ impl Route for Script {
         self.acted.lock().unwrap().push(act.clone());
         Ok(json!({"removed": true}))
     }
-    async fn again(&self, _: &Act) -> Result<Submission, RouteError> {
-        Ok(message("m1-again"))
+    async fn again(&self, _: &Act) -> Result<Again, RouteError> {
+        Ok(Again::New(Box::new(message("m1-again"))))
     }
 }
 fn accepted() -> OutgoingState {

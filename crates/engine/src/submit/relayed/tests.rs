@@ -226,6 +226,9 @@ async fn a_lost_message_is_sent_again_with_its_own_settings() {
         })
         .await
         .unwrap();
+    let Again::New(again) = again else {
+        panic!("this server can't retry a message itself")
+    };
     assert_ne!(again.id, "old");
     assert_eq!(again.text, "earlier");
     assert_eq!(again.settings.unwrap().model.as_deref(), Some("m"));

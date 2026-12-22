@@ -416,7 +416,7 @@ fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::
 
 /// A cloud Intern's computer still coming up reads like a local Intern
 /// starting: no offline row under its composer, and a message sent
-/// meanwhile is in the chat and waits for it, never "… is
+/// meanwhile is in the chat and on its way, never "… is
 /// offline" with Retry (prod 0.28.2/0.28.3, 2026-12-18). Once it has been
 /// up it is no longer starting, and losing it still shows no row (ZAP-27).
 /// (ZAP-26)
@@ -462,26 +462,25 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
             local_row,
             "never offline while starting"
         );
-        // A message sent now is in the chat at once and waits for it
-        // (ZAP-27).
+        // A message sent now is in the chat at once (ZAP-27).
         c.input.update(cx, |input, cx| {
             input.set_text("Find our first ten leads", cx)
         });
         c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
         assert_eq!(c.visible_failure(), None);
-        assert_eq!(c.waiting_sends.len(), 1);
+        assert_eq!(state.read(cx).pending_echoes().len(), 1);
         assert_eq!(c.input.read(cx).text(), "", "sent, as a local chat's is");
     });
 
     // It was up, then lost: no longer "starting", but a cloud computer
     // reconnecting still says nothing about itself (ZAP-27, owner
-    // 2026-12-19); the waiting message stays on its way.
+    // 2026-12-19); the message stays on its way.
     state.update(cx, |s, _| s.test_cloud_computer_was_up());
     composer.update(cx, |c, cx| {
         assert!(!state.read(cx).computer_starting());
         assert!(state.read(cx).cloud_computer_coming_up());
         assert!(c.connection_row(cx).is_none(), "no computer row");
-        assert_eq!(c.waiting_sends.len(), 1);
+        assert_eq!(state.read(cx).pending_echoes().len(), 1);
     });
 }
 
@@ -491,11 +490,11 @@ fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui:
 /// computer is back"). Like a local chat now: no row about the computer
 /// (asleep or waking); the message shows in the chat at once with the
 /// working line (Sending, the Intern loader), never Queued or Not delivered
-/// while the computer comes up, and it goes under the same id once the
-/// computer is up. A failed wake is the message's failure (Not delivered).
+/// while the computer comes up, and it goes to the server under the same
+/// id at once, which wakes the computer for it. A failed wake is the message's failure (Not delivered).
 /// (ZAP-27)
 #[gpui::test]
-fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
+fn a_message_to_a_sleeping_cloud_intern_shows_and_goes_to_the_server_at_once(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::turn_activity::{Line, TurnActivity};
@@ -532,11 +531,13 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
 
     // Starting (as once its wake runs): still no row, and a message sent
     // now is in the chat with the working line.
+    let (server_send, mut server_requests) = tokio::sync::mpsc::channel(16);
+    let (_server_reply, server_replies) = tokio::sync::mpsc::channel(16);
     state.update(cx, |s, _| {
         s.open_test_cloud_computer(crate::state::CloudTarget {
             controller: crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
-                tokio::sync::mpsc::channel(1).0,
-                tokio::sync::mpsc::channel(1).1,
+                server_send,
+                server_replies,
             )),
             subject: "owner".into(),
             organization: None,
@@ -552,9 +553,18 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
         assert_eq!(c.visible_failure(), None);
         assert!(c.pending_held_send(cx).is_none(), "never held as a draft");
         assert_eq!(c.input.read(cx).text(), "");
-        assert_eq!(c.waiting_sends.len(), 1);
     });
-    let message = composer.read_with(cx, |c, _| c.waiting_sends[0].message_id.clone());
+    settle(cx, &runtime);
+    let sent = submitted(&mut server_requests);
+    assert_eq!(sent.len(), 1, "sent without waiting for the computer");
+    assert_eq!(sent[0]["text"], "yoo");
+    assert_eq!(sent[0]["intent"], "run");
+    assert_eq!(sent[0]["conversation"]["chatId"], "session");
+    assert_eq!(
+        sent[0]["conversation"]["cloud"]["workspaceId"],
+        "seo-computer"
+    );
+    let message = sent[0]["id"].as_str().unwrap().to_owned();
     state.read_with(cx, |s, _| {
         assert!(
             s.pending_echoes().iter().any(|echo| echo.id == message),
@@ -594,33 +604,6 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
             "the message's failure, not a row"
         );
     });
-
-    // Retry woke it and it is up: the message is still in the chat and on
-    // its way. It goes, under the id its shown copy has, once the chat's
-    // configuration is read again (`send_block`), as a held message does.
-    let (engine_send, _engine_requests) = tokio::sync::mpsc::channel(16);
-    let (_engine_reply, engine_replies) = tokio::sync::mpsc::channel(16);
-    let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
-        engine_send,
-        engine_replies,
-    ));
-    state.update(cx, |s, cx| {
-        s.test_cloud_wake_failed(None);
-        s.set_test_engine(engine);
-        s.connection = crate::state::ConnectionStatus::Ready;
-        cx.notify();
-    });
-    settle(cx, &runtime);
-    state.read_with(cx, |s, _| {
-        assert!(!s.cloud_computer_coming_up(), "it is up");
-        assert!(s.pending_echoes().iter().any(|echo| echo.id == message));
-        assert!(!s.send_undelivered("session", chrono::Utc::now()));
-    });
-    composer.read_with(cx, |c, cx| {
-        assert_eq!(c.waiting_sends.len(), 1, "waits for its configuration");
-        assert_eq!(c.waiting_sends[0].message_id, message);
-        assert!(c.connection_row(cx).is_none());
-    });
 }
 
 /// Prod 2026-12-21 (Intern "Wiz 2.0"): the computer went to sleep, the
@@ -631,7 +614,7 @@ fn a_message_to_a_sleeping_cloud_intern_shows_at_once_and_goes_when_it_is_up(
 /// message's own working line made the chat read busy, so it went to the
 /// queue, held for a turn that never came. Now: time spent coming up never
 /// counts, the grace starts again when the computer is back, and the
-/// message goes once, under its own id, as a run.
+/// message goes to the server at once, once, under its own id, as a run.
 #[gpui::test]
 fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     cx: &mut gpui::TestAppContext,
@@ -643,7 +626,7 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
     // The wake asks a controller that never answers: the computer stays
     // asleep, then waking, for as long as the test needs.
-    let (wake_send, _wake_requests) = tokio::sync::mpsc::channel(16);
+    let (wake_send, mut wake_requests) = tokio::sync::mpsc::channel(16);
     let (_wake_reply, wake_replies) = tokio::sync::mpsc::channel(16);
     let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
         wake_send,
@@ -682,10 +665,14 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
         c.input.update(cx, |input, cx| input.set_text(asked, cx));
         c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
         assert_eq!(c.visible_failure(), None);
-        assert_eq!(c.waiting_sends.len(), 1);
     });
     settle(cx, &runtime);
-    let message = composer.read_with(cx, |c, _| c.waiting_sends[0].message_id.clone());
+    let sent = submitted(&mut wake_requests);
+    assert_eq!(sent.len(), 1, "sent while it sleeps");
+    assert_eq!(sent[0]["text"], asked);
+    assert_eq!(sent[0]["intent"], "run", "never held for a turn");
+    assert_eq!(sent[0]["settings"]["model"], "claude-haiku-4-5");
+    let message = sent[0]["id"].as_str().unwrap().to_owned();
     assert_ne!(message, "earlier");
 
     // The wake takes longer than the grace: Send was 200 s ago.
@@ -706,9 +693,8 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
         ));
     });
 
-    // It is back; the chat's configuration is not read again yet, so the
-    // message still waits. 200 s after Send, it is on its way, with the
-    // full grace from the moment the computer came back.
+    // It is back. 200 s after Send, the message is on its way, with the full
+    // grace from the moment the computer came back.
     let (engine_send, mut engine_requests) = tokio::sync::mpsc::channel(64);
     let (_engine_reply, engine_replies) = tokio::sync::mpsc::channel(64);
     let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(
@@ -743,54 +729,17 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
             "the grace runs while it is up"
         );
     });
-    composer.read_with(cx, |c, _| assert_eq!(c.waiting_sends.len(), 1));
-    let to_engine = |requests: &mut tokio::sync::mpsc::Receiver<String>| {
-        std::iter::from_fn(|| requests.try_recv().ok())
-            .filter(|request| request.contains(asked))
-            .collect::<Vec<_>>()
-    };
-    assert!(to_engine(&mut engine_requests).is_empty(), "not sent yet");
-
-    // Read again: it goes, once, under its own id, as a run (never a
-    // queued message held for a turn).
-    state.update(cx, |s, cx| {
-        s.confirm_configuration_for_test();
-        cx.notify();
-    });
-    settle(cx, &runtime);
-    let sent = to_engine(&mut engine_requests);
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(
-        sent[0].contains(&message),
-        "under its shown id: {}",
-        sent[0]
-    );
-    assert!(
-        sent[0].contains(methods::QUEUE_COMMAND),
-        "a run: {}",
-        sent[0]
-    );
-    assert!(
-        !sent[0].contains("holdForTurnEnd"),
-        "not queued: {}",
-        sent[0]
-    );
-    composer.read_with(cx, |c, _| assert!(c.waiting_sends.is_empty()));
     state.read_with(cx, |s, _| {
         assert!(
             s.pending_echoes().iter().any(|echo| echo.id == message),
             "the same words as an earlier message still show"
         );
-        let now = chrono::Utc::now();
-        assert!(
-            s.send_pending("session", now),
-            "its clock starts at the send"
-        );
-        assert!(!s.send_undelivered("session", now + chrono::Duration::seconds(60)));
     });
 
-    // The link drops and comes back again: nothing is sent twice.
+    // Its configuration is read again, then the link drops and comes back:
+    // nothing is sent twice.
     state.update(cx, |s, cx| {
+        s.confirm_configuration_for_test();
         s.remote_reconnecting = true;
         cx.notify();
     });
@@ -801,9 +750,12 @@ fn a_message_through_a_long_wake_goes_once_and_never_reads_not_delivered(
     });
     settle(cx, &runtime);
     assert!(
-        to_engine(&mut engine_requests).is_empty(),
+        submitted(&mut wake_requests).is_empty(),
         "sent exactly once"
     );
+    while let Ok(request) = engine_requests.try_recv() {
+        assert!(!request.contains(asked), "{request}");
+    }
 }
 
 fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
@@ -811,4 +763,12 @@ fn c_line_is_not_a_computer_row(line: &crate::turn_activity::Line) -> bool {
         line,
         crate::turn_activity::Line::Queued { .. } | crate::turn_activity::Line::NotDelivered { .. }
     )
+}
+
+/// The messages handed over to this computer's engine so far.
+fn submitted(requests: &mut Requests) -> Vec<Value> {
+    std::iter::from_fn(|| next(requests))
+        .filter(|request| request["method"] == methods::SUBMIT_MESSAGE)
+        .map(|request| request["params"].clone())
+        .collect()
 }
