@@ -588,7 +588,27 @@ pub(super) fn change_model(gate: &mut Gate) -> Result<String, String> {
 
 /// Away from the Intern, the rail's Interns icon opens it again: its
 /// conversation, never the New Intern page.
+/// The icons live on the navigation rail, an opt-in setting off by default:
+/// the step turns it on, as the people who see the icons have it, and puts
+/// the setting back after.
 fn interns_icon(gate: &mut Gate, id: &str) -> Result<(), String> {
+    let shell = gate.shell.clone();
+    let had_rail = shell.update(gate.cx, |shell, cx| {
+        let had = shell.settings.experimental_navigation_rail;
+        shell.settings.experimental_navigation_rail = true;
+        cx.notify();
+        had
+    });
+    let result = interns_icon_on_rail(gate, id);
+    shell.update(gate.cx, |shell, cx| {
+        shell.settings.experimental_navigation_rail = had_rail;
+        cx.notify();
+    });
+    gate.tick();
+    result
+}
+
+fn interns_icon_on_rail(gate: &mut Gate, id: &str) -> Result<(), String> {
     let shell = gate.shell.clone();
     shell.update(gate.cx, |shell, cx| shell.open_threads(cx));
     gate.tick();
