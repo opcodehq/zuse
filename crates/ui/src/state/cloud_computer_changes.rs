@@ -446,10 +446,13 @@ impl AppState {
                         crate::cloud_history::history_error_text(&error),
                     ));
                     self.transcript_replayed = true;
-                } else {
-                    // Read again when next asked.
-                    self.boot_attempt.saved.beside_read.remove(session);
                 }
+                // A chat beside another stays marked read after a failed
+                // read: unmarking it made every state change (this read's
+                // own notify included) read it again at once, a loop that
+                // never settled. It is read afresh when it opens again
+                // (`show_saved_history_if_wanted` forgets closed ones), and a
+                // live watch replaces it once its computer connects.
                 return next;
             }
         };
