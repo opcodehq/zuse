@@ -1249,10 +1249,7 @@ async fn only_a_message_lost_with_its_computer_runs_again_by_itself() {
                 now + 4,
             )
             .await;
-            assert_eq!(
-                record(&f, &message).await.state,
-                w::MessageState::Finished
-            );
+            assert_eq!(record(&f, &message).await.state, w::MessageState::Finished);
         }
         if case == "off" {
             assert_eq!(

@@ -90,7 +90,9 @@ impl Publisher {
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
         // Commands of this computer from before it was started again, that have
         // no end or an unsent report: this generation settles and reports them.
-        db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_adopted(command_id TEXT PRIMARY KEY);")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_adopted(command_id TEXT PRIMARY KEY);",
+        )?;
         if start == Start::Redeliver {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute("INSERT OR IGNORE INTO zuse_task_execution_adopted SELECT command_id FROM zuse_task_execution_progress p WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND (state IN ('queued','starting','running','waiting-input') OR EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id))",params![out.workspace,out.generation,out.disk])?;
@@ -218,9 +220,7 @@ impl Publisher {
                 let boot = updates.borrow().clone();
                 match self.flush(authority, &boot).await {
                     Ok(()) => return Ok(()),
-                    Err(error)
-                        if crate::supervisor::retryable(&error) || renewal_fence(&error) =>
-                    {
+                    Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
                         tokio::time::sleep(Duration::from_secs(1)).await
                     }
                     Err(error) => return Err(error),

@@ -8210,11 +8210,22 @@ mod consumed_pending_tests {
         );
         // A genuinely new command owns the slot until its executor releases
         // it; a losing contender must not clear that ownership.
-        assert!(host.claim_command_execution("fresh-command", false).unwrap());
-        assert!(!host.claim_command_execution("fresh-command", false).unwrap());
+        assert!(
+            host.claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(lock(&host.inner.executing).contains("fresh-command"));
         lock(&host.inner.executing).remove("fresh-command");
-        assert!(!host.claim_command_execution("fresh-command", false).unwrap());
+        assert!(
+            !host
+                .claim_command_execution("fresh-command", false)
+                .unwrap()
+        );
         assert!(!lock(&host.inner.executing).contains("fresh-command"));
         host.shutdown_workers().await;
     }
