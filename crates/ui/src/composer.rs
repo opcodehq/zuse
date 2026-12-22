@@ -12221,6 +12221,22 @@ impl Composer {
                                 computer_files.push(path.clone());
                             }
                         }
+                        // The files go as assets and computer files beside
+                        // the prompt; the computer writes their trailer
+                        // itself. A trailer in the prompt too would show twice
+                        // and hide the images in the sent message.
+                        let prompt = if attachment_paths.is_empty() {
+                            content.clone()
+                        } else {
+                            let appshot_paths = staged.iter().zip(&attachment_paths)
+                                .map(|(attachment, path)| (attachment.id.clone(), path.clone())).collect();
+                            let body = appshots::with_appshots(&text, &staged_appshots, &appshot_paths);
+                            if body.trim().is_empty() {
+                                attachments::attachment_only_text(&attachment_paths).to_owned()
+                            } else {
+                                body
+                            }
+                        };
                         let request = zuse_protocol::cloud_task_commands::Request {
                             command_id: uuid::Uuid::new_v4().to_string(),
                             session_id: chat_id.clone(),
@@ -12231,7 +12247,7 @@ impl Composer {
                                     request: RunRequest {
                                         plan: resolved.plan,
                                         mcp: None,
-                                        prompt: content.clone(),
+                                        prompt,
                                         harness: resolved.harness,
                                         model: resolved.model.clone(),
                                         reasoning: resolved.reasoning,
