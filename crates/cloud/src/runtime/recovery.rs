@@ -37,7 +37,7 @@ pub(super) const ARCHIVE_ADMISSION_RETRY_MS: i64 = 60 * 60 * 1000;
 /// due-time query so the due time is never earlier than claimable work.
 /// `$2` is this worker's recovery workspace allow-list (NULL: every
 /// workspace), so a worker never selects or postpones one it cannot admit.
-pub(super) const ARCHIVE_RETENTION_DUE: &str = "w.machine_delete_due_at IS NOT NULL AND w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND ($2::text[] IS NULL OR w.workspace_id = ANY($2::text[])) AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust') AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored'))";
+pub(super) const ARCHIVE_RETENTION_DUE: &str = "w.machine_delete_due_at IS NOT NULL AND w.request_config->'rustComputerController' IS NULL AND w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND ($2::text[] IS NULL OR w.workspace_id = ANY($2::text[])) AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust') AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored'))";
 const ARCHIVE_DUE_COLUMN: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='api_cloud_workspaces' AND column_name='machine_delete_due_at')";
 fn failed() -> ApiError {
     ApiError::unavailable("cloud_archive_operation_failed")
@@ -864,7 +864,7 @@ impl RuntimeControl {
         }
         if !crate::db::schema::present(&self.pool, ARCHIVE_DUE_COLUMN).await? {
             // Before migration 0050: the original retention scan.
-            let ids:Vec<String>=sqlx::query_scalar("SELECT w.workspace_id FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' WHERE w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND (w.archive_requested_at+$2 <= $1 OR w.archive_requested_at IS NULL AND w.archive_delete_at<=$1) AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored')) ORDER BY w.archive_delete_at LIMIT 10").bind(now).bind(zuse_protocol::cloud::ARCHIVE_RETENTION_MS).fetch_all(&self.pool).await?;
+            let ids:Vec<String>=sqlx::query_scalar("SELECT w.workspace_id FROM api_cloud_workspaces w JOIN zuse_rust_control_owners o ON o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' WHERE w.state='archived' AND w.desired_state='archived' AND w.provider_sandbox_id IS NOT NULL AND w.request_config->'rustComputerController' IS NULL AND (w.archive_requested_at+$2 <= $1 OR w.archive_requested_at IS NULL AND w.archive_delete_at<=$1) AND NOT EXISTS(SELECT 1 FROM zuse_rust_recovery_operations r WHERE r.workspace_id=w.workspace_id AND r.phase NOT IN ('cancelled','restored')) ORDER BY w.archive_delete_at LIMIT 10").bind(now).bind(zuse_protocol::cloud::ARCHIVE_RETENTION_MS).fetch_all(&self.pool).await?;
             for id in ids {
                 self.begin_recovery(&id, now).await?;
             }
@@ -898,7 +898,7 @@ impl RuntimeControl {
         }
         failure.map_or(Ok(()), Err)
     }
-    pub(super) async fn recovery_run_job(
+    pub(in crate::runtime) async fn recovery_run_job(
         &self,
         provider: &dyn RecoveryProvider,
         job: &jobs::Job,

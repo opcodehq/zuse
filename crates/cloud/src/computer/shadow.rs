@@ -50,7 +50,7 @@ impl Controller {
     }
     /// Whether migration 0115 is there: a worker may be newer than its
     /// database.
-    async fn installed(&self) -> Result<bool, ApiError> {
+    pub(crate) async fn installed(&self) -> Result<bool, ApiError> {
         Ok(crate::db::schema::present(
             &self.pool,
             "SELECT to_regclass('zuse_rust_computer_comparisons') IS NOT NULL",
@@ -78,10 +78,18 @@ impl Controller {
         computer: &ComputerId,
         now: Millis,
     ) -> Result<Option<(Rows, i64)>, ApiError> {
+        let mut connection = self.pool.acquire().await?;
+        Self::rows_on(&mut connection, computer, now).await
+    }
+    pub(super) async fn rows_on(
+        connection: &mut PgConnection,
+        computer: &ComputerId,
+        now: Millis,
+    ) -> Result<Option<(Rows, i64)>, ApiError> {
         let row = sqlx::query(include_str!("snapshot.sql"))
             .bind(&computer.0)
             .bind(now)
-            .fetch_optional(&self.pool)
+            .fetch_optional(connection)
             .await?;
         let Some(row) = row else { return Ok(None) };
         let json = |name| {

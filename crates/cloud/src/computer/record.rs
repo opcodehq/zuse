@@ -65,6 +65,9 @@ pub struct Desired {
     /// The base it should run on, when that is a choice. `None`: the one it
     /// has.
     pub base: Option<String>,
+    /// An archived computer keeps its machine until then. Read from the
+    /// workspace each time.
+    pub keep_until: Millis,
 }
 
 /// A fact and when it was true.

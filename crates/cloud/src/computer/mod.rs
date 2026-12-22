@@ -30,10 +30,12 @@ mod shadow_tests;
 mod step;
 #[cfg(test)]
 mod store_tests;
+mod takeover;
 #[cfg(test)]
 mod tests;
 
 pub use holds::{Hold, HoldReason, Limits, Span, Work, holds};
+pub(crate) use legacy::Doing;
 use record::Record;
 pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
@@ -41,6 +43,8 @@ pub use record::{
 };
 pub use rollout::{Difference, Report, Scope, Switch};
 pub use step::{Because, Decision, step};
+pub(crate) use takeover::{Hand, Outcome, Turn};
+pub use takeover::{MARKER, controlled};
 
 pub const MIGRATION: &str = include_str!("../../migrations/0115_computers.sql");
 
@@ -178,6 +182,7 @@ fn read(row: &sqlx::postgres::PgRow) -> Result<ComputerView, ApiError> {
                 .try_get::<Option<Millis>, _>("awake_until")?
                 .unwrap_or_default(),
             base: row.try_get("desired_base")?,
+            keep_until: 0,
         },
         reason: row.try_get("desired_reason")?,
         revision: row.try_get("desired_revision")?,
@@ -351,7 +356,14 @@ impl Controller {
     }
     async fn claim(&self, mode: Mode, now: Millis) -> Result<Option<Claimed>, ApiError> {
         let token = uuid::Uuid::new_v4().to_string();
-        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode=$4 AND due_at<=$3 AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
+        // A computer it runs is looked at as soon as its rows change.
+        let changed = match mode {
+            Mode::Controller => {
+                " OR EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.workspace_id=zuse_rust_computers.workspace_id AND w.revision IS DISTINCT FROM zuse_rust_computers.source_revision)"
+            }
+            _ => "",
+        };
+        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode=$4 AND (due_at<=$3{changed}) AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
             .bind(&token)
             .bind(now + deadlines::LEASE)
             .bind(now)

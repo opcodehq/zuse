@@ -1556,6 +1556,16 @@ async fn main() -> Result<()> {
             let switch = zuse_cloud::computer::Switch::from_env()?;
             let controller_task = (!once)
                 .then(|| tokio::spawn(runtime.computer_controller().run_shadow(switch, now_ms)));
+            // Runs the computers that are in controller mode. Every round of
+            // the loop below may have been woken for one of them.
+            let controller_kick = Arc::new(tokio::sync::Notify::new());
+            let takeover_task = (!once).then(|| {
+                tokio::spawn(runtime.clone().run_controller(
+                    registry.clone(),
+                    controller_kick.clone(),
+                    now_ms,
+                ))
+            });
             // Provider running limits (E2B: one hour) must not pause a busy computer.
             let keep_running_task = if once {
                 None
@@ -1666,6 +1676,7 @@ async fn main() -> Result<()> {
                 {
                     anyhow::bail!("allocation_dispatcher_stopped");
                 }
+                controller_kick.notify_waiters();
                 let hinted_cycle = lifecycle_priority;
                 lifecycle_priority = false;
                 if hinted_cycle {
@@ -2050,6 +2061,9 @@ async fn main() -> Result<()> {
                 task.abort();
             }
             if let Some(task) = controller_task {
+                task.abort();
+            }
+            if let Some(task) = takeover_task {
                 task.abort();
             }
             if let Some(task) = keep_running_task {

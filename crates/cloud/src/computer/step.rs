@@ -273,6 +273,19 @@ impl At<'_> {
         {
             return self.at_rest();
         }
+        // Its machine stays for a while, so that taking it back out of the
+        // archive is only a wake.
+        if self.machine() == Some(Machine::Asleep)
+            && self.now < self.desired.keep_until
+            && self.o.in_progress.is_none()
+        {
+            return self.wait(
+                self.desired
+                    .keep_until
+                    .min(self.now + deadlines::REST_RECHECK),
+                Because::Met,
+            );
+        }
         if self.o.storage == Storage::Enrolled {
             return self.captured_first(because);
         }

@@ -1,0 +1,333 @@
+//! Carries out what the computer controller decided ([`crate::computer`]).
+//!
+//! Each turn does one thing, with two leases: the controller's on the
+//! computer, and the job's on the operation. Starting or replacing an
+//! operation happens in one transaction that first checks, under the
+//! workspace lock, that the decision still stands.
+use super::*;
+use crate::{
+    computer::{Controller, Doing, Hand, Outcome, Turn},
+    jobs,
+    providers::registry::Registry,
+};
+use std::time::Duration;
+
+const KINDS: [&str; 6] = [
+    lifecycle::JOB_KIND,
+    allocation::JOB_KIND,
+    restore::JOB_KIND,
+    recovery::JOB_KIND,
+    deletion::JOB_KIND,
+    repair::JOB_KIND,
+];
+/// How long a hand may hold a job: the lease the older workers take too.
+const JOB_LEASE_MS: i64 = 120_000;
+/// Computers one worker works on at the same time. One slow provider call
+/// must not hold up the others' wakes.
+const WORKERS: usize = 8;
+/// Without a kick, how often due computers are looked for.
+const LOOK: Duration = Duration::from_secs(1);
+/// A computer in controller mode this long past its due time is an error.
+const LATE_MS: i64 = 5 * 60_000;
+/// Backing up an archived computer that may not be backed up here: not a
+/// failure, looked at again after this.
+const NOT_ALLOWED_RETRY_MS: i64 = 6 * 60 * 60_000;
+
+/// The provider adapter for a job. A trait only so that tests can answer.
+#[async_trait::async_trait]
+pub(super) trait Adapters: Send + Sync {
+    async fn adapter(
+        &self,
+        runtime: &RuntimeControl,
+        job: &jobs::Job,
+    ) -> Result<provider::RuntimeProvider, ApiError>;
+}
+#[async_trait::async_trait]
+impl Adapters for Registry {
+    async fn adapter(
+        &self,
+        runtime: &RuntimeControl,
+        job: &jobs::Job,
+    ) -> Result<provider::RuntimeProvider, ApiError> {
+        runtime.provider_for_job(self, job).await
+    }
+}
+
+/// Lost a race for the computer or its operation: nothing failed.
+fn overtaken(code: &str) -> bool {
+    matches!(
+        code,
+        "cloud_lifecycle_fenced"
+            | "workspace_runtime_fenced"
+            | "cloud_workspace_effects_busy"
+            | ROW_LOCK_BUSY
+    )
+}
+
+impl RuntimeControl {
+    /// Runs the computers in `controller` mode until the worker stops.
+    pub async fn run_controller(
+        self: Arc<Self>,
+        registry: Arc<Registry>,
+        kick: Arc<tokio::sync::Notify>,
+        clock: fn() -> i64,
+    ) {
+        let mut workers = tokio::task::JoinSet::new();
+        for _ in 0..WORKERS {
+            let (runtime, registry, kick) = (self.clone(), registry.clone(), kick.clone());
+            workers.spawn(async move {
+                let controller = runtime.computer_controller();
+                loop {
+                    match runtime.controller_once(&controller, &*registry, clock).await {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(code = error.code, "Computer controller deferred");
+                        }
+                    }
+                    tokio::select! {
+                        () = kick.notified() => {}
+                        () = tokio::time::sleep(LOOK) => {}
+                    }
+                }
+            });
+        }
+        let controller = self.computer_controller();
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            match controller.overdue(LATE_MS, clock()).await {
+                Ok(0) => {}
+                Ok(computers) => {
+                    tracing::error!(computers, "Computers in controller mode are not looked at");
+                }
+                Err(error) => {
+                    tracing::debug!(code = error.code, "Overdue computers not counted");
+                }
+            }
+        }
+    }
+
+    /// One turn for one computer that is due. `false`: none is.
+    pub(super) async fn controller_once(
+        &self,
+        controller: &Controller,
+        adapters: &dyn Adapters,
+        clock: fn() -> i64,
+    ) -> Result<bool, ApiError> {
+        if !controller.installed().await? {
+            return Ok(false);
+        }
+        let Some(turn) = controller.take(clock()).await? else {
+            return Ok(false);
+        };
+        let work = self.carry_out(controller, adapters, &turn, clock);
+        tokio::pin!(work);
+        let result = loop {
+            tokio::select! {
+                result = &mut work => break result,
+                () = tokio::time::sleep(Duration::from_secs(20)) => {
+                    // A lost lease does not stop a provider call half way;
+                    // the job's own lease keeps others off the operation.
+                    if !controller.renew(&turn, clock()).await.unwrap_or(false) {
+                        tracing::debug!(computer = turn.computer(), "Computer lease not renewed");
+                    }
+                }
+            }
+        };
+        let outcome = result.unwrap_or_else(|error| {
+            if overtaken(error.code) {
+                Outcome::Void
+            } else {
+                Outcome::Failed(error.code.to_owned())
+            }
+        });
+        if turn.hand != Hand::Rest {
+            tracing::debug!(
+                computer = turn.computer(),
+                epoch = turn.epoch(),
+                hand = ?turn.hand,
+                doing = ?turn.doing,
+                because = ?turn.decision.because,
+                ?outcome,
+                "Computer controller turn"
+            );
+        }
+        controller.finish(turn, outcome, clock()).await?;
+        Ok(true)
+    }
+
+    async fn carry_out(
+        &self,
+        controller: &Controller,
+        adapters: &dyn Adapters,
+        turn: &Turn,
+        clock: fn() -> i64,
+    ) -> Result<Outcome, ApiError> {
+        match turn.hand {
+            Hand::Rest => Ok(Outcome::Idle(turn.decision.check_at)),
+            Hand::Continue => self.continue_operation(adapters, turn, clock).await,
+            Hand::Capture => {
+                if self.begin_recovery(turn.computer(), clock()).await?.is_none() {
+                    return Ok(Outcome::Idle(clock() + NOT_ALLOWED_RETRY_MS));
+                }
+                Ok(Outcome::Moved)
+            }
+            _ => self.change_operation(controller, turn, clock()).await,
+        }
+    }
+
+    /// Starts, replaces or resets the operation, if the decision still stands.
+    async fn change_operation(
+        &self,
+        controller: &Controller,
+        turn: &Turn,
+        now: i64,
+    ) -> Result<Outcome, ApiError> {
+        let id = turn.computer();
+        let mut tx = self.pool.begin().await?;
+        let (row, generation, _) = locked_workspace(&mut tx, id).await?;
+        if !controller.confirm(&mut tx, turn, now).await? {
+            return Ok(Outcome::Void);
+        }
+        let config = &row["request_config"];
+        let operation = config["rustLifecycleOperation"]["id"].as_str();
+        let step = format!("controller:{}", turn.epoch());
+        match turn.hand {
+            Hand::Sleep(None) => {
+                // Asks a runtime that can answer to park or stop first.
+                lifecycle::backstop::force_sleep_tx(
+                    &mut tx,
+                    &row,
+                    generation,
+                    now,
+                    "rustControllerSleep",
+                )
+                .await?
+                .ok_or_else(|| ApiError::conflict("cloud_retained_storage_missing"))?;
+            }
+            Hand::Sleep(Some(cause)) => {
+                let code: Option<String> = sqlx::query_scalar("SELECT last_error_code FROM zuse_rust_jobs WHERE resource_id=$1 AND payload->>'operationId'=$2 AND last_error_code IS NOT NULL ORDER BY updated_at DESC LIMIT 1")
+                    .bind(id).bind(operation).fetch_optional(&mut *tx).await?;
+                sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=COALESCE(last_error_code,'cloud_lifecycle_timed_out'),lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE resource_id=$1 AND payload->>'operationId'=$2 AND state IN ('pending','running')")
+                    .bind(id).bind(operation).bind(now).execute(&mut *tx).await?;
+                let code = code.unwrap_or_else(|| "cloud_lifecycle_timed_out".to_owned());
+                tracing::warn!(computer = id, ?cause, code, "Computer could not be brought up; putting it to sleep");
+                if code == lifecycle::MACHINE_MISSING {
+                    tx.commit().await?;
+                    self.settle_missing_machine(id, operation, now).await?;
+                    return Ok(Outcome::Moved);
+                }
+                let resume = operation.filter(|_| config["rustLifecycleOperation"]["action"] == "resume");
+                lifecycle::settle_to_sleep(
+                    &mut tx,
+                    &row,
+                    generation,
+                    resume,
+                    &format!("resume-failed:{step}"),
+                    &code,
+                    now,
+                )
+                .await?;
+            }
+            Hand::Wake => {
+                self.start_task_wake_tx(&mut tx, &row, &step, now).await?;
+            }
+            Hand::Repair => {
+                self.start_runtime_repair_tx(&mut tx, &row, generation, "computer-controller", &step, now)
+                    .await?;
+            }
+            Hand::Again => {
+                // The next step inspects the machine before it asks again.
+                sqlx::query("UPDATE zuse_rust_lifecycle_operations SET provider_effects=provider_effects-'wake'-'sleep',updated_at=GREATEST(updated_at+1,$2) WHERE operation_id=$1")
+                    .bind(operation).bind(now).execute(&mut *tx).await?;
+                sqlx::query("UPDATE zuse_rust_jobs SET due_at=$3 WHERE resource_id=$1 AND payload->>'operationId'=$2 AND state='pending'")
+                    .bind(id).bind(operation).bind(now).execute(&mut *tx).await?;
+            }
+            Hand::Rest | Hand::Continue | Hand::Capture => return Ok(Outcome::Void),
+        }
+        tx.commit().await?;
+        lifecycle::wakeup::send();
+        Ok(Outcome::Moved)
+    }
+
+    /// One step of the operation in progress, by the code that knows it.
+    async fn continue_operation(
+        &self,
+        adapters: &dyn Adapters,
+        turn: &Turn,
+        clock: fn() -> i64,
+    ) -> Result<Outcome, ApiError> {
+        let id = turn.computer();
+        let now = clock();
+        // These operations bound their own tries and report their own end.
+        let own = matches!(
+            turn.doing,
+            Doing::Rebuilding
+                | Doing::Repairing
+                | Doing::Archiving
+                | Doing::Removing
+                | Doing::Creating
+        );
+        let mut recreation_due = None;
+        if turn.doing == Doing::Rebuilding {
+            let due: Option<(String, i64)> = sqlx::query_as("SELECT operation_id,due_at FROM zuse_rust_computer_recreations WHERE workspace_id=$1 AND phase NOT IN ('ready','cancelled','attention-required') ORDER BY created_at DESC LIMIT 1")
+                .bind(id).fetch_optional(&self.pool).await?;
+            if let Some((operation, at)) = due {
+                if at <= now {
+                    if let Err(error) = self.recreation_step(&operation, now).await {
+                        self.recreation_attention(&operation, error.code, now).await?;
+                    }
+                    return Ok(Outcome::Moved);
+                }
+                recreation_due = Some(at);
+            }
+        }
+        let Some(job) = jobs::claim_for(&self.pool, &KINDS, id, own, now, JOB_LEASE_MS).await? else {
+            let next = jobs::next_due(&self.pool, &KINDS, id).await?;
+            let at = [next, recreation_due]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(turn.decision.check_at);
+            // Something claimable a moment ago may be another worker's now.
+            return Ok(Outcome::Idle(at.max(now + 250)));
+        };
+        let adapter = match adapters.adapter(self, &job).await {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                jobs::release(&self.pool, &job, clock(), error.code).await?;
+                return Err(error);
+            }
+        };
+        if own || job.kind != lifecycle::JOB_KIND {
+            let done = match job.kind.as_str() {
+                lifecycle::JOB_KIND => self.lifecycle_claimed(&adapter, &job, now).await,
+                allocation::JOB_KIND => self.allocation_claimed(&adapter, &job, now).await,
+                restore::JOB_KIND => self.restore_run_job(&adapter, &job, now).await.map(drop),
+                recovery::JOB_KIND => self.recovery_run_job(&adapter, &job, now).await.map(drop),
+                deletion::JOB_KIND => self.delete_claimed(&adapter, &job, now).await,
+                _ => self.repair_claimed(&adapter, &job, now).await,
+            };
+            if let Err(error) = done {
+                tracing::info!(computer = id, kind = job.kind, code = error.code, "Computer operation step failed; it tries again by itself");
+            }
+            return Ok(Outcome::Moved);
+        }
+        let result = self.lifecycle_step(&adapter, &job, now).await;
+        self.keep_launch_rollback(&job).await;
+        if let Err(error) = &result {
+            // When to try again, and when to stop, is the controller's word.
+            jobs::release(&self.pool, &job, clock(), error.code).await?;
+            if !overtaken(error.code) {
+                if let Err(stored) = launch_report::persist(&self.pool, id).await {
+                    tracing::debug!(%stored, "launch_report_not_stored");
+                }
+                self.show_lifecycle_error(&job, error.code).await?;
+            }
+        }
+        result.map(|()| Outcome::Moved)
+    }
+}
+
+#[cfg(test)]
+mod tests;

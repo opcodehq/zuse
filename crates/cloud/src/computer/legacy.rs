@@ -14,7 +14,7 @@ use serde_json::Value;
 
 /// One thing done to a computer, in words both sides can be compared in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Doing {
+pub(crate) enum Doing {
     Nothing,
     Creating,
     Waking,
@@ -68,6 +68,15 @@ pub(super) struct Reading {
     pub reference: String,
     /// A message waits for the sleep in progress to end.
     pub wake_after: bool,
+    /// When somebody last asked for this computer.
+    pub asked_at: Option<Millis>,
+    /// The provider took the call of the operation in progress.
+    pub effect_accepted: bool,
+    /// The call was made, and what came of it is not known.
+    pub effect_lost: bool,
+    /// Its first start or a restore, which has no operation of its own.
+    pub first_start: bool,
+    pub jobs_waiting: bool,
 }
 
 /// The older code's own reasons to sleep a computer. They are its decisions,
@@ -130,10 +139,33 @@ impl Rows {
             doing,
             reference: self.reference(),
             wake_after: self.config()["rustWakeAfterPause"].is_object(),
+            asked_at: self.asked_at(),
+            effect_accepted: self.effect() == Some("accepted"),
+            effect_lost: self.effect().is_some_and(|state| state != "accepted"),
+            first_start: !self.operation_active(),
+            jobs_waiting: self.jobs.as_array().is_some_and(|jobs| !jobs.is_empty()),
             record,
         }
     }
 
+    /// How the provider call of the operation in progress stands.
+    fn effect(&self) -> Option<&str> {
+        let key = match self.operation["action"].as_str()? {
+            "resume" => "wake",
+            _ => "sleep",
+        };
+        self.operation["provider_effects"][key]["state"]
+            .as_str()
+            .filter(|_| self.operation_active())
+    }
+    fn asked_at(&self) -> Option<Millis> {
+        let resumed = (self.operation["action"] == "resume")
+            .then(|| self.operation["created_at"].as_i64())
+            .flatten();
+        self.launch_at
+            .max(self.commands["askedAt"].as_i64())
+            .max(resumed)
+    }
     fn reference(&self) -> String {
         for id in [
             &self.config()["rustRecreation"]["operationId"],
@@ -211,7 +243,7 @@ impl Rows {
             self.commands["queuedAt"].as_i64(),
             // The row does not say when it was asked for; the last change to
             // the computer is the closest.
-            self.rebuilding()
+            (self.rebuilding() || self.repairing())
                 .then(|| self.workspace["updated_at"].as_i64().unwrap_or(now)),
             self.is("state", &["queued", "provisioning", "setup"])
                 .then(|| self.workspace["created_at"].as_i64())
@@ -229,7 +261,9 @@ impl Rows {
             Some("deleted") => Presence::Deleted,
             Some("archived") => Presence::Archived,
             // Awake, until its work says otherwise.
-            Some("paused") if self.rebuilding() || automatic(command) => Presence::Awake,
+            Some("paused") if self.rebuilding() || self.repairing() || automatic(command) => {
+                Presence::Awake
+            }
             Some("paused") => Presence::Asleep,
             _ => Presence::Awake,
         };
@@ -240,6 +274,12 @@ impl Rows {
         Desired {
             presence,
             awake_until,
+            keep_until: match self.workspace["machine_delete_due_at"].as_i64() {
+                Some(at) => at,
+                // Not known: an archive never removes a machine on a guess.
+                None if self.is("state", &["archived"]) => Millis::MAX,
+                None => 0,
+            },
             base: self
                 .rebuilding()
                 .then(|| {
@@ -252,6 +292,12 @@ impl Rows {
                 .filter(|_| self.workspace["provider_sandbox_id"].is_string()),
         }
     }
+    /// When its last wake was done: it stays up for an idle time after it.
+    fn woke_at(&self) -> Option<Millis> {
+        (self.operation["action"] == "resume" && self.operation["phase"] == "ready")
+            .then(|| self.operation["updated_at"].as_i64())
+            .flatten()
+    }
     fn work(&self) -> Work {
         let at = |value: &Value| value.as_i64();
         let background = &self.config()["rustBackgroundWork"];
@@ -259,6 +305,7 @@ impl Rows {
             last_activity: at(&self.workspace["last_activity_at"])
                 .max(at(&self.commands["lastAt"]))
                 .max(self.launch_at)
+                .max(self.woke_at())
                 .unwrap_or(0),
             turn: at(&self.commands["workingFrom"])
                 .zip(at(&self.commands["workingAt"]))
@@ -439,8 +486,8 @@ pub(super) fn compare(reading: &Reading, decision: &Decision) -> (Doing, Verdict
         _ if legacy == would => Verdict::Same,
         // Both are in it; this one waits before its next try.
         (_, Doing::Waiting) if legacy != Doing::Nothing => Verdict::Same,
-        // An archived computer keeps its machine for a day in the older code.
-        (Doing::Nothing, Doing::Archiving) => Verdict::Expected,
+        // A repair stops the runtime and starts it again.
+        (Doing::Repairing, Doing::Sleeping | Doing::Starting) => Verdict::Same,
         // A message came during the sleep. The older code remembers it in a
         // marker; here the computer is simply wanted awake.
         (Doing::Sleeping, _) if reading.wake_after => Verdict::Expected,

@@ -22,6 +22,7 @@ fn wanted() -> Vec<Desired> {
         presence,
         awake_until,
         base: base.map(str::to_owned),
+        keep_until: 0,
     };
     vec![
         desired(Presence::Awake, NOW + MINUTE, None),
@@ -387,6 +388,7 @@ impl Story {
                 presence: Presence::Asleep,
                 awake_until: 0,
                 base: None,
+                keep_until: 0,
             },
             observed: Observed {
                 storage: Storage::Enrolled,
@@ -978,6 +980,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) {
             presence: Presence::Asleep,
             awake_until: 0,
             base: None,
+            keep_until: 0,
         },
         observed: Observed::default(),
     };

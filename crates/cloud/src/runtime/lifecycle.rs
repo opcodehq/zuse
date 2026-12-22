@@ -864,15 +864,19 @@ impl RuntimeControl {
         self.lifecycle_claimed(&adapter, &job, now).await?;
         Ok(true)
     }
-    async fn lifecycle_claimed(
+    pub(in crate::runtime) async fn lifecycle_claimed(
         &self,
         provider: &dyn RetainedProvider,
         job: &jobs::Job,
         now: i64,
     ) -> Result<(), ApiError> {
         let result = self.lifecycle_step(provider, job, now).await;
-        // A rollback made by this attempt's launch is recorded whatever the
-        // attempt's outcome (it usually succeeds on the previous runtime).
+        self.keep_launch_rollback(job).await;
+        self.lifecycle_settled(provider, job, result).await
+    }
+    /// A rollback made by this attempt's launch is recorded whatever the
+    /// attempt's outcome (it usually succeeds on the previous runtime).
+    pub(in crate::runtime) async fn keep_launch_rollback(&self, job: &jobs::Job) {
         if let Some(rollback) = super::launch_repair::take_rollback(&job.resource_id) {
             if let Err(error) = self
                 .record_launch_rollback(&job.resource_id, &rollback, clock_ms())
@@ -883,6 +887,13 @@ impl RuntimeControl {
                 super::launch_repair::keep_rollback(&job.resource_id, rollback);
             }
         }
+    }
+    async fn lifecycle_settled(
+        &self,
+        provider: &dyn RetainedProvider,
+        job: &jobs::Job,
+        result: Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
         if let Err(error) = &result {
             // Diagnostics only: never let them change the failure handling.
             if let Err(stored) = super::launch_report::persist(&self.pool, &job.resource_id).await {
@@ -902,8 +913,12 @@ impl RuntimeControl {
             if missing >= MISSING_CONFIRMATIONS {
                 sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=$3,lease_token=NULL,lease_expires_at=NULL,updated_at=$4 WHERE job_id=$1 AND lease_token=$2 AND state='running'")
                     .bind(&job.id).bind(&job.lease_token).bind(error.code).bind(clock_ms()).execute(&self.pool).await?;
-                sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',status_code=$3,request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"paused\"'),revision=revision+1,updated_at=GREATEST(updated_at+1,$4) WHERE workspace_id=$1 AND request_config->'rustLifecycleOperation'->>'id'=$2 AND desired_state<>'deleted' AND state NOT IN ('deleting','deleted')")
-                    .bind(&job.resource_id).bind(job.payload["operationId"].as_str()).bind(error.code).bind(clock_ms()).execute(&self.pool).await?;
+                self.settle_missing_machine(
+                    &job.resource_id,
+                    job.payload["operationId"].as_str(),
+                    clock_ms(),
+                )
+                .await?;
                 tracing::warn!(workspace = %job.resource_id, missing,
                     "Retained computer missing at its provider; lifecycle stopped");
                 return result;
@@ -912,11 +927,31 @@ impl RuntimeControl {
                 return result;
             }
             jobs::retry(&self.pool, &job, clock_ms(), error.code).await?;
-            sqlx::query("UPDATE api_cloud_workspaces w SET status_code=$3,revision=revision+1,updated_at=GREATEST(updated_at+1,(extract(epoch from clock_timestamp())*1000)::bigint) WHERE workspace_id=$1 AND request_config->'rustLifecycleOperation'->>'id'=$2 AND desired_state<>'deleted' AND state NOT IN ('deleting','deleted') AND request_config->'rustLifecycleOperation'->>'phase' NOT IN ('paused','ready') AND request_config->'rustMemoryTransportRecovery'->>'operationId' IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$4)").bind(&job.resource_id).bind(job.payload["operationId"].as_str()).bind(error.code).bind(job.generation).execute(&self.pool).await?;
+            self.show_lifecycle_error(job, error.code).await?;
         } else if job.payload.get("missingObservations").is_some() {
             self.clear_missing_observations(job).await?;
         }
         result
+    }
+    /// The operation in progress shows its last error.
+    pub(in crate::runtime) async fn show_lifecycle_error(
+        &self,
+        job: &jobs::Job,
+        code: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("UPDATE api_cloud_workspaces w SET status_code=$3,revision=revision+1,updated_at=GREATEST(updated_at+1,(extract(epoch from clock_timestamp())*1000)::bigint) WHERE workspace_id=$1 AND request_config->'rustLifecycleOperation'->>'id'=$2 AND desired_state<>'deleted' AND state NOT IN ('deleting','deleted') AND request_config->'rustLifecycleOperation'->>'phase' NOT IN ('paused','ready') AND request_config->'rustMemoryTransportRecovery'->>'operationId' IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM zuse_rust_control_owners o WHERE o.resource_kind='workspace' AND o.resource_id=w.workspace_id AND o.backend='rust' AND o.generation=$4)").bind(&job.resource_id).bind(job.payload["operationId"].as_str()).bind(code).bind(job.generation).execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Its provider no longer has the machine: nothing is left to sleep.
+    pub(in crate::runtime) async fn settle_missing_machine(
+        &self,
+        workspace: &str,
+        operation: Option<&str>,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',status_code=$3,request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"paused\"'),revision=revision+1,updated_at=GREATEST(updated_at+1,$4) WHERE workspace_id=$1 AND request_config->'rustLifecycleOperation'->>'id'=$2 AND desired_state<>'deleted' AND state NOT IN ('deleting','deleted')")
+                    .bind(workspace).bind(operation).bind(MACHINE_MISSING).bind(now).execute(&self.pool).await?;
+        Ok(())
     }
     /// A resume whose provider keeps refusing to start the computer (or that
     /// ran out of attempts) stops visibly instead of retrying for hours: the

@@ -33,6 +33,7 @@ pub mod creation;
 pub mod deletion;
 mod drive_cleanup;
 pub mod due;
+mod controller;
 mod effects;
 mod fast_start;
 pub mod github;

@@ -475,7 +475,7 @@ impl RuntimeControl {
         self.repair_claimed(&provider, &job, now).await?;
         Ok(true)
     }
-    async fn repair_claimed(
+    pub(in crate::runtime) async fn repair_claimed(
         &self,
         provider: &dyn RepairProvider,
         job: &jobs::Job,
