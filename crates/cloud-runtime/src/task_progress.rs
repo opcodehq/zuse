@@ -963,6 +963,103 @@ mod tests {
         assert_eq!(reports.last(), Some(&json!("completed")), "{reports:?}");
         reopened.shutdown().await;
     }
+    /// The execution row is never failed by a planned swap (ZUSE-303,
+    /// 2026-12-22 gate 51019633513: an image message's row ended
+    /// `failed`/`unknown` seconds before the swap committed). A drain that
+    /// meets the closed swap boundary leaves the command unclaimed and
+    /// reports nothing; the successor runs it once and reports it completed.
+    #[tokio::test]
+    async fn a_drain_at_the_swap_boundary_never_fails_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
+            .unwrap();
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        // The swap takes its boundary while the computer is idle.
+        let parked = core
+            .chat_runtime
+            .try_park_for_update()
+            .expect("an idle computer parks");
+        // The command lands behind the boundary (admitted just before it).
+        let payload = payload(dir.path());
+        progress.register(&payload, "hmac-sha256:fixture").unwrap();
+        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
+        handle.doc().queue_command(&entry).unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
+        assert_eq!(progress_state(&progress), "starting", "not failed");
+        assert!(
+            handle
+                .doc()
+                .read_commands()
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "command"
+                    && row.status == zuse_doc::SessionCommandStatus::Pending),
+            "left unclaimed for the next process"
+        );
+        assert!(
+            core.chat_runtime
+                .unclaimed("session", "command", "hmac-sha256:fixture")
+                .unwrap()
+        );
+        drop(parked);
+        progress
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET process_nonce='swapped-out-process'",
+                [],
+            )
+            .unwrap();
+        let db = progress.connect().unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_cloud_command_receipts (command_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,storage_incarnation_id TEXT NOT NULL,fingerprint TEXT NOT NULL,envelope TEXT NOT NULL,lease_json TEXT NOT NULL,acknowledgment TEXT,delivered INTEGER NOT NULL DEFAULT 0);").unwrap();
+        db.execute(
+            "INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,session_id,storage_incarnation_id,fingerprint,envelope,lease_json,acknowledgment,delivered) VALUES('command','task','session','disk','fixture','{}','{}',?1,1)",
+            [json!({"commandId":"command","leaseToken":"lease","fingerprint":"fixture","state":"applied"}).to_string()],
+        )
+        .unwrap();
+        drop(db);
+        drop(handle);
+        core.shutdown().await;
+        drop(core);
+        drop(progress);
+        let reopened = setup(dir.path()).await;
+        let progress =
+            Publisher::open_with(&database, &boot(), &reopened, Start::AfterUpdateSwap).unwrap();
+        reopened
+            .chat_runtime
+            .complete_preparation(reopened.chat_runtime.preparation_epoch())
+            .unwrap();
+        reopened.chat_runtime.reopen("session").unwrap();
+        reopened.chat_runtime.drain("session").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while progress_state(&progress) != "completed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the successor runs it to completion");
+        let mut reports = Vec::new();
+        while let Some(report) = progress.next().unwrap() {
+            reports.push(serde_json::to_value(report.state).unwrap());
+            progress
+                .acknowledged(
+                    &report,
+                    &json!({"commandId":report.command_id,"revision":report.revision}),
+                )
+                .unwrap();
+        }
+        assert!(
+            !reports.contains(&json!("failed")) && !reports.contains(&json!("outcome-unknown")),
+            "{reports:?}"
+        );
+        reopened.shutdown().await;
+    }
     /// The swap lands while the previous process was still admitting the
     /// command (its receipt has no acknowledgment): the row is carried for
     /// the mailbox, which replays the admission after the swap.
