@@ -204,8 +204,9 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(general == "Something went wrong")
   // Every reason the contract names has words of its own.
   guard case .object(let refusals) = try contractFixture("refusals") else { return }
-  for reason in refusals.keys where !reason.hasPrefix("_") && reason != "from-a-newer-server" {
-    #expect(CloudMessages.Refusal(reason: reason, code: "x").words != general, "\(reason)")
+  for (name, refusal) in refusals where !name.hasPrefix("_") && name != "from-a-newer-server" {
+    let reason = refusal["body"]["reason"].string ?? ""
+    #expect(CloudMessages.Refusal(reason: reason, code: "x").words != general, "\(name)")
   }
 }
 
@@ -229,14 +230,50 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
   #expect(!chat.merge(.null) && !chat.merge(json("{}")) && chat.records.count == 2)
 }
 
-@Test func whatAMessageWaitsForDecidesWhereItShows() {
-  func held(_ reason: String) -> MessageRecord {
-    record(["state": .string("held"), "heldReason": .string(reason)])
+@Test func whereTheServerPlacedAMessageDecidesWhereItShows() {
+  func held(_ id: String, _ reason: String, _ intent: String) -> JSONValue {
+    .object([
+      "messageId": .string(id), "sessionId": .string("s"), "state": .string("held"),
+      "heldReason": .string(reason), "intent": .string(intent), "origin": .string("somewhere-new"),
+      "revision": .number(1), "acceptedAt": .number(1), "input": .object(["text": .string(id)]),
+    ])
   }
-  #expect(held("computer-asleep").onItsWay && held("computer-updating").onItsWay)
-  #expect(held("turn-running").wait == .turn && held("solar-flare").wait == .turn)
-  #expect(held("plan-or-credits-needed").wait == .person)
-  #expect(held("plan-or-credits-needed").waitText?.contains("(plan-or-credits-needed) Reference: ") == true)
+  func read(_ records: [JSONValue], paused: Bool = false) -> JSONValue {
+    var fields: [String: JSONValue] = ["records": .array(records), "revision": .number(1)]
+    if paused { fields["paused"] = .object([:]) }
+    return .object(fields)
+  }
+  var chat = CloudConversation()
+  chat.merge(
+    read([
+      held("waits-for-its-computer", "computer-asleep", "queue"),
+      held("next-to-run", "turn-running", "run"),
+      held("edited-elsewhere", "being-edited", "queue"),
+      held("needs-credits", "plan-or-credits-needed", "run"),
+    ]))
+  // A queue row is what the server placed in the queue, whatever it is held for.
+  #expect(
+    Set(chat.queue.rows.map(\.messageID)) == ["waits-for-its-computer", "edited-elsewhere"])
+  // A lease of the released app never blocks a row here.
+  #expect(chat.queue.rows.allSatisfy { !$0.editing })
+  // An ordinary queue row says nothing more; what only a person can clear says why.
+  #expect(chat.queue.rows.allSatisfy { $0.waitText == nil })
+  #expect(
+    chat.record("needs-credits")?.waitText
+      == "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "
+      + CloudMessages.reference(of: "needs-credits"))
+  #expect(chat.record("next-to-run")?.onItsWay == true)
+  // The queue is paused when the read says so, and no longer when the next does not.
+  #expect(!chat.queue.paused)
+  chat.merge(read([], paused: true))
+  #expect(chat.queue.paused)
+  chat.merge(read([]))
+  #expect(!chat.queue.paused)
+  // A listed code's sentence wins over its reason's.
+  #expect(
+    CloudMessages.Refusal(
+      reason: "conversation-unavailable", code: "cloud_computer_recreate_required"
+    ).words == "This computer is too old to bring back. Create a new computer to continue.")
   #expect(record(["state": .string("accepted")]).onItsWay)
   #expect(record(["state": .string("teleporting")]).state == .other)
   #expect(!record(["state": .string("finished")]).onItsWay)

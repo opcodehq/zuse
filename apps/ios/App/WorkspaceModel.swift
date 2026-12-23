@@ -240,6 +240,8 @@ private struct CloudLaunch {
         && ($0.cancelling != nil || cloudUnanswered.contains($0.id))
     }
   }
+  /// Cloud messages placed to run that only a person can get going again.
+  var heldMessages: [MessageRecord] { [] }
   /// Cloud messages the server refused. Their text is back in the composer.
   var refusedMessages: [OutboxRow] { cloudRows.filter { $0.refusal != nil } }
   /// The open cloud chat's messages and settings, as the server's records reads say.

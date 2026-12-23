@@ -4,7 +4,7 @@
 
 ## Sender suite (`SenderSuiteTests`)
 
-Runs every scenario of `crates/protocol/fixtures/messages/sender-suite` (tag `simple-contract-2`, fetched by
+Runs every scenario of `crates/protocol/fixtures/messages/sender-suite` (tag `simple-contract-3`, fetched by
 `scripts/contract.sh`) against the real `fake-messages` server (built by `scripts/fake-messages.sh`), and each
 scenario with `killAtEachStep` once more per step with the app ended and launched again there. A launch opens no
 chat: what was saved goes out by itself.

@@ -376,6 +376,19 @@ import ZuseCore
     XCTAssertEqual(intent, "queue")
   }
 
+  func testAMessageHeldForAPersonSaysWhyEvenWhenItIsNotInTheQueue() async throws {
+    cloud.keep(
+      #"{"messageId":"m7","sessionId":"s","state":"held","heldReason":"plan-or-credits-needed","intent":"run","origin":"app","revision":1,"acceptedAt":1,"input":{"text":"Needs credits"}}"#
+    )
+    try await open(model)
+    try await until("says why") { model.heldMessages.count == 1 }
+    XCTAssertEqual(
+      model.heldMessages[0].waitText,
+      "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: "
+        + CloudMessages.reference(of: "m7"))
+    XCTAssertTrue(model.queuedMessages.isEmpty, "placed to run: not a queue row")
+  }
+
   func testARefusalLooksDifferentFromUncertainty() async throws {
     cloud.mode = .submitsDown
     try await open(model)
