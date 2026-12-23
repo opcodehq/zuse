@@ -53,17 +53,6 @@ export function readRecords(value: unknown): Records | null {
 
 // ---- what a record means on screen
 
-/** Accepted and waiting. None of these is ever a refusal. */
-export type HeldKind = "computer" | "turn" | "attention";
-/** What a held message waits for: its computer (nothing to show but the thinking indicator), its turn, or a person. */
-export function heldKind(reason: string | undefined): HeldKind {
-  switch (reason) {
-    case "computer-asleep": case "computer-waking": case "computer-updating": case "agent-updating": case "computer-restarting":
-    case "computer-recreating": case "computer-starting": case "moving-to-another-computer": return "computer";
-    case "computer-needs-attention": case "plan-or-credits-needed": case "sender-access-changed": return "attention";
-    default: return "turn";
-  }
-}
 /** What a code says to a person, with the code: every failed or waiting message shows both, and its reference. */
 export const codeWords = (code: string) => `${CODES[code]?.text ?? "Something went wrong."} (${code})`;
 /** The reference a person can quote for a message: the first 40 bits of its id's SHA-256, as on the server and the computer. */
@@ -73,15 +62,21 @@ export async function referenceOf(messageId: string) {
   for (const byte of digest.subarray(0, 5)) bits = (bits << 8n) | BigInt(byte);
   return Array.from({ length: 8 }, (_, index) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[Number((bits >> BigInt(35 - 5 * index)) & 31n)]).join("");
 }
+/**
+ * Whether a held message goes on without anybody doing anything about it: the reasons the shared code table classes
+ * as waiting, and the two the queue itself shows. Every other reason, also one this app has never heard of, is said
+ * to the person. A held message is never a refusal.
+ */
+export const clearsByItself = (reason: string | undefined) => !reason || CODES[reason]?.class === "waiting" || reason === "being-edited" || reason === "paused-by-person";
 /** What a held queue waits for, when that isn't simply the running turn. */
-export const heldLabel = (reason: string | undefined) => (reason && (heldKind(reason) === "attention" || reason === "paused-by-person") ? codeWords(reason) : null);
+export const heldLabel = (reason: string | undefined) => (reason && (!clearsByItself(reason) || reason === "paused-by-person") ? codeWords(reason) : null);
 /**
  * On its way to the computer, or there and not in the transcript yet. The server says where a message is placed
  * (`intent`): one placed `run` is about to run, also while it waits for its computer, and is never a queue row.
  */
 export const onItsWay = (record: MessageRecord) => ["accepted", "delivered", "started"].includes(record.state) || (record.state === "held" && record.intent !== "queue");
-/** About to run, and held for something only a person can clear: its reason is shown, never only a thinking indicator. */
-export const needsPerson = (records: MessageRecord[]) => records.find(record => record.state === "held" && record.intent !== "queue" && heldKind(record.heldReason) === "attention") ?? null;
+/** About to run, and held for something that does not clear by itself: its reason is shown, never only a thinking indicator. */
+export const needsPerson = (records: MessageRecord[]) => records.find(record => record.state === "held" && record.intent !== "queue" && !clearsByItself(record.heldReason)) ?? null;
 /** Waiting in the queue: for the turn before it, or for a person. */
 export const queuedRecords = (records: MessageRecord[]) => records.filter(record => record.state === "held" && record.intent === "queue")
   .sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity) || a.acceptedAt - b.acceptedAt);
