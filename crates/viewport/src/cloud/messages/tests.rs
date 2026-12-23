@@ -732,6 +732,8 @@ fn a_cloud_conversation_reads_its_records_and_never_sends_an_old_call(
         .unwrap();
     cx.run_until_parked();
     assert_eq!(f.read(cx, 4, vec![])["since"], 4);
+    // It changed again while that read was on its way: one more read.
+    assert_eq!(f.read(cx, 4, vec![])["since"], 4);
     // Everything a person does with a message, start to end.
     f.window
         .update(cx, |view, _, _| {
