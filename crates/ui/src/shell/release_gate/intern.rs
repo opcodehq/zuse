@@ -13,7 +13,7 @@ pub(super) fn new_intern_on_cloud(gate: &mut Gate) -> Result<(), String> {
 /// `purpose`: the clicks of flow 1 up to Create finishing. Returns the
 /// Intern's id; a refused Create cleans up and fails.
 pub(super) fn create(gate: &mut Gate, purpose: &str) -> Result<String, String> {
-    create_in(gate, purpose, PROJECT)
+    create_in(gate, purpose, &target().project)
 }
 
 /// [`create`] on the Cloud project `project` of the workspace in front.
