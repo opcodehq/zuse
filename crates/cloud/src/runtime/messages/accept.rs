@@ -20,7 +20,13 @@ pub enum Origin {
     /// Another conversation: a worker thread's report, or an agent on another
     /// computer.
     Thread,
+    /// An Intern to one of its own worker threads.
+    OwnThread,
     PullRequest,
+    /// The first message of a new computer.
+    Launch,
+    /// An automation a person set up.
+    Automation,
 }
 impl Origin {
     pub(in crate::runtime) fn as_str(self) -> &'static str {
@@ -28,7 +34,10 @@ impl Origin {
             Self::App => "app",
             Self::Chat => "chat",
             Self::Thread => "thread",
+            Self::OwnThread => "own-thread",
             Self::PullRequest => "pull-request",
+            Self::Launch => "launch",
+            Self::Automation => "automation",
         }
     }
 }

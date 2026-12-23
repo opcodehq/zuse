@@ -20,6 +20,9 @@ ALTER TABLE zuse_rust_task_command_execution
     ADD COLUMN IF NOT EXISTS delivered_at bigint,
     ADD COLUMN IF NOT EXISTS started_at bigint,
     ADD COLUMN IF NOT EXISTS finished_at bigint,
+    -- Whether the attempt has done anything (a tool call, any output), as its
+    -- computer last reported. NULL: a computer that does not say, read as yes.
+    ADD COLUMN IF NOT EXISTS acted boolean,
     -- Interrupted, and nobody has retried or dismissed it yet.
     ADD COLUMN IF NOT EXISTS notice_open boolean NOT NULL DEFAULT false;
 
@@ -47,7 +50,7 @@ BEGIN
             'GRANT SELECT (held_reason, origin, attempt, retry_cause, wake_owed, wake_spent, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, wake_owed, wake_spent, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, wake_owed, wake_spent, cancelled_at) ON zuse_rust_task_command_queue TO %I',
             app_role);
         EXECUTE format(
-            'GRANT SELECT (delivered_at, started_at, finished_at, notice_open), INSERT (delivered_at, started_at, finished_at, notice_open), UPDATE (delivered_at, started_at, finished_at, notice_open) ON zuse_rust_task_command_execution TO %I',
+            'GRANT SELECT (delivered_at, started_at, finished_at, acted, notice_open), INSERT (delivered_at, started_at, finished_at, acted, notice_open), UPDATE (delivered_at, started_at, finished_at, acted, notice_open) ON zuse_rust_task_command_execution TO %I',
             app_role);
     END IF;
 END $grants$;
