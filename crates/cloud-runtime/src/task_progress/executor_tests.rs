@@ -575,20 +575,20 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
             }),
         )
         .route(
-        "/v1/cloud/workspaces/task/runtime/commands/progress",
-        post(move |Json(body): Json<Value>| {
-            let (seen, gate) = (seen.clone(), gate.clone());
-            async move {
-                seen.lock().unwrap().push(body.clone());
-                if body["state"] != "running" {
-                    return (axum::http::StatusCode::OK, Json(start_taken(&body).1));
+            "/v1/cloud/workspaces/task/runtime/commands/progress",
+            post(move |Json(body): Json<Value>| {
+                let (seen, gate) = (seen.clone(), gate.clone());
+                async move {
+                    seen.lock().unwrap().push(body.clone());
+                    if body["state"] != "running" {
+                        return (axum::http::StatusCode::OK, Json(start_taken(&body).1));
+                    }
+                    gate.acquire().await.unwrap().forget();
+                    let (status, body) = answer(&body);
+                    (status, Json(body))
                 }
-                gate.acquire().await.unwrap().forget();
-                let (status, body) = answer(&body);
-                (status, Json(body))
-            }
-        }),
-    );
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let server = tokio::spawn(async move {
