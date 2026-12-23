@@ -122,6 +122,15 @@ pub enum Mode {
     Shadow,
     Controller,
 }
+impl Mode {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Shadow => "shadow",
+            Self::Controller => "controller",
+        }
+    }
+}
 /// What the controller knows about a computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputerView {

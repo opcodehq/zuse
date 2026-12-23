@@ -63,11 +63,6 @@ pub(super) struct Rows {
 pub(super) struct Reading {
     pub record: Record,
     pub doing: Doing,
-    /// Names the operation the older code is in, so one comparison is made
-    /// per operation and not per look.
-    pub reference: String,
-    /// A message waits for the sleep in progress to end.
-    pub wake_after: bool,
     /// When somebody last asked for this computer.
     pub asked_at: Option<Millis>,
     /// The provider took the call of the operation in progress.
