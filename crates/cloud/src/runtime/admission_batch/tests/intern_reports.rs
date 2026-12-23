@@ -3,7 +3,7 @@
 //! turn's reply; an Intern told in between runs a turn that finds no reply
 //! (F11, flow 7 on runtime 0.29.1). Real PG under the restricted role.
 use super::asset_release::{DISK, Fixture, SESSION, WS, access, fixture_as};
-use super::message_record::{attempt, count, paid, sealed, stored};
+use super::message_record::{attempt, count, drain, paid, sealed, stored};
 use super::steer_settings::{runs, settings, submit};
 use super::*;
 use zuse_protocol::cloud_task_commands::{self as w, ExecutionState as E};
@@ -86,8 +86,9 @@ async fn due(f: &Fixture) -> i64 {
 async fn posted(f: &Fixture) -> i64 {
     count(f, "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'zapper-report-%' AND origin='report'").await
 }
-/// What the Intern's conversation was told.
+/// What the Intern's conversation was told, once it was sent.
 async fn report_text(f: &Fixture) -> String {
+    drain(f, f.now + 300_000).await;
     let message: String = sqlx::query_scalar("SELECT message_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND origin='report'")
         .bind(WS).fetch_one(&f.pool).await.unwrap();
     let command = stored(f, &message).await["claimed_command_id"].clone();
