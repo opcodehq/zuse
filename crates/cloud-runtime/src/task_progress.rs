@@ -58,6 +58,9 @@ pub struct Publisher {
     /// By command: what its running turn's agent has done since the last
     /// report, until the turn acts or ends ([`Self::watch`]).
     unacted: Mutex<HashMap<String, broadcast::Receiver<JournaledEvent>>>,
+    /// Commands whose launch waits for the server to take their start
+    /// ([`Self::started`]).
+    unlaunched: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 impl Publisher {
     /// Open after a cold start: see [`Self::open_with`].
@@ -93,6 +96,7 @@ impl Publisher {
             disk,
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
+            unlaunched: Default::default(),
             core: Arc::downgrade(core),
             background_live: AtomicBool::new(false),
             unconfirmed: std::sync::Mutex::default(),
@@ -435,6 +439,38 @@ impl Publisher {
             self.append_tx(&tx, command, ExecutionState::Running, None, None)?;
             tx.commit()?;
         }
+        self.unlaunched.lock().unwrap().insert(command.into());
+        let taken = self.start_taken(command, authority, updates).await;
+        self.unlaunched.lock().unwrap().remove(command);
+        taken
+    }
+    /// Whether `command`'s admission ended while it still waited for the
+    /// server to take its start (its lease ran out): it never launched. It is
+    /// over here, and a start report not yet sent is withdrawn, so the server
+    /// takes no start for a turn that will not launch.
+    pub fn never_launched(&self, command: &str) -> Result<bool> {
+        if !self.unlaunched.lock().unwrap().remove(command) {
+            return Ok(false);
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+            [command],
+        )?;
+        tx.execute(
+            "UPDATE zuse_task_execution_progress SET state='outcome-unknown' WHERE command_id=?1",
+            [command],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+    async fn start_taken(
+        &self,
+        command: &str,
+        authority: &Authority,
+        updates: &watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Result<bool> {
         loop {
             ensure!(
                 !self.fatal.load(Ordering::Acquire),

@@ -777,3 +777,35 @@ async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_
     mailbox.await.unwrap().unwrap();
     rig.close().await;
 }
+
+/// The server stays out of reach until the turn's lease ends: the wait ends
+/// with the agent never launched, and the computer says so in the words the
+/// server reads as "lost before it started", so the message runs again by
+/// itself. A start report still unsent is withdrawn: the server must not
+/// take a start for a turn that will not launch.
+#[tokio::test]
+async fn a_start_the_server_never_took_by_the_end_of_the_lease_is_lost_unlaunched() {
+    let rig = start_rig(start_taken).await;
+    let command: CloudSessionCommand = serde_json::from_value(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":1},"payload":{"kind":"run","messageId":"message","request":{"prompt":"start once","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}})).unwrap();
+    let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
+    let mut lease = sealed(&key, &command, 1);
+    lease.lease_deadline = crate::now_ms() + 400;
+    let receipt = rig.mailbox.apply(&lease).await.unwrap().unwrap();
+    assert!(matches!(
+        receipt.state,
+        zuse_protocol::cloud_commands::AcknowledgmentState::OutcomeUnknown
+    ));
+    assert_eq!(
+        receipt.category.as_deref(),
+        Some("runtime-process-lost-before-terminal-ack")
+    );
+    assert_eq!(rig.launches(), 0, "launched without the server's answer");
+    assert_eq!(rig.held("run"), "outcome-unknown");
+
+    // The server is back: nothing launches now either.
+    rig.take_start.add_permits(8);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.launches(), 0, "launched after its lease ended");
+    assert_eq!(rig.held("run"), "outcome-unknown");
+    rig.close().await;
+}

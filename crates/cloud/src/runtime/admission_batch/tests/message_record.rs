@@ -1681,6 +1681,68 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
     f.close().await;
 }
 
+/// A computer that could not reach the server to have its turn's start taken
+/// gives the turn up when its lease ends, unlaunched, and says so in its
+/// receipt. The server never took a start, so the message runs again by
+/// itself. One a person stopped while it waited does not.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_whose_start_the_server_never_took_runs_again_by_itself() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    let cases = [
+        (
+            "unstarted",
+            "runtime-process-lost-before-terminal-ack",
+            true,
+        ),
+        ("stopped", "stopped-during-input-preparation", false),
+    ];
+    let mut now = f.now;
+    for (case, category, again) in cases {
+        now += 100;
+        let command = format!("run:{case}");
+        let message = format!("m:{command}");
+        send(&f, run(&command, &[]), now).await.unwrap();
+        let leased = lease(&f, now).await;
+        assert_eq!(leased.len(), 1, "{case}");
+        let receipt = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+            command_id: command.clone(),
+            lease_token: leased[0].lease_token.clone(),
+            fingerprint: leased[0].command.fingerprint.clone(),
+            state: zuse_protocol::cloud_commands::AcknowledgmentState::OutcomeUnknown,
+            category: Some(category.into()),
+            result_iv: None,
+            result_ciphertext: None,
+        };
+        f.control
+            .command_ack(WS, "runtime-fixture", &receipt, now + 1)
+            .await
+            .unwrap();
+        assert!(attempt(&f, &command).await["started_at"].is_null());
+        let left = record(&f, &message).await;
+        if again {
+            assert_eq!(
+                (left.state, left.attempt),
+                (w::MessageState::Accepted, 2),
+                "{case}"
+            );
+            assert!(!left.notice_open && !left.can_retry, "{case}");
+            drain(&f, now + 2).await;
+            let next = format!("{message}:2");
+            execute(&f.control, &next, &[E::Starting, E::Completed], now + 3).await;
+        } else {
+            assert_eq!(
+                (left.state, left.attempt),
+                (w::MessageState::Interrupted, 1),
+                "{case}"
+            );
+            assert!(left.can_retry, "{case}");
+        }
+    }
+    f.close().await;
+}
+
 /// What must not run again by itself, though it had done nothing yet: a
 /// message whose agent failed, one a person stopped, and one that had acted
 /// (flow 18).
