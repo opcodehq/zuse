@@ -1,0 +1,211 @@
+//! The engine's run groups as this window reads them, and which one the chat
+//! area compares (see `zuse_protocol::run_groups`).
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use gpui::{Context, Task};
+use zuse_protocol::run_groups::{self, RunGroup, RunGroupStatus};
+use zuse_protocol::{Chat, ChatIndicator};
+use zuse_rpc::methods;
+
+use crate::state::{AppState, EngineHandle};
+
+#[derive(Default)]
+pub struct RunGroups {
+    /// The engine answered the watch, so it can start groups.
+    pub(crate) ready: bool,
+    pub(crate) rows: Vec<RunGroup>,
+    /// Each candidate's last message, parsed once per change.
+    messages: HashMap<String, (String, Arc<crate::markdown::BlockTree>)>,
+    /// The candidate opened from the comparison, while it is the selected chat.
+    opened: Option<String>,
+    /// The group whose choice is being carried out.
+    pub(crate) choosing: Option<String>,
+    /// A choice that would stop agents still working, waiting for a yes:
+    /// the group, and the candidate to keep.
+    pub(crate) asking: Option<(String, Option<String>)>,
+}
+
+impl RunGroups {
+    /// The open group `chat_id` is a candidate of.
+    pub(crate) fn of(&self, chat_id: &str) -> Option<&RunGroup> {
+        run_groups::open_group(&self.rows, chat_id)
+    }
+
+    /// Take the engine's list. False when nothing changed.
+    pub(crate) fn apply(&mut self, rows: Vec<RunGroup>) -> bool {
+        if self.ready && self.rows == rows {
+            return false;
+        }
+        self.ready = true;
+        let mut messages = HashMap::new();
+        for member in rows
+            .iter()
+            .filter(|group| group.is_open())
+            .flat_map(|group| &group.members)
+        {
+            let Some(text) = &member.message else {
+                continue;
+            };
+            let parsed = match self.messages.remove(&member.chat_id) {
+                Some(parsed) if parsed.0 == *text => parsed,
+                _ => (text.clone(), Arc::new(crate::markdown::parse_full(text))),
+            };
+            messages.insert(member.chat_id.clone(), parsed);
+        }
+        self.messages = messages;
+        self.rows = rows;
+        true
+    }
+
+    /// Add a group the engine just started, ahead of the watch.
+    pub(crate) fn started(&mut self, group: RunGroup) {
+        let mut rows = self.rows.clone();
+        rows.retain(|row| row.id != group.id);
+        rows.push(group);
+        self.apply(rows);
+    }
+
+    pub(crate) fn message(&self, chat_id: &str) -> Option<Arc<crate::markdown::BlockTree>> {
+        self.messages.get(chat_id).map(|(_, tree)| tree.clone())
+    }
+
+    /// Show `chat_id` itself once it is selected, not its group's comparison.
+    pub(crate) fn open_candidate(&mut self, chat_id: &str) {
+        self.opened = Some(chat_id.to_owned());
+    }
+
+    pub(crate) fn close_candidate(&mut self) {
+        self.opened = None;
+    }
+
+    /// The selection moved: a candidate that was left compares again next time.
+    pub(crate) fn selected(&mut self, chat_id: Option<&str>) {
+        if self.opened.as_deref() != chat_id {
+            self.opened = None;
+        }
+    }
+
+    /// The group shown for `selected`: its thread row is open and no candidate
+    /// was opened from it.
+    pub(crate) fn compared(&self, selected: Option<&str>) -> Option<&RunGroup> {
+        let selected = selected?;
+        self.of(selected)
+            .filter(|group| group.lead == selected && self.opened.as_deref() != Some(selected))
+    }
+
+    /// The group's row speaks for every candidate: one waiting for an answer
+    /// first, then one still working.
+    pub(crate) fn row_status(&self, chat: &Chat, own: ChatIndicator) -> ChatIndicator {
+        let Some(group) = self.of(&chat.id).filter(|group| group.lead == chat.id) else {
+            return own;
+        };
+        let any = |status| group.members.iter().any(|member| member.status == status);
+        if any(RunGroupStatus::NeedsInput) {
+            ChatIndicator::AwaitingInput
+        } else if any(RunGroupStatus::Running) {
+            ChatIndicator::Working
+        } else {
+            own
+        }
+    }
+}
+
+/// How many agents choosing `winner` would stop.
+pub(crate) fn still_working(group: &RunGroup, winner: Option<&str>) -> usize {
+    group
+        .members
+        .iter()
+        .filter(|member| Some(member.chat_id.as_str()) != winner && !member.status.is_settled())
+        .count()
+}
+
+/// Time a candidate has worked: its finished turns, plus the one running now.
+pub(crate) fn elapsed_ms(
+    finished: Option<i64>,
+    running_since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> i64 {
+    let running = running_since.map_or(0, |since| (now - since).num_milliseconds().max(0));
+    finished.unwrap_or(0) + running
+}
+
+/// Follow the engine's groups while it stays connected. An engine without
+/// them refuses the method, and the picker then offers one model, as before.
+pub(crate) fn watch(engine: EngineHandle, cx: &mut Context<AppState>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        let mut delay = 1;
+        loop {
+            match engine
+                .client()
+                .subscribe_checked(methods::WATCH_RUN_GROUPS, serde_json::json!({}))
+                .await
+            {
+                Ok(mut stream) => {
+                    while let Some(value) = stream.recv().await {
+                        let Ok(rows) = serde_json::from_value::<Vec<RunGroup>>(value) else {
+                            break;
+                        };
+                        let alive = this.update(cx, |state, cx| {
+                            if state.run_groups.apply(rows) {
+                                cx.notify();
+                            }
+                        });
+                        if alive.is_err() {
+                            return;
+                        }
+                        delay = 1;
+                    }
+                }
+                Err(zuse_rpc::RpcError::UnknownMethod(_)) => return,
+                Err(_) => {}
+            }
+            cx.background_executor()
+                .timer(Duration::from_secs(delay))
+                .await;
+            delay = (delay * 2).min(60);
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group() -> RunGroup {
+        serde_json::from_value(serde_json::json!({
+            "id": "g", "spaceId": "s", "prompt": "p", "base": "abc", "state": "open", "lead": "a",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "members": [
+                {"chatId": "a", "config": {"harness": "claude-code"}, "status": "finished", "message": "Done."},
+                {"chatId": "b", "config": {"harness": "codex"}, "status": "running"},
+            ],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_thread_row_compares_until_a_candidate_is_opened_and_again_after_it_is_left() {
+        let mut groups = RunGroups::default();
+        assert!(groups.apply(vec![group()]));
+        assert!(!groups.apply(vec![group()]));
+        assert!(groups.message("a").is_some());
+        assert!(groups.compared(Some("a")).is_some());
+        assert!(groups.compared(Some("b")).is_none());
+        groups.open_candidate("a");
+        groups.selected(Some("a"));
+        assert!(groups.compared(Some("a")).is_none());
+        groups.selected(Some("other"));
+        assert!(groups.compared(Some("a")).is_some());
+    }
+
+    #[test]
+    fn choosing_counts_only_the_agents_it_would_stop() {
+        let group = group();
+        assert_eq!(still_working(&group, Some("a")), 1);
+        assert_eq!(still_working(&group, Some("b")), 0);
+        assert_eq!(still_working(&group, None), 1);
+    }
+}

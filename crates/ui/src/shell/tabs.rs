@@ -872,11 +872,23 @@ impl ChatSurface {
             .get(&self.thread_tabs_key(&root))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let order = rows.iter().map(|chat| chat.id.clone()).collect();
+        // An open run group's candidates come first, in the order they were
+        // picked, and keep their tabs until one is chosen.
+        let picked = self.candidate_tabs(cx);
+        let is_candidate = |id: &str| picked.iter().any(|(candidate, _)| candidate == id);
+        let order = picked
+            .iter()
+            .map(|(id, _)| id.clone())
+            .chain(
+                rows.iter()
+                    .map(|chat| chat.id.clone())
+                    .filter(|id| !is_candidate(id)),
+            )
+            .collect();
         let owner = Owner::Thread(root.clone());
         let strip = Strip::new(
             order,
-            |id| !closed.iter().any(|closed| closed == id),
+            |id| is_candidate(id) || !closed.iter().any(|closed| closed == id),
             &selected.id,
             owner.policy(),
         );
@@ -1058,15 +1070,20 @@ impl ChatSurface {
     ) -> Vec<super::conversation_strip::StripTab> {
         let state = self.source().read(cx);
         let now = Utc::now();
+        let picked = self.candidate_tabs(cx);
         open.iter()
             .filter_map(|id| state.chats.iter().find(|chat| chat.id == *id))
             .map(|chat| {
                 let (working, background) = thread_tab_activity(state, chat, now);
                 super::conversation_strip::StripTab {
                     id: chat.id.clone(),
-                    title: conversation_tab_title(chat.title.as_deref())
-                        .to_owned()
-                        .into(),
+                    // Candidates share a prompt, so their models tell them apart.
+                    title: match picked.iter().find(|(candidate, _)| *candidate == chat.id) {
+                        Some((_, name)) => name.clone(),
+                        None => conversation_tab_title(chat.title.as_deref())
+                            .to_owned()
+                            .into(),
+                    },
                     brand: chat.config.as_ref().map(crate::pickers::chat_provider),
                     model: chat.config.as_ref().and_then(|c| c.model.clone()),
                     working,
@@ -1092,6 +1109,7 @@ impl ChatSurface {
             && state.pending_echoes().is_empty()
             && state.queue.is_empty();
         strip.open.len() == 1
+            && self.front_run_group(cx).is_none()
             && empty_initial_conversation
             && tabs.iter().all(|tab| !tab.working)
             && self.review_surface(cx).is_none()

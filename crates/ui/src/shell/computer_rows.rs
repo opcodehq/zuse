@@ -214,8 +214,17 @@ impl Shell {
 
     /// Whether `chat` on computer `on` is the chat in front.
     pub(super) fn is_front_chat(&self, on: &RowComputer, chat: &str, cx: &App) -> bool {
-        self.front_chat(cx)
-            .is_some_and(|front| front.computer == on.key && front.chat == chat)
+        self.front_chat(cx).is_some_and(|front| {
+            front.computer == on.key
+                && (front.chat == chat
+                    // A run group's one row stands for all of its candidates.
+                    || on
+                        .source
+                        .read(cx)
+                        .run_groups
+                        .of(&front.chat)
+                        .is_some_and(|group| group.lead == chat))
+        })
     }
 
     /// The thread (root chat) in front on computer `on`, if its chat is the

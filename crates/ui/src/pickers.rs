@@ -23,6 +23,7 @@ pub(crate) use cloud::GateCloud;
 pub(crate) use cloud::{CloudCanvasChoices, CloudInternRequestError};
 mod cloud_models;
 mod compact;
+mod compare;
 mod computers;
 mod preview_slider;
 pub(crate) use computers::{ComputerChoice, ComputerPicked, ComputerProject};
@@ -1016,6 +1017,8 @@ pub struct Pickers {
     computers: Vec<ComputerChoice>,
     state: Entity<AppState>,
     config: DraftConfig,
+    /// The models the next new chat goes to, while the picker compares.
+    picks: Option<Vec<compare::Pick>>,
     source_picker: Entity<zuse_viewport::creation_sources::SourcePicker>,
     import_picker: Entity<zuse_viewport::import_chat::ImportMenu>,
     import_tasks: HashMap<u64, Task<()>>,
@@ -1334,6 +1337,7 @@ impl Pickers {
             let selected = state.read(cx).selected_chat.clone();
             if selected != this.draft_owner {
                 this.draft_owner = selected;
+                this.picks = None;
                 this.accounts.selected = None;
                 this.config.harness = None;
                 this.config.model = None;
@@ -1475,6 +1479,7 @@ impl Pickers {
                 checkout,
                 ..Default::default()
             },
+            picks: None,
             source_picker,
             import_picker,
             import_tasks: Default::default(),
@@ -1918,6 +1923,7 @@ impl Pickers {
 
     /// Outside clicks and navigation keep focus at the clicked destination.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.settle_picks(cx);
         self.focus_on_mount = false;
         self.effort_dragging = false;
         self.cancel_setting_hover();
@@ -3219,6 +3225,10 @@ impl Pickers {
             return;
         };
         if row.selected_only {
+            return;
+        }
+        if self.compared(cx).is_some() {
+            self.flip_pick(&row, cx);
             return;
         }
         if !self.pick_model_row(&row, cx) {
@@ -7533,6 +7543,15 @@ impl Render for Pickers {
         } else {
             model_label
         };
+        // Several picks read as their number; each model's own settings show
+        // in the picker.
+        let several = self.picks_chip(cx);
+        let model_label = match &several {
+            Some((count, _, _)) => {
+                tr(cx, |l| msg::native::run_group_picks_plural(l, *count)).into()
+            }
+            None => model_label,
+        };
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.
         let chip_icon_loading = self.title.is_none()
@@ -7546,6 +7565,11 @@ impl Render for Pickers {
             !self.is_automation() && self.title.is_none() && model_name == ModelName::Loading;
         let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
+            _ if several.is_some() => several
+                .as_ref()
+                .map(|(_, harness, model)| agent_brand_icon(*harness, Some(model)))
+                .unwrap_or((crate::icons::CHAT_ROUND_LINE, None)),
+
             // The Zuse agent shows the model's maker, never a mark of its own.
             Some(HarnessId::Zuse) => match selection.model {
                 Some(model) => ModelGroup::of(HarnessId::Zuse, model).icon(),
@@ -7599,7 +7623,8 @@ impl Render for Pickers {
         // brand icon + model name, then the effort as the chip's muted second
         // tone — the ladder's level, else an effort option's choice (Cursor).
         // None for the title picker (titles always run at minimal reasoning).
-        let fast = !self.is_settings_model()
+        let fast = several.is_none()
+            && !self.is_settings_model()
             && self.selection(cx).model.is_some_and(|model| {
                 model.options.iter().any(|option| {
                     fast_mode_values(option).is_some_and(|(on, _)| {
@@ -7614,7 +7639,7 @@ impl Render for Pickers {
             });
         // One trigger: the model, then its reasoning level in the muted
         // second tone. The level is set in the picker's detail card.
-        let effort_label = self.chip_reasoning_label(cx);
+        let effort_label = self.chip_reasoning_label(cx).filter(|_| several.is_none());
         let chip_width = self.model_chip_width(
             window,
             &model_label,

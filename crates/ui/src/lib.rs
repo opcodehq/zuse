@@ -93,6 +93,7 @@ pub mod rail;
 mod recovery;
 mod roll_text;
 pub mod rounded_clip;
+pub(crate) mod run_groups;
 pub mod settings;
 pub mod shell;
 pub(crate) mod site_links;

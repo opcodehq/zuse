@@ -704,7 +704,7 @@ impl Pickers {
         }
         let theme = Theme::of(cx).for_popup();
         let favorite = self.defaults.is_favorite(row.harness, &row.model.id);
-        let selected = self.row_is_selected(row, cx);
+        let selected = self.row_is_chosen(row, cx);
         let highlighted = self.active == index;
         let is_default = crate::settings::default_model(cx).is_some_and(|model| {
             super::entry(model.provider, &model.model_options) == row.harness
@@ -875,6 +875,76 @@ impl Pickers {
             .pb(px(popover::MENU_GAP))
             .child(item)
             .into_any_element()
+    }
+
+    /// Under the list for a new chat: whether its first message goes to one
+    /// model or to several, and how many are picked.
+    fn render_compare_switch(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.can_compare(cx) {
+            return None;
+        }
+        let picked = self.compared(cx).map(<[_]>::len);
+        let on = picked.is_some();
+        let label = crate::localization::text("native-run_group_send_to_several", cx);
+        let count =
+            picked.map(|count| format!("{count} of {}", zuse_protocol::run_groups::MAX_CANDIDATES));
+        Some(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(theme.border.opacity(HAIRLINE))
+                .p(px(LIST_INSET))
+                .child(
+                    div()
+                        .id("model-compare")
+                        .debug_selector(|| "model-compare".into())
+                        .role(gpui::Role::Switch)
+                        .aria_label(SharedString::from(label.clone()))
+                        .aria_toggled(if on {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .tab_index(0)
+                        .h(px(ROW_HEIGHT))
+                        .px(px(8.))
+                        .rounded(px(MODEL_ROW_RADIUS))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(crate::typography::text_sm())
+                        .text_color(theme.text)
+                        .hover(|el| el.bg(theme.text.opacity(0.08)))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .when_some(count, |el, count| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child(count),
+                            )
+                        })
+                        .child(crate::settings::widgets::toggle_switch(
+                            theme,
+                            on,
+                            "model-compare",
+                        ))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.set_comparing(!on, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_comparing(!on, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A provider picked on the rail that the refreshed catalog no longer
@@ -1508,7 +1578,8 @@ impl Pickers {
                                 }),
                         )
                     }),
-            );
+            )
+            .children(self.render_compare_switch(&theme, cx));
         // Reserve the detail column even for an empty search so the anchored list stays put.
         let available = (f32::from(window.viewport_size().width) - 16.).max(0.);
         let detail_width = DETAIL_GAP + model_detail::CARD_WIDTH;

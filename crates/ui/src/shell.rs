@@ -98,6 +98,7 @@ mod project_setup;
 mod pull_request_links;
 mod remote_conversation;
 mod remote_workspaces;
+mod run_groups;
 mod setup_checklist;
 mod sidebar_undo;
 mod ssh_open;
@@ -14679,6 +14680,7 @@ impl Shell {
         }
 
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
+        overlays.extend(self.render_run_group_dialog(viewport, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }

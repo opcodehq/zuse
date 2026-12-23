@@ -1742,6 +1742,9 @@ pub struct Changes {
     /// Comparison ref for [`DiffScope::Branch`] — preset to the repo's
     /// default branch once the branch list lands.
     base_ref: Option<String>,
+    /// The commit this review opened against. It is no branch, so the branch
+    /// list does not replace it.
+    base_commit: Option<String>,
     branches: Vec<String>,
     /// `device:cwd` the branch list was fetched for.
     branches_for: Option<String>,
@@ -1847,6 +1850,7 @@ impl Changes {
             list: ListState::new(0, ListAlignment::Top, px(1024.0)),
             scope: DiffScope::default(),
             base_ref: None,
+            base_commit: None,
             branches: Vec::new(),
             branches_for: None,
             branches_task: None,
@@ -1899,6 +1903,23 @@ impl Changes {
         self.owner_chat_id
             .clone()
             .unwrap_or_else(|| state.composer_key())
+    }
+
+    /// Review everything the branch adds over `commit`.
+    pub(crate) fn review_against(&mut self, commit: String, cx: &mut Context<Self>) {
+        self.base_commit = Some(commit.clone());
+        self.set_base_ref(commit, cx);
+        self.set_scope(DiffScope::Branch, cx);
+    }
+
+    /// The comparison ref as shown: a commit by its short id.
+    fn base_label(&self) -> Option<String> {
+        let base = self.base_ref.as_ref()?;
+        Some(if self.base_commit.as_ref() == Some(base) {
+            base.chars().take(7).collect()
+        } else {
+            base.clone()
+        })
     }
 
     /// An inline, single-file comparison with no repository review controls.
@@ -2218,10 +2239,10 @@ impl Changes {
                     Ok(value) => {
                         changes.branches =
                             serde_json::from_value::<Vec<String>>(value).unwrap_or_default();
-                        let keep = changes
-                            .base_ref
-                            .as_ref()
-                            .is_some_and(|base| changes.branches.contains(base));
+                        let keep = changes.base_ref.as_ref().is_some_and(|base| {
+                            changes.base_commit.as_ref() == Some(base)
+                                || changes.branches.contains(base)
+                        });
                         if !keep {
                             let current = changes
                                 .chat(changes.state.read(cx))
@@ -4578,7 +4599,7 @@ impl Changes {
             .chat(self.state.read(cx))
             .and_then(|chat| chat.branch.clone())
             .unwrap_or_else(|| "HEAD".to_string());
-        let base = self.base_ref.clone().unwrap_or_else(|| "…".to_string());
+        let base = self.base_label().unwrap_or_else(|| "…".to_string());
         // Even truncation: taffy shrinks flex items ∝ factor × basis, and the
         // default factor of 1 splits the deficit proportionally to content —
         // a long branch stayed near-whole while a short base ("main") read as
@@ -5671,7 +5692,7 @@ impl Render for Changes {
         let theme = Theme::of(cx).clone();
         let active = self.active_diff_ref(cx);
         let scope = self.scope;
-        let base = self.base_ref.clone();
+        let base = self.base_label();
         // With no session selected (new-chat canvas) there is nothing to
         // prepare — show the quiet empty state, not an endless spinner.
         let no_chat = self.chat(self.state.read(cx)).is_none();

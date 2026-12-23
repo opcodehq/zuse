@@ -297,7 +297,9 @@ impl ChatSurface {
             return;
         }
         self.activate_main_tab(None, cx);
-        if id != front.strip.selected {
+        if self.candidate_tabs(cx).iter().any(|(chat, _)| chat == id) {
+            self.open_candidate(id, cx);
+        } else if id != front.strip.selected {
             self.show_strip_tab(&front.owner, id, cx);
         }
     }
@@ -396,6 +398,34 @@ impl Shell {
         let names = owner.names();
         let main_tab_active = self.active_main_tab(cx).is_some();
         let closable = strip.closable(self.can_close_sidebar_thread_tab(&owner.sidebar_id(), cx));
+        let (candidates, comparing) = {
+            let chat = self.chat_surface.read(cx);
+            (
+                chat.candidate_tabs(cx),
+                chat.compared_run_group(cx).is_some(),
+            )
+        };
+        let compare =
+            (!candidates.is_empty()).then(|| {
+                let title: SharedString = tr(cx, msg::native::run_group_compare).into();
+                tabs::conversation_tab_chip(
+                    "run-group-compare".into(),
+                    title.clone(),
+                    comparing && !main_tab_active,
+                    &theme,
+                )
+                .debug_selector(|| "run-group-compare".into())
+                .child(
+                    icon(icons::GIT_COMPARE)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(theme.text_muted),
+                )
+                .child(tabs::fitted_tab_title("run-group-compare-title", title))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.with_chat(cx, |chat, cx| chat.open_comparison(cx))
+                }))
+            });
         let chips = tabs
             .into_iter()
             .enumerate()
@@ -407,7 +437,8 @@ impl Shell {
                 };
                 let prefix = names.tab;
                 let current = tab.id == strip.selected;
-                let active = current && !main_tab_active;
+                let active = current && !main_tab_active && !comparing;
+                let closable = closable && !candidates.iter().any(|(chat, _)| *chat == tab.id);
                 let group = SharedString::from(format!("{prefix}-{key}"));
                 let mark = if tab.working {
                     div()
@@ -508,6 +539,7 @@ impl Shell {
                         .overflow_x_scroll()
                         .gap(px(4.))
                         .children(thread_chips)
+                        .children(compare)
                         .children(chips)
                         .when(can_add, |d| {
                             d.child(

@@ -75,6 +75,7 @@ mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
 mod project_creation;
+mod run_group;
 mod send_plan;
 pub(crate) mod tray;
 mod waiting_send;
@@ -11519,6 +11520,12 @@ impl Composer {
             Some(id) => (id, false),
             None => (uuid::Uuid::new_v4().to_string(), true),
         };
+        if is_new
+            && !keep_draft
+            && let Some(sent) = self.send_to_several(&engine, &text, cx)
+        {
+            return sent;
+        }
         // Where the new session runs (Current checkout / reuse an existing
         // worktree / fresh worktree off the picked base) — resolved NOW so
         // the async block needs no picker access.

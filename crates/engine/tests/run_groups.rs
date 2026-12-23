@@ -212,7 +212,10 @@ impl Rig {
     }
 
     fn member(&self, model: &str) -> RunGroupMember {
-        self.groups()[0].member(model).cloned().expect("a candidate")
+        self.groups()[0]
+            .member(model)
+            .cloned()
+            .expect("a candidate")
     }
 
     fn chat(&self, id: &str) -> Chat {
@@ -294,10 +297,7 @@ async fn every_model_gets_the_same_prompt_in_its_own_worktree_of_one_commit() {
     for model in ["one", "two", "three"] {
         rig.wait_status(model, RunGroupStatus::Finished).await;
         let member = rig.member(model);
-        assert_eq!(
-            member.message,
-            Some(format!("{model} answered: {PROMPT}"))
-        );
+        assert_eq!(member.message, Some(format!("{model} answered: {PROMPT}")));
         let changes = member.changes.expect("changes against the base");
         assert_eq!(
             (changes.files, changes.additions, changes.deletions),
@@ -350,7 +350,11 @@ async fn one_failing_model_leaves_the_others_and_can_be_followed_up() {
         rig.member("good").message.as_deref() == Some("good answered: Follow up")
     })
     .await;
-    assert_eq!(rig.seen.lock().unwrap().len(), 3, "only one model was asked");
+    assert_eq!(
+        rig.seen.lock().unwrap().len(),
+        3,
+        "only one model was asked"
+    );
 
     for picks in [&["good"][..], &["a", "b", "c", "d", "e", "f"], &["a", "a"]] {
         let mut params = start_params(picks);
@@ -491,8 +495,10 @@ async fn a_restart_finishes_a_launch_and_a_choice_that_were_cut_short() {
         })
         .await;
     rig.core.rpc_service();
-    rig.wait("the other chat to be archived", |rig| rig.chat("two").archived)
-        .await;
+    rig.wait("the other chat to be archived", |rig| {
+        rig.chat("two").archived
+    })
+    .await;
     assert!(!rig.chat("one").archived);
     assert_eq!(rig.seen.lock().unwrap().len(), 2, "no second launch");
     rig.core.shutdown().await;

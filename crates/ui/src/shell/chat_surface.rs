@@ -782,7 +782,10 @@ impl Render for ChatSurface {
         let main = match self.active_main_tab(cx) {
             Some(main_tabs::MainTab::Diff(id)) => self.render_main_diff(id, cx),
             Some(main_tabs::MainTab::File(id)) => self.render_main_file(id, cx),
-            None => self.render_chat_main(window, columns.main_content, columns.transcript, cx),
+            None => match self.compared_run_group(cx).cloned() {
+                Some(group) => self.render_run_group(&group, window, cx),
+                None => self.render_chat_main(window, columns.main_content, columns.transcript, cx),
+            },
         };
         let main = if columns.main_takeover {
             div()

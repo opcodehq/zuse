@@ -1599,6 +1599,8 @@ pub struct AppState {
     desktop_delivery: Option<Task<()>>,
     connection_tasks: Vec<Task<()>>,
     watch_tasks: Vec<Task<()>>,
+    /// Prompts sent to several models at once, and the one being compared.
+    pub(crate) run_groups: crate::run_groups::RunGroups,
     /// Only listed remote computers enter this mode, never local or cloud tabs.
     pub(crate) sidebar_only: bool,
     /// Side chats and attached cloud tabs follow a single conversation rather
@@ -1814,6 +1816,7 @@ impl AppState {
             desktop_delivery: None,
             connection_tasks: Vec::new(),
             watch_tasks: Vec::new(),
+            run_groups: Default::default(),
             sidebar_only: false,
             single_chat_only: false,
             detail_tasks: Vec::new(),
@@ -4771,7 +4774,10 @@ impl AppState {
                 None => true,
                 Some(id) => self.space_row(id).is_some(),
             })
-            .map(|c| (self.display_status_for(c, now), c))
+            .map(|c| {
+                let status = self.display_status_for(c, now);
+                (self.run_groups.row_status(c, status), c)
+            })
             .collect();
         sort_active(&mut rows);
         rows
@@ -6544,7 +6550,10 @@ impl AppState {
             ),
             spawn_local_device_probe(cx, handle.clone()),
         ];
+        self.run_groups = Default::default();
         if !self.single_chat_only {
+            self.watch_tasks
+                .push(crate::run_groups::watch(handle.clone(), cx));
             self.watch_tasks.extend([
                 spawn_watch(
                     cx,
@@ -6838,6 +6847,7 @@ impl AppState {
     /// watch server-side. Selecting a chat also lands in its space and marks it
     /// seen (a global-list click must switch the tab strip too).
     pub fn select_chat(&mut self, chat_id: Option<String>, cx: &mut Context<Self>) {
+        self.run_groups.selected(chat_id.as_deref());
         if let Some(device) = chat_id
             .as_ref()
             .and_then(|id| self.chats.iter().find(|c| &c.id == id))

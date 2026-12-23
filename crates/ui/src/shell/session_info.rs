@@ -204,7 +204,10 @@ fn chat_agents(
         .chats
         .iter()
         .filter(|child| {
-            child.parent_chat_id.as_deref() == Some(chat.id.as_str()) && !child.archived
+            child.parent_chat_id.as_deref() == Some(chat.id.as_str())
+                && !child.archived
+                // A run group's candidates have tabs and the comparison.
+                && state.run_groups.of(&child.id).is_none()
         })
         .collect();
     children.sort_by_key(|child| child.created_at);

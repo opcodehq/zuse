@@ -940,3 +940,89 @@ native-background_work_open_agent = Open agent
 
 # Context: composer, caption under an attached context card's title (for example a pull request under review).
 native-context_for_message = Context for this message
+
+# Context: model picker of a new chat, switch under the model list. On, the first message goes to every picked model.
+native-run_group_send_to_several = Send to several models
+
+# Context: composer model button while several models are picked. $count (number).
+native-run_group_picks_plural =
+    { $count ->
+        [one] 1 model
+       *[other] { $count } models
+    }
+
+# Context: composer notice; a model picked for the message can no longer run. $model (text): the model's name.
+native-run_group_model_unavailable = { $model } isn't available. Check your models and send again.
+
+# Context: tab that shows what each picked model produced for the same prompt.
+native-run_group_compare = Compare
+
+# Context: button that archives every model's chat of a comparison.
+native-run_group_keep_none = Keep none
+
+# Context: button that keeps one model's chat of a comparison and archives the others.
+native-run_group_keep_this = Keep this one
+
+# Context: confirmation title before keeping one chat of a comparison.
+native-run_group_keep_this_title = Keep this one?
+
+# Context: confirmation title before archiving every chat of a comparison.
+native-run_group_keep_none_title = Keep none?
+
+# Context: confirmation body before a choice that stops running agents. $count (number): agents still working.
+native-run_group_still_working_plural =
+    { $count ->
+        [one] 1 model is still working. Its chat will be stopped and archived.
+       *[other] { $count } models are still working. Their chats will be stopped and archived.
+    }
+
+# Context: button that opens one model's chat from a comparison.
+native-run_group_open_chat = Open chat
+
+# Context: button that opens one model's changes from a comparison.
+native-run_group_view_changes = View changes
+
+# Context: a compared chat that was archived; shown in place of "Keep this one".
+native-run_group_archived = Archived
+
+# Context: status of one model in a comparison: its agent is working.
+native-run_group_status_running = Working
+
+# Context: status of one model in a comparison: its agent waits for an answer.
+native-run_group_status_needs_input = Needs input
+
+# Context: status of one model in a comparison: its agent finished.
+native-run_group_status_finished = Done
+
+# Context: status of one model in a comparison: its agent failed.
+native-run_group_status_failed = Failed
+
+# Context: status of one model in a comparison: someone stopped its agent.
+native-run_group_status_stopped = Stopped
+
+# Context: number of files one model changed. $count (number).
+native-run_group_files_plural =
+    { $count ->
+        [one] 1 file
+       *[other] { $count } files
+    }
+
+# Context: one model changed no files.
+native-run_group_no_changes = No changes
+
+# Context: notice after choosing from a comparison. $count (number): chats archived.
+native-run_group_archived_plural =
+    { $count ->
+        [one] 1 chat archived
+       *[other] { $count } chats archived
+    }
+
+# Context: notice when choosing from a comparison could not archive every other chat. $count (number); $error (text): the first reason.
+native-run_group_not_archived_plural =
+    { $count ->
+        [one] Couldn't archive 1 chat: { $error }
+       *[other] Couldn't archive { $count } chats: { $error }
+    }
+
+# Context: notice when choosing from a comparison failed. $error (text): the reason.
+native-run_group_choose_failed = Couldn't choose: { $error }
