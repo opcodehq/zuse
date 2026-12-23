@@ -302,6 +302,34 @@ enum Command {
             value_parser = clap::value_parser!(u64).range(250..=60_000))]
         poll_interval_ms: u64,
     },
+    /// Choose who runs computers: the older code (`legacy`), the older code with the
+    /// controller comparing (`shadow`), or the controller. Takes effect within seconds.
+    ComputerMode {
+        /// Everybody, one account or team, or one computer.
+        #[arg(long, conflicts_with_all = ["account", "computer"], required_unless_present_any = ["account", "computer"])]
+        all: bool,
+        #[arg(long, conflicts_with = "computer")]
+        account: Option<String>,
+        #[arg(long)]
+        computer: Option<String>,
+        /// legacy, shadow or controller; `unset` lets the wider scope decide.
+        #[arg(long)]
+        mode: String,
+    },
+    /// The word over every computer: `off` (also when never set) leaves all of
+    /// them to the older code, `shadow` only compares, `on` lets
+    /// `computer-mode` decide. `off` gives the computers back itself, without a
+    /// worker, and fails while one is left. Run it before going back to a
+    /// server that does not know the controller.
+    ComputerSwitch {
+        #[arg(long)]
+        set: String,
+    },
+    /// What the controller would have done differently, by kind.
+    ComputerDifferences {
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(i64).range(1..=720))]
+        hours: i64,
+    },
     /// Reconcile allocations and retained-machine lifecycle independently of API viewers.
     Worker {
         #[arg(long, default_value_t = false)]
@@ -1270,6 +1298,62 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::ComputerMode {
+            all: _,
+            account,
+            computer,
+            mode,
+        } => {
+            use zuse_cloud::computer::{Controller, Mode, Scope};
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            let scope = match (account, computer) {
+                (Some(account), _) => Scope::Account(account),
+                (_, Some(computer)) => Scope::Workspace(computer),
+                _ => Scope::All,
+            };
+            let wanted = match mode.as_str() {
+                "unset" => None,
+                word => Some(
+                    Mode::parse(word)
+                        .context("mode must be legacy, shadow, controller or unset")?,
+                ),
+            };
+            Controller::new(db.pool.clone())
+                .set_mode(&scope, wanted, now_ms())
+                .await
+                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!("{}", serde_json::json!({"mode":mode,"saved":true}));
+        }
+        Command::ComputerSwitch { set } => {
+            use zuse_cloud::computer::{Controller, Switch};
+            let switch = Switch::parse(&set).context("set must be off, shadow or on")?;
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            let controller = Controller::new(db.pool.clone());
+            let (held, moved) = controller
+                .throw_switch(switch, now_ms, std::time::Duration::from_secs(30))
+                .await
+                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!(
+                "{}",
+                serde_json::json!({"switch":set,"saved":true,"moved":moved,"held":held})
+            );
+            anyhow::ensure!(
+                switch == Switch::On || held.is_empty(),
+                "The controller still has {} computers",
+                held.len()
+            );
+        }
+        Command::ComputerDifferences { hours } => {
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            let report = zuse_cloud::computer::Controller::new(db.pool.clone())
+                .report(now_ms() - hours * 60 * 60 * 1000)
+                .await
+                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::AutomationWorker { once } => {
             let (runtime, db) = writable_runtime(Role::Worker).await?;
             if env::var("ZUSE_WORKSPACE_AUTOMATIONS").as_deref() == Ok("1") {
@@ -1500,6 +1584,20 @@ async fn main() -> Result<()> {
                 })),
                 _ => None,
             };
+            // Compares the one controller per computer with this worker's own
+            // decisions, for computers put in shadow mode. Changes no computer.
+            let controller_task =
+                (!once).then(|| tokio::spawn(runtime.computer_controller().run_shadow(now_ms)));
+            // Runs the computers that are in controller mode. Every round of
+            // the loop below may have been woken for one of them.
+            let controller_kick = Arc::new(tokio::sync::Notify::new());
+            let takeover_task = (!once).then(|| {
+                tokio::spawn(runtime.clone().run_controller(
+                    registry.clone(),
+                    controller_kick.clone(),
+                    now_ms,
+                ))
+            });
             // Provider running limits (E2B: one hour) must not pause a busy computer.
             let keep_running_task = if once {
                 None
@@ -1610,6 +1708,7 @@ async fn main() -> Result<()> {
                 {
                     anyhow::bail!("allocation_dispatcher_stopped");
                 }
+                controller_kick.notify_waiters();
                 let hinted_cycle = lifecycle_priority;
                 lifecycle_priority = false;
                 if hinted_cycle {
@@ -1991,6 +2090,12 @@ async fn main() -> Result<()> {
                 task.await??;
             }
             if let Some(task) = object_cleanup_task {
+                task.abort();
+            }
+            if let Some(task) = controller_task {
+                task.abort();
+            }
+            if let Some(task) = takeover_task {
                 task.abort();
             }
             if let Some(task) = keep_running_task {

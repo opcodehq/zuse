@@ -1,0 +1,13 @@
+{
+  "kind": "command",
+  "refusal": "computer_control_command_invalid",
+  "frame": {
+    "version": 1,
+    "generation": 3,
+    "epoch": 41,
+    "stepId": "step-7f",
+    "command": {
+      "action": "stop"
+    }
+  }
+}

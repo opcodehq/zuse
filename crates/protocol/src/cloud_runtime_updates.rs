@@ -293,4 +293,13 @@ impl UpdateProgress {
 pub struct SwapLease {
     pub token: String,
     pub expires_at: i64,
+    /// What the supervisor is to do about this swap, on a computer the
+    /// controller runs. Older runtimes ignore it; one a newer server words
+    /// differently reads as absent.
+    #[serde(
+        default,
+        deserialize_with = "crate::skew::known_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub order: Option<crate::computer_control::CommandFrame>,
 }

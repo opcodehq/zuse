@@ -1,0 +1,750 @@
+{
+  "rows": {
+    "commands": {},
+    "jobs": [],
+    "workspace": {
+      "account_id": "user-bob",
+      "base_ref": "main",
+      "branch": "feature-bob",
+      "build_id": "image",
+      "chat_id": "chat-bob",
+      "created_at": 1,
+      "desired_state": "ready",
+      "initial_session_id": "session-bob",
+      "last_activity_at": 1766399999933,
+      "managed_release_id": "base",
+      "next_action_at": 0,
+      "project_id": "project",
+      "provider": "boxd",
+      "provider_sandbox_id": "machine-bob",
+      "request_config": {
+        "commandDeliveryMode": "server-admitted-v2",
+        "gatewayEpoch": 1,
+        "managedReleaseId": "base",
+        "providerAuthMode": "broker-v1",
+        "runtimeBootstrapReceipt": {
+          "gatewayEpoch": 1,
+          "generation": 1,
+          "workspaceId": "ws-bob"
+        },
+        "runtimeCredentialExpiresAtMs": 1766400599933,
+        "runtimeCredentialKeyThumbprint": "key",
+        "runtimeGeneration": 1,
+        "runtimeRelease": {
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "version": "1.0.0"
+        },
+        "runtimeRpcProtocol": "zuse-rpc-v1",
+        "runtimeSigningKeyThumbprint": "signing",
+        "rustCommandAdmissionVersion": 2,
+        "rustCommandMailboxEnabled": true,
+        "rustMemorySleepVersion": 1,
+        "rustRecreationVersion": 1,
+        "rustRuntimeRepairVersion": 1,
+        "rustRuntimeStorage": {
+          "format": "zuse-rust-engine-v1",
+          "storageIncarnationId": "disk"
+        },
+        "rustRuntimeSupervisorVersion": 1,
+        "rustStorageEnrollment": {
+          "capabilities": [
+            "rust-full-state-recovery-v1",
+            "rust-workspace-lifecycle-v1",
+            "rust-computer-recreation-v1",
+            "rust-session-commands-v1",
+            "rust-task-command-admission-v2"
+          ],
+          "credentialKeyThumbprint": "key",
+          "generation": 1,
+          "phase": "committed",
+          "signingKeyThumbprint": "signing",
+          "sourceSandboxId": "machine-bob",
+          "storageIncarnationId": "disk"
+        }
+      },
+      "revision": 1,
+      "runtime_state": "online",
+      "state": "ready",
+      "status_code": "ready",
+      "updated_at": 2,
+      "workspace_id": "ws-bob"
+    }
+  },
+  "start": 1766400000000,
+  "steps": [
+    {
+      "at": 3600308,
+      "change": {}
+    },
+    {
+      "at": 3600333,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766403600313,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766403600313
+          }
+        ],
+        "operation": {
+          "action": "pause",
+          "command_id": "idle:1:0",
+          "created_at": 1766403600313,
+          "generation": 1,
+          "operation_id": "id-1",
+          "phase": "quiescing",
+          "provider_effects": {},
+          "source_machine_id": "machine-bob",
+          "storage_incarnation_id": "disk",
+          "updated_at": 1766403600313,
+          "workspace_id": "ws-bob"
+        },
+        "workspace": {
+          "desired_state": "paused",
+          "next_action_at": 1766403600313,
+          "request_config": {
+            "runtimeCredentialExpiresAtMs": 1766404200306,
+            "rustLifecycleOperation": {
+              "action": "pause",
+              "id": "id-1",
+              "phase": "quiescing",
+              "reason": "idle-timeout"
+            }
+          },
+          "revision": 2,
+          "state": "pausing",
+          "status_code": "pause-quiescing",
+          "updated_at": 1766403600313
+        }
+      }
+    },
+    {
+      "at": 3605693,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 1,
+            "createdAt": 1766403600313,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766403600366
+          }
+        ],
+        "operation": {
+          "phase": "quiesced",
+          "provider_effects": {
+            "timings": {
+              "quiesced": 1766403605687
+            }
+          },
+          "updated_at": 1766403605687
+        },
+        "workspace": {
+          "request_config": {
+            "runtimeCredentialExpiresAtMs": 1766404205685,
+            "rustLifecycleOperation": {
+              "phase": "quiesced"
+            }
+          },
+          "revision": 3,
+          "runtime_state": "offline",
+          "status_code": "runtime-quiesced",
+          "updated_at": 1766403605687
+        }
+      }
+    },
+    {
+      "at": 3605739,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 2,
+            "createdAt": 1766403600313,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766403605737
+          }
+        ],
+        "operation": {
+          "phase": "pausing",
+          "provider_effects": {
+            "sleep": {
+              "receipt": {
+                "desired": "sleeping",
+                "operationId": "asked",
+                "resourceId": "machine-bob"
+              },
+              "receivedAtMs": 1766403605731,
+              "requestId": "id-2",
+              "state": "accepted",
+              "submittedAtMs": 1766403605730
+            },
+            "timings": {
+              "pausing": 1766403605735
+            }
+          },
+          "updated_at": 1766403605735
+        },
+        "workspace": {
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "pausing"
+            }
+          },
+          "revision": 4,
+          "updated_at": 1766403605735
+        }
+      }
+    },
+    {
+      "at": 3611100,
+      "change": {
+        "jobs": [],
+        "operation": {
+          "phase": "paused",
+          "provider_effects": {
+            "timings": {
+              "paused": 1766403611097
+            }
+          },
+          "updated_at": 1766403611097
+        },
+        "workspace": {
+          "next_action_at": 9007199254740991,
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "paused"
+            }
+          },
+          "revision": 5,
+          "state": "paused",
+          "status_code": "paused",
+          "updated_at": 1766403611097
+        }
+      }
+    },
+    {
+      "at": 7338383,
+      "change": {
+        "commands": {
+          "askedAt": 1766407338381,
+          "lastAt": 1766407338381,
+          "queuedAt": 1766407338381
+        },
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766407338373,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407338373
+          }
+        ],
+        "operation": {
+          "action": "resume",
+          "command_id": "task-wake:b4c9e14061c2fd453b36700e3b0da008db2189c711ac629f0f583089164e267d",
+          "created_at": 1766407338373,
+          "operation_id": "id-3",
+          "phase": "waking",
+          "provider_effects": {
+            "sleep": null,
+            "timings": null
+          },
+          "updated_at": 1766407338373
+        },
+        "workspace": {
+          "desired_state": "ready",
+          "last_activity_at": 1766407338381,
+          "next_action_at": 1766407338373,
+          "request_config": {
+            "rustLifecycleOperation": {
+              "action": "resume",
+              "id": "id-3",
+              "phase": "waking",
+              "reason": null
+            }
+          },
+          "revision": 7,
+          "state": "provisioning",
+          "status_code": "resume-waking",
+          "updated_at": 1766407338373
+        }
+      }
+    },
+    {
+      "at": 7338437,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 1,
+            "createdAt": 1766407338373,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407338435
+          }
+        ],
+        "operation": {
+          "provider_effects": {
+            "wake": {
+              "receipt": {
+                "desired": "running",
+                "operationId": "asked",
+                "resourceId": "machine-bob"
+              },
+              "receivedAtMs": 1766407338432,
+              "requestId": "id-4",
+              "state": "accepted",
+              "submittedAtMs": 1766407338430
+            }
+          },
+          "updated_at": 1766407338432
+        }
+      }
+    },
+    {
+      "at": 7343811,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 2,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407343807
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407343803,
+              "code": "runtime_supervisor_resume_unconfirmed",
+              "detail": "runtime_supervisor_resume_unconfirmed",
+              "exitCode": 1
+            }
+          },
+          "revision": 8,
+          "status_code": "cloud_retained_provider_failed",
+          "updated_at": 1766407343811
+        }
+      }
+    },
+    {
+      "at": 7349165,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 3,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407349162
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407349155
+            }
+          },
+          "revision": 9,
+          "updated_at": 1766407349165
+        }
+      }
+    },
+    {
+      "at": 7354517,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 4,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407354514
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407354509
+            }
+          },
+          "revision": 10,
+          "updated_at": 1766407354517
+        }
+      }
+    },
+    {
+      "at": 7359905,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 5,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407359901
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407359896
+            }
+          },
+          "revision": 11,
+          "updated_at": 1766407359905
+        }
+      }
+    },
+    {
+      "at": 7420255,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 6,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407420253
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407420245
+            }
+          },
+          "revision": 12,
+          "updated_at": 1766407420256
+        }
+      }
+    },
+    {
+      "at": 7480622,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 7,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407480618
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407480613
+            }
+          },
+          "revision": 13,
+          "updated_at": 1766407480622
+        }
+      }
+    },
+    {
+      "at": 7540985,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 8,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407540981
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407540975
+            }
+          },
+          "revision": 14,
+          "updated_at": 1766407540984
+        }
+      }
+    },
+    {
+      "at": 7601359,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 9,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407601356
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407601350
+            }
+          },
+          "revision": 15,
+          "updated_at": 1766407601359
+        }
+      }
+    },
+    {
+      "at": 7661732,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 10,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407661727
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407661720
+            }
+          },
+          "revision": 16,
+          "updated_at": 1766407661731
+        }
+      }
+    },
+    {
+      "at": 7722109,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 11,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407722107
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407722102
+            }
+          },
+          "revision": 17,
+          "updated_at": 1766407722109
+        }
+      }
+    },
+    {
+      "at": 7782439,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 12,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407782437
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407782433
+            }
+          },
+          "revision": 18,
+          "updated_at": 1766407782440
+        }
+      }
+    },
+    {
+      "at": 7842777,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 13,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407842773
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407842769
+            }
+          },
+          "revision": 19,
+          "updated_at": 1766407842777
+        }
+      }
+    },
+    {
+      "at": 7903173,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 14,
+            "createdAt": 1766407338373,
+            "error": "cloud_retained_provider_failed",
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407903171
+          }
+        ],
+        "workspace": {
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407903167
+            }
+          },
+          "revision": 20,
+          "updated_at": 1766407903173
+        }
+      }
+    },
+    {
+      "at": 7963529,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 0,
+            "createdAt": 1766407963522,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407963522
+          }
+        ],
+        "operation": {
+          "action": "pause",
+          "command_id": "resume-failed:id-3",
+          "created_at": 1766407963522,
+          "operation_id": "id-5",
+          "phase": "quiesced",
+          "provider_effects": {
+            "wake": null
+          },
+          "updated_at": 1766407963522
+        },
+        "workspace": {
+          "desired_state": "paused",
+          "next_action_at": 1766407963522,
+          "request_config": {
+            "rustLastLaunchFailure": {
+              "at": 1766407963516
+            },
+            "rustLifecycleOperation": {
+              "action": "pause",
+              "id": "id-5",
+              "phase": "quiesced"
+            },
+            "rustResumeFailure": {
+              "at": 1766407963522,
+              "code": "cloud_retained_provider_failed",
+              "operationId": "id-3",
+              "pauseOperationId": "id-5"
+            }
+          },
+          "revision": 21,
+          "state": "pausing",
+          "updated_at": 1766407963522
+        }
+      }
+    },
+    {
+      "at": 7968886,
+      "change": {
+        "jobs": [
+          {
+            "attempts": 1,
+            "createdAt": 1766407963522,
+            "kind": "workspace-lifecycle",
+            "state": "pending",
+            "updatedAt": 1766407968885
+          }
+        ],
+        "operation": {
+          "phase": "pausing",
+          "provider_effects": {
+            "sleep": {
+              "receipt": {
+                "desired": "sleeping",
+                "operationId": "asked",
+                "resourceId": "machine-bob"
+              },
+              "receivedAtMs": 1766407968880,
+              "requestId": "id-6",
+              "state": "accepted",
+              "submittedAtMs": 1766407968876
+            },
+            "timings": {
+              "pausing": 1766407968883
+            }
+          },
+          "updated_at": 1766407968883
+        },
+        "workspace": {
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "pausing"
+            }
+          },
+          "revision": 22,
+          "updated_at": 1766407968883
+        }
+      }
+    },
+    {
+      "at": 7974246,
+      "change": {
+        "jobs": [],
+        "operation": {
+          "phase": "paused",
+          "provider_effects": {
+            "timings": {
+              "paused": 1766407974241
+            }
+          },
+          "updated_at": 1766407974241
+        },
+        "workspace": {
+          "next_action_at": 9007199254740991,
+          "request_config": {
+            "rustLifecycleOperation": {
+              "phase": "paused"
+            }
+          },
+          "revision": 23,
+          "state": "paused",
+          "updated_at": 1766407974241
+        }
+      }
+    },
+    {
+      "at": 7979553,
+      "change": {
+        "commands": {
+          "askedAt": null,
+          "lastAt": 1766407979552,
+          "queuedAt": null
+        }
+      }
+    }
+  ]
+}

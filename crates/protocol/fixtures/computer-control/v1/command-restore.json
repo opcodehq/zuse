@@ -1,0 +1,13 @@
+{
+  "kind": "command",
+  "frame": {
+    "version": 1,
+    "generation": 3,
+    "epoch": 41,
+    "stepId": "step-7f",
+    "command": {
+      "action": "restore",
+      "to": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

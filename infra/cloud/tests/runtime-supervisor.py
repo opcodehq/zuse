@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 
+FIXTURES=Path(__file__).resolve().parents[3]/'crates/protocol/fixtures/computer-control/v1'
 SCRIPT=Path(__file__).resolve().parents[1]/'runtime-supervisor.py'
 spec=importlib.util.spec_from_file_location('runtime_supervisor',SCRIPT)
 helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
@@ -351,6 +352,123 @@ while True:time.sleep(.1)
         third=self.launches()[2]
         self.assertEqual((third['new'],third['retained'],third['token']),(False,'true',None))
         self.assertFalse((self.updates/'rollback.json').exists())
+
+class StandingOrderTest(UpdateWatchdogTest):
+    """The server's order decides what brings the previous version back. Real
+    processes; the launcher stands in for the runtime and does what `behave`
+    says when the new release is installed."""
+    test_root_crash_in_probation_rolls_back_through_the_helper_and_relaunches_once=None
+    def setUp(self):
+        super().setUp()
+        self.launcher.write_text('''#!/usr/bin/env python3
+import json,os,signal,sys,time
+from pathlib import Path
+p=Path(os.environ['ZUSE_USER_DATA']);path=Path(os.environ['ZUSE_RUNTIME_BINARY']);new=b'release new' in path.read_bytes()
+assert os.environ['ZUSE_SUPERVISOR_CONTROLLER_VERSION']=='1'
+with (p/'launches.jsonl').open('a') as out:out.write(json.dumps({'pid':os.getpid(),'new':new})+'\\n')
+(p/'cloud-runtime-identity.json').write_text('{}')
+token=os.environ.get('ZUSE_RUNTIME_BOOT_TOKEN_FILE')
+if token and os.path.exists(token):os.unlink(token)
+def stage(name):
+    meta=path.stat();proof=p/'runtime-updates'/'proof.json';next=proof.with_suffix('.next')
+    next.write_text(json.dumps({'pid':os.getpid(),'executable':'%d:%d'%(meta.st_dev,meta.st_ino),'stage':name,'at':int(time.time()*1000)}));os.replace(next,proof)
+if new:
+    for act in json.loads((p.parent.parent/'behave').read_text()):
+        if act in ('started','waiting-for-server','proven'):stage(act)
+        elif act.startswith('exit:'):sys.exit(int(act[5:]))
+        elif act.startswith('signal:'):os.kill(os.getpid(),int(act[7:]))
+else:stage('proven')
+while True:
+    # An update replaces the running process in place.
+    if not new and (p/'swap-now').exists():(p/'swap-now').unlink();os.execv(sys.argv[0],sys.argv)
+    time.sleep(.02)
+''')
+        self.to=update_tests.sha(self.new);self.previous=update_tests.sha(self.old)
+        self.journal=self.root/'runtime-update';self.journal.mkdir(mode=0o700)
+    def frame(self,step='update-1',epoch=7,generation=2,**order):
+        return dict(version=1,generation=generation,epoch=epoch,stepId=step,command=dict(action='swap',to=self.to,order=dict(
+            dict(previous=self.previous,proofWithinMs=60000,exitsBeforeProof=2,restoreOn=['cannot-exec','launcher-refused','exited-before-proof','no-proof-in-time']),**order)))
+    def command(self,frame):return helper.rpc(self.data,dict(version=1,action='control',frame=frame))
+    def facts(self):return helper.rpc(self.data,{'version':1,'action':'facts'})
+    def swap(self,*behave,**order):
+        """Starts the old release, hands over the order and swaps in place."""
+        (self.root/'behave').write_text(json.dumps(behave))
+        self.serve('owned');self.launch();self.wait_for(lambda:self.facts()['runtime']['state']=='running')
+        self.assertEqual(self.command(self.frame(**order)),dict(version=1,stepId='update-1',status='accepted'))
+        (self.journal/'previous').write_bytes(self.old)
+        (self.journal/'journal.json').write_text(json.dumps(dict(version=1,phase='swapped',updateId='update-1',sha256=self.to,previousSha256=self.previous,updatedAt=1)))
+        fresh=self.bin/'.next';fresh.write_bytes(self.new);fresh.chmod(0o755);os.replace(fresh,self.binary)
+        (self.data/'swap-now').touch()
+    def outcome(self):return self.facts()['swap']['outcome']
+    def new_starts(self):return [one['new'] for one in self.launches()]
+    def assert_restored(self,because,starts):
+        self.wait_for(lambda:self.outcome()=='restored')
+        self.wait_for(lambda:self.facts()['runtime']['state']=='running')
+        facts=self.facts();self.assertEqual(facts['swap'],dict(stepId='update-1',to=self.to,previous=self.previous,outcome='restored',restoredBecause=because))
+        self.assertEqual((facts['runtime']['sha256'],facts['epoch'],facts['generation']),(self.previous,7,2))
+        self.assertEqual(self.binary.read_bytes(),self.old);self.assertEqual(self.new_starts(),[False]+[True]*starts+[False])
+    def assert_kept(self,starts):
+        self.wait_for(lambda:self.new_starts().count(True)>=starts)
+        self.assertEqual(self.binary.read_bytes(),self.new);self.assertFalse((self.data/'cloud-runtime-supervisor-update-rollbacks.json').exists())
+
+    def test_a_binary_that_cannot_run_is_replaced_at_once(self):
+        self.swap('exit:126');self.assert_restored('cannot-exec',1)
+    def test_a_release_the_launcher_refuses_is_replaced_at_once(self):
+        self.swap('exit:1');self.assert_restored('launcher-refused',1)
+    def test_one_exit_before_the_proof_is_started_again_and_two_are_the_version(self):
+        self.swap('started','exit:1');self.assert_restored('exited-before-proof',2)
+    def test_a_crash_before_the_proof_counts_as_an_exit(self):
+        self.swap('started','signal:11',exitsBeforeProof=1);self.assert_restored('exited-before-proof',1)
+    def test_a_version_that_goes_silent_is_replaced_when_its_time_is_up(self):
+        self.swap('started',proofWithinMs=1000);self.assert_restored('no-proof-in-time',1)
+    def test_a_killed_version_is_started_again_and_never_replaced(self):
+        self.swap('started','signal:9',exitsBeforeProof=1);self.assert_kept(2)
+        self.assertEqual(self.outcome(),'in-progress')
+    def test_a_server_that_cannot_be_reached_never_replaces_a_version(self):
+        self.swap('started','waiting-for-server',proofWithinMs=500);time.sleep(3);self.assert_kept(1)
+        self.assertEqual((self.outcome(),self.facts()['runtime']['state']),('in-progress','starting'))
+    def test_a_version_that_gives_up_on_the_server_is_started_again_and_never_replaced(self):
+        self.swap('started','waiting-for-server','exit:1',exitsBeforeProof=1);self.assert_kept(2)
+    def test_a_stop_on_request_is_not_counted(self):
+        self.swap('started','exit:0',exitsBeforeProof=1)
+        self.wait_for(lambda:self.facts()['runtime']['state']=='exited');time.sleep(1.5);self.assert_kept(1)
+        self.assertEqual(self.facts()['runtime']['exit'],{'code':0})
+    def test_a_reason_the_order_does_not_name_does_not_replace(self):
+        self.swap('exit:126',restoreOn=['no-proof-in-time']);self.assert_kept(2)
+    def test_a_version_that_proved_itself_stays_whatever_happens_later(self):
+        self.swap('started','proven');self.wait_for(lambda:self.outcome()=='proven')
+        facts=self.facts()['runtime'];self.assertEqual((facts['state'],facts['sha256'],facts['startsThisBoot']),('running',self.to,1));self.assertGreater(facts['localProofAt'],0)
+        # The runtime commits its own journal when it is up.
+        entry=json.loads((self.journal/'journal.json').read_text());(self.journal/'journal.json').write_text(json.dumps(dict(entry,phase='committed')))
+        os.kill(self.alive_pid(),signal.SIGKILL);self.assert_kept(2);self.assertEqual(self.outcome(),'proven')
+        # The same order again is answered from the record.
+        self.assertEqual(self.command(self.frame())['status'],'done')
+    def test_a_restarted_supervisor_keeps_the_order_and_its_count(self):
+        self.swap('started','exit:1');self.wait_for(lambda:json.loads((self.updates/'order.json').read_text())['exits']==1)
+        first=json.loads((self.updates/'order.json').read_text())['supervisorNonce']
+        self.server.terminate();self.server.wait(timeout=8);self.server.stderr.close();self.serve('owned')
+        self.assertNotEqual(json.loads((self.updates/'order.json').read_text())['supervisorNonce'],first)
+        self.wait_for(lambda:self.outcome()=='restored');self.assertEqual(self.new_starts().count(True),2)
+    def test_commands_are_fenced_idempotent_and_answered_in_the_shared_words(self):
+        self.serve('owned')
+        refused=lambda frame:(lambda reply:(self.assertEqual(reply['status'],'refused'),reply['code'])[1])(self.command(frame))
+        self.assertEqual(refused(self.frame()),'runtime_supervisor_fenced')
+        self.launch()
+        self.assertEqual(refused(self.frame(generation=3)),'runtime_supervisor_fenced')
+        self.assertEqual(refused(self.frame(restoreOn=['killed'])),'computer_control_order_invalid')
+        self.assertEqual(self.command(self.frame())['status'],'accepted');self.assertEqual(self.command(self.frame())['status'],'accepted')
+        self.assertEqual(refused(self.frame(exitsBeforeProof=1)),'runtime_supervisor_operation_conflict')
+        self.assertEqual(refused(self.frame(step='late',epoch=6)),'runtime_supervisor_fenced')
+        for command in (dict(action='stop',full=True),dict(action='restore',to=self.previous)):
+            self.assertEqual(refused(dict(self.frame(step='other'),command=command)),'computer_control_action_not_served')
+        with self.assertRaises(helper.Rejected):self.command(dict(self.frame(),stepId='no such id'))
+        self.assertEqual(self.command(self.frame(step='update-2',epoch=8))['status'],'accepted')
+        facts=self.facts();self.assertEqual((facts['epoch'],facts['swap']['stepId'],facts['swap']['outcome']),(8,'update-2','in-progress'))
+        # Every name is one the server's reader knows.
+        known=[json.loads(path.read_text())['frame'] for path in FIXTURES.glob('facts-*.json')]
+        for part in (lambda f:f,lambda f:f['runtime'],lambda f:f.get('swap',{})):
+            self.assertLessEqual(set(part(facts)),set().union(*(part(one) for one in known)))
+        self.assertEqual(helper.rpc(self.data,{'version':1,'action':'ping'})['controllerVersion'],1)
 
 class RelaunchBoundsTest(unittest.TestCase):
     """A runtime that keeps dying (fenced, broken) is left to the server."""

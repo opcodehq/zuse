@@ -920,3 +920,121 @@ async fn a_newer_target_withdraws_the_staged_older_release_from_the_swap() {
     task.await.unwrap();
     server.abort();
 }
+
+/// A supervisor that runs now, holding an order for `to`.
+fn ordered(config: &Config, to: &str, outcome: &str, nonce: &str) {
+    write_json(
+        &config.data.join(".runtime-supervision/supervisor.json"),
+        &serde_json::json!({"version":1,"bootNonce":"now","residentPid":1}),
+    )
+    .unwrap();
+    write_json(
+        &config.root().join("order.json"),
+        &serde_json::json!({"frame":{"command":{"action":"swap","to":to}},"outcome":outcome,"supervisorNonce":nonce}),
+    )
+    .unwrap();
+}
+
+/// With an order the supervisor alone brings the previous version back: a
+/// second start and a failed one leave the new version in place (UPD-25).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runtime_with_a_standing_order_never_restores_the_previous_version_itself() {
+    let f = owned();
+    let (old, new) = (runtime_script("v1"), runtime_script("v2"));
+    write_executable(&f.config.binary, &old);
+    let staged = stage_bytes(&f.config, "update-1", &new);
+    let Layout::Owned { journal } = f.config.layout.clone() else {
+        unreachable!()
+    };
+    swap::prepare_owned(&f.config, &journal, &staged, &sha(&old)).unwrap();
+    swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false).unwrap();
+    ordered(&f.config, &sha(&new), "in-progress", "now");
+    for _ in 0..3 {
+        let next = swap::cold_boot(&f.config, &sha(&new), Duration::ZERO).unwrap();
+        assert_eq!(next, None);
+    }
+    assert_eq!(swap::rollback_with(&f.config, &sha(&new)).unwrap(), None);
+    assert_eq!(std::fs::read(&f.config.binary).unwrap(), new);
+    // An order that is settled, for another version, or left behind by a
+    // supervisor that is gone does not count: the runtime looks after itself.
+    for (to, outcome, nonce) in [
+        (sha(&new), "restored", "now"),
+        (sha(&old), "in-progress", "now"),
+        (sha(&new), "in-progress", "before"),
+    ] {
+        ordered(&f.config, &to, outcome, nonce);
+        assert!(!super::order::governs(&f.config, &sha(&new)));
+    }
+    assert_eq!(
+        swap::cold_boot(&f.config, &sha(&new), Duration::ZERO).unwrap(),
+        Some(f.config.binary.clone())
+    );
+    assert_eq!(std::fs::read(&f.config.binary).unwrap(), old);
+}
+
+#[test]
+fn a_root_installed_release_with_an_order_is_left_to_the_supervisor() {
+    let f = root_committed(b"new");
+    let new = sha(b"new");
+    ordered(&f.config, &new, "in-progress", "now");
+    for _ in 0..3 {
+        let next = swap::cold_boot(&f.config, &new, Duration::ZERO).unwrap();
+        assert_eq!(next, None);
+    }
+    assert!(!swap::rollback_path(&f.config).exists());
+}
+
+/// The frame on the socket is the shared example the supervisor's own tests
+/// read (infra/cloud/tests/computer-control.py).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_order_reaches_the_supervisor_as_the_shared_example() {
+    use std::io::{BufRead, Write};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let example: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("crates/protocol/fixtures/computer-control/v1/command-swap.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    let frame = zuse_protocol::computer_control::parse_command(&example["frame"]).unwrap();
+    let (to, from) = ("b".repeat(64), "a".repeat(64));
+    let dir = tempfile::tempdir().unwrap();
+    let hand =
+        |id: &str, to: &str, from: &str| super::order::hand_over(dir.path(), &frame, id, to, from);
+    // Nobody listens: the update goes ahead without an order.
+    assert!(!hand(&frame.step_id, &to, &from));
+    std::fs::create_dir(dir.path().join(".runtime-supervision")).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(
+        dir.path().join(".runtime-supervision/control.sock"),
+    )
+    .unwrap();
+    // Another update, another target, another running version: not sent.
+    assert!(!hand("other", &to, &from));
+    assert!(!hand(&frame.step_id, &from, &from));
+    assert!(!hand(&frame.step_id, &to, &to));
+    let supervisor = std::thread::spawn(move || {
+        let mut asked = vec![];
+        for status in ["accepted", "refused"] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            asked.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+            writeln!(
+                stream,
+                r#"{{"version":1,"stepId":"s","status":"{status}"}}"#
+            )
+            .unwrap();
+        }
+        asked
+    });
+    assert!(hand(&frame.step_id, &to, &from));
+    assert!(!hand(&frame.step_id, &to, &from));
+    let asked = supervisor.join().unwrap();
+    assert_eq!(
+        asked[0],
+        serde_json::json!({"version":1,"action":"control","frame":example["frame"]})
+    );
+}
