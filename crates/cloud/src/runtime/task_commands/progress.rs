@@ -246,8 +246,8 @@ impl RuntimeControl {
         // keeps them here too: only one that finished or was stopped is done
         // with them. A command that ends without starting only stops holding
         // its files.
-        let may_repeat = self.message_parts.on(messages::Part::Retries)
-            && existing["message_id"].is_string();
+        let may_repeat =
+            self.message_parts.on(messages::Part::Retries) && existing["message_id"].is_string();
         let started = matches!(
             existing["state"].as_str(),
             Some("running" | "waiting-input")

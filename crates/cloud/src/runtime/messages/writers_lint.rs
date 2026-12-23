@@ -178,7 +178,7 @@ fn each_message_transition_has_exactly_one_writer() {
         // The computer's answer and its reports carry the state they name.
         ("execution", "?", &["delivered_tx", "report_tx"]),
         ("execution", "outcome-unknown", &["INTERRUPTED"]),
-        ("execution", "failed", &["lost_tx"]),
+        ("execution", "failed", &["lost_tx", "unsendable_tx"]),
     ];
     let expected: BTreeMap<(&str, String), BTreeSet<String>> = expected
         .iter()
