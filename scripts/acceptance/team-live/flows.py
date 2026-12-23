@@ -30,7 +30,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import checks  # noqa: E402
-from launch import API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, prepare_database, wait_http  # noqa: E402
+from launch import (API, BIN, DIRECTORY, PORT, PROFILE, ROOT, STATE, database_running,  # noqa: E402
+                    prepare_database, stop_database, wait_http)
 from services import CHAT_APP, WORKSPACE  # noqa: E402
 
 OWNER = "alice"
@@ -563,13 +564,20 @@ def main():
     for binary in ("zuse-cloud-api", "zuse-cli", "zuse-cloud-runtime"):
         if not (BIN / binary).is_file():
             raise SystemExit(f"{BIN / binary} is missing: build the stack first (scripts/fast-flows.sh does)")
-    if args.stacks > 1 and not args.seed_only and not args.keep:
-        rows = run_stacks(share_out(flows, args.stacks), args.attempts)
-        rows.sort(key=lambda row: flows.index(row[0]))
-    else:
-        rows = run_here(flows, args, timings)
-        if rows is None:
-            return 0
+    # The database server this run starts ends with it, so the next run on
+    # this machine finds its port free.
+    ours = not database_running()
+    try:
+        if args.stacks > 1 and not args.seed_only and not args.keep:
+            rows = run_stacks(share_out(flows, args.stacks), args.attempts)
+            rows.sort(key=lambda row: flows.index(row[0]))
+        else:
+            rows = run_here(flows, args, timings)
+            if rows is None:
+                return 0
+    finally:
+        if ours and not args.keep:
+            stop_database()
     failed = any(row[2] in ("failed", "infra") for row in rows)
     if args.rows:
         args.rows.write_text(json.dumps(rows))
