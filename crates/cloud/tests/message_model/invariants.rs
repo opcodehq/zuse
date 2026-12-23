@@ -576,13 +576,15 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             }
         }
     }
-    // I7, second half: files of messages that are done are released.
+    // I7, second half: the files of a message that finished are released.
+    // Those of a cancelled or dismissed message are kept until their age:
+    // the next message that names them may still need them.
     for (id, known) in &world.model.known {
         let (Some(file), Some(seen)) = (&known.file, snapshot.messages.get(id)) else {
             continue;
         };
         if done_with_files(seen)
-            && seen.state != S::Cancelled
+            && seen.state == S::Finished
             && (snapshot.files.get(file).map(String::as_str) == Some("ready")
                 || world.objects.holds(file))
         {

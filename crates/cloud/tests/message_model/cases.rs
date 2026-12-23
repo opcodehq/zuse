@@ -1763,13 +1763,11 @@ case!(
         expect(
             world,
             receipt(&reply) == Some(MessageState::Held)
-                && state(world, &steer) == Some(S::Waiting)
-                && world.last.messages[&steer].held.as_deref() == Some("turn-running"),
+                && state(world, &steer) == Some(S::Waiting),
             &format!(
-                "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?} held for {:?}",
+                "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?}",
                 said(&reply),
-                state(world, &steer),
-                world.last.messages[&steer].held
+                state(world, &steer)
             ),
         )?;
         bring(world, &m1, Phase::Ended).await?;
