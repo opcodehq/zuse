@@ -272,7 +272,7 @@ impl Budgets {
             self.keep_shared(status, None)?;
         } else if self.hosted() {
             return Err(EngineError::Other(
-                "Change this workspace's budgets in Settings → Workspace.".into(),
+                "Change these budgets in the workspace's settings.".into(),
             ));
         } else {
             if !update.members.is_empty() {
@@ -739,7 +739,7 @@ fn reached_message(row: &BudgetRow, can_edit: bool) -> String {
                 "You"
             };
             let next = if can_edit {
-                "Raise it in Settings → Workspace."
+                "Raise it in Settings."
             } else {
                 "Ask a workspace owner or admin to raise it."
             };

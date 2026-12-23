@@ -31,8 +31,10 @@ function Budgets(props: { status: BudgetStatus }) {
   const dirty = () => headDirty() || draft.member !== null;
   const members = createMemo(() => {
     if (props.status.local) return [];
-    const roster = team.team?.billingMembers ?? (team.team?.members ?? []).filter(row => !row.status || row.status === "active");
     const byId = new Map(props.status.members.map(row => [row.id!, row]));
+    const roster = team.team?.billingMembers ?? team.team?.members?.filter(row => !row.status || row.status === "active");
+    // Without the roster, the status names every member itself.
+    if (!roster) return props.status.members.map(row => ({ id: row.id!, name: row.name ?? "Member", row }));
     return roster.map(row => ({ id: row.id, name: memberName(row), row: byId.get(row.id) ?? { scope: "member", id: row.id, spentMicros: 0, atLimit: "pause" } satisfies BudgetRow as BudgetRow }));
   });
   const edit = (id: string, row: BudgetRow) => setDraft(d => { d.member = id; d.memberTyped = asText(row.limitMicros); d.memberAtLimit = typeof row.limitMicros === "number" ? row.atLimit : "pause"; d.error = null; });

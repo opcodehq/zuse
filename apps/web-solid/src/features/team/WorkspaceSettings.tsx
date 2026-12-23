@@ -52,7 +52,6 @@ export function WorkspaceSettings() {
         <Switch fallback={<Page onOpen={setOpen} />}>
           <Match when={!signedIn()}>
             <div class="pc-card"><Blank title="Sign in to use workspaces" body="Workspaces share repositories, agents and billing with your team. Sign in from General to create or join one." /></div>
-            <BudgetSettings />
           </Match>
           <Match when={!team.loaded}>
             <div class="pc-card"><Blank title="Loading your workspace" body="Checking your workspaces and invitations…" /></div>
@@ -109,7 +108,6 @@ function Page(props: { onOpen: (open: Open) => void }) {
           <Show when={canBill(role())}><BudgetSettings /><LimitsSection /></Show>
         </Show>
       </Show>
-      <Show when={!inTeam()}><BudgetSettings /></Show>
       <Workspaces onCreate={() => props.onOpen("create")} />
       <Show when={inTeam() && team.team}><Departure /></Show>
     </>

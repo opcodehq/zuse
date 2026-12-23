@@ -1,5 +1,6 @@
 // General: account, language, theme, notifications, thread naming, worktrees and the engine version
 // (crates/ui/src/settings/general.rs and the groups shortcuts.rs composes around it).
+import { BudgetSettings } from "@/features/budgets/Settings";
 import { useUsageResume } from "@/features/composer/usageResume";
 import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
@@ -40,6 +41,7 @@ export function General() {
         {/* These are kept on a computer, which the hosted app doesn't have. */}
         <Show when={!hostedBrowser()}>
           <UsageResume />
+          <BudgetSettings />
           <ThreadNaming />
           <Worktrees />
           <About />

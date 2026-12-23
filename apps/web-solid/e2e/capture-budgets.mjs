@@ -91,8 +91,12 @@ async function local() {
     await engine.rpc("Mutate", { op: "createSpace", spaceId: "shop", deviceId, path: project, name: "storefront", gitDetected: true });
     await engine.rpc("Mutate", { op: "createChat", chatId: "tax", spaceId: "shop", branch: "main", config });
     await engine.rpc("Mutate", { op: "renameChat", chatId: "tax", title: "Tax on gift cards" });
-    const leaveSettings = async () => { if (await page.eval(`window.__zuse.view.route.kind`) === "settings") await press("Close settings"); };
-    const budgetSettings = async () => { await press("Settings"); await page.waitFor(`!!document.querySelector('#settings-tab-workspace')`); await page.press("#settings-tab-workspace"); };
+    const leaveSettings = async () => {
+      if (await page.eval(`window.__zuse.view.route.kind`) !== "settings") return;
+      await press("Back to app");
+      await page.waitFor(`window.__zuse.view.route.kind !== "settings"`);
+    };
+    const budgetSettings = async () => { await press("Settings"); await page.waitFor(`!!document.querySelector('#settings-tab-general')`); await page.press("#settings-tab-general"); };
     const open = async () => {
       await leaveSettings();
       await page.waitFor(`!!document.querySelector('.sb-row[data-chat-id="tax"] .sb-row-open')`);
@@ -114,6 +118,8 @@ async function local() {
     await press("Usage limits");
     await press("Full usage");
     await says("Plan limits", 60000);
+    await press("Refresh usage");
+    await says("$7.40");
     await silent("Budgets", "Usage");
     await shot("local-no-budget");
 
@@ -218,7 +224,7 @@ async function workspace() {
   const group = `document.querySelector('[aria-label="Workspace budget"]').closest('section, [role=region]')`;
   try {
     await page.waitFor("!!window.fixture", 60000);
-    await page.eval(`(() => { fixture.start({}); fixture.theme("dark"); })()`);
+    await page.eval(`(() => { fixture.start({}); fixture.theme("light"); })()`);
     await says("Ada Lovelace");
     await page.waitFor(`document.querySelectorAll('[aria-label^="Budget options"]').length === 3`);
     await type("Workspace budget", "200");
@@ -255,9 +261,9 @@ async function workspace() {
     await page.waitFor(`document.querySelectorAll('.us-budget').length === 3`);
     await reveal(`document.querySelector('.us-budgets')`);
     await shot("usage-workspace-and-members");
-    await page.eval(`fixture.theme("light")`);
-    await shot("usage-light");
-    await page.eval(`(() => { fixture.show("workspace"); fixture.theme("dark"); })()`);
+    await page.eval(`fixture.theme("dark")`);
+    await shot("usage-dark");
+    await page.eval(`(() => { fixture.show("workspace"); fixture.theme("light"); })()`);
 
     // A developer sees their own numbers and no controls.
     await page.eval(`fixture.start({ role: "developer" })`);
@@ -277,7 +283,7 @@ async function workspace() {
 const parts = process.argv.slice(2);
 try {
   if (!parts.length || parts.includes("local")) await local();
-  if (!parts.length || parts.includes("workspace")) { count = Math.max(count, 8); await workspace(); }
+  if (!parts.length || parts.includes("workspace")) await workspace();
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
