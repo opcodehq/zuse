@@ -418,6 +418,12 @@ pub struct Progress {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub error_code: Option<String>,
+    /// Whether this attempt has done anything yet: true from its first tool
+    /// call or first output on, false until then. A runtime from before this
+    /// field sends none, which reads as acted: the server retries a lost
+    /// attempt by itself only when it provably did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<bool>,
 }
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.

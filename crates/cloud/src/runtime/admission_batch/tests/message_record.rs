@@ -946,6 +946,7 @@ async fn progress(
         state,
         turn_id: None,
         error_code: code.map(str::to_owned),
+        acted: None,
     };
     f.control
         .task_command_progress(WS, "runtime-fixture", &report, now)

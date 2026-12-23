@@ -209,6 +209,7 @@ async fn report(
                 state,
                 turn_id: None,
                 error_code: None,
+                acted: None,
             },
             now,
         )
