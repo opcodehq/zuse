@@ -56,3 +56,5 @@ test-group = 'mermaid-corpus'
 # The message model prints a failing seed to replay: a retry would hide it.
 filter = 'package(zuse-cloud) & test(message_model)'
 retries = 0
+# Hundreds of seeded runs each: minutes, by design.
+slow-timeout = { period = "60s", terminate-after = 10 }
