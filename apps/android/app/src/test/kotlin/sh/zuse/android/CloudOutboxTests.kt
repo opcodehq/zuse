@@ -377,8 +377,9 @@ class CloudOutboxTests {
         assertEquals("join-turn", steer.text("intent"))
         assertEquals("haiku", steer.field("settings").text("model"))
         // And nothing says it waits, or why.
+        until("shows it as sent") { model.sendingMessages.isEmpty() }
         assertNull(model.error)
-        assertTrue(model.refusedMessages.isEmpty() && model.sendingMessages.isEmpty())
+        assertTrue(model.refusedMessages.isEmpty())
         // In any other chat it waits for the turn to end, as before.
         model.interns.interns = emptyList()
         model.activeTurnId = "turn-1"
