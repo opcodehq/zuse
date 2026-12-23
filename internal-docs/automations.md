@@ -23,6 +23,10 @@ execution). Unsaved changes ask before discarding; ⌘/Ctrl+Enter saves. Runs op
 a history sheet with status, source, time, duration, Cancel and Open. Describe and
 Suggest open an ordinary new chat in the project: Describe prefills "Create an automation that " for you to finish, Suggest sends a short request. The automation MCP tool descriptions tell the agent to read the catalog first, save new rules disabled and ask before enabling. Switches use the send key's olive dither texture.
 
+The web app has the same page for projects on the computer it is connected to, with
+the editor as a dialog and history as another. It leaves out More options, Describe
+and Suggest; saved values for those are kept.
+
 Settings the PR exposed but this contract does not store are omitted: MCP server
 selection, metadata/agent drafts, child sessions, run-as, network access and the
 cloud fallback switch; spend limit reads "Unavailable in this environment."
@@ -257,6 +261,14 @@ cargo test -p zuse-engine --test automations
 cargo test -p zuse-cloud-runtime --features engine automations::tests
 cargo check -p zuse-cli -p zuse-cloud-api -p zuse-cloud-guest
 cargo check -p zuse-ui
+```
+
+Issue triggers end to end, in the web app against local fake trackers (from
+`apps/web-solid`):
+
+```sh
+cargo build -p zuse-cli --features zuse-cli/local-acceptance,zuse-engine/test-support
+node e2e/capture-intake.mjs
 ```
 
 Cloud integration tests are opt-in and require a disposable localhost Postgres

@@ -37,12 +37,6 @@ pub enum TrackerError {
     #[error("Couldn't reach {name}. {1}", name = .0.name())]
     Unavailable(IssueTracker, String),
 }
-impl TrackerError {
-    /// Whether asking again later may work without anybody acting.
-    pub fn passing(&self) -> bool {
-        matches!(self, Self::Unavailable(..))
-    }
-}
 type Result<T> = std::result::Result<T, TrackerError>;
 
 struct Site {
