@@ -1,6 +1,9 @@
 // Sets up single sign-on for a workspace, requires it, and reads the audit log, photographing each step.
 // The web app, the engines and the cloud API are the real builds. The directory (WorkOS) is the local
 // stand-in of scripts/acceptance/team-live, so no identity provider is contacted.
+// The Workspace page is part of the hosted layout, which a local engine doesn't offer, so the session
+// check's answer is changed to say this is the hosted app. Its sign-in needs the hosted server, so the
+// script starts that one request on the engine itself.
 // Needs zuse-cloud-api, zuse-cli and zuse-cloud-guest built with `local-acceptance`, and PostgreSQL.
 // Run: node e2e/capture-sso-audit.mjs   (ZUSE_PREVIEW_OUT sets the folder)
 import assert from "node:assert/strict";
@@ -37,8 +40,10 @@ async function person(name, { browser = true } = {}) {
   const engine = await startEngine({
     assets,
     env: {
-      ZUSE_API_URL: API, ZUSE_CLOUD_API_URL: API, ZUSE_WORKOS_API_BASE: DIRECTORY, ZUSE_WORKOS_CLIENT_ID: "client_team_live",
-      ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP: "1", DO_NOT_TRACK: "1", NO_PROXY: "127.0.0.1",
+      ZUSE_API_URL: API, ZUSE_CLOUD_API_URL: API, ZUSE_LOCAL_DIRECTORY_ORIGIN: DIRECTORY, ZUSE_WORKOS_CLIENT_ID: "client_team_live",
+      ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP: "1", DO_NOT_TRACK: "1",
+      // Nothing here may reach a real service, whatever else is misconfigured.
+      NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1", HTTPS_PROXY: "http://127.0.0.1:1", HTTP_PROXY: "http://127.0.0.1:1", https_proxy: "http://127.0.0.1:1", http_proxy: "http://127.0.0.1:1",
     },
     prepare: profile => {
       mkdirSync(join(profile, "account"), { recursive: true });
@@ -48,7 +53,16 @@ async function person(name, { browser = true } = {}) {
   const me = { name, engine };
   open.push(me);
   if (!browser) return me;
-  const page = (me.page = await openBrowser(engine.url));
+  // A page is bound to the workspace it connected in, so the shared one is opened first.
+  await until("the workspace", async () => {
+    const account = await engine.rpc("CloudAccountStatus");
+    if (account.orgId === ORG) return true;
+    await engine.rpc("SelectOrg", { organizationId: ORG });
+  });
+  const page = (me.page = await openBrowser("about:blank"));
+  page.on("Fetch.requestPaused", ({ requestId }) => void page.call("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify({ controllerReady: true })).toString("base64") }));
+  await page.call("Fetch.enable", { patterns: [{ urlPattern: "*/api/session/check" }] });
+  await page.goto(engine.url);
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`, 60_000);
   Object.assign(me, {
     has: text => page.waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`, 30_000),
@@ -58,22 +72,23 @@ async function person(name, { browser = true } = {}) {
       await page.eval(`${find}.click()`);
     },
     security: `document.querySelector('section[aria-label="Security"]')`,
-    shot: async (file, theme = "dark") => {
+    shot: async (file, theme = "light") => {
       await page.eval(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
       await page.eval(`document.querySelector('section[aria-label="Security"]')?.scrollIntoView({ block: "center" })`);
       await sleep(400);
       await page.screenshot(join(out, `${file}.png`));
       console.log("captured", file);
     },
-    /** The browser half of the sign-in the app just started: the person signs in, and the engine hears back. */
-    finishSignIn: async () => {
-      const url = await until("the sign-in link", () => page.eval("window.__zuse.state.account?.login?.url ?? null"));
+    /** Sign in again through the workspace's identity provider: the person signs in, and the engine hears back. */
+    signInThroughProvider: async () => {
+      const { url } = await engine.rpc("CloudAccountSignIn", { browser: true, organizationId: ORG });
       assert.equal(new URL(url).searchParams.get("organization_id"), ORG);
       const answer = await fetch(`${url}&account=${name}`, { headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" } });
       assert.equal(answer.status, 200, await answer.text());
       await page.waitFor("!window.__zuse.state.account?.login", 30_000);
     },
-    back: () => page.eval("window.dispatchEvent(new Event('focus'))"),
+    /** Back to this tab from the one setup opened in. */
+    back: async () => { await page.call("Page.bringToFront"); await page.waitFor("document.visibilityState === 'visible'"); await page.eval("window.dispatchEvent(new Event('focus'))"); },
   });
   return me;
 }
@@ -134,10 +149,12 @@ try {
   await eli.press("Require single sign-on");
   await eli.has("Require single sign-on?");
   await eli.shot("06-require-sso-warning");
-  await eli.press("sign in with single sign-on");
-  await eli.finishSignIn();
+  await eli.signInThroughProvider();
   await eli.back();
   await eli.page.waitFor(`!document.body.innerText.includes("You're not signed in with single sign-on yourself")`, 30_000);
+  // The new session reopens the page, so the switch is pressed again.
+  if (!(await eli.page.eval("!!document.querySelector('[role=dialog]')"))) await eli.press("Require single sign-on", eli.security);
+  await eli.page.waitFor("!!document.querySelector('[role=dialog]')");
   await eli.press("Require single sign-on", "document.querySelector('[role=dialog]')");
   await eli.has("Owners can always open these settings.");
   await eli.press("Let people on your domains join");
@@ -149,8 +166,7 @@ try {
   await settings(dana);
   await dana.has("Team Live requires single sign-on");
   await dana.shot("08-member-must-sign-in");
-  await dana.press("Continue with single sign-on");
-  await dana.finishSignIn();
+  await dana.signInThroughProvider();
   await dana.page.waitFor(`document.querySelector('.ws-head h2')?.textContent === "Team Live"`, 60_000);
   await dana.has("Owners and admins manage who's in this workspace");
   assert.equal(await dana.page.eval(`!!${dana.security}`), false, "a developer never sees Security");
@@ -203,7 +219,7 @@ try {
 
   await alice.press("Back to workspace settings");
   await alice.has("Owners can always open these settings.");
-  await alice.shot("13-security-light", "light");
+  await alice.shot("13-security-dark", "dark");
   for (const { name, page } of open) assert.deepEqual((page?.errors ?? []).filter(text => !/Failed to load resource/.test(text)), [], name);
 } catch (error) {
   const last = open.at(-1);

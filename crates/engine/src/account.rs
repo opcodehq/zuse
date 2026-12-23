@@ -1712,6 +1712,10 @@ mod tests {
         );
         assert_eq!(query["state"], state);
         assert!(!progress.url.contains(&verifier));
+        // Through a workspace's identity provider, in the hosted app.
+        let through = second.hosted_sign_in(Some("org_acme")).unwrap();
+        assert!(through.url.contains("organization_id=org_acme"));
+        assert!(!through.url.contains("provider="));
         assert!(second.hosted_callback("code", &state).await.is_err());
         assert!(first.hosted_callback("code", "wrong-state").await.is_err());
         assert!(lock(&first.0.hosted_login).is_some());
