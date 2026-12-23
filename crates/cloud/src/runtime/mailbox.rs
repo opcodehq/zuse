@@ -818,6 +818,18 @@ pub(super) async fn settings_revision(
     mailbox(tx, id).await?;
     next_revision(tx, id).await
 }
+/// A turn of this conversation ended. A run sealed while it was going could
+/// not be leased; the change ends the computer's waiting poll so it asks now,
+/// not at its next minute.
+pub(super) async fn lane_freed_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    session: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND lane='task-execution:'||$2 AND state IN ('accepted','waiting-for-runtime'))")
+        .bind(id).bind(session).execute(&mut **tx).await?;
+    Ok(())
+}
 async fn next_revision(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<i64, ApiError> {
     Ok(sqlx::query_scalar("UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1 RETURNING revision").bind(id).fetch_one(&mut **tx).await?)
 }

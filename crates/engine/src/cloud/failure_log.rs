@@ -121,9 +121,19 @@ pub(crate) fn transport_failure(
     tracing::warn!(method = %verb, route, stage, repeats, error = %chain(error), "cloud request unreachable");
 }
 
+/// The call belonged to an account or workspace that is no longer open. Its
+/// caller is gone with it: a normal end of every switch, not a failure.
+fn superseded(error: &anyhow::Error) -> bool {
+    reason(error).starts_with("Your account changed")
+}
+
 /// A cloud RPC the app called failed; logs `method` with the full cause and
 /// returns the RPC error the app sees (unchanged).
 pub(crate) fn rpc_failure(method: &str, error: anyhow::Error) -> zuse_rpc::RpcError {
+    if superseded(&error) {
+        tracing::debug!(method, "cloud rpc ended with its workspace");
+        return super::rpc_error(error);
+    }
     let key = format!("rpc {method} {}", reason(&error));
     if let Some(repeats) = throttle().admit(&key) {
         tracing::warn!(method, repeats, reason = %reason(&error), error = %format!("{error:#}"), "cloud rpc failed");
@@ -134,6 +144,14 @@ pub(crate) fn rpc_failure(method: &str, error: anyhow::Error) -> zuse_rpc::RpcEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_from_the_workspace_before_a_switch_is_not_a_failure() {
+        assert!(superseded(&anyhow::anyhow!(
+            "Your account changed. Reopen this view."
+        )));
+        assert!(!superseded(&anyhow::anyhow!("The computer is offline.")));
+    }
 
     #[test]
     fn the_same_failure_logs_once_a_minute_with_its_repeats() {

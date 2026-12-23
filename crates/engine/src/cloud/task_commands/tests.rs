@@ -530,3 +530,71 @@ fn a_failure_reads_as_one_short_sentence() {
     let coded = action_failure_message("x", "http 500 boom");
     assert_eq!(coded.matches('(').count(), 1, "{coded}");
 }
+
+/// 2026-12-22, prod, desktop 0.29.3: no image could be sent in a cloud
+/// Intern's chat. The sent bubble's thumbnail read was refused while the file
+/// uploaded, and any refused call forgot every file staged for that computer,
+/// so the commit always answered "Attachment staging expired".
+#[tokio::test]
+async fn a_refused_call_leaves_an_upload_in_flight_alone() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use base64::engine::general_purpose::STANDARD;
+    let app = Router::new()
+        .route("/v1/cloud/workspaces/workspace-a", get(|| async {
+            Json(json!({"workspaceId":"workspace-a","state":"ready","commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2}))
+        }))
+        .route("/v1/cloud/workspaces/workspace-a/assets/chunks", post(|| async { Json(json!({})) }))
+        .route("/v1/cloud/workspaces/workspace-a/assets/commit", post(|Json(body): Json<Value>| async move {
+            Json(json!({"asset":{"assetId":"asset-a","mimeType":body["mimeType"],"originalName":body["originalName"],
+                "sizeBytes":body["sizeBytes"],"sha256":body["sha256"]}}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut config = crate::auth::AuthConfig::new(&origin, root.path());
+    config.workos_client_id = None;
+    let auth = Auth::new(config);
+    let account = auth.user_id().unwrap();
+    let api = Arc::new(CloudApi::new(&origin).unwrap());
+    let call = |method: &'static str, params: Value| {
+        maybe_forward(
+            api.clone(),
+            auth.clone(),
+            account.clone(),
+            None,
+            "workspace-a".into(),
+            method,
+            params,
+            17,
+        )
+    };
+    call(
+        methods::UPLOAD_CHUNK,
+        json!({"uploadId":"file-a","seq":0,"data":STANDARD.encode(b"image")}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        call(
+            methods::READ_ATTACHMENT_CHUNK,
+            json!({"path":"pending/file-a/Image 1.png","offset":0}),
+        )
+        .await
+        .is_err()
+    );
+    let committed = call(
+        methods::UPLOAD_COMMIT,
+        json!({"uploadId":"file-a","fileName":"Image 1.png"}),
+    )
+    .await;
+    server.abort();
+    if let Err(error) = committed {
+        panic!("the staged file is still there: {error}");
+    }
+}

@@ -305,7 +305,7 @@ impl CloudConversation {
         cx: &mut Context<Self>,
     ) -> Self {
         // Whatever opened it, the chat talks to this computer's engine.
-        if let Some(local) = crate::computers::local_engine(cx) {
+        if let Some(local) = crate::computers::local_controller(cx) {
             target.controller = local;
         }
         let session = target.initial_session.clone();
@@ -2623,7 +2623,7 @@ mod tests {
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
         let old_engine = controller.clone();
         let directory = tempfile::tempdir().unwrap();
-        let view=cx.new(|cx|CloudConversation::new(CloudTarget{controller,subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"}),Value::Null,boot(directory.path()),cx));
+        let view=cx.new(|cx|CloudConversation::new(CloudTarget{controller: controller.into(),subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"}),Value::Null,boot(directory.path()),cx));
         view.update(cx, |view, cx| {
             view.account = None;
             view.apply(availability::Event::Authorized, cx);
@@ -2773,7 +2773,7 @@ mod tests {
         let view = cx.new(|cx| {
             CloudConversation::new(
                 CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
@@ -2838,7 +2838,7 @@ mod tests {
         let view = cx.new(|cx| {
             CloudConversation::new(
                 CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
@@ -2949,7 +2949,7 @@ mod tests {
         let view = cx.new(|cx| {
             CloudConversation::new(
                 CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
@@ -3000,7 +3000,7 @@ mod tests {
         let view = cx.new(|cx| {
             CloudConversation::new(
                 CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
@@ -3173,7 +3173,7 @@ mod tests {
         let controller =
             crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(service.clone()));
         let directory = tempfile::tempdir().unwrap();
-        let view=cx.new(|cx|CloudConversation::new(CloudTarget{controller,subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol","state":"paused"}),Value::Null,boot(directory.path()),cx));
+        let view=cx.new(|cx|CloudConversation::new(CloudTarget{controller: controller.into(),subject:"owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()},json!({"workspaceId":"task","agent":"codex","model":"gpt-6.1-sol","state":"paused"}),Value::Null,boot(directory.path()),cx));
         view.update(cx, |view, cx| {
             view.composer.update(cx, |composer, cx| {
                 composer
@@ -3626,7 +3626,7 @@ mod tests {
             cx.new(|cx| {
                 CloudConversation::new(
                     CloudTarget {
-                        controller,
+                        controller: controller.into(),
                         subject: "owner".into(),
                         organization: None,
                         workspace: "task".into(),

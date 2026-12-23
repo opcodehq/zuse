@@ -256,7 +256,9 @@ impl RuntimeControl {
                 .await?
                 .is_empty();
         if reported.terminal() {
-            self.enqueue_task_drain_tx(&mut tx, &row, required(&existing, "session_id")?, now)
+            let session = required(&existing, "session_id")?;
+            super::super::mailbox::lane_freed_tx(&mut tx, id, session).await?;
+            self.enqueue_task_drain_tx(&mut tx, &row, session, now)
                 .await?;
         }
         // An Intern hears how its thread ended, not that it runs again.

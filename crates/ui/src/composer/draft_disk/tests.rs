@@ -1,0 +1,354 @@
+use super::*;
+use crate::attachments;
+use gpui::{AppContext as _, TestAppContext};
+
+/// One run of the app over the data folder `root`.
+fn launch(root: &Path, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        cx.set_global(crate::theme::Theme::dark());
+        crate::settings::init(crate::settings::UiSettings::default(), root, cx);
+        init(root, cx);
+    });
+}
+
+fn home(workspace: &str) -> Home {
+    Home {
+        account: "ana".into(),
+        workspace: workspace.into(),
+        computer: String::new(),
+    }
+}
+
+/// `workspace`'s composer, showing `chat` (or a new chat), once its draft
+/// was read.
+fn open(workspace: &str, chat: Option<&str>, cx: &mut TestAppContext) -> Entity<Composer> {
+    let state = cx.new(|_| {
+        let mut state = AppState::new();
+        state.draft_home = Some(home(workspace));
+        state.selected_chat = chat.map(str::to_owned);
+        state
+    });
+    let composer = cx.new(|cx| Composer::new(state, cx));
+    composer.update(cx, |composer, cx| {
+        composer.on_state_changed(cx);
+        composer.sync_draft_disk(cx);
+    });
+    cx.run_until_parked();
+    composer
+}
+
+fn select(composer: &Entity<Composer>, chat: Option<&str>, cx: &mut TestAppContext) {
+    let state = composer.read_with(cx, |composer, _| composer.state.clone());
+    state.update(cx, |state, cx| {
+        state.selected_chat = chat.map(str::to_owned);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn write(composer: &Entity<Composer>, text: &str, cx: &mut TestAppContext) {
+    composer.update(cx, |composer, cx| {
+        composer
+            .input
+            .update(cx, |input, cx| input.set_text(text, cx))
+    });
+}
+
+fn attach(composer: &Entity<Composer>, file: StagedAttachment, cx: &mut TestAppContext) {
+    composer.update(cx, |composer, cx| {
+        let key = composer.current_key.clone();
+        composer.adopt_staged_attachments(key, vec![file], cx)
+    });
+}
+
+/// Typing rests long enough to be saved.
+fn rest(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(SAVE_AFTER);
+    cx.run_until_parked();
+}
+
+fn text(composer: &Entity<Composer>, cx: &mut TestAppContext) -> String {
+    composer.read_with(cx, |composer, cx| composer.input.read(cx).text().to_owned())
+}
+
+fn staged(composer: &Entity<Composer>, cx: &mut TestAppContext) -> Vec<StagedAttachment> {
+    composer.read_with(cx, |composer, _| composer.staged().to_vec())
+}
+
+fn records(root: &Path) -> usize {
+    draft_folders(&root.join(DIRECTORY))
+        .iter()
+        .filter(|draft| draft.join(FILE).exists())
+        .count()
+}
+
+#[gpui::test]
+fn a_new_chat_draft_comes_back_after_a_crash(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes.md");
+    std::fs::write(&notes, b"attached from disk").unwrap();
+    let pasted = attachments::stage_png_bytes("pasted.png".into(), b"only in the draft".to_vec());
+
+    launch(dir.path(), cx);
+    // Never closed, so nothing but the pause in typing saves it.
+    let _crashed = {
+        let composer = open("work", None, cx);
+        write(&composer, "Compare these with the ", cx);
+        attach(&composer, attachments::stage_file(&notes).unwrap(), cx);
+        attach(&composer, pasted, cx);
+        composer.update(cx, |composer, cx| {
+            composer.stage_appshot(crate::appshots::tests::shot(), cx);
+        });
+        rest(cx);
+        composer
+    };
+
+    launch(dir.path(), cx);
+    let composer = open("work", None, cx);
+    assert_eq!(text(&composer, cx), "Compare these with the ");
+    let files = staged(&composer, cx);
+    assert_eq!(
+        files.iter().map(|file| file.bytes()).collect::<Vec<_>>(),
+        [&b"attached from disk"[..], b"only in the draft"]
+    );
+    assert!(files[1].image().is_some());
+    composer.read_with(cx, |composer, _| {
+        assert_eq!(
+            composer.drafts.original_name(&files[1].id).unwrap(),
+            "pasted.png"
+        );
+        assert_eq!(composer.staged_appshots()[0].app_name, "Safari & Notes");
+    });
+}
+
+#[gpui::test]
+fn each_chat_and_workspace_gets_its_own_draft_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let work = open("work", Some("one"), cx);
+    write(&work, "for one", cx);
+    select(&work, Some("two"), cx);
+    write(&work, "for two", cx);
+    let private = open("home", None, cx);
+    write(&private, "for home", cx);
+    // Closed right after the last key, before the pause that saves.
+    drop((work, private));
+    cx.run_until_parked();
+
+    launch(dir.path(), cx);
+    let work = open("work", None, cx);
+    assert_eq!(text(&work, cx), "");
+    select(&work, Some("two"), cx);
+    assert_eq!(text(&work, cx), "for two");
+    select(&work, Some("one"), cx);
+    assert_eq!(text(&work, cx), "for one");
+    let private = open("home", None, cx);
+    assert_eq!(text(&private, cx), "for home");
+}
+
+#[gpui::test]
+fn a_file_that_is_gone_stays_on_the_draft_and_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, changed) = (dir.path().join("gone.csv"), dir.path().join("changed.csv"));
+    std::fs::write(&gone, b"1,2,3").unwrap();
+    std::fs::write(&changed, b"1,2,3").unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    write(&composer, "Plot these", cx);
+    for path in [&gone, &changed] {
+        attach(&composer, attachments::stage_file(path).unwrap(), cx);
+    }
+    drop(composer);
+    cx.run_until_parked();
+    std::fs::remove_file(&gone).unwrap();
+    std::fs::write(&changed, b"4,5,6").unwrap();
+
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    let why: Vec<_> = staged(&composer, cx)
+        .iter()
+        .map(|file| (file.name.clone(), file.missing().map(|missing| missing.why)))
+        .collect();
+    assert_eq!(
+        why,
+        [
+            ("gone.csv".to_owned(), Some(MissingReason::Gone)),
+            ("changed.csv".to_owned(), Some(MissingReason::Changed)),
+        ]
+    );
+    composer.update(cx, |composer, cx| {
+        let shown = composer.visible_failure().unwrap();
+        assert!(shown.contains("gone.csv is no longer where"), "{shown}");
+        // It can't go out without the file it is about.
+        composer.submit_for_test(cx);
+        assert!(composer.visible_failure().unwrap().contains("gone.csv"));
+        assert_eq!(composer.input.read(cx).text(), "Plot these");
+        assert_eq!(composer.staged().len(), 2);
+    });
+    rest(cx);
+    drop(composer);
+    cx.run_until_parked();
+
+    // Put back as it was, it is simply there again.
+    std::fs::write(&gone, b"1,2,3").unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    assert_eq!(staged(&composer, cx)[0].bytes(), b"1,2,3");
+}
+
+#[gpui::test]
+fn a_sent_draft_leaves_the_disk_once_the_send_settles(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    write(&composer, "Ship it", cx);
+    rest(cx);
+    let take = composer.update(cx, |composer, cx| {
+        let take = composer.take_draft("Ship it".into(), false, cx);
+        composer
+            .input
+            .update(cx, |input, cx| input.set_text("", cx));
+        take
+    });
+    rest(cx);
+    assert_eq!(records(dir.path()), 1, "a crash mid-send must not lose it");
+    drop(take);
+    rest(cx);
+    assert_eq!(records(dir.path()), 0);
+}
+
+#[gpui::test]
+fn an_emptied_draft_leaves_the_disk(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", None, cx);
+    write(&composer, "Never mind", cx);
+    attach(
+        &composer,
+        attachments::stage_png_bytes("pasted.png".into(), b"pixels".to_vec()),
+        cx,
+    );
+    rest(cx);
+    assert_eq!(records(dir.path()), 1);
+    let id = staged(&composer, cx)[0].id.clone();
+    composer.update(cx, |composer, cx| composer.remove_attachment(&id, cx));
+    write(&composer, "", cx);
+    rest(cx);
+    assert_eq!(records(dir.path()), 0);
+}
+
+#[gpui::test]
+fn picks_made_for_a_new_chat_come_back_with_its_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let picks: DraftSettings = serde_json::from_value(serde_json::json!({
+        "sandbox": "read-only", "plan": true, "newWorktree": true,
+    }))
+    .unwrap();
+    let pickers = |composer: &Entity<Composer>, cx: &mut TestAppContext| {
+        composer.read_with(cx, |composer, _| composer.pickers.clone())
+    };
+    let composer = open("work", None, cx);
+    write(&composer, "Try another way", cx);
+    pickers(&composer, cx).update(cx, |pickers, cx| {
+        pickers.restore_draft_settings(picks.clone(), cx)
+    });
+    cx.run_until_parked();
+    // Another chat in between shows its own settings.
+    select(&composer, Some("chat"), cx);
+    select(&composer, None, cx);
+    let shown = pickers(&composer, cx).read_with(cx, |pickers, cx| pickers.draft_settings(cx));
+    assert_eq!(shown, Some(Some(picks.clone())));
+    drop(composer);
+    cx.run_until_parked();
+
+    launch(dir.path(), cx);
+    let composer = open("work", None, cx);
+    let shown = pickers(&composer, cx).read_with(cx, |pickers, cx| pickers.draft_settings(cx));
+    assert_eq!(shown, Some(Some(picks)));
+}
+
+#[gpui::test]
+fn a_workspace_that_comes_back_under_a_new_engine_keeps_its_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", None, cx);
+    write(&composer, "Half a thought", cx);
+    let switch = |scope: &str, workspace: &str, cx: &mut TestAppContext| {
+        composer.update(cx, |composer, cx| {
+            composer.state.update(cx, |state, _| {
+                state.draft_home = Some(home(workspace));
+            });
+            composer.switch_profile_scope(scope.into(), cx);
+            composer.sync_draft_disk(cx);
+        });
+        cx.run_until_parked();
+    };
+    composer.update(cx, |composer, cx| {
+        composer.switch_profile_scope("engine-1".into(), cx)
+    });
+    switch("other", "elsewhere", cx);
+    assert_eq!(text(&composer, cx), "");
+    switch("engine-2", "work", cx);
+    assert_eq!(text(&composer, cx), "Half a thought");
+    drop(composer);
+    cx.run_until_parked();
+
+    launch(dir.path(), cx);
+    let composer = open("work", None, cx);
+    assert_eq!(text(&composer, cx), "Half a thought");
+    assert_eq!(records(dir.path()), 1);
+}
+
+#[gpui::test]
+fn an_account_that_signs_out_takes_its_drafts_along(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path(), cx);
+    let composer = open("work", Some("chat"), cx);
+    write(&composer, "Private", cx);
+    rest(cx);
+    assert_eq!(records(dir.path()), 1);
+    write(&composer, "Private, and typed just before", cx);
+    cx.update(|cx| {
+        account_is(Some("ana"), cx);
+        account_is(None, cx);
+    });
+    composer.update(cx, |composer, cx| {
+        composer.state.update(cx, |state, _| {
+            state.draft_home = Some(Home {
+                account: String::new(),
+                workspace: "local".into(),
+                computer: String::new(),
+            })
+        });
+        composer.sync_draft_disk(cx);
+    });
+    rest(cx);
+    assert_eq!(records(dir.path()), 0);
+    drop(composer);
+    cx.run_until_parked();
+    assert_eq!(records(dir.path()), 0);
+}
+
+#[test]
+fn old_drafts_leave_the_disk_and_recent_ones_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let draft = |name: &str| {
+        let folder = dir.path().join("workspace").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE), b"{}").unwrap();
+        folder
+    };
+    let (old, recent) = (draft("old"), draft("recent"));
+    let now = std::time::SystemTime::now();
+    std::fs::File::options()
+        .write(true)
+        .open(old.join(FILE))
+        .unwrap()
+        .set_modified(now - MAX_AGE - Duration::from_secs(1))
+        .unwrap();
+    sweep(dir.path(), &Shared::default(), now);
+    assert!(!old.exists() && recent.exists());
+}

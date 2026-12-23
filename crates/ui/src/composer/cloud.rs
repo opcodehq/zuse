@@ -8,7 +8,7 @@ mod pre_upload;
 mod refused;
 mod reupload;
 mod runtime_update;
-mod send_upload;
+pub(super) mod send_upload;
 mod unknown;
 mod waiting;
 mod wake;
@@ -90,6 +90,14 @@ pub(super) struct Launch {
     registering: bool,
 }
 impl Launch {
+    /// The cloud chat this composer is bound to.
+    pub(super) fn chat_target(&self) -> Option<&crate::state::CloudTarget> {
+        self.native.as_ref().map(|task| &task.target)
+    }
+    /// It shows a saved conversation nothing is written in.
+    pub(super) fn read_only(&self) -> bool {
+        self.cached.is_some()
+    }
     pub(super) fn admitted(&self) -> bool {
         self.accepted.is_some()
     }
@@ -1013,14 +1021,19 @@ impl Composer {
                 match send_upload::deliver(&this, cx, &target, &mut request, &staged, profile_epoch, &chat).await {
                     Ok(()) => {}
                     Err(send_upload::Failed::Gone) => return,
-                    Err(send_upload::Failed::Unavailable(error)) => {
-                        tracing::warn!(%error, "a message's files couldn't be uploaded");
-                        // Retried with the message, under its same ids, until
-                        // the outbox shows it as not sent.
+                    Err(send_upload::Failed::Unavailable(failure)) => {
+                        tracing::warn!(error = %failure.error, "a message's files couldn't be uploaded");
                         let _ = this.update(cx, |this, cx| {
                             if this.profile_epoch != profile_epoch { return; }
                             this.cloud.task = None;
-                            this.cloud_send_unreachable(cx);
+                            if failure.error.passes() {
+                                // Retried with the message, under its same ids,
+                                // until the outbox shows it as not sent.
+                                this.cloud_send_unreachable(cx);
+                            } else {
+                                this.keep_unsent_native_send(cx);
+                                this.failure = Some(format!("{failure}. Retry sends the same message.").into());
+                            }
                         });
                         return;
                     }
@@ -1698,7 +1711,7 @@ impl Composer {
         let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
             return;
         };
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return;
         };
         let target = crate::state::CloudTarget {
@@ -1803,7 +1816,7 @@ impl Composer {
         }
         // Cloud chats are created through this computer's engine, whichever
         // computer's composer asks.
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             self.refuse(Refusal::EngineOffline, cx);
             return true;
         };
@@ -2000,18 +2013,19 @@ impl Composer {
             }
             if accepted.is_none() && !hold {
                 for attachment in &staged {
-                    if let Err(error) = attachments::upload_attachment(
-                        &controller,
+                    if let Err(error) = uploads::upload_attachment(
+                        &controller.engine(),
                         cx.background_executor(),
-                        None,
+                        uploads::Destination::Engine,
                         &attachment.id,
                         attachment,
                         None,
                     )
                     .await
                     {
+                        let name = &attachment.name;
                         let _ = this.update(cx, |this, cx| {
-                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_failure(error, cx))
+                            this.on_profile_launch(profile_epoch, &key, cx, |this, cx| this.cloud_failure(format!("{name} couldn't be uploaded: {error}"), cx))
                         });
                         return;
                     }
@@ -2111,14 +2125,20 @@ impl Composer {
                     let Some(progress) = progress else {
                         return;
                     };
-                    let engine = controller.clone();
-                    let account = subject.clone();
-                    let scope = organization.clone();
-                    let call =
-                        launch_upload::asset_call(&engine, &id, &account, scope.as_deref());
+                    let target = crate::state::CloudTarget {
+                        controller: controller.clone(),
+                        subject: subject.clone(),
+                        organization: organization.clone(),
+                        workspace: id.clone(),
+                        initial_session: initial.clone(),
+                    };
                     let executor = cx.background_executor().clone();
-                    let mut upload = std::pin::pin!(launch_upload::upload_files(
-                        &call, &executor, &staged, &progress
+                    let mut upload = std::pin::pin!(uploads::to_cloud(
+                        &executor,
+                        &target,
+                        None,
+                        &staged,
+                        |_| Some(progress.clone()),
                     ));
                     let result = loop {
                         let paint = executor.timer(launch_upload::PAINT_INTERVAL);
@@ -2138,7 +2158,7 @@ impl Composer {
                     };
                     let _ = this.update(cx, |this, cx| {
                         this.on_launch(&key, cx, |this, cx| match result {
-                            Ok(()) => {
+                            Ok(_) => {
                                 this.finish_admitted_launch(workspace, subject, organization, cx)
                             }
                             Err(failure) => this.launch_upload_failure(failure, cx),
@@ -2461,7 +2481,7 @@ impl Composer {
         accepted: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return;
         };
         let known = accepted
@@ -2577,8 +2597,8 @@ impl Composer {
         }
         self.cloud_failure(
             format!(
-                "Couldn't upload {}. Your message is saved here.",
-                failure.name
+                "Couldn't upload {}: {}. Your message is saved here.",
+                failure.name, failure.error
             ),
             cx,
         );
@@ -2681,31 +2701,6 @@ pub(crate) async fn computer_engine(
         }
     }
 }
-/// Upload files straight to a connected cloud computer, two at a time (each
-/// upload holds its whole encoded file), keeping their order. Returns their
-/// paths on the computer.
-pub(crate) async fn upload_to_computer(
-    engine: &crate::state::EngineHandle,
-    executor: &gpui::BackgroundExecutor,
-    staged: &[StagedAttachment],
-) -> Result<Vec<String>, String> {
-    use futures::{StreamExt as _, TryStreamExt as _};
-    futures::stream::iter(staged.iter())
-        .map(|attachment| {
-            attachments::upload_attachment(
-                engine,
-                executor,
-                Some(attachments::COMPUTER),
-                &attachment.id,
-                attachment,
-                None,
-            )
-        })
-        .buffered(2)
-        .try_collect::<Vec<_>>()
-        .await
-        .map_err(|error| format!("The files couldn't reach the computer: {error}"))
-}
 /// Record where a message's files landed on its computer.
 fn set_computer_files(request: &mut Value, paths: Vec<String>) {
     if request["action"]["type"] == "queue" {
@@ -2772,7 +2767,7 @@ mod cached_tests {
         let state = cx.new(|_| crate::state::AppState::new());
         let composer = cx.new(|cx| Composer::new(state, cx));
         composer.update(cx, |c, cx| {
-            let target = crate::state::CloudTarget { controller, subject: "owner".into(), organization: None, workspace: "task".into(), initial_session: "session".into() };
+            let target = crate::state::CloudTarget { controller: controller.into(), subject: "owner".into(), organization: None, workspace: "task".into(), initial_session: "session".into() };
             c.set_cloud_task(target.clone(), json!({"agent":"codex","model":"old-model","reasoning":"low","queueRunSelectionVersion":1}), cx);
             c.set_cloud_task(target, json!({"agent":"codex","model":"gpt-6.1-sol","reasoning":"high","queueRunSelectionVersion":1}), cx);
             assert_eq!(c.pickers.read(cx).cloud_task_choice().unwrap().model.as_deref(), Some("gpt-6.1-sol"));
@@ -2803,7 +2798,7 @@ mod cached_tests {
             });
             let composer = cx.new(|cx| Composer::new(state, cx));
             composer.update(cx,|c,cx| {
-                let target=crate::state::CloudTarget{controller,subject:"queue-owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()};
+                let target=crate::state::CloudTarget{controller: controller.into(),subject:"queue-owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()};
                 c.set_cloud_task(target,json!({"agent":"grok","model":"selected-grok","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write","queueRunSelectionVersion":version}),cx);
                 c.pickers.update(cx, |p, cx| { p.set_cloud_task_sandbox(SandboxLevel::WorkspaceWrite, cx); });
                 c.input.update(cx,|input,cx|input.set_text("Keep this queued draft",cx));
@@ -2835,7 +2830,7 @@ mod cached_tests {
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         composer.update(cx, |c, cx| {
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -2888,7 +2883,7 @@ mod cached_tests {
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         composer.update(cx, |c, cx| {
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -3166,7 +3161,7 @@ mod cached_tests {
         composer.update(cx, |c, cx| {
             assert!(c.state.read(cx).configuration_blocked());
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),
@@ -3219,7 +3214,7 @@ mod cached_tests {
         composer.update(cx, |c, cx| {
             assert!(c.state.read(cx).configuration_blocked());
             let target = crate::state::CloudTarget {
-                controller,
+                controller: controller.into(),
                 subject: "owner".into(),
                 organization: None,
                 workspace: "task".into(),

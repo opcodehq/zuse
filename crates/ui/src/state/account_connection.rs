@@ -8,7 +8,7 @@ mod tests;
 use super::remote_connection::Status;
 #[derive(Clone)]
 pub struct AccountTarget {
-    pub controller: EngineHandle,
+    pub controller: Controller,
     pub subject: String,
     pub environment: String,
     pub label: String,
@@ -190,9 +190,10 @@ struct Source {
 }
 impl Source {
     async fn open(target: AccountTarget) -> Result<Arc<Self>, RpcError> {
-        let mut account = target
-            .controller
-            .client()
+        // Held by the watch below: who is signed in is the same on every
+        // connection, and losing this one would read as an account change.
+        let client = target.controller.client();
+        let mut account = client
             .subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS, serde_json::json!({}))
             .await?;
         let value = tokio::time::timeout(std::time::Duration::from_secs(10), account.recv())
@@ -208,6 +209,7 @@ impl Source {
         let retire = closed.clone();
         let subject = target.subject.clone();
         let watch = tokio::spawn(async move {
+            let _client = client;
             loop {
                 tokio::select! {biased;
                     _=retire.cancelled()=>return,
@@ -272,7 +274,8 @@ impl zuse_rpc::managed::GrantSource for Dial {
     }
 }
 async fn remember(source: &Source, origin: &str) {
-    let remember=source.target.controller.client().call_scoped(methods::REMEMBER_ACCOUNT_ROUTE,serde_json::json!({"expectedSubject":source.target.subject,"environmentId":source.target.environment,"label":source.target.label,"origin":origin}));
+    let client = source.target.controller.client();
+    let remember=client.call_scoped(methods::REMEMBER_ACCOUNT_ROUTE,serde_json::json!({"expectedSubject":source.target.subject,"environmentId":source.target.environment,"label":source.target.label,"origin":origin}));
     if !matches!(
         tokio::time::timeout(std::time::Duration::from_secs(2), remember).await,
         Ok(Ok(_))

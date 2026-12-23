@@ -280,6 +280,9 @@ mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
 pub(crate) mod connection_health;
+mod controller;
+mod foreground;
+pub(crate) use foreground::{status_in, workspace_name};
 mod conversation_end;
 pub(crate) use conversation_end::Ended;
 mod overlay;
@@ -291,6 +294,7 @@ pub(crate) use cloud_computer_changes::CloudComputersChanged;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
+pub use controller::Controller;
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
 pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
@@ -599,6 +603,9 @@ struct RemoteEngine {
 #[async_trait]
 impl EngineBackend for RemoteEngine {
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
+        if let Some(owner) = &self.owner {
+            return owner.media_client().await;
+        }
         let client = connect_ws(&self.url).await?;
         query_engine_info(&client).await?;
         Ok(client)
@@ -856,10 +863,70 @@ impl EngineHandle {
         Ok(handle)
     }
 
+    /// A connection to a running engine, ready once that engine is.
+    fn attached(
+        client: RpcClient,
+        engine_info: EngineInfo,
+        owner: Option<Arc<InProcessEngine>>,
+        ipc_port: u16,
+    ) -> Self {
+        let client = Arc::new(client);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(DeferredEngineState::Waiting);
+        let lifecycle_client = client.clone();
+        let lifecycle_task = tokio::spawn(async move {
+            let state = match lifecycle_client
+                .call(methods::ENGINE_READY, serde_json::json!({}))
+                .await
+            {
+                Ok(_) => DeferredEngineState::Ready,
+                // EngineReady was added after EngineInfo. An older daemon
+                // that does not expose the barrier is already assembled.
+                Err(RpcError::UnknownMethod(method)) if method == methods::ENGINE_READY => {
+                    DeferredEngineState::Ready
+                }
+                Err(err) => DeferredEngineState::Failed(err.to_string()),
+            };
+            state_tx.send_replace(state);
+        });
+        Self {
+            inner: Arc::new(RemoteEngine {
+                owner,
+                client,
+                url: format!("ws://127.0.0.1:{ipc_port}"),
+                lifecycle_task: tokio::sync::Mutex::new(Some(lifecycle_task)),
+            }),
+            engine_info,
+            deferred_state: Some(state_rx),
+            connection_revision: 0,
+        }
+    }
+
     /// Probe the IPC port and, if a live engine answers, attach as a remote
     /// viewport. `None` means embed: nothing listening, a non-engine listener,
     /// or a listener without an identity.
     async fn attach_to_daemon(ipc_port: u16) -> Option<EngineHandle> {
+        // This window's own engine: talk to it in memory. Dialing its port
+        // would leave a probe the listener logs as a failed handshake, and
+        // could reach another engine holding the port.
+        let own = (ipc_port != 0)
+            .then(|| {
+                embedded_owners()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&ipc_port)
+                    .cloned()
+            })
+            .flatten();
+        if let Some(owner) = own {
+            let client = memory_client(owner.service.clone());
+            return match query_engine_info(&client).await {
+                Ok(info) => Some(Self::attached(client, info, Some(owner), ipc_port)),
+                Err(error) => {
+                    tracing::warn!(%error, "this window's engine did not answer");
+                    None
+                }
+            };
+        }
         let url = format!("ws://127.0.0.1:{ipc_port}");
         let probe = tokio::time::timeout(
             std::time::Duration::from_millis(750),
@@ -872,44 +939,7 @@ impl EngineHandle {
         tracing::info!(%url, "engine daemon detected; connecting");
         match connect_ws(&url).await {
             Ok(client) => match query_engine_info(&client).await {
-                Ok(engine_info) => {
-                    let client = Arc::new(client);
-                    let (state_tx, state_rx) =
-                        tokio::sync::watch::channel(DeferredEngineState::Waiting);
-                    let lifecycle_client = client.clone();
-                    let lifecycle_task = tokio::spawn(async move {
-                        let state = match lifecycle_client
-                            .call(methods::ENGINE_READY, serde_json::json!({}))
-                            .await
-                        {
-                            Ok(_) => DeferredEngineState::Ready,
-                            // EngineReady was added after EngineInfo. An older daemon
-                            // that does not expose the barrier is already assembled.
-                            Err(RpcError::UnknownMethod(method))
-                                if method == methods::ENGINE_READY =>
-                            {
-                                DeferredEngineState::Ready
-                            }
-                            Err(err) => DeferredEngineState::Failed(err.to_string()),
-                        };
-                        state_tx.send_replace(state);
-                    });
-                    Some(EngineHandle {
-                        inner: Arc::new(RemoteEngine {
-                            owner: embedded_owners()
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .get(&ipc_port)
-                                .cloned(),
-                            client,
-                            url,
-                            lifecycle_task: tokio::sync::Mutex::new(Some(lifecycle_task)),
-                        }),
-                        engine_info,
-                        deferred_state: Some(state_rx),
-                        connection_revision: 0,
-                    })
-                }
+                Ok(engine_info) => Some(Self::attached(client, engine_info, None, ipc_port)),
                 Err(err) => {
                     tracing::warn!(
                         %url,
@@ -1296,6 +1326,8 @@ impl overlay::Record for Chat {
 /// are plain `&mut self` functions so tests construct the struct directly; gpui
 /// glue ([`Self::bootstrap`], [`Self::select_chat`]) layers subscriptions on top.
 pub struct AppState {
+    /// The workspace on screen and every workspace's last look.
+    foreground: foreground::Foreground,
     pub workspace_switch_requested: bool,
     pub workspace_content_revoked: bool,
     pub interns: Vec<zuse_protocol::interns::Intern>,
@@ -1388,6 +1420,9 @@ pub struct AppState {
     /// by hand: nothing has minted it, no registry row, no doc, until its
     /// first send.
     unsaved_side_chat: bool,
+    /// Whose drafts these are, when this state can't tell itself (a side
+    /// chat's; see `composer::draft_disk`).
+    pub(crate) draft_home: Option<crate::composer::draft_disk::Home>,
     pub sessions: Vec<Session>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
@@ -1556,6 +1591,8 @@ pub struct AppState {
     /// Notifies at clock-driven transitions (see [`Self::watch_clock_transitions`]).
     clock: ClockTransitions,
     engine: Option<EngineHandle>,
+    /// The engine as long-lived cloud work holds it (see [`Controller`]).
+    controller: Option<Controller>,
     pub(crate) desktop_analytics: zuse_analytics::desktop::Lifecycle,
     desktop_events: Option<tokio::sync::mpsc::Sender<DesktopAnalyticsMessage>>,
     pub(crate) desktop_epoch: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -1673,6 +1710,7 @@ impl AppState {
             account_seen: account.last_change().revision,
             account,
             account_observation: None,
+            foreground: Default::default(),
             interns: Vec::new(),
             intern_watches: HashMap::new(),
             cloud_intern_workspaces: HashMap::new(),
@@ -1710,6 +1748,7 @@ impl AppState {
             workspace_presentation_scope: None,
             chat_configuration: Default::default(),
             unsaved_side_chat: false,
+            draft_home: None,
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
@@ -1768,6 +1807,7 @@ impl AppState {
             data_dir: None,
             clock: ClockTransitions::default(),
             engine: None,
+            controller: None,
             desktop_analytics: Default::default(),
             desktop_events: None,
             desktop_epoch: Default::default(),
@@ -2936,6 +2976,9 @@ impl AppState {
     /// list still loading, or a cloud or team Intern known but not read yet,
     /// is never "no Interns" (ZAP-40).
     pub(crate) fn intern_list_settled(&self) -> bool {
+        if self.replacing_foreground() {
+            return false;
+        }
         let watches_due = !self.sidebar_only
             && !self.single_chat_only
             && self.interns_watching_since.is_none()
@@ -2977,21 +3020,32 @@ impl AppState {
         zuse_protocol::interns::ComputerStatus::of(self.cloud_intern_computers.get(id)?)
     }
 
-    pub(crate) fn reconcile_intern_watches(&mut self, cx: &mut Context<Self>) {
+    /// The cloud Interns shown belong to the open workspace; those of
+    /// another one go. Everything that lists them goes through here.
+    fn align_cloud_intern_scope(&mut self) -> bool {
         let scope = self
             .experiment_scope()
             .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
-        if self.cloud_intern_scope != scope {
-            self.ended.clear();
-            self.interns
-                .retain(|z| !self.cloud_intern_workspaces.contains_key(&z.id));
-            self.cloud_intern_workspaces.clear();
-            self.cloud_interns_listed = false;
-            self.cloud_intern_snapshots.clear();
-            self.cloud_intern_computers.clear();
-            self.cloud_intern_computers.clear();
-            self.cloud_intern_scope = scope;
+        if self.cloud_intern_scope == scope {
+            return false;
         }
+        self.ended.clear();
+        self.clear_cloud_interns();
+        self.cloud_intern_scope = scope;
+        true
+    }
+
+    fn clear_cloud_interns(&mut self) {
+        self.interns
+            .retain(|z| !self.cloud_intern_workspaces.contains_key(&z.id));
+        self.cloud_intern_workspaces.clear();
+        self.cloud_interns_listed = false;
+        self.cloud_intern_snapshots.clear();
+        self.cloud_intern_computers.clear();
+    }
+
+    pub(crate) fn reconcile_intern_watches(&mut self, cx: &mut Context<Self>) {
+        self.align_cloud_intern_scope();
         if self.sidebar_only || self.single_chat_only {
             self.intern_watches.clear();
             self.interns_watching_since = None;
@@ -3012,24 +3066,15 @@ impl AppState {
         {
             let engine = handle.clone();
             self.cloud_intern_watch = Some(cx.spawn(async move |this, cx| {
-                let mut previous_scope = None;
                 loop {
                     let Ok((scope, enabled)) = this.update(cx, |state, cx| {
                         let scope = (
                             state.experiment_scope(),
                             state.cloud_organization_id().map(str::to_owned),
                         );
-                        if previous_scope.as_ref().is_some_and(|old| old != &scope) {
-                            state
-                                .interns
-                                .retain(|z| !state.cloud_intern_workspaces.contains_key(&z.id));
-                            state.cloud_intern_workspaces.clear();
-                            state.cloud_interns_listed = false;
-                            state.cloud_intern_snapshots.clear();
-                            state.cloud_intern_computers.clear();
+                        if state.align_cloud_intern_scope() {
                             cx.notify();
                         }
-                        previous_scope = Some(scope.clone());
                         (scope, state.interns_enabled(cx))
                     }) else {
                         return;
@@ -3528,6 +3573,14 @@ impl AppState {
     /// Stable setup/presentation identity, including account-scoped legacy personal
     /// workspaces. No identity during bootstrap: never mistake reconnecting for
     /// switching to a local workspace.
+    /// The signed-in account and the name of the workspace it has open.
+    pub(crate) fn workspace_name_open(&self) -> Option<(String, String)> {
+        Some((
+            self.cloud_user_id()?.to_owned(),
+            workspace_name(self.cloud_organization_id()),
+        ))
+    }
+
     pub(crate) fn workspace_identity(&self) -> Option<String> {
         if let Some(user) = self.account.user_id() {
             return Some(match self.account.organization_id() {
@@ -5245,6 +5298,11 @@ impl AppState {
     }
 
     pub fn gate(&self) -> GatePhase {
+        // A switch shows the workspace from its snapshot, never the splash
+        // or a sign-in card, while its engine connection is on its way.
+        if self.replacing_foreground() {
+            return GatePhase::Ready;
+        }
         // A remote computer that isn't connected keeps its cached workspace
         // on screen; the composer's tray says it is offline. One that never
         // answered this session shows only this machine's saved snapshot;
@@ -5486,7 +5544,7 @@ impl AppState {
 
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(crate) fn set_test_engine(&mut self, handle: EngineHandle) {
-        self.engine = Some(handle);
+        self.set_engine(handle);
     }
 
     /// Open cloud computer `target` here as a bootstrap does, without
@@ -5578,15 +5636,11 @@ impl AppState {
                 self.session_presence_presentation.clear();
                 self.project_creation_watches.clear();
                 self.project_creations.clear();
+                self.clear_cloud_interns();
                 self.interns.clear();
                 self.intern_watches.clear();
                 self.cloud_intern_watch = None;
-                self.cloud_intern_workspaces.clear();
-                self.cloud_interns_listed = false;
-                self.cloud_intern_snapshots.clear();
-                self.cloud_intern_computers.clear();
-                self.cloud_intern_computers.clear();
-                self.cloud_intern_computers.clear();
+                self.forget_open_workspace();
                 self.auto_selected = false;
                 true
             }
@@ -5608,13 +5662,10 @@ impl AppState {
         self.cloud_watches = None;
         self.workspace_switch_requested = false;
         self.workspace_content_revoked = false;
+        self.clear_cloud_interns();
         self.interns.clear();
         self.intern_watches.clear();
         self.cloud_intern_watch = None;
-        self.cloud_intern_workspaces.clear();
-        self.cloud_interns_listed = false;
-        self.cloud_intern_snapshots.clear();
-        self.cloud_intern_computers.clear();
         self.interns_loaded.clear();
         self.interns_watching_since = None;
         self.engine = None;
@@ -5695,9 +5746,11 @@ impl AppState {
         unsaved: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let draft_home = crate::composer::draft_disk::home_of(parent, cx);
         let source = parent.read(cx);
         let engine = source.engine.clone();
         let mut state = Self::new();
+        state.draft_home = draft_home;
         state.workspace_content_revoked = source.workspace_content_revoked;
         state.chats = source.chats.clone();
         state.spaces = source.spaces.clone();
@@ -5831,7 +5884,9 @@ impl AppState {
                 s.connection = ConnectionStatus::Connecting;
             }
             s.remote_reconnecting = false;
-            s.workspace_scope = None;
+            if !s.replacing_foreground() {
+                s.workspace_scope = None;
+            }
             s.auth = None;
             s.data_dir = Some(data_dir);
             cx.notify();
@@ -5884,6 +5939,7 @@ impl AppState {
                     }
                     Err((message, unreachable)) => {
                         tracing::error!(%message, ms, remote, ?target, "engine bootstrap failed");
+                        s.foreground_replaced(None);
                         if preserve_sleep && s.computer_asleep() {
                             if !quiet {
                                 s.boot_attempt.wake_error = Some(message);
@@ -6009,16 +6065,12 @@ impl AppState {
         if !s.computer_asleep() || s.connecting_now() {
             return;
         }
-        let Some(mut config) = s.boot_attempt.cloud.clone() else {
+        let Some(config) = s.boot_attempt.cloud.clone() else {
             return Self::retry_computer(state, cx);
         };
-        let Some(RemoteTarget::Cloud(mut target)) = config.target.clone() else {
+        let Some(RemoteTarget::Cloud(target)) = config.target.clone() else {
             return Self::retry_computer(state, cx);
         };
-        if let Some(local) = crate::computers::local_engine(cx) {
-            target.controller = local;
-        }
-        config.target = Some(RemoteTarget::Cloud(target.clone()));
         let attempt = uuid::Uuid::new_v4();
         state.update(cx, |s, cx| {
             s.boot_attempt.waking = Some(attempt);
@@ -6053,14 +6105,7 @@ impl AppState {
                 s.computer_asleep()
             });
             if attach {
-                cx.update(|cx| {
-                    if let Some(controller) = crate::computers::local_engine(cx)
-                        && let Some(RemoteTarget::Cloud(target)) = &mut config.target
-                    {
-                        target.controller = controller;
-                    }
-                    Self::bootstrap(state, config, cx);
-                });
+                cx.update(|cx| Self::bootstrap(state, config, cx));
             }
         })
         .detach();
@@ -6207,16 +6252,9 @@ impl AppState {
             });
             return;
         }
-        let Some(mut config) = s.boot_attempt.remote.clone() else {
+        let Some(config) = s.boot_attempt.remote.clone() else {
             return;
         };
-        // A cloud computer opens through this computer's current controller,
-        // as Wake does.
-        if let Some(RemoteTarget::Cloud(target)) = &mut config.target
-            && let Some(controller) = crate::computers::local_engine(cx)
-        {
-            target.controller = controller;
-        }
         Self::bootstrap(state, config, cx);
     }
 
@@ -6273,7 +6311,7 @@ impl AppState {
             self.transcript_replayed = true;
         }
         if ready {
-            self.engine = Some(current);
+            self.set_engine(current);
             self.boot_attempt
                 .startup
                 .connected(std::time::Instant::now());
@@ -6384,7 +6422,7 @@ impl AppState {
     /// Wire the connected engine: mark Ready and start the standing watches.
     /// Methods the engine doesn't serve yet (chats/devices/auth land with the
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
-    fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+    pub(crate) fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
         let now = std::time::Instant::now();
         self.boot_attempt.startup.lost(now);
@@ -6399,7 +6437,7 @@ impl AppState {
         self.reset_configuration_transport();
         // The account is app-wide and survives a reattach (see
         // `cloud_account`); only the sidebar's read state restarts.
-        self.clear_cloud_sidebar();
+        self.restart_cloud_sidebar();
         // The attachment notification precedes the first connectivity frame.
         // Make that bootstrap gap explicit so the shell resets its alert
         // baseline instead of comparing the new runtime with the old one.
@@ -6415,7 +6453,7 @@ impl AppState {
         }
         self.initial_cloud_chat = handle.inner.initial_chat();
         Self::offer_this_computer_engine(&handle, cx);
-        self.engine = Some(handle.clone());
+        self.set_engine(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
         self.connection_tasks.clear();
         if let Some(task) = spawn_deferred_engine_watch(cx, handle.clone()) {
@@ -6462,6 +6500,7 @@ impl AppState {
         // EngineInfo is part of the attachment boundary: views must know which
         // data profile they reached before they are allowed to render Ready.
         self.connection = ConnectionStatus::Ready;
+        self.foreground_replaced(Some(&handle));
         self.rebuild_connection_watches(handle, cx);
         self.reconcile_configuration_watch(cx);
         cx.notify();
@@ -7540,6 +7579,7 @@ fn spawn_watch<T: DeserializeOwned + Send + 'static>(
                     let changed = apply(state, parsed);
                     if changed && method == methods::CLOUD_ACCOUNT_STATUS {
                         cloud_account::announce(cx);
+                        state.account_reported(cx);
                     }
                     let linked = state.apply_pending_deep_link(cx);
                     if changed && matches!(method, methods::WATCH_SPACES | methods::WATCH_DEVICES) {
@@ -7740,7 +7780,7 @@ impl WatchBackoff {
 }
 
 #[cfg(test)]
-mod watch_retry_tests;
+pub(crate) mod watch_retry_tests;
 
 fn spawn_transcript_watch(
     cx: &mut Context<AppState>,
@@ -8563,7 +8603,7 @@ mod tests {
             }
         }
         boot_config(Some(RemoteTarget::Cloud(CloudTarget {
-            controller: EngineHandle::from_test_client(memory_client(Arc::new(Silent))),
+            controller: crate::state::Controller::from_test_client(memory_client(Arc::new(Silent))),
             subject: "owner".into(),
             organization: None,
             workspace: "workspace".into(),
@@ -10242,11 +10282,11 @@ impl AppState {
         list: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.engine = Some(EngineHandle::from_test_client(client));
+        self.set_engine(EngineHandle::from_test_client(client));
         self.apply_cloud_sidebar_catalog(context, list, cx)
     }
     pub fn fixture_attachment_engine(&mut self, engine: EngineHandle) {
-        self.engine = Some(engine);
+        self.set_engine(engine);
     }
 }
 
@@ -10282,7 +10322,7 @@ impl AppState {
 #[cfg(feature = "simulator-fixture")]
 impl AppState {
     pub fn fixture_simulator_engine(&mut self, engine: EngineHandle) {
-        self.engine = Some(engine);
+        self.set_engine(engine);
     }
 }
 #[cfg(test)]

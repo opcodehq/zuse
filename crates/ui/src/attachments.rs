@@ -13,14 +13,13 @@
 
 use crate::localization::message as tr;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zuse_i18n::messages as msg;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures::{FutureExt as _, TryStreamExt as _};
 use gpui::{
     AnyElement, BackgroundExecutor, Image, ImageFormat, SharedString, Size, div, prelude::*, px,
 };
@@ -31,14 +30,6 @@ use zuse_rpc::methods;
 
 /// use-attachments.ts `MAX_ATTACHMENT_BYTES`.
 pub const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
-/// Base64 chars per `UploadChunk`, sized against the relay's hard ceiling:
-/// Cloudflare caps a WebSocket message at 1 MiB, and a chunk rides one relay
-/// frame (JSON envelope + uleb header add ~150 bytes) — 680 000 chars ≈
-/// 510 KB binary leaves ~35% headroom. Multiple of 4 so a slice of the
-/// whole-file base64 stays independently decodable. The old 60 000 (45 KB)
-/// made a 3 MB screenshot ~70 sequential round trips — each one a stall
-/// opportunity on a flaky link.
-pub const UPLOAD_CHUNK_B64_CHARS: usize = 680_000;
 /// state.ts `MAX_ATTACHMENT_READ_CHUNKS` — bounds the read-back loop.
 const MAX_READ_CHUNKS: usize = 1_000;
 
@@ -287,6 +278,48 @@ pub fn user_message_rail_text(content: &str) -> String {
 pub enum AttachmentContent {
     Image(Arc<Image>),
     File(Arc<Vec<u8>>),
+    /// A restored draft's file whose bytes this computer no longer has. It
+    /// stays on the draft, saying why, until the user removes it.
+    Missing(Arc<MissingFile>),
+}
+
+/// What a draft remembers of a file it can't read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFile {
+    pub why: MissingReason,
+    /// Where it was attached from. Back there unchanged, it is found again.
+    pub path: Option<PathBuf>,
+    pub sha256: String,
+    pub size: u64,
+    /// The image format's extension, for an image.
+    pub image: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingReason {
+    /// Nothing is at its path anymore.
+    Gone,
+    /// The file at its path isn't the one that was attached.
+    Changed,
+    /// It is there but can't be read.
+    Unreadable,
+    /// It was pasted, and the draft's own copy is lost.
+    CopyLost,
+    /// It was pasted, and the draft was too large to keep a copy.
+    NotKept,
+}
+
+impl MissingReason {
+    /// Why `name` can't be sent, in words for the user.
+    pub fn sentence(self, name: &str) -> String {
+        match self {
+            Self::Gone => format!("{name} is no longer where you attached it from."),
+            Self::Changed => format!("{name} has changed since you attached it."),
+            Self::Unreadable => format!("{name} can’t be read anymore."),
+            Self::CopyLost => format!("{name} could not be restored."),
+            Self::NotKept => format!("{name} was too large to keep with this draft."),
+        }
+    }
 }
 
 /// A file staged in the composer, before upload.
@@ -303,6 +336,9 @@ pub struct StagedAttachment {
     pub mention: Option<u32>,
     /// A local checkpoint can only launch a private workspace chat.
     pub(crate) workspace_handoff: bool,
+    /// The local file whose bytes `content` is, exactly. A saved draft names
+    /// it instead of keeping a copy.
+    pub(crate) source: Option<Arc<Path>>,
 }
 
 impl StagedAttachment {
@@ -310,14 +346,28 @@ impl StagedAttachment {
         match &self.content {
             AttachmentContent::Image(image) => &image.bytes,
             AttachmentContent::File(bytes) => bytes,
+            AttachmentContent::Missing(_) => &[],
         }
+    }
+
+    /// Why this file can't be sent, when its bytes are gone.
+    pub(crate) fn missing(&self) -> Option<&Arc<MissingFile>> {
+        match &self.content {
+            AttachmentContent::Missing(missing) => Some(missing),
+            _ => None,
+        }
+    }
+
+    fn from_path(mut self, path: &Path) -> Self {
+        self.source = std::path::absolute(path).ok().map(Arc::from);
+        self
     }
 
     /// The picture, for attachments that are images.
     pub fn image(&self) -> Option<&Arc<Image>> {
         match &self.content {
             AttachmentContent::Image(image) => Some(image),
-            AttachmentContent::File(_) => None,
+            AttachmentContent::File(_) | AttachmentContent::Missing(_) => None,
         }
     }
 
@@ -328,6 +378,7 @@ impl StagedAttachment {
             content,
             mention: None,
             workspace_handoff: false,
+            source: None,
         }
     }
 
@@ -391,6 +442,7 @@ pub fn stage_file(path: &Path) -> Result<StagedAttachment, String> {
         let png =
             bmp_to_png(image).map_err(|_| format!("{} is not a valid image.", staged.name))?;
         staged.content = AttachmentContent::Image(Arc::new(png));
+        staged.source = None;
         staged.name = Path::new(&staged.name)
             .with_extension("png")
             .to_string_lossy()
@@ -430,14 +482,15 @@ pub fn stage_file_verbatim(path: &Path) -> Result<StagedAttachment, String> {
     Ok(StagedAttachment::from_image(
         ensure_extension(&name, format),
         Image::from_bytes(format, bytes),
-    ))
+    )
+    .from_path(path))
 }
 
 /// Stage any other regular file as opaque bytes.
 fn stage_plain_file(path: &Path) -> Result<StagedAttachment, String> {
     let name = file_name(path, "file");
     let bytes = read_regular_file(path, &name)?;
-    Ok(StagedAttachment::from_file(&name, bytes))
+    Ok(StagedAttachment::from_file(&name, bytes).from_path(path))
 }
 
 /// Stage an image pasted from the clipboard. A BMP (what Windows puts there for
@@ -510,6 +563,7 @@ pub(crate) fn shrink_for_cloud(files: Vec<StagedAttachment>) -> Vec<StagedAttach
                         file.name = with_image_extension(&file.name, smaller.format);
                     }
                     file.content = AttachmentContent::Image(Arc::new(smaller));
+                    file.source = None;
                 }
                 file
             })
@@ -649,28 +703,15 @@ pub fn stage_png_bytes(name: String, bytes: Vec<u8>) -> StagedAttachment {
 // Upload (state.ts uploadAttachment) + read-back (state.ts readAttachmentImage)
 // ---------------------------------------------------------------------------
 
-/// Target for [`upload_attachment`] that sends a cloud chat's files to its
-/// awake computer instead of server storage.
-pub const COMPUTER: &str = "cloud-computer";
-
 fn with_target(mut params: serde_json::Value, target_device_id: Option<&str>) -> serde_json::Value {
     if let (Some(target), Some(map)) = (target_device_id, params.as_object_mut()) {
-        if target == COMPUTER {
-            map.insert("computer".into(), true.into());
-        } else {
-            map.insert("targetDeviceId".into(), target.into());
-        }
+        map.insert("targetDeviceId".into(), target.into());
     }
     params
 }
 
-/// Per-call deadlines (desktop state.ts): a stalled-but-open relay link never
-/// fails an RPC on its own, so every attachment call races a timer. The first
-/// chunk gets 90s (a cold dial to a remote device), later chunks 30s; commit
-/// 150s (it must outlast the engine's cross-device assemble); reads 20s.
-const FIRST_CHUNK_TIMEOUT: Duration = Duration::from_secs(90);
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
-const COMMIT_TIMEOUT: Duration = Duration::from_secs(150);
+/// One page of a read back: a stalled-but-open relay link never fails an RPC
+/// on its own.
 const READ_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Race an RPC against `timeout` on the gpui background executor (these
@@ -688,160 +729,6 @@ pub(crate) async fn call_with_timeout(
     match futures::future::select(call, timer).await {
         futures::future::Either::Left((result, _)) => result.map_err(|e| e.to_string()),
         futures::future::Either::Right(_) => Err(format!("{method} timed out")),
-    }
-}
-
-/// Chunks in flight at once. `seq` slots are idempotent engine-side, so
-/// completion order doesn't matter; a small window hides per-chunk latency
-/// without flooding the relay socket.
-const UPLOAD_CONCURRENCY: usize = 3;
-
-/// Whole-attachment deadline. Per-chunk timeouts + retries bound each CALL,
-/// but on a flapping link chunks that succeed on attempt 2-of-3 never trip
-/// the 3-consecutive-failure abort — an upload could lawfully crawl for hours
-/// reading "Sending…" (2026-08-18 user report). Scaled with size, capped:
-/// past this, fail the send with the banner instead of spinning.
-fn attachment_deadline(n_chunks: usize) -> Duration {
-    Duration::from_secs((120 + 15 * n_chunks as u64).min(900))
-}
-
-/// The `(seq, b64 byte-range)` plan for a file's chunks. An empty file still
-/// sends one empty chunk (the commit needs the uploadId staged).
-fn chunk_ranges(b64_len: usize) -> Vec<(u64, std::ops::Range<usize>)> {
-    let mut ranges = Vec::new();
-    let mut start = 0usize;
-    let mut seq = 0u64;
-    loop {
-        let end = (start + UPLOAD_CHUNK_B64_CHARS).min(b64_len);
-        ranges.push((seq, start..end));
-        start = end;
-        seq += 1;
-        if start >= b64_len {
-            break;
-        }
-    }
-    ranges
-}
-
-/// Chunked upload: base64 the bytes, `UploadChunk{uploadId,seq,data}` per
-/// [`UPLOAD_CHUNK_B64_CHARS`] slice (positional `seq` makes the cheap retry
-/// idempotent), a few chunks in flight at once, then
-/// `UploadCommit{uploadId,fileName}` → the durable absolute path on the target
-/// device. The caller mints `upload_id` — the queued-attachment flow derives
-/// its `pending://` refs from the same identity before the bytes move.
-/// `progress` (when given) accumulates uploaded BINARY bytes — the
-/// composer's "Uploading… N%" reads it every paint. Errors return the raw
-/// cause (the composer shows friendly copy).
-pub async fn upload_attachment(
-    engine: &EngineHandle,
-    executor: &BackgroundExecutor,
-    target_device_id: Option<&str>,
-    upload_id: &str,
-    attachment: &StagedAttachment,
-    progress: Option<Arc<std::sync::atomic::AtomicU64>>,
-) -> Result<String, String> {
-    let call = |method: &'static str, params: serde_json::Value, timeout: Duration| {
-        call_with_timeout(
-            engine,
-            executor,
-            method,
-            with_target(params, target_device_id),
-            timeout,
-        )
-        .boxed_local()
-    };
-    upload_with(&call, executor, upload_id, attachment, progress).await
-}
-
-/// One upload call (`UploadChunk` or `UploadCommit`) raced against a timeout.
-pub(crate) type UploadCall<'a> = dyn Fn(
-        &'static str,
-        serde_json::Value,
-        Duration,
-    ) -> futures::future::LocalBoxFuture<'a, Result<serde_json::Value, String>>
-    + 'a;
-
-/// [`upload_attachment`]'s chunk plan, retries and deadline, with each call
-/// routed by `call`.
-pub(crate) async fn upload_with<'a>(
-    call: &UploadCall<'a>,
-    executor: &BackgroundExecutor,
-    upload_id: &str,
-    attachment: &StagedAttachment,
-    progress: Option<Arc<std::sync::atomic::AtomicU64>>,
-) -> Result<String, String> {
-    let b64 = BASE64.encode(attachment.bytes());
-    let ranges = chunk_ranges(b64.len());
-    let deadline = executor.timer(attachment_deadline(ranges.len()));
-    let upload = async {
-        futures::stream::iter(ranges.iter().cloned().map(Ok::<_, String>))
-            .try_for_each_concurrent(UPLOAD_CONCURRENCY, |(seq, range)| {
-                let progress = progress.clone();
-                let upload_id = &upload_id;
-                let b64 = &b64;
-                async move {
-                    let params = serde_json::json!({
-                        "uploadId": upload_id,
-                        "seq": seq,
-                        "data": &b64[range.clone()],
-                    });
-                    // The first WINDOW (not just seq 0) gets the cold-dial
-                    // allowance — its chunks all start before the link is warm.
-                    let timeout = if seq < UPLOAD_CONCURRENCY as u64 {
-                        FIRST_CHUNK_TIMEOUT
-                    } else {
-                        CHUNK_TIMEOUT
-                    };
-                    // One transient blip must not abort the upload; `seq`
-                    // slots are idempotent engine-side, so a blind re-send is
-                    // safe (timeouts retry too).
-                    let mut attempt = 0u32;
-                    loop {
-                        match call(methods::UPLOAD_CHUNK, params.clone(), timeout).await {
-                            Ok(_) => break,
-                            Err(err) if attempt < 2 => {
-                                attempt += 1;
-                                // warn, not debug: the 2026-08-19 incident
-                                // ground through silent timeout/retry cycles
-                                // for minutes with a literally empty log —
-                                // degraded uploads must narrate.
-                                tracing::warn!(error = %err, seq, attempt, "upload chunk retry");
-                                // Stagger by seq so parallel chunks that failed
-                                // together don't re-collide in lockstep.
-                                executor
-                                    .timer(Duration::from_millis(50 * (attempt as u64) * (seq + 1)))
-                                    .await;
-                            }
-                            Err(err) => return Err(err),
-                        }
-                    }
-                    if let Some(progress) = &progress {
-                        // b64 → binary bytes (final chunk's padding rounds up
-                        // by ≤2 bytes — irrelevant for a percentage).
-                        progress.fetch_add(
-                            (range.len() * 3 / 4) as u64,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                    }
-                    Ok(())
-                }
-            })
-            .await?;
-        let params = serde_json::json!({ "uploadId": upload_id, "fileName": attachment.name });
-        let reply = call(methods::UPLOAD_COMMIT, params, COMMIT_TIMEOUT).await?;
-        reply
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "upload commit returned no path".to_string())
-    };
-    futures::pin_mut!(upload);
-    match futures::future::select(upload, deadline).await {
-        futures::future::Either::Left((result, _)) => result,
-        futures::future::Either::Right(_) => Err(format!(
-            "attachment upload exceeded {}s",
-            attachment_deadline(ranges.len()).as_secs()
-        )),
     }
 }
 
@@ -893,6 +780,11 @@ pub(crate) async fn try_read_attachment_bytes(
     expected_raster_mime: Option<&str>,
 ) -> Result<(String, String, Vec<u8>), ReadFailure> {
     use ReadFailure::Refused;
+    // Not a file anywhere yet: a sent message's file still uploading, shown
+    // from this app's own copy.
+    if path.starts_with("pending/") {
+        return Err(Refused);
+    }
     let mut name = String::new();
     let mut mime = String::new();
     let mut b64 = String::new();
@@ -1967,42 +1859,6 @@ mod tests {
     fn a_staged_name_cannot_add_attachment_lines() {
         let staged = StagedAttachment::from_file("a\n- injected.md", Vec::new());
         assert_eq!(staged.name, "a_- injected.md");
-    }
-
-    #[test]
-    fn upload_chunk_fits_the_relay_frame_ceiling() {
-        // Cloudflare caps a WebSocket message at 1 MiB; the chunk rides one
-        // relay frame with a small JSON envelope + uleb header.
-        assert!(UPLOAD_CHUNK_B64_CHARS + 1_024 < 1_048_576);
-        // A slice of the whole-file base64 must stay independently decodable.
-        assert_eq!(UPLOAD_CHUNK_B64_CHARS % 4, 0);
-    }
-
-    #[test]
-    fn chunk_ranges_cover_the_buffer_exactly() {
-        // Empty file: one empty chunk (the commit needs the id staged).
-        assert_eq!(chunk_ranges(0), vec![(0, 0..0)]);
-        // Exact multiple: no trailing empty chunk.
-        let exact = chunk_ranges(UPLOAD_CHUNK_B64_CHARS * 2);
-        assert_eq!(exact.len(), 2);
-        assert_eq!(
-            exact[1],
-            (1, UPLOAD_CHUNK_B64_CHARS..UPLOAD_CHUNK_B64_CHARS * 2)
-        );
-        // Partial tail.
-        let partial = chunk_ranges(UPLOAD_CHUNK_B64_CHARS + 7);
-        assert_eq!(partial.len(), 2);
-        assert_eq!(
-            partial[1],
-            (1, UPLOAD_CHUNK_B64_CHARS..UPLOAD_CHUNK_B64_CHARS + 7)
-        );
-        // Ranges tile the buffer: contiguous, in order, fully covering.
-        let mut expected_start = 0;
-        for (seq, range) in &partial {
-            assert_eq!(range.start, expected_start, "seq {seq} contiguous");
-            expected_start = range.end;
-        }
-        assert_eq!(expected_start, UPLOAD_CHUNK_B64_CHARS + 7);
     }
 }
 

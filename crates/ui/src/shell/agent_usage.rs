@@ -106,7 +106,7 @@ impl Shell {
                 "chat",
                 methods::CLOUD_AGENT_USAGE,
                 chat,
-                target.controller.clone(),
+                target.controller.engine(),
                 theme,
                 cx,
             )];

@@ -1784,6 +1784,7 @@ impl Composer {
                             id: uuid::Uuid::new_v4().to_string(),
                             mention: None,
                             workspace_handoff: false,
+                            source: None,
                             name: loaded.name,
                             content: crate::attachments::AttachmentContent::Image(loaded.image),
                         })
@@ -2046,8 +2047,9 @@ impl Composer {
                 if action == "commit" {
                     let mut paths = Vec::new();
                     for attachment in &staged {
-                        let path = crate::attachments::upload_attachment(
-                            &engine, cx.background_executor(), Some(&host_device_id),
+                        let path = crate::uploads::upload_attachment(
+                            &engine, cx.background_executor(),
+                            crate::uploads::Destination::Device(&host_device_id),
                             &uuid::Uuid::new_v4().to_string(), attachment, None,
                         ).await.map_err(|err| err.to_string())?;
                         paths.push(path);
@@ -2178,12 +2180,14 @@ impl Composer {
                             return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
                         }
                     };
-                let paths = crate::composer::cloud::upload_to_computer(
+                let paths = crate::uploads::to_computer(
                     &engine,
                     cx.background_executor(),
                     &staged,
+                    &crate::uploads::Progress::new(&staged),
                 )
-                .await?;
+                .await
+                .map_err(|error| format!("The files couldn't reach the computer: {error}"))?;
                 let appshot_paths = staged
                     .iter()
                     .zip(&paths)
@@ -2742,7 +2746,7 @@ mod cloud_edit_tests {
         composer.update(cx, |c, cx| {
             c.set_cloud_task(
                 crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),

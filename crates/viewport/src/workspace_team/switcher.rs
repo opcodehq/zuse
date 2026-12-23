@@ -261,6 +261,11 @@ impl TeamCard {
             let key_entity = view.clone();
             let key_id = id.clone();
             let highlighted = state.switcher_index == index;
+            let shortcut = state
+                .shortcuts
+                .get(index)
+                .filter(|combo| !combo.is_empty())
+                .cloned();
             menu = menu.child(
                 div()
                     .id(("workspace-menu-choice", index))
@@ -302,6 +307,15 @@ impl TeamCard {
                                     .child(subtitle),
                             ),
                     )
+                    .when_some(shortcut, |row, combo| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(look::muted())
+                                .child(combo),
+                        )
+                    })
                     .child(div().size(px(14.)).flex_none().when(active, |slot| {
                         slot.child(
                             crate::assets::icon("check")

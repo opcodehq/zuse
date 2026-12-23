@@ -23,23 +23,12 @@ use super::pre_upload;
 use super::*;
 use std::time::Duration;
 
-/// Files going to a connected computer that make no progress for this long
-/// go to server storage instead.
-pub(super) const STALL: Duration = Duration::from_secs(30);
 /// How long an awake computer's connection may take to come up before its
 /// files go to server storage.
 pub(super) const CONNECT_WAIT: Duration = Duration::from_secs(5);
 /// How long a sleeping computer may take to wake before its files go to
 /// server storage (the server wakes it for the message anyway).
 pub(super) const WAKE_WAIT: Duration = Duration::from_secs(45);
-
-/// Files going straight to a connected computer at once. Each file waits a
-/// round trip for its chunk and another for its commit, so screenshots
-/// (one chunk each since they go as JPEGs) overlap those waits; with each
-/// file's 3 chunks in flight this keeps at most 12 chunks (~8 MB) queued in
-/// the connection's relay, whose shared buffer closes connections that
-/// overfill it.
-const COMPUTER_FILES_AT_ONCE: usize = 4;
 
 /// The files of the message being sent, while they upload.
 #[derive(Clone)]
@@ -53,11 +42,11 @@ pub(in crate::composer) struct Upload {
 }
 
 /// Why a message's files aren't available yet.
-pub(super) enum Failed {
+pub(in crate::composer) enum Failed {
     /// The composer went away.
     Gone,
     /// Neither the computer nor server storage took them.
-    Unavailable(String),
+    Unavailable(launch_upload::Failure),
 }
 
 /// Whether a message already carries its files: paths on its computer, or
@@ -202,57 +191,38 @@ pub(super) async fn deliver(
         })
         .map_err(|_| Failed::Gone)?;
     // A retry after the files began going to server storage finishes there.
-    if !stored_before {
+    let computer = if stored_before {
+        None
+    } else {
         let sleeping = this
             .read_with(cx, |this, _| {
                 this.cloud.native.as_ref().is_some_and(|task| task.wake)
             })
             .map_err(|_| Failed::Gone)?;
         let wait = if sleeping { WAKE_WAIT } else { CONNECT_WAIT };
-        if let Some(engine) = connected_computer(this, cx, wait, profile_epoch, chat).await? {
-            let progress = this
-                .update(cx, |this, cx| {
-                    let progress = this.start_send_upload(&message, staged, false);
-                    cx.notify();
-                    progress
-                })
-                .map_err(|_| Failed::Gone)?;
-            match to_computer(this, cx, &engine, staged, &progress).await? {
-                Ok(paths) => {
-                    set_computer_files(request, paths);
-                    return Ok(());
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "a message's files go to server storage instead of its computer");
-                }
-            }
-        }
-    }
-    let progress = this
-        .update(cx, |this, cx| {
-            if this.profile_epoch != profile_epoch || this.current_key != chat {
-                return Err(Failed::Gone);
-            }
-            let progress = this.start_send_upload(&message, staged, true);
-            cx.notify();
-            Ok(progress)
-        })
-        .map_err(|_| Failed::Gone)??;
+        connected_computer(this, cx, wait, profile_epoch, chat).await?
+    };
     let executor = cx.background_executor().clone();
-    let call = launch_upload::asset_call(
-        &target.controller,
-        &target.workspace,
-        &target.subject,
-        target.organization.as_deref(),
-    );
-    let upload = launch_upload::upload_files(&call, &executor, staged, &progress);
-    if let Err(failure) = painting(this, cx, upload).await? {
-        return Err(Failed::Unavailable(format!(
-            "{} couldn't be uploaded: {}",
-            failure.name, failure.error
-        )));
+    let mut app = cx.clone();
+    let start = |route| {
+        this.update(&mut app, |this, cx| {
+            let here = this.profile_epoch == profile_epoch && this.current_key == chat;
+            here.then(|| {
+                cx.notify();
+                this.start_send_upload(&message, staged, route == uploads::Route::Storage)
+            })
+        })
+        .ok()?
+    };
+    let placed = uploads::to_cloud(&executor, target, computer.as_ref(), staged, start);
+    match painting(this, cx, placed).await? {
+        Ok(uploads::Placed::Computer(paths)) => set_computer_files(request, paths),
+        Ok(uploads::Placed::Stored(assets)) => set_stored_files(request, assets),
+        Err(failure) if failure.error == uploads::UploadError::Stopped => {
+            return Err(Failed::Gone);
+        }
+        Err(failure) => return Err(Failed::Unavailable(failure)),
     }
-    set_stored_files(request, progress.assets(staged));
     Ok(())
 }
 
@@ -292,70 +262,8 @@ async fn connected_computer(
     Ok(None)
 }
 
-/// Upload straight to the connected computer, [`COMPUTER_FILES_AT_ONCE`]
-/// files at a time. Stops
-/// with an error when it fails or makes no progress for [`STALL`].
-async fn to_computer(
-    this: &gpui::WeakEntity<Composer>,
-    cx: &mut gpui::AsyncApp,
-    engine: &crate::state::EngineHandle,
-    staged: &[StagedAttachment],
-    progress: &launch_upload::Progress,
-) -> Result<Result<Vec<String>, String>, Failed> {
-    use futures::{StreamExt as _, TryStreamExt as _};
-    let executor = cx.background_executor().clone();
-    let done = std::cell::Cell::new(0usize);
-    let sent = progress.counter();
-    let upload = futures::stream::iter(staged.iter())
-        .map(|attachment| {
-            let done = &done;
-            let executor = &executor;
-            let sent = sent.clone();
-            async move {
-                let path = attachments::upload_attachment(
-                    engine,
-                    executor,
-                    Some(attachments::COMPUTER),
-                    &attachment.id,
-                    attachment,
-                    Some(sent),
-                )
-                .await;
-                done.set(done.get() + 1);
-                path
-            }
-        })
-        .buffered(COMPUTER_FILES_AT_ONCE)
-        .try_collect::<Vec<_>>();
-    futures::pin_mut!(upload);
-    let mut seen = (progress.sent(), done.get());
-    let mut moved = executor.now();
-    loop {
-        let paint = executor.timer(launch_upload::PAINT_INTERVAL);
-        match futures::future::select(upload.as_mut(), paint).await {
-            futures::future::Either::Left((result, _)) => {
-                return Ok(result.map_err(|error| error.to_string()));
-            }
-            futures::future::Either::Right(_) => {
-                this.update(cx, |_, cx| cx.notify())
-                    .map_err(|_| Failed::Gone)?;
-                let now = (progress.sent(), done.get());
-                if now != seen {
-                    seen = now;
-                    moved = executor.now();
-                } else if executor.now().duration_since(moved) >= STALL {
-                    return Ok(Err(format!(
-                        "no progress for {}s on the computer's connection",
-                        STALL.as_secs()
-                    )));
-                }
-            }
-        }
-    }
-}
-
 /// Run `work`, repainting the tray's progress while it does.
-async fn painting<T>(
+pub(in crate::composer) async fn painting<T>(
     this: &gpui::WeakEntity<Composer>,
     cx: &mut gpui::AsyncApp,
     work: impl std::future::Future<Output = T>,
@@ -377,6 +285,7 @@ async fn painting<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uploads::STALL;
     use base64::Engine as _;
     use sha2::Digest as _;
     use std::collections::HashMap;
@@ -473,6 +382,10 @@ mod tests {
             if method == methods::CLOUD_TASK_ASSET {
                 let inner = &params["params"];
                 if params["method"] == methods::UPLOAD_CHUNK {
+                    assert_eq!(
+                        inner["directOnly"], true,
+                        "a file's bytes must never pass through the API server"
+                    );
                     let (id, seq, bytes) = chunk(inner);
                     world
                         .storage
@@ -575,7 +488,7 @@ mod tests {
             let composer = cx.new(|cx| Composer::new(state.clone(), cx));
             composer.update(cx, |c, cx| {
                 let target = crate::state::CloudTarget {
-                    controller,
+                    controller: controller.into(),
                     subject: "owner".into(),
                     organization: None,
                     workspace: "task".into(),
@@ -791,6 +704,168 @@ mod tests {
         f.composer.read_with(cx, |c, _| {
             assert!(c.cloud.pending_native.is_none());
             assert!(c.cloud.outbox.later.is_empty());
+        });
+    }
+
+    /// This computer's engine for a cloud Intern: the Intern's computer is
+    /// reached through it, the way the app opens one.
+    struct InternHost {
+        world: Arc<World>,
+        /// Neither the computer nor object storage takes files.
+        full: bool,
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for InternHost {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use futures::StreamExt as _;
+            let watch = |value: Value| {
+                Ok(zuse_rpc::RpcReply::Stream(Box::pin(
+                    futures::stream::once(async move { value }).chain(futures::stream::pending()),
+                )))
+            };
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => watch(json!({"user":{"id":"owner"}})),
+                methods::CLOUD_ENVIRONMENT => watch(json!({"state":"ready","epoch":1})),
+                methods::CLOUD_RPC => {
+                    let id = params["requestId"].clone();
+                    let (name, inner) = (params["method"].as_str().unwrap(), &params["params"]);
+                    let reply = if name == methods::ENGINE_INFO {
+                        json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}})
+                    } else if name == methods::CLOUD_TASK_COMMAND {
+                        let request = inner["request"].clone();
+                        let command = request["commandId"].clone();
+                        self.world.admitted.lock().unwrap().push(request);
+                        json!({"id":id,"ok":{"commandId":command,"durablyAdmitted":true}})
+                    } else if name == methods::UPLOAD_CHUNK || name == methods::UPLOAD_COMMIT {
+                        assert_eq!(inner["computer"], true, "never through the server");
+                        if self.full {
+                            json!({"id":id,"err":"No space left on the computer"})
+                        } else {
+                            match Computer(self.world.clone())
+                                .handle(name, inner.clone())
+                                .await?
+                            {
+                                zuse_rpc::RpcReply::Value(value) => json!({"id":id,"ok":value}),
+                                _ => unreachable!(),
+                            }
+                        }
+                    } else {
+                        json!({"id":id,"err":format!("unknown method: {name}")})
+                    };
+                    Ok(zuse_rpc::RpcReply::Stream(Box::pin(futures::stream::once(
+                        async move { reply },
+                    ))))
+                }
+                methods::CLOUD_TASK_ASSET => {
+                    if params["method"] == methods::UPLOAD_CHUNK {
+                        assert_eq!(params["params"]["directOnly"], true);
+                    }
+                    Err(zuse_rpc::RpcError::Failed(
+                        "The workspace has no room for more files.".into(),
+                    ))
+                }
+                _ => Err(zuse_rpc::RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+
+    /// Send "look" with one image in a cloud Intern's chat.
+    fn send_to_intern(
+        full: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<World>, StagedAttachment, Entity<Composer>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let world = World::new(Link::Healthy);
+        let engine = runtime
+            .block_on(crate::state::EngineHandle::bootstrap(
+                crate::state::EngineBootConfig {
+                    target: Some(crate::state::RemoteTarget::Cloud(
+                        crate::state::CloudTarget {
+                            controller: crate::state::Controller::from_test_client(
+                                zuse_rpc::memory_client(Arc::new(InternHost {
+                                    world: world.clone(),
+                                    full,
+                                })),
+                            ),
+                            subject: "owner".into(),
+                            organization: None,
+                            workspace: "task".into(),
+                            initial_session: "intern".into(),
+                        },
+                    )),
+                    data_dir: std::env::temp_dir(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+            ))
+            .unwrap();
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            state.selected_chat = Some("intern".into());
+            state.connection = crate::state::ConnectionStatus::Ready;
+            state.set_test_engine(engine);
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        let image = images().remove(0);
+        composer.update(cx, |c, cx| {
+            c.drafts
+                .insert_files(&c.current_key.clone(), vec![image.clone()]);
+            assert!(c.send("look".into(), false, false, false, cx));
+        });
+        for _ in 0..400 {
+            cx.run_until_parked();
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(1)));
+            cx.executor().advance_clock(Duration::from_millis(250));
+        }
+        (world, image, composer)
+    }
+
+    #[gpui::test]
+    fn an_interns_image_goes_straight_to_its_computer(cx: &mut gpui::TestAppContext) {
+        let (world, image, composer) = send_to_intern(false, cx);
+        assert_eq!(
+            composer.read_with(cx, |c, _| c.failure.clone()),
+            None,
+            "sent"
+        );
+        let received = World::assemble(&world.computer.lock().unwrap()[&image.id]);
+        assert_eq!(digest(&received), digest(image.bytes()));
+        let admitted = world.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(
+            admitted[0]["action"]["payload"]["request"]["attachments"],
+            json!([format!("/home/zuse/uploads/{}", image.id)])
+        );
+    }
+
+    #[gpui::test]
+    fn an_interns_image_that_cannot_go_says_why_and_stays_in_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (world, image, composer) = send_to_intern(true, cx);
+        assert!(world.admitted.lock().unwrap().is_empty());
+        composer.read_with(cx, |c, cx| {
+            let failure = c.failure.as_deref().unwrap();
+            assert!(
+                failure.contains("no room for more files") && !failure.contains("offline"),
+                "{failure}"
+            );
+            assert_eq!(c.input.read(cx).text(), "look");
+            assert_eq!(c.staged()[0].id, image.id);
         });
     }
 }

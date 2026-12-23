@@ -1753,7 +1753,15 @@ impl CloudApi {
                     name,
                     params["params"].clone(),
                 )
-                .await?;
+                .await;
+                let value = if matches!(
+                    name,
+                    zuse_protocol::methods::UPLOAD_CHUNK | zuse_protocol::methods::UPLOAD_COMMIT
+                ) {
+                    value.map_err(task_command_unreachable)?
+                } else {
+                    value?
+                };
                 json!({"accountId":account,"data":value})
             }
             zuse_protocol::methods::SLACK_CONNECTIONS

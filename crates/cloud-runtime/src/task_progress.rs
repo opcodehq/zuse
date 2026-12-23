@@ -1015,13 +1015,6 @@ mod tests {
             [ack.map(|state| json!({"commandId":"command","leaseToken":"lease","fingerprint":"fixture","state":state}).to_string())],
         )
         .unwrap();
-        if claimed {
-            db.execute(
-                "INSERT INTO processed_commands(command_id,processed_at) VALUES('command',1)",
-                [],
-            )
-            .unwrap();
-        }
         db.execute(
             "UPDATE zuse_task_execution_progress SET process_nonce='swapped-out-process'",
             [],
@@ -1031,6 +1024,17 @@ mod tests {
         core.shutdown().await;
         drop(core);
         drop(progress);
+        if claimed {
+            // Only now: while it lived, that process would settle a claim it
+            // is not running.
+            Connection::open(&database)
+                .unwrap()
+                .execute(
+                    "INSERT INTO processed_commands(command_id,processed_at) VALUES('command',1)",
+                    [],
+                )
+                .unwrap();
+        }
         let reopened = setup(dir).await;
         let progress = Publisher::open_with(&database, boot, &reopened, start).unwrap();
         (reopened, progress)
