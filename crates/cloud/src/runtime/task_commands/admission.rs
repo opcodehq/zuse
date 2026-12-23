@@ -590,8 +590,7 @@ impl RuntimeControl {
                     attempt.ok_or_else(|| ApiError::not_found("cloud_task_queue_not_found"))?;
                 transitions::dismiss_tx(&mut **tx, id, &request.session_id, &attempt, now).await?;
                 // Nothing asks for its files again; the sweep deletes them.
-                self.settle_command_assets_tx(tx, id, &attempt, now)
-                    .await?;
+                self.settle_command_assets_tx(tx, id, &attempt, now).await?;
                 json!({"dismissed":true})
             }
             _ => self

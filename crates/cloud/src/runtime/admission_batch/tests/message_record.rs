@@ -1154,9 +1154,17 @@ async fn flow_18_runtime_killed_mid_turn() {
     );
 
     // Killed: the runtime that starts in its place reports the turn lost.
-    says(&f, "run:m1", 5, E::OutcomeUnknown, lost, Some(true), f.now + 4)
-        .await
-        .unwrap();
+    says(
+        &f,
+        "run:m1",
+        5,
+        E::OutcomeUnknown,
+        lost,
+        Some(true),
+        f.now + 4,
+    )
+    .await
+    .unwrap();
     let interrupted = |m1: &MessageRecord| {
         assert_eq!((m1.state, m1.attempt), (w::MessageState::Interrupted, 1));
         assert!(m1.notice_open && m1.can_retry, "it shows Retry at once");
@@ -1371,9 +1379,15 @@ async fn flow_18_old_runtime() {
             format!("m:run:old:{n}")
         };
         assert_eq!(seen["payload"]["messageId"], sent_as.as_str());
-        assert!(seen["runtimeBinding"]["cutOff"].is_null(), "it can't read it");
+        assert!(
+            seen["runtimeBinding"]["cutOff"].is_null(),
+            "it can't read it"
+        );
         restarted(&f, 3 + n, false).await;
-        assert!(lease(&f, now + 1).await.is_empty(), "nothing is redelivered");
+        assert!(
+            lease(&f, now + 1).await.is_empty(),
+            "nothing is redelivered"
+        );
         assert_eq!(attempt(&f, &command).await["state"], "outcome-unknown");
         let old = record(&f, "m:run:old").await;
         if n <= 3 {
@@ -1411,9 +1425,17 @@ async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
         "the steer is handed out"
     );
     let lost = Some("runtime-process-lost");
-    says(&f, "run:cut", 3, E::OutcomeUnknown, lost, Some(false), f.now + 4)
-        .await
-        .unwrap();
+    says(
+        &f,
+        "run:cut",
+        3,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 4,
+    )
+    .await
+    .unwrap();
     drain(&f, f.now + 5).await;
     assert_eq!(attempt(&f, "m:run:cut:2").await["state"], "queued");
     for (revision, state) in [(1, E::Starting), (2, E::Running)] {
@@ -1775,9 +1797,17 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
         .await
         .unwrap();
     runs_idle(&f, "run:idle", f.now + 3).await;
-    says(&f, "run:idle", 3, E::OutcomeUnknown, lost, Some(false), f.now + 3)
-        .await
-        .unwrap();
+    says(
+        &f,
+        "run:idle",
+        3,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 3,
+    )
+    .await
+    .unwrap();
     f.control
         .sweep_asset_releases_once(f.now + 3)
         .await
@@ -1808,7 +1838,13 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
         if end != E::Cancelled {
             f.control.sweep_asset_releases_once(f.now).await.unwrap();
             assert_eq!(kept(&file), 2, "Retry still needs it");
-            dismiss(&f, &format!("dismiss-{name}"), &format!("m:{command}"), f.now + 5).await;
+            dismiss(
+                &f,
+                &format!("dismiss-{name}"),
+                &format!("m:{command}"),
+                f.now + 5,
+            )
+            .await;
             f.control.sweep_asset_releases_once(f.now).await.unwrap();
         }
         assert_eq!(kept(&file), 0, "{name}");
@@ -1894,9 +1930,17 @@ async fn a_chat_apps_lost_turn_runs_again_only_by_the_servers_rule() {
     // The request its computer was created for, lost before it did anything.
     let first = format!("turn:{WS}");
     runs_idle(&f, &launch(), f.now).await;
-    says(&f, &launch(), 3, E::OutcomeUnknown, lost, Some(false), f.now + 1)
-        .await
-        .unwrap();
+    says(
+        &f,
+        &launch(),
+        3,
+        E::OutcomeUnknown,
+        lost,
+        Some(false),
+        f.now + 1,
+    )
+    .await
+    .unwrap();
     let again = record(&f, &first).await;
     assert_eq!((again.state, again.attempt), (w::MessageState::Accepted, 2));
     assert!(!failed(launch()).await);
@@ -1908,7 +1952,10 @@ async fn a_chat_apps_lost_turn_runs_again_only_by_the_servers_rule() {
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
     assert!(!failed(launch()).await);
     drain(&f, f.now + 4).await;
-    assert!(lease(&f, f.now + 4).await.is_empty(), "once more, not twice");
+    assert!(
+        lease(&f, f.now + 4).await.is_empty(),
+        "once more, not twice"
+    );
     assert_eq!(count(&f, ran).await, 1);
 
     // A follow-up in its chat, lost after it acted. Sent again by a worker
@@ -1929,15 +1976,29 @@ async fn a_chat_apps_lost_turn_runs_again_only_by_the_servers_rule() {
     says(&f, &command, 3, E::Running, None, Some(true), f.now + 7)
         .await
         .unwrap();
-    says(&f, &command, 4, E::OutcomeUnknown, lost, Some(true), f.now + 8)
-        .await
-        .unwrap();
+    says(
+        &f,
+        &command,
+        4,
+        E::OutcomeUnknown,
+        lost,
+        Some(true),
+        f.now + 8,
+    )
+    .await
+    .unwrap();
     let left = record(&f, message).await;
-    assert_eq!((left.state, left.attempt), (w::MessageState::Interrupted, 1));
+    assert_eq!(
+        (left.state, left.attempt),
+        (w::MessageState::Interrupted, 1)
+    );
     assert!(left.notice_open && left.can_retry);
     assert!(failed("cloud-chat-1".into()).await, "the member is told");
     drain(&f, f.now + 9).await;
-    assert!(lease(&f, f.now + 9).await.is_empty(), "nobody runs it again");
+    assert!(
+        lease(&f, f.now + 9).await.is_empty(),
+        "nobody runs it again"
+    );
     assert_eq!(count(&f, ran).await, 1);
     f.close().await;
 }
@@ -1972,7 +2033,8 @@ async fn a_computer_from_before_server_messages_refuses_a_chat_app_like_anyone()
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_forced_sleep_wakes_again_for_what_still_waits() {
     for (case, lost_origin, waiting, woken) in [
-        // Nothing retries the lost turn; a person's message waits behind it.
+        // The lost turn may have acted, so nothing retries it; a person's
+        // message waits behind it.
         ("person", "chat", true, true),
         // An Intern's follow-up in a worker thread.
         ("thread", "thread", false, true),
@@ -1987,7 +2049,12 @@ async fn a_forced_sleep_wakes_again_for_what_still_waits() {
         send(&f, run("run:lost", &[]), f.now).await.unwrap();
         sqlx::query("UPDATE zuse_rust_task_command_queue SET origin=$2 WHERE workspace_id=$1 AND message_id='m:run:lost'")
             .bind(WS).bind(lost_origin).execute(&f.pool).await.unwrap();
-        execute(&f.control, "run:lost", &[E::Starting, E::Running], f.now).await;
+        if case == "thread" {
+            // It had done nothing yet: the server runs it again by itself.
+            runs_idle(&f, "run:lost", f.now).await;
+        } else {
+            execute(&f.control, "run:lost", &[E::Starting, E::Running], f.now).await;
+        }
         if waiting {
             send(&f, queue("waits", "And then?"), f.now + 1)
                 .await

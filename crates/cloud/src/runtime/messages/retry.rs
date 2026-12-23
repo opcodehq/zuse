@@ -51,10 +51,12 @@ fn cut_off(cause: Option<&str>) -> bool {
 ///
 /// [`retry_lost_tx`]: RuntimeControl::retry_lost_tx
 pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
-    let lost = matches!(attempt["state"].as_str(), Some("failed" | "outcome-unknown"))
-        && attempt["error_code"]
-            .as_str()
-            .is_some_and(|code| LOST.contains(&code));
+    let lost = matches!(
+        attempt["state"].as_str(),
+        Some("failed" | "outcome-unknown")
+    ) && attempt["error_code"]
+        .as_str()
+        .is_some_and(|code| LOST.contains(&code));
     let did_nothing = match attempt["acted"].as_bool() {
         Some(acted) => !acted,
         None => attempt["started_at"].is_null(),
@@ -129,9 +131,7 @@ impl RuntimeControl {
         commands: &[String],
         now: i64,
     ) -> Result<Vec<String>, ApiError> {
-        if commands.is_empty()
-            || !self.message_parts.on(Part::Retries)
-        {
+        if commands.is_empty() || !self.message_parts.on(Part::Retries) {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
@@ -140,7 +140,10 @@ impl RuntimeControl {
         let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.position DESC,q.queue_id DESC FOR UPDATE OF q")
             .bind(id).bind(commands).fetch_all(&mut **tx).await?;
         let mut retried = vec![];
-        for (message, _) in ended.iter().filter(|(message, attempt)| due(message, attempt)) {
+        for (message, _) in ended
+            .iter()
+            .filter(|(message, attempt)| due(message, attempt))
+        {
             let session = required(message, "session_id")?;
             if self
                 .again_tx(tx, workspace, session, message, now)
