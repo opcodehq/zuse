@@ -85,6 +85,43 @@ pub(in crate::runtime) fn require_model<'a>(
     }
     Ok(model)
 }
+/// The agent and model a run names, as this computer offers them, and who
+/// pays for the turn.
+pub(in crate::runtime) struct Offered<'a> {
+    pub harness: zuse_protocol::HarnessId,
+    pub model: &'a zuse_protocol::Model,
+    pub billing: zuse_protocol::cloud_launch::Billing,
+    pub payer: &'static str,
+}
+/// Whether this computer offers the agent and model a run names. The one
+/// answer for every message, however it is sent: asked when it is accepted
+/// and again when it is sent.
+pub(in crate::runtime) fn require_offered<'a>(
+    policy: &'a Policy,
+    request: &zuse_protocol::RunRequest,
+) -> Result<Offered<'a>, ApiError> {
+    let harness = request
+        .harness
+        .ok_or_else(|| error("cloud_task_agent_required"))?;
+    let catalog = policy.catalog_for(&harness)?;
+    let selected = request
+        .model
+        .as_deref()
+        .ok_or_else(|| error("cloud_task_model_required"))?;
+    let mut options = request.model_options.clone();
+    drop_device_model_options(&mut options);
+    let model = require_model(catalog, selected, request.reasoning, &options)?;
+    let billing = zuse_protocol::cloud_launch::Billing::of(harness, selected)
+        .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
+    let payer =
+        agents::payer_agent(billing).ok_or_else(|| error("cloud_task_agent_not_installed"))?;
+    Ok(Offered {
+        harness,
+        model,
+        billing,
+        payer,
+    })
+}
 fn invalid_model_option<'a>(
     model: &zuse_protocol::Model,
     options: &'a serde_json::Map<String, Value>,

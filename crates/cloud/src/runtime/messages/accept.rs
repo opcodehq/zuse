@@ -172,6 +172,7 @@ impl RuntimeControl {
         if let Some(existing) = self.accepted_before_tx(tx, row, request).await? {
             return Ok(existing);
         }
+        self.offered_tx(tx, row, request).await?;
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
         let mut asleep = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
@@ -267,6 +268,39 @@ impl RuntimeControl {
     }
 
     /// What keeps any message to this conversation waiting now.
+    /// A message that names an agent or model this computer does not offer is
+    /// refused, whether it would be sent at once, wait or join the turn:
+    /// nothing it could wait for brings the model. Asked before anything of
+    /// the message is kept.
+    async fn offered_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        request: &wire::Request,
+    ) -> Result<(), ApiError> {
+        let waiting;
+        let run = match &request.action {
+            wire::Action::Submit {
+                payload: Payload::Run { request, .. },
+                ..
+            } => request,
+            wire::Action::Queue {
+                message_id, input, ..
+            } => {
+                waiting = self
+                    .queued_run_tx(tx, row, &request.session_id, message_id, input)
+                    .await?;
+                let Payload::Run { request, .. } = &waiting else {
+                    return Ok(());
+                };
+                request
+            }
+            _ => return Ok(()),
+        };
+        let (policy, _) = self.task_policy_tx(tx, row).await?;
+        super::super::task_commands::require_offered(&policy, run).map(drop)
+    }
+
     pub(super) async fn not_now_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
