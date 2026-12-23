@@ -1383,7 +1383,11 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                             key = { "sent:${it.messageId}" },
                             contentType = { "sent" },
                         ) {
-                            LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                                LaunchMessage(it.text.ifBlank { if (it.files == 1) "1 file" else "${it.files} files" })
+                                // Only a person can let it go on: never just the thinking indicator.
+                                it.personNotice?.let { notice -> SupportDetail(notice) }
+                            }
                         }
                         // The first message went with the request; it shows until the chat has it.
                         workspace.launchMessage?.let { prompt -> item("launch-message") { LaunchMessage(prompt) } }
