@@ -20,6 +20,10 @@ export const CHINESE_BLOG_SLUGS = [
 	"capy-alternative",
 	"open-source-cloud-agents",
 	"opencode-vs-zuse",
+	"best-cloud-coding-agents",
+	"git-worktrees-for-every-chat",
+	"run-multiple-claude-code-agents-in-parallel",
+	"open-source-coding-agent-orchestrators",
 ] as const;
 
 /**
