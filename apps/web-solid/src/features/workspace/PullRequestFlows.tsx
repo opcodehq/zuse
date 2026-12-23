@@ -220,6 +220,11 @@ export function QueueLabel(props: { flows: PullRequestFlows | null; url: string 
   return <Show when={entry()}>{(row) => <Status status={queueStatus(row())} />}</Show>;
 }
 
+/** The menu a dialog opened from closes after it and hands focus back, so take focus once it is gone. */
+function focusAfterMenu(input: HTMLInputElement) {
+  requestAnimationFrame(() => (document.querySelector(".menu") ? focusAfterMenu(input) : setTimeout(() => input.focus())));
+}
+
 /** Asks only for the title: the branch, worktree, draft pull request and chat follow from it. */
 export function StartOnTop(props: { target: Target; url: string; number: number; branch: string; onClose: () => void }) {
   const [title, setTitle] = createSignal("");
@@ -251,8 +256,7 @@ export function StartOnTop(props: { target: Target; url: string; number: number;
       }
     >
       <form id="ws-stack-start" class="ws-stack-start" onSubmit={submit}>
-        {/* After the menu this opened from hands focus back. */}
-        <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} ref={(input: HTMLInputElement) => { requestAnimationFrame(() => input.focus()); }} />
+        <TextField aria-label="Title" placeholder="Title" value={title()} onInput={(e) => setTitle(e.currentTarget.value)} ref={(input: HTMLInputElement) => { focusAfterMenu(input); }} />
         <Show when={error()}><div class="ws-danger ws-small" role="alert">{error()}</div></Show>
       </form>
     </Dialog>
