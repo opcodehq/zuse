@@ -105,6 +105,7 @@ impl WorkspaceView {
             || self.has_cloud_creation_notice()
             || self.cloud_ended_badly().is_some()
             || self.cloud_held_notice().is_some()
+            || self.cloud_read_refused().is_some()
     }
     pub(super) fn composer_notices(&self, cx: &mut Context<Self>) -> AnyElement {
         let alert = self
@@ -168,13 +169,20 @@ impl WorkspaceView {
                     }),
             );
         }
-        if let Some(why) = self.cloud_held_notice() {
-            // Held for something that does not clear by itself: the reason,
-            // its code and the reference, to read out or copy.
+        // Held for something that does not clear by itself, or a chat the
+        // server does not let be read: why and its code (with the reference
+        // of a held message), to read out or copy.
+        let held = self
+            .cloud_held_notice()
+            .map(|why| ("cloud-message-held", "Your message is waiting", why));
+        let refused = self
+            .cloud_read_refused()
+            .map(|why| ("cloud-read-refused", "This chat can't be read", why));
+        for (id, title, why) in held.into_iter().chain(refused) {
             let said = why.clone();
             view = view.child(
                 row()
-                    .id("cloud-message-held")
+                    .id(id)
                     .role(Role::Status)
                     .min_h(px(38.))
                     .px_3()
@@ -183,13 +191,15 @@ impl WorkspaceView {
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(label("Your message is waiting"))
+                            .child(label(title))
                             .child(label(why).text_size(px(11.))),
                     )
                     .child(
-                        control("cloud-message-held-copy", "Copy").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
-                        }),
+                        control(SharedString::from(format!("{id}-copy")), "Copy").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(said.clone()))
+                            },
+                        ),
                     ),
             );
         }

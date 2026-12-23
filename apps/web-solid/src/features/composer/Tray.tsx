@@ -174,6 +174,8 @@ function DeliveryRow() {
   const row = () => {
     const id = chatId();
     if (!openCloud || !id || busy()) return null;
+    const gone = conversation(id).unavailable;
+    if (gone) return { messageId: "", title: "This chat can't be read", subtitle: gone, retry: false, dismiss: null, verb: null };
     const item = notice(conversation(id).records);
     // The transcript's own error says more, and a running turn has moved on.
     if (item && !(runLive(id) || (item.failed && latestError()))) return { ...item, subtitle: [item.subtitle, `(${item.code})${reference(item.messageId)}`].filter(Boolean).join(" "), dismiss: "Dismiss", verb: "dismiss" as const };

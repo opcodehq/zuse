@@ -12,7 +12,8 @@
 //! Read     ReadMessages since the last revision ─▶ the queue list (what the
 //!          server placed to wait), the messages the transcript does not
 //!          hold yet, the activity line, whether the queue is paused, and
-//!          why a message about to run is held when that needs a person
+//!          why a message about to run is held when that needs a person;
+//!          a refused read is said until one succeeds
 //! ```
 //!
 //! Any reply that is neither a receipt nor a refusal is no answer: the same
@@ -140,6 +141,8 @@ pub(crate) struct State {
     read_again: bool,
     /// The last read had no answer.
     read_failed: bool,
+    /// The server refused the last answered read: what to say about it.
+    read_refused: Option<String>,
     poll: u32,
     /// Ticks between two polls; grows while nothing changes.
     poll_every: u32,
@@ -388,6 +391,15 @@ pub(crate) fn refusal_text(refusal: &Refusal, act: bool) -> String {
         )
     }
 }
+/// Why a conversation cannot be read: the shared table's words and its code.
+/// The server's own code is for the log, and a read, about no message, has
+/// no reference.
+fn read_refusal_text(refusal: &Refusal) -> String {
+    let reason = serde_json::to_value(refusal.reason).unwrap_or_default();
+    let reason = reason.as_str().unwrap_or("other");
+    let text = code::lookup(reason).map_or("This chat could not be read.", |listed| listed.text);
+    format!("{text} ({reason})")
+}
 
 impl WorkspaceView {
     /// The drafts of messages still on their way: the journal keeps them.
@@ -474,6 +486,14 @@ impl WorkspaceView {
     /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
         held_notice(self.cloud_records_of_selection())
+    }
+    /// Why the server does not let the open conversation be read.
+    pub(crate) fn cloud_read_refused(&self) -> Option<String> {
+        let messages = &self.cloud.messages;
+        messages
+            .read_refused
+            .clone()
+            .filter(|_| messages.session == self.cloud_session())
     }
     /// What a queued message says, for the composer that edits it.
     pub(crate) fn cloud_queued_content(&self, message: &str) -> Option<(String, Vec<Value>)> {
@@ -927,6 +947,18 @@ impl WorkspaceView {
         messages.settings = None;
         messages.read_again = false;
         messages.read_failed = false;
+        messages.read_refused = None;
+    }
+    /// The server does not let this conversation be read. That is an answer:
+    /// it is said until a read succeeds, never shown as an empty chat.
+    fn cloud_read_was_refused(&mut self, refusal: &Refusal, cx: &mut Context<Self>) {
+        let messages = &mut self.cloud.messages;
+        tracing::warn!(session = messages.session, code = %refusal.code, "the server refused to read a conversation");
+        messages.read_failed = false;
+        messages.read_refused = Some(read_refusal_text(refusal));
+        if std::mem::take(&mut messages.read_again) {
+            self.request_cloud_records(cx);
+        }
     }
     fn receive_cloud_records(&mut self, value: &Value, cx: &mut Context<Self>) {
         let Ok(read) = serde_json::from_value::<Records>(value.clone()) else {
@@ -935,6 +967,7 @@ impl WorkspaceView {
         };
         let messages = &mut self.cloud.messages;
         messages.read_failed = false;
+        messages.read_refused = None;
         if messages.revision.is_none() {
             messages.records.clear();
         }
@@ -1205,9 +1238,10 @@ impl WorkspaceView {
         let refusal = serde_json::from_value::<Refusal>(frame["ok"]["refusal"].clone()).ok();
         if read {
             self.cloud.messages.read = None;
-            match frame.get("ok") {
-                Some(value) => self.receive_cloud_records(value, cx),
-                None => self.cloud.messages.read_failed = true,
+            match (&refusal, frame.get("ok")) {
+                (Some(refusal), _) => self.cloud_read_was_refused(refusal, cx),
+                (None, Some(value)) => self.receive_cloud_records(value, cx),
+                (None, None) => self.cloud.messages.read_failed = true,
             }
         } else if let Some(index) = send {
             let row = &mut self.cloud.messages.sending[index];
