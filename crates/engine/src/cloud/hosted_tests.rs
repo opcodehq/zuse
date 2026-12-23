@@ -714,14 +714,7 @@ mod hosted_controller_tests {
         } else {
             json!({"source":"object-fallback","reason":"legacy_history"})
         };
-        for (field, value) in [
-            ("messageRecordVersion", json!(1)),
-            ("messages", json!([{"messageId":"just-accepted"}])),
-            ("conversationSettingsVersion", json!(1)),
-            ("conversationSettings", json!({"revision":7})),
-        ] {
-            saved[field] = value;
-        }
+        saved["registeredConversations"] = json!([{"id":"just-registered"}]);
         let answer = move |request: Request| {
             let body = match request.uri().path().rsplit('/').next().unwrap() {
                 "task-history" => saved.clone(),
@@ -744,9 +737,9 @@ mod hosted_controller_tests {
         (controller(&origin, "actor-a"), task)
     }
     /// The transcript of a long conversation is put together from its pages;
-    /// what became of its messages is still said.
+    /// the conversations registered on the server still come with it.
     #[tokio::test]
-    async fn every_reply_of_a_long_history_carries_its_messages_and_settings() {
+    async fn every_reply_of_a_long_history_carries_the_registered_conversations() {
         for runtime in [true, false] {
             let (session, task) = long_history(runtime).await;
             for (shown, more) in [
@@ -777,9 +770,10 @@ mod hosted_controller_tests {
                     shown,
                     "{case}"
                 );
-                assert_eq!(reply["messageRecordVersion"], 1, "{case}");
-                assert_eq!(reply["messages"][0]["messageId"], "just-accepted", "{case}");
-                assert_eq!(reply["conversationSettings"]["revision"], 7, "{case}");
+                assert_eq!(
+                    reply["registeredConversations"][0]["id"], "just-registered",
+                    "{case}"
+                );
             }
             task.abort();
         }

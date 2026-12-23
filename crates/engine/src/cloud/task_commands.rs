@@ -17,17 +17,12 @@ pub(super) struct Manager {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mode {
     v2: bool,
-    /// Most files one message may carry on this server.
-    attachment_limit: usize,
 }
 impl Mode {
     fn from_metadata(metadata: &Value) -> Self {
         Self {
             v2: metadata["commandDeliveryMode"] == wire::MODE
                 && metadata["commandAdmissionVersion"] == wire::VERSION,
-            attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
-                &metadata[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
-            ),
         }
     }
 }
@@ -57,24 +52,6 @@ impl Manager {
         }
     }
 }
-/// How many files a cloud action carries; zero for actions without any.
-fn action_files(action: &wire::Action) -> usize {
-    match action {
-        wire::Action::Submit {
-            attachments,
-            payload,
-            ..
-        } => {
-            attachments.len()
-                + match payload {
-                    SessionCommandPayload::Run { request, .. } => request.attachments.len(),
-                    _ => 0,
-                }
-        }
-        _ => 0,
-    }
-}
-
 pub const ASSET_PREFIX: &str = "cloud-asset://";
 pub fn asset_ref(asset: &Asset) -> Result<String> {
     let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(asset)?);
@@ -108,20 +85,6 @@ fn string(p: &Value, key: &str) -> Result<String> {
         .filter(|v| !v.is_empty() && v.len() <= 512)
         .ok_or_else(|| anyhow::anyhow!("Cloud command is missing {key}."))?
         .to_owned())
-}
-/// The admission query a `CloudTaskCommand` carries: a caller that shows
-/// server-queued messages asks for a run that has to wait for its computer to
-/// be queued instead of refused ([`QUEUE_WHILE_WAITING`]). Servers without it
-/// ignore the flag and refuse as before.
-///
-/// [`QUEUE_WHILE_WAITING`]: zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING
-pub(super) fn submit_query(params: &Value) -> Vec<(String, String)> {
-    use zuse_protocol::cloud_runtime_updates::QUEUE_WHILE_WAITING;
-    if params[QUEUE_WHILE_WAITING] == true {
-        vec![(QUEUE_WHILE_WAITING.into(), "true".into())]
-    } else {
-        Vec::new()
-    }
 }
 pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
     let session_id = string(p, "chatId")?;
@@ -205,36 +168,6 @@ fn registered_chat(p: &Value, reply: &Value) -> Result<Value> {
     chat["lastMessagePreview"] = Value::Null;
     Ok(chat)
 }
-/// Controller-only signal after admission. Its consumer owns a passive status
-/// subscription; constructing a weak Manager entry here would drop the socket.
-pub(super) fn passive_attachment(
-    auth: &Auth,
-    account: &str,
-    organization: Option<&str>,
-    workspace: &str,
-    request: &wire::Request,
-    receipt: &Value,
-) -> Result<Option<Value>> {
-    scoped(auth, account, organization)?;
-    if request.wake != wire::WakePolicy::ExplicitResume
-        || !matches!(
-            &request.action,
-            wire::Action::Submit {
-                payload: SessionCommandPayload::Run { .. },
-                ..
-            }
-        )
-        || receipt["durablyAdmitted"] != true
-        || receipt["commandId"] != request.command_id
-    {
-        return Ok(None);
-    }
-    Ok(Some(
-        json!({"mode":"passive","accountId":account,"organizationId":organization,
-        "workspaceId":workspace,"sessionId":request.session_id,"commandId":request.command_id}),
-    ))
-}
-
 fn scoped(auth: &Auth, account: &str, organization: Option<&str>) -> Result<()> {
     ensure!(
         auth.user_id().as_deref() == Some(account) && auth.state().org_id() == organization,
@@ -359,7 +292,7 @@ pub(super) async fn maybe_forward(
     let run=async {
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
-        let Mode{v2,attachment_limit}=mode(&api,&auth,&token,&account,organization.as_deref(),&workspace).await?;
+        let Mode{v2}=mode(&api,&auth,&token,&account,organization.as_deref(),&workspace).await?;
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
             tracing::info!(
@@ -383,31 +316,24 @@ pub(super) async fn maybe_forward(
             );
             normalize(name,&p).inspect_err(|error|tracing::warn!(workspace=%workspace,chat=?chat,method=name,error=%format!("{error:#}"),"cloud task command refused before sending"))?
         };
-        // A server older than this app takes fewer files per message (eight)
-        // and would refuse more with a generic error: say so first.
-        let files=action_files(&request.action);
-        ensure!(files<=attachment_limit,"{}",zuse_protocol::cloud_assets::too_many_message(attachment_limit));
         scoped(&auth,&account,organization.as_deref())?;
-        let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
         command_id=Some(request.command_id.clone());
         let attempt_failed=|command:&str,attempt:&'static str,error:&anyhow::Error|{
             tracing::warn!(workspace=%workspace,chat=?chat,method=name,command_id=%command,attempt,reason=%super::failure_log::reason(error),error=%format!("{error:#}"),"cloud task command not admitted");
         };
-        let result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        let result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&[]).await;
         if let Err(error)=&result {attempt_failed(&request.command_id,"first",error);}
         // The exact typed body/ID is retained by this owned operation. A lost HTTP
         // response never becomes a different command or an opaque guest RPC.
         let result=match result {Ok(value)=>value,Err(original) if original.downcast_ref::<super::TaskRejection>().is_some()||original.downcast_ref::<super::unknown_outcome::UnknownOutcome>().is_some()=>return Err(original),Err(original)=>{
             scoped(&auth,&account,organization.as_deref())?;
-            match api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await{
+            match api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&[]).await{
                 Ok(value)=>value,Err(retry)=>{attempt_failed(&request.command_id,"retry",&retry);return Err(original)},
             }
         }};
         scoped(&auth,&account,organization.as_deref())?;
         ensure!(result["durablyAdmitted"]==true&&result["commandId"]==request.command_id,"The cloud action did not return its durable admission identity. Check its original action before retrying.");
-        let attachment=passive_attachment(&auth,&account,organization.as_deref(),&workspace,&request,&result)?;
-        let mut response=if name==methods::CREATE_THREAD_SESSION {registered_chat(&p,&result)?} else {result};
-        if let Some(attachment)=attachment {response["passiveAttachment"]=attachment;}
+        let response=if name==methods::CREATE_THREAD_SESSION {registered_chat(&p,&result)?} else {result};
         Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":response})}).boxed())))
     }.await;
     // Files staged for this computer are forgotten once another account or

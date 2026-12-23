@@ -1691,14 +1691,13 @@ impl CloudApi {
                 let request: zuse_protocol::cloud_task_commands::Request =
                     serde_json::from_value(params["request"].clone())?;
                 let body = Some(serde_json::to_value(&request)?);
-                let query = task_commands::submit_query(&params);
                 let response = self
                     .request_scoped(
                         &token,
                         &["v1", "cloud", "workspaces", workspace, "task-commands"],
                         body.clone(),
                         organization.as_deref(),
-                        &query,
+                        &[],
                     )
                     .await;
                 let response = match response {
@@ -1709,7 +1708,7 @@ impl CloudApi {
                             &["v1", "cloud", "workspaces", workspace, "task-commands"],
                             body,
                             organization.as_deref(),
-                            &query,
+                            &[],
                         )
                         .await
                         .map_err(task_command_unreachable)?,
@@ -1719,17 +1718,6 @@ impl CloudApi {
                         && response["commandId"] == request.command_id,
                     "The cloud action did not return its durable admission identity. Check the original action before retrying."
                 );
-                let mut response = response;
-                if let Some(attachment) = task_commands::passive_attachment(
-                    auth,
-                    &account,
-                    organization.as_deref(),
-                    workspace,
-                    &request,
-                    &response,
-                )? {
-                    response["passiveAttachment"] = attachment;
-                }
                 json!({"accountId":account,"data":response})
             }
             zuse_protocol::methods::CLOUD_TASK_ASSET => {
@@ -3187,7 +3175,7 @@ impl CloudApi {
                             reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
                             reply["cursor"] = saved["cursor"].clone();
                             reply["sessionId"] = json!(session);
-                            carry_history(&mut reply, &saved);
+                            carry_registered(&mut reply, &saved);
                             break 'history reply;
                         } else if let Some(mut head) = reauthorized.filter(|head| {
                             params["incremental"] == true || head.older_message_sequence.is_none()
@@ -3203,7 +3191,7 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            carry_history(&mut reply, &saved);
+                            carry_registered(&mut reply, &saved);
                             reply["historyPage"] = json!(false);
                             reply["requestedBefore"] = Value::Null;
                             break 'history reply;
@@ -3241,8 +3229,7 @@ impl CloudApi {
                         }
                     }
                 }
-                // What the server says of the conversation's messages and settings goes with the reply, whichever shape its
-                // history takes below.
+                // The registered conversations go with the reply, whichever shape its history takes below.
                 let mut kept = Value::Null;
                 if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -3271,7 +3258,7 @@ impl CloudApi {
                         reply["source"] = json!("admission");
                         reply["admission"] = saved["admission"].clone();
                         reply["session"] = saved["session"].clone();
-                        carry_history(&mut reply, &saved);
+                        carry_registered(&mut reply, &saved);
                         reply["acceptedAt"] = saved["acceptedAt"].clone();
                         break 'history reply;
                     }
@@ -3289,7 +3276,7 @@ impl CloudApi {
                                 history_base_reply(&account, &workspace, &command_metadata);
                             reply["head"] = serde_json::to_value(head)?;
                             reply["source"] = json!("postgres");
-                            carry_history(&mut reply, &saved);
+                            carry_registered(&mut reply, &saved);
                             reply["historyPage"] = json!(before.is_some());
                             reply["requestedBefore"] = json!(before);
                             break 'history reply;
@@ -3324,7 +3311,7 @@ impl CloudApi {
                     head.older_message_sequence = page.older_message_sequence;
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
-                    carry_history(&mut reply, &kept);
+                    carry_registered(&mut reply, &kept);
                     reply["historyPage"] = json!(true);
                     reply["requestedBefore"] = json!(before);
                     break 'history reply;
@@ -3332,7 +3319,7 @@ impl CloudApi {
                 if params["incremental"] == true {
                     let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                     reply["head"] = serde_json::to_value(head)?;
-                    carry_history(&mut reply, &kept);
+                    carry_registered(&mut reply, &kept);
                     break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
@@ -3364,7 +3351,7 @@ impl CloudApi {
                 head.older_message_sequence = None;
                 let mut reply = history_base_reply(&account, &workspace, &command_metadata);
                 reply["head"] = serde_json::to_value(head)?;
-                carry_history(&mut reply, &kept);
+                carry_registered(&mut reply, &kept);
                 reply
             }
             CLEANUP_MIRROR => {
@@ -3717,18 +3704,11 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
     query
 }
 
-/// What a saved conversation says besides its transcript.
-fn carry_history(reply: &mut Value, saved: &Value) {
-    for field in [
-        "registeredConversations",
-        "messageRecordVersion",
-        "messages",
-        "conversationSettingsVersion",
-        "conversationSettings",
-    ] {
-        if let Some(value) = saved.get(field) {
-            reply[field] = value.clone();
-        }
+/// The conversations registered on the server, which its computer may not
+/// list yet, go with every shape of a saved conversation's reply.
+fn carry_registered(reply: &mut Value, saved: &Value) {
+    if let Some(value) = saved.get("registeredConversations") {
+        reply["registeredConversations"] = value.clone();
     }
 }
 fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
@@ -3737,7 +3717,6 @@ fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &V
         "workspace": workspace,
         "commandDeliveryMode": command_metadata["commandDeliveryMode"],
         "commandAdmissionVersion": command_metadata["commandAdmissionVersion"],
-        "queueRunSelectionVersion": command_metadata["queueRunSelectionVersion"],
         "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
         "taskCommandCanEdit": command_metadata["taskCommandCanEdit"],
     });
@@ -4369,7 +4348,6 @@ mod history_1rtt_tests {
                         "savedConfig": *server.saved_config.lock().unwrap(),
                         "commandDeliveryMode": "server-admitted-v2",
                         "commandAdmissionVersion": 2,
-                        "queueRunSelectionVersion": 1,
                         "messageAttachmentLimit": 10,
                         "taskCommandCanEdit": true,
                         "registeredConversations": [],
@@ -4386,7 +4364,6 @@ mod history_1rtt_tests {
                             "cacheProjection": server.projection,
                             "commandDeliveryMode": "server-admitted-v2",
                             "commandAdmissionVersion": 2,
-                            "queueRunSelectionVersion": 1,
                             "messageAttachmentLimit": 10,
                             "taskCommandCanEdit": true,
                             "registeredConversations": [],
@@ -4401,7 +4378,6 @@ mod history_1rtt_tests {
                             "cacheProjection": server.projection,
                             "commandDeliveryMode": "server-admitted-v2",
                             "commandAdmissionVersion": 2,
-                            "queueRunSelectionVersion": 1,
                             "messageAttachmentLimit": 10,
                             "taskCommandCanEdit": true,
                             "registeredConversations": [],
@@ -4438,7 +4414,6 @@ mod history_1rtt_tests {
             "rpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
             "commandDeliveryMode": "server-admitted-v2",
             "commandAdmissionVersion": 2,
-            "queueRunSelectionVersion": 1,
             "messageAttachmentLimit": 10,
             "taskCommandCanEdit": true
         });
