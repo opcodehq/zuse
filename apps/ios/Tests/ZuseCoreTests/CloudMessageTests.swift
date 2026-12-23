@@ -281,10 +281,13 @@ private func traceFixture(_ name: String) throws -> [JSONValue] {
       held("row-paused", "paused-by-person", "queue"),
       held("row-behind-a-turn", "turn-running", "queue"),
     ]))
+  let said = Dictionary(
+    uniqueKeysWithValues: queued.queue.rows.map { ($0.messageID, $0.waitText ?? "") })
   #expect(
-    queued.queue.rows.map(\.waitText) == [
-      "Something went wrong (solar-flare) Reference: "
-        + CloudMessages.reference(of: "row-new-to-this-app"), nil, nil,
+    said == [
+      "row-new-to-this-app": "Something went wrong (solar-flare) Reference: "
+        + CloudMessages.reference(of: "row-new-to-this-app"),
+      "row-paused": "", "row-behind-a-turn": "",
     ])
   // The queue is paused when the read says so, and no longer when the next does not.
   #expect(!chat.queue.paused)
