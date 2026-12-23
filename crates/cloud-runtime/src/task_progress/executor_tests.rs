@@ -486,6 +486,13 @@ struct StartRig {
     server: tokio::task::JoinHandle<()>,
     /// The computer's report loop, as it runs beside every turn.
     reporting: tokio::task::JoinHandle<Result<()>>,
+    /// What the mailbox is handed next, and every receipt it answered with.
+    leases: Arc<Mutex<VecDeque<RuntimeLease>>>,
+    acks: Arc<Mutex<Vec<Value>>>,
+    mailbox: Arc<Mailbox>,
+    authority: Authority,
+    updates: watch::Receiver<CloudRuntimeBootstrap>,
+    database: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 type StartAnswer = fn(&Value) -> (axum::http::StatusCode, Value);
@@ -535,7 +542,39 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
     let reports: Arc<Mutex<Vec<Value>>> = Arc::default();
     let take_start = Arc::new(Semaphore::new(0));
     let (seen, gate) = (reports.clone(), take_start.clone());
-    let app = Router::new().route(
+    let leases: Arc<Mutex<VecDeque<RuntimeLease>>> = Arc::default();
+    let acks: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (leased, acked) = (leases.clone(), acks.clone());
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/task/runtime/commands/lease",
+            post(move || {
+                let leased = leased.clone();
+                async move {
+                    let leases: Vec<_> = leased.lock().unwrap().pop_front().into_iter().collect();
+                    if leases.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Json(LeasePage {
+                        swap_retry_after_ms: None,
+                        leases,
+                        nonterminal_count: 2,
+                        mailbox_revision: 1,
+                        fence_required: false,
+                        expired: Vec::new(),
+                        settings: Vec::new(),
+                    })
+                }
+            }),
+        )
+        .route(
+            "/v1/cloud/workspaces/task/runtime/commands/ack",
+            post(move |Json(body): Json<Value>| {
+                acked.lock().unwrap().push(body);
+                async { Json(json!({"ok":true})) }
+            }),
+        )
+        .route(
         "/v1/cloud/workspaces/task/runtime/commands/progress",
         post(move |Json(body): Json<Value>| {
             let (seen, gate) = (seen.clone(), gate.clone());
@@ -555,7 +594,7 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let (credentials, updates) = watch::channel(boot);
+    let (credentials, updates) = watch::channel(boot.clone());
     std::mem::forget(credentials);
     let reporting = tokio::spawn({
         let (progress, authority, updates) = (progress.clone(), authority.clone(), updates.clone());
@@ -570,9 +609,13 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
         thread: "thread".into(),
         checkout: checkout.clone(),
         allow_test: false,
-        task_context: Some(TaskContext::new(authority, updates, &checkout).unwrap()),
+        task_context: Some(
+            TaskContext::new(authority.clone(), updates.clone(), &checkout).unwrap(),
+        ),
         progress: Some(progress.clone()),
     });
+    let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
+    let mailbox = Arc::new(Mailbox::new(&database, &boot, key, executor.clone()).unwrap());
     StartRig {
         executor,
         harness,
@@ -581,6 +624,12 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
         take_start,
         server,
         reporting,
+        leases,
+        acks,
+        mailbox,
+        authority,
+        updates,
+        database,
         _dir: dir,
     }
 }
@@ -595,6 +644,31 @@ impl StartRig {
                 .admit_native(&command, "hmac-sha256:fixture", crate::now_ms())
                 .await
         })
+    }
+    /// The server hands the computer `command` on its next poll.
+    fn lease(&self, command: Value, sequence: i64) {
+        let command: CloudSessionCommand = serde_json::from_value(command).unwrap();
+        let key = CommandKey::parse(&B64.encode([49; 32])).unwrap();
+        self.leases
+            .lock()
+            .unwrap()
+            .push_back(sealed(&key, &command, sequence));
+    }
+    fn acked(&self, command: &str, state: &str) -> bool {
+        let acks = self.acks.lock().unwrap();
+        acks.iter()
+            .any(|ack| ack["commandId"] == command && ack["state"] == state)
+    }
+    /// What this computer holds as the turn's state.
+    fn held(&self, command: &str) -> String {
+        rusqlite::Connection::open(&self.database)
+            .unwrap()
+            .query_row(
+                "SELECT state FROM zuse_task_execution_progress WHERE command_id=?1",
+                [command],
+                |row| row.get(0),
+            )
+            .unwrap()
     }
     fn launches(&self) -> usize {
         self.harness.requests.lock().unwrap().len()
@@ -661,5 +735,45 @@ async fn an_attempt_the_server_says_is_over_is_not_launched() {
     rig.core.chat_runtime.drain("session").await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rig.launches(), 0, "launched an attempt that is over");
+    rig.close().await;
+}
+
+/// A person presses Stop while the computer still waits for the server to
+/// take the turn's start: the wait ends at once, with the server still
+/// silent, and the agent is never launched. When the server answers again,
+/// its word that the turn was cancelled is what the computer holds.
+#[tokio::test]
+async fn a_stop_while_the_start_waits_for_the_server_ends_the_wait_and_launches_nothing() {
+    let rig = start_rig(start_not_current).await;
+    let cancel = CancellationToken::new();
+    let mailbox = tokio::spawn({
+        let (mailbox, authority, updates, cancel) = (
+            rig.mailbox.clone(),
+            rig.authority.clone(),
+            rig.updates.clone(),
+            cancel.clone(),
+        );
+        async move { mailbox.run(authority, updates, cancel).await }
+    });
+    rig.lease(json!({"commandId":"run","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","attempt":1},"payload":{"kind":"run","messageId":"message","request":{"prompt":"start once","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}), 1);
+    rig.until("the start is reported", |rig| rig.start_reports() >= 1)
+        .await;
+    rig.lease(json!({"commandId":"stop","sessionId":"session","runtimeBinding":{"version":2,"policyRevision":1,"cwdRelative":".","interruptCommandId":"run","interruptMessageId":"message"},"payload":{"kind":"interrupt"}}), 2);
+    // The server has still not answered the start.
+    rig.until("the stop is taken", |rig| rig.acked("stop", "applied"))
+        .await;
+    rig.until("the wait ends", |rig| rig.acked("run", "outcome-unknown"))
+        .await;
+    assert_eq!(rig.launches(), 0, "launched a stopped turn");
+
+    rig.take_start.add_permits(8);
+    rig.until("the computer holds the turn as cancelled", |rig| {
+        rig.held("run") == "cancelled"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.launches(), 0, "launched a stopped turn later");
+    cancel.cancel();
+    mailbox.await.unwrap().unwrap();
     rig.close().await;
 }
