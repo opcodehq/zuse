@@ -572,12 +572,7 @@ impl SessionDoc {
     /// Streaming assistant entries go through [`SegmentWriter`].
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
         let messages = self.doc.get_list("messages");
-        let map = messages.push_container(LoroMap::new())?;
-        write_entry_scalar_fields(&map, entry)?;
-        let parts = map.insert_container("parts", LoroList::new())?;
-        for part in &entry.parts {
-            push_part(&parts, part)?;
-        }
+        messages.push_container(entry_map(entry)?)?;
         self.doc.commit();
         Ok(())
     }
@@ -1067,6 +1062,22 @@ impl SessionDoc {
     }
 }
 
+/// One whole message entry, not yet in any document. Every writer fills an
+/// entry or a part while it is detached and attaches it in one step: a map
+/// attached empty and filled afterwards is read half-written by a concurrent
+/// reader (a message without its status, or a row that drops out because a
+/// part has no id yet).
+fn entry_map(entry: &SessionMessageEntry) -> Result<LoroMap, DocError> {
+    let map = LoroMap::new();
+    write_entry_scalar_fields(&map, entry)?;
+    let parts = LoroList::new();
+    for part in &entry.parts {
+        parts.push_container(part_map(part)?)?;
+    }
+    map.insert_container("parts", parts)?;
+    Ok(map)
+}
+
 fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Result<(), DocError> {
     map.insert("id", entry.id.as_str())?;
     map.insert(
@@ -1099,21 +1110,30 @@ fn status_str(status: MessageStatus) -> &'static str {
     }
 }
 
-/// Append one part map to a parts list; text bodies become LoroText containers.
+/// Append one part to a parts list, whole (see `entry_map`).
 fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
-    let map = parts.push_container(LoroMap::new())?;
+    parts.push_container(part_map(part)?)?;
+    Ok(())
+}
+
+/// One whole part map, not yet in any document; text bodies become LoroText
+/// containers.
+fn part_map(part: &MessagePart) -> Result<LoroMap, DocError> {
+    let map = LoroMap::new();
     let doc_part = to_doc_part(part)?;
     map.insert("id", doc_part.id.as_str())?;
     map.insert("kind", doc_part.kind.as_str())?;
     if let Some(text) = &doc_part.text {
-        let t = map.insert_container("text", LoroText::new())?;
+        let t = LoroText::new();
         t.insert(0, text)?;
+        map.insert_container("text", t)?;
     }
     if let Some(reasoning) = &doc_part.reasoning {
         // LoroText like `text`: reasoning streams token by token, and
         // whole-value rewrites cost ~125x the oplog of a text append.
-        let t = map.insert_container("reasoning", LoroText::new())?;
+        let t = LoroText::new();
         t.insert(0, reasoning)?;
+        map.insert_container("reasoning", t)?;
     }
     for (key, value) in [
         ("path", &doc_part.path),
@@ -1202,7 +1222,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(subagent_tail) = &doc_part.subagent_tail {
         map.insert("subagentTail", subagent_tail.as_str())?;
     }
-    Ok(())
+    Ok(map)
 }
 
 /// Decode ONE `messages` entry map's deep JSON value (same strict-then-salvage
@@ -1438,21 +1458,16 @@ impl<'a> SegmentWriter<'a> {
     ) -> Result<Self, DocError> {
         let messages = doc.doc.get_list("messages");
         let entry_index = messages.len();
-        let map = messages.push_container(LoroMap::new())?;
-        write_entry_scalar_fields(
-            &map,
-            &SessionMessageEntry {
-                id: entry_id.into(),
-                role: MessageRole::Assistant,
-                parts: vec![],
-                created_at,
-                device_id: device_id.into(),
-                status: Some(MessageStatus::Streaming),
-                continuation_of: None,
-                duration_ms: None,
-            },
-        )?;
-        map.insert_container("parts", LoroList::new())?;
+        messages.push_container(entry_map(&SessionMessageEntry {
+            id: entry_id.into(),
+            role: MessageRole::Assistant,
+            parts: vec![],
+            created_at,
+            device_id: device_id.into(),
+            status: Some(MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+        })?)?;
         doc.doc.commit();
         Ok(Self {
             doc,
