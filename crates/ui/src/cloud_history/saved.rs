@@ -76,7 +76,9 @@ impl Saved {
         self.load_cache(cx);
         let target = self.target.clone();
         self.watch=Some(cx.spawn(async move |this,cx| {
-            let result=target.controller.client().subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS,json!({})).await;
+            // Held while watching: a replaced connection is no account change.
+            let client=target.controller.client();
+            let result=client.subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS,json!({})).await;
             let mut auth=match result {
                 Ok(auth)=>auth,
                 Err(error)=>{let _=this.update(cx,|this,cx|this.failed(error.to_string(),cx));return;}
@@ -339,7 +341,7 @@ impl Render for Saved {
 #[cfg(feature = "appshots-fixture")]
 pub(crate) fn fixture(client: zuse_rpc::RpcClient, cx: &mut gpui::App) -> gpui::AnyWindowHandle {
     let target = CloudTarget {
-        controller: crate::state::EngineHandle::from_test_client(client),
+        controller: crate::state::Controller::from_test_client(client),
         subject: "fixture-owner".into(),
         organization: None,
         workspace: "fixture-computer".into(),

@@ -280,6 +280,7 @@ mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
 pub(crate) mod connection_health;
+mod controller;
 mod conversation_end;
 pub(crate) use conversation_end::Ended;
 mod overlay;
@@ -291,6 +292,7 @@ pub(crate) use cloud_computer_changes::CloudComputersChanged;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
+pub use controller::Controller;
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
 mod remote_connection;
 pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
@@ -1556,6 +1558,8 @@ pub struct AppState {
     /// Notifies at clock-driven transitions (see [`Self::watch_clock_transitions`]).
     clock: ClockTransitions,
     engine: Option<EngineHandle>,
+    /// The engine as long-lived cloud work holds it (see [`Controller`]).
+    controller: Option<Controller>,
     pub(crate) desktop_analytics: zuse_analytics::desktop::Lifecycle,
     desktop_events: Option<tokio::sync::mpsc::Sender<DesktopAnalyticsMessage>>,
     pub(crate) desktop_epoch: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -1768,6 +1772,7 @@ impl AppState {
             data_dir: None,
             clock: ClockTransitions::default(),
             engine: None,
+            controller: None,
             desktop_analytics: Default::default(),
             desktop_events: None,
             desktop_epoch: Default::default(),
@@ -5486,7 +5491,7 @@ impl AppState {
 
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(crate) fn set_test_engine(&mut self, handle: EngineHandle) {
-        self.engine = Some(handle);
+        self.set_engine(handle);
     }
 
     /// Open cloud computer `target` here as a bootstrap does, without
@@ -6009,16 +6014,12 @@ impl AppState {
         if !s.computer_asleep() || s.connecting_now() {
             return;
         }
-        let Some(mut config) = s.boot_attempt.cloud.clone() else {
+        let Some(config) = s.boot_attempt.cloud.clone() else {
             return Self::retry_computer(state, cx);
         };
-        let Some(RemoteTarget::Cloud(mut target)) = config.target.clone() else {
+        let Some(RemoteTarget::Cloud(target)) = config.target.clone() else {
             return Self::retry_computer(state, cx);
         };
-        if let Some(local) = crate::computers::local_engine(cx) {
-            target.controller = local;
-        }
-        config.target = Some(RemoteTarget::Cloud(target.clone()));
         let attempt = uuid::Uuid::new_v4();
         state.update(cx, |s, cx| {
             s.boot_attempt.waking = Some(attempt);
@@ -6053,14 +6054,7 @@ impl AppState {
                 s.computer_asleep()
             });
             if attach {
-                cx.update(|cx| {
-                    if let Some(controller) = crate::computers::local_engine(cx)
-                        && let Some(RemoteTarget::Cloud(target)) = &mut config.target
-                    {
-                        target.controller = controller;
-                    }
-                    Self::bootstrap(state, config, cx);
-                });
+                cx.update(|cx| Self::bootstrap(state, config, cx));
             }
         })
         .detach();
@@ -6207,16 +6201,9 @@ impl AppState {
             });
             return;
         }
-        let Some(mut config) = s.boot_attempt.remote.clone() else {
+        let Some(config) = s.boot_attempt.remote.clone() else {
             return;
         };
-        // A cloud computer opens through this computer's current controller,
-        // as Wake does.
-        if let Some(RemoteTarget::Cloud(target)) = &mut config.target
-            && let Some(controller) = crate::computers::local_engine(cx)
-        {
-            target.controller = controller;
-        }
         Self::bootstrap(state, config, cx);
     }
 
@@ -6273,7 +6260,7 @@ impl AppState {
             self.transcript_replayed = true;
         }
         if ready {
-            self.engine = Some(current);
+            self.set_engine(current);
             self.boot_attempt
                 .startup
                 .connected(std::time::Instant::now());
@@ -6415,7 +6402,7 @@ impl AppState {
         }
         self.initial_cloud_chat = handle.inner.initial_chat();
         Self::offer_this_computer_engine(&handle, cx);
-        self.engine = Some(handle.clone());
+        self.set_engine(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
         self.connection_tasks.clear();
         if let Some(task) = spawn_deferred_engine_watch(cx, handle.clone()) {
@@ -8563,7 +8550,7 @@ mod tests {
             }
         }
         boot_config(Some(RemoteTarget::Cloud(CloudTarget {
-            controller: EngineHandle::from_test_client(memory_client(Arc::new(Silent))),
+            controller: crate::state::Controller::from_test_client(memory_client(Arc::new(Silent))),
             subject: "owner".into(),
             organization: None,
             workspace: "workspace".into(),
@@ -10242,11 +10229,11 @@ impl AppState {
         list: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.engine = Some(EngineHandle::from_test_client(client));
+        self.set_engine(EngineHandle::from_test_client(client));
         self.apply_cloud_sidebar_catalog(context, list, cx)
     }
     pub fn fixture_attachment_engine(&mut self, engine: EngineHandle) {
-        self.engine = Some(engine);
+        self.set_engine(engine);
     }
 }
 
@@ -10282,7 +10269,7 @@ impl AppState {
 #[cfg(feature = "simulator-fixture")]
 impl AppState {
     pub fn fixture_simulator_engine(&mut self, engine: EngineHandle) {
-        self.engine = Some(engine);
+        self.set_engine(engine);
     }
 }
 #[cfg(test)]

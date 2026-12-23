@@ -3977,7 +3977,7 @@ impl Shell {
             return CloudInternChat::NotCloud;
         };
         let organization = state.cloud_organization_id().map(str::to_owned);
-        let Some(controller) = crate::computers::local_engine(cx) else {
+        let Some(controller) = crate::computers::local_controller(cx) else {
             return CloudInternChat::NotCloud;
         };
         let threads = state

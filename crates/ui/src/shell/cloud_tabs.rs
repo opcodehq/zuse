@@ -1179,7 +1179,7 @@ mod tests {
                 });
                 shell.open_cloud_conversation(
                     crate::state::CloudTarget {
-                        controller,
+                        controller: controller.into(),
                         subject: "owner".into(),
                         organization: None,
                         workspace: "sidebar-task".into(),
@@ -1384,7 +1384,7 @@ mod tests {
             .update(cx, |shell, _, cx| {
                 shell.open_cloud_conversation(
                     crate::state::CloudTarget {
-                        controller,
+                        controller: controller.into(),
                         subject: "owner".into(),
                         organization: None,
                         workspace: "task1".into(),
