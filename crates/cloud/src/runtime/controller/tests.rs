@@ -214,6 +214,28 @@ impl World {
         sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(jsonb_build_array(state,desired_state,status_code,request_config)) FROM api_cloud_workspaces),(SELECT jsonb_agg(jsonb_build_array(operation_id,phase,provider_effects) ORDER BY operation_id) FROM zuse_rust_lifecycle_operations),(SELECT jsonb_agg(jsonb_build_array(job_id,state) ORDER BY job_id) FROM zuse_rust_jobs))")
             .fetch_one(&self.pool).await.unwrap()
     }
+    /// What stands in the way, for the message of a failed test.
+    async fn why(&self) -> Value {
+        let jobs: Value = sqlx::query_scalar("SELECT jsonb_agg(jsonb_build_array(kind,state,attempts,due_at,last_error_code)) FROM zuse_rust_jobs")
+            .fetch_one(&self.pool).await.unwrap();
+        let computer: Value = sqlx::query_scalar("SELECT to_jsonb(c) FROM zuse_rust_computers c")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let rebuilds: Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_agg(jsonb_build_array(phase,error_code,due_at)) FROM zuse_rust_computer_recreations",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        json!([
+            jobs,
+            rebuilds,
+            self.row().await["state"],
+            self.row().await["status_code"],
+            computer
+        ])
+    }
     /// The guest answers the operation in progress.
     async fn guest(&self, phase: &str) {
         let (state, runtime) = if phase == "ready" {
@@ -502,7 +524,7 @@ async fn a_delete_is_carried_out_by_the_controller_alone() {
         "deleted by the older code"
     );
     w.turns().await;
-    assert_eq!(w.row().await["state"], "deleted");
+    assert_eq!(w.row().await["state"], "deleted", "{:#}", w.why().await);
     assert_eq!((w.machine.deletes.load(SeqCst), w.asked()), (1, (0, 0)));
     // And stays so.
     w.turns().await;
@@ -580,7 +602,12 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
             .await;
         w.turns().await;
     }
-    assert_eq!(w.asked().0, 1, "asleep before its backup");
+    assert_eq!(
+        w.asked().0,
+        1,
+        "asleep before its backup: {:#}",
+        w.why().await
+    );
     assert_eq!(phase().await, "archiving");
     w.controller
         .apply_rollout(Switch::Off, clock())
@@ -627,7 +654,7 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
             .unwrap()
     );
     let mine = tries().await;
-    assert!(mine >= 1);
+    assert!(mine >= 1, "{:#}", w.why().await);
     // It was neither idled nor woken around the repair.
     assert_eq!(w.asked(), (0, 0));
     w.controller
