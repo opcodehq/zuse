@@ -324,60 +324,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val sessionModelOptions = mutableStateMapOf<String, Map<String, String>>()
 
-    init {
-        viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
-        action {
-            vault.read("devices")?.let {
-                devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
-            }
-            loadLastSeen()
-            vault.read("computer-routes")?.let {
-                runCatching { WireJson.decodeFromString<Map<String, List<ComputerRoute>>>(it) }
-                    .getOrNull()
-                    ?.let(knownRoutes::putAll)
-            }
-            syncConnections()
-            vault.read("cloud-chat-choices")?.let {
-                runCatching { WireJson.decodeFromString<CloudChatChoices>(it) }
-                    .getOrNull()
-                    ?.let { saved -> cloudChoices = saved }
-            }
-            vault.read("new-chat-modes")?.let {
-                checkoutModes.putAll(WireJson.decodeFromString<Map<String, String>>(it))
-            }
-            account.hydrate()
-            signedIn = account.signedIn
-            startOutbox()
-            // Records from before the vault kept an index join it, so deleting the account can
-            // tell them apart.
-            if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
-            if (signedIn) refreshCloud()
-            val previous = vault.read("last-source")?.let(WireJson::parseToJsonElement)
-            if (previous != null) {
-                val target: Source = previous.field("source").decode()
-                if (
-                    (target is Source.Device && devices.any { it.id == target.device.id }) ||
-                        (signedIn &&
-                            previous.text("account") ==
-                                if (target is Source.Cloud) account.cloudIdentity else account.identity)
-                )
-                    // A cloud chat left open comes back without waking a computer that went to sleep.
-                    connect(target, wake = false)
-            }
-        }
-    }
-
-    private fun action(block: suspend () -> Unit): Job =
-        viewModelScope.launch {
-            try {
-                block()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Throwable) {
-                error = failure.message ?: "The operation failed. Try again."
-            }
-        }
-
     fun handleLink(uri: Uri) {
         if (uri.host == "fixture" && BuildConfig.DEBUG) {
             val address = uri.getQueryParameter("address") ?: return
@@ -4412,4 +4358,60 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         allConnections.forEach { it.close() }
         super.onCleared()
     }
+
+    // Last, so that everything above exists by the time any of this runs: a read that is answered
+    // at once carries straight on.
+    init {
+        viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
+        action {
+            vault.read("devices")?.let {
+                devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
+            }
+            loadLastSeen()
+            vault.read("computer-routes")?.let {
+                runCatching { WireJson.decodeFromString<Map<String, List<ComputerRoute>>>(it) }
+                    .getOrNull()
+                    ?.let(knownRoutes::putAll)
+            }
+            syncConnections()
+            vault.read("cloud-chat-choices")?.let {
+                runCatching { WireJson.decodeFromString<CloudChatChoices>(it) }
+                    .getOrNull()
+                    ?.let { saved -> cloudChoices = saved }
+            }
+            vault.read("new-chat-modes")?.let {
+                checkoutModes.putAll(WireJson.decodeFromString<Map<String, String>>(it))
+            }
+            account.hydrate()
+            signedIn = account.signedIn
+            startOutbox()
+            // Records from before the vault kept an index join it, so deleting the account can
+            // tell them apart.
+            if (vault.hasUnindexed()) runCatching { vault.adopt(accountLegacyRecords()) }
+            if (signedIn) refreshCloud()
+            val previous = vault.read("last-source")?.let(WireJson::parseToJsonElement)
+            if (previous != null) {
+                val target: Source = previous.field("source").decode()
+                if (
+                    (target is Source.Device && devices.any { it.id == target.device.id }) ||
+                        (signedIn &&
+                            previous.text("account") ==
+                                if (target is Source.Cloud) account.cloudIdentity else account.identity)
+                )
+                    // A cloud chat left open comes back without waking a computer that went to sleep.
+                    connect(target, wake = false)
+            }
+        }
+    }
+
+    private fun action(block: suspend () -> Unit): Job =
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                error = failure.message ?: "The operation failed. Try again."
+            }
+        }
 }

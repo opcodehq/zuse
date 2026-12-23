@@ -88,6 +88,8 @@ class CloudOutboxTests {
                     if (verb == "cancel" && states[id] != "started") states[id] = "cancelled"
                     return MockResponse().setBody("""{"messageId":"$id","state":"${states[id]}","attempt":1,"revision":8}""")
                 }
+                // The account's lists, which aren't what is tested, are empty.
+                if (request.method == "GET") return MockResponse().setBody("{}")
                 return MockResponse().setResponseCode(404).setBody("{}")
             }
         }
@@ -138,8 +140,7 @@ class CloudOutboxTests {
         until("signs in") { model.signedIn }
         model.openCloud(chat)
         until("opens") { model.inputsReady }
-        // The lists of this cloud answer nothing, which isn't what is tested.
-        model.error = null
+        assertNull(model.error)
     }
 
     private fun send(text: String) {
