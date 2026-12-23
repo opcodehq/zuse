@@ -219,6 +219,7 @@ pub(super) struct Lab {
     began: i64,
     /// Time that went by without waiting for it.
     passed: AtomicI64,
+    turns: AtomicUsize,
     frames: Mutex<Vec<(i64, Value)>>,
 }
 /// Numbers that are times are moved; everything else is left alone.
@@ -273,6 +274,8 @@ impl Lab {
             deletion::MIGRATION,
             allocation::MIGRATION,
             "CREATE TABLE IF NOT EXISTS api_machines(machine_id text,state text)",
+            // No message waits in a queue here; the workers only look.
+            "CREATE TABLE zuse_rust_task_command_queue(workspace_id text,session_id text,state text); CREATE TABLE zuse_rust_task_command_drains(workspace_id text,session_id text,revision bigint,next_attempt_at bigint,PRIMARY KEY(workspace_id,session_id))",
         ] {
             w.run(sql).await;
         }
@@ -299,6 +302,7 @@ impl Lab {
             who: Mutex::new(who),
             began: clock(),
             passed: AtomicI64::new(0),
+            turns: AtomicUsize::new(0),
             frames: Mutex::new(vec![]),
         };
         let mut able = lab.capabilities();
@@ -373,6 +377,13 @@ impl Lab {
     }
     pub async fn controller_turn(&self) -> bool {
         self.due().await;
+        // A rebuild's own look is due a second after its last one; the job of
+        // its current phase has its turn between two looks.
+        if self.turns.fetch_add(1, SeqCst) % 2 == 1 {
+            self.w
+                .run("UPDATE zuse_rust_computer_recreations SET due_at=(extract(epoch FROM clock_timestamp())*1000)::bigint+1000")
+                .await;
+        }
         let (r, w) = (&self.w.runtime, &self.w);
         let acted = r.controller_once(&w.controller, &self.hw, clock).await;
         acted.unwrap()
