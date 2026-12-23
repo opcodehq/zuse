@@ -504,6 +504,22 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 record.state, seen.state
             ));
         }
+        if record.origin != seen.origin {
+            return Err(format!(
+                "records: {id} reads origin {:?} and is stored with {:?}",
+                record.origin, seen.origin
+            ));
+        }
+        if record.intent == zuse_protocol::messages::Intent::JoinTurn {
+            return Err(format!(
+                "records: {id} reads intent join-turn; a record says where it was placed, run or queue"
+            ));
+        }
+        if record.can_retry && seen.origin.as_deref() == Some("self-started") {
+            return Err(format!(
+                "records: {id}, a turn the computer started itself, offers Retry"
+            ));
+        }
         if record.attempt as i64 != seen.attempt {
             return Err(format!(
                 "records: {id} reads attempt {} and is stored as attempt {}",

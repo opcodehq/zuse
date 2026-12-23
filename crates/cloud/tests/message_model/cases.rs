@@ -1610,6 +1610,7 @@ case!(
             .as_mut()
             .unwrap()
             .settings = None;
+        world.model.known.get_mut(&next).unwrap().plan = None;
         world.step(Step::Send { client: 0 }).await?;
         deliver(world).await?;
         let command = bring(world, &next, Phase::Running).await?;
@@ -1761,11 +1762,14 @@ case!(
         let reply = deliver(world).await?;
         expect(
             world,
-            receipt(&reply).is_some() && state(world, &steer) == Some(S::Waiting),
+            receipt(&reply) == Some(MessageState::Held)
+                && state(world, &steer) == Some(S::Waiting)
+                && world.last.messages[&steer].held.as_deref() == Some("turn-running"),
             &format!(
-                "the steer with a file to be accepted and wait for the next turn; the answer was {}, the record is {:?}",
+                "the steer with a file to be accepted and held until the turn ends; the answer was {}, the record is {:?} held for {:?}",
                 said(&reply),
-                state(world, &steer)
+                state(world, &steer),
+                world.last.messages[&steer].held
             ),
         )?;
         bring(world, &m1, Phase::Ended).await?;
