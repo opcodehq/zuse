@@ -65,6 +65,12 @@ impl Chat {
         let target = self
             .composer
             .read_with(cx, |c, _| c.native_cloud_target().cloned().unwrap());
+        // Closed first: another workspace's composer is in front meanwhile.
+        self.composer = cx.new(|cx| {
+            let elsewhere = cx.new(|_| crate::state::AppState::new());
+            Composer::new(elsewhere, cx)
+        });
+        self.settle(cx);
         cx.update(|cx| {
             // The chat's own state went with its view.
             self.state.update(cx, |state, _| {
@@ -81,8 +87,6 @@ impl Chat {
                 c.set_cloud_task(target, config, cx);
             });
         });
-        // The old one is gone by now, and its drafts are free.
-        self.settle(cx);
         self.composer.update(cx, |c, cx| c.sync_draft_disk(cx));
         self.asked(methods::WATCH_MESSAGES, cx)
     }
