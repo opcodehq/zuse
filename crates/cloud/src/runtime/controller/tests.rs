@@ -201,7 +201,7 @@ impl World {
         let mut quiet = 0;
         for _ in 0..16 {
             let before = self.rows().await;
-            self.run("UPDATE zuse_rust_computers SET due_at=0; UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'").await;
+            self.run("UPDATE zuse_rust_computers SET due_at=0,lease_token=NULL,lease_expires_at=NULL; UPDATE zuse_rust_jobs SET due_at=0 WHERE state='pending'").await;
             assert!(
                 self.runtime
                     .controller_once(&self.controller, &self.machine, clock)

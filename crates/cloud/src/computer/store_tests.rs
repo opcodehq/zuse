@@ -22,7 +22,7 @@ impl Fixture {
             "DELETE FROM api_cloud_workspaces; ALTER TABLE api_cloud_workspaces ADD COLUMN managed_release_id text",
             crate::jobs::MIGRATION,
             crate::runtime::lifecycle::MIGRATION,
-            "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL,state text NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)",
+            "CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL,command_id text NOT NULL,session_id text NOT NULL,state text NOT NULL,created_at bigint NOT NULL DEFAULT 0,updated_at bigint NOT NULL,usage_started_at bigint,PRIMARY KEY(workspace_id,command_id)); CREATE TABLE zuse_rust_runtime_updates(workspace_id text PRIMARY KEY,target_sha256 text NOT NULL); CREATE TABLE zuse_rust_update_swaps(workspace_id text PRIMARY KEY,token text NOT NULL,expires_at bigint NOT NULL)",
         ])
         .await
     }
