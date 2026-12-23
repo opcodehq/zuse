@@ -1344,7 +1344,10 @@ mod tests {
         );
         gate.add_permits(1);
         until("the turn ends", || progress_state(&progress) == "completed").await;
-        assert_eq!(reports(&progress).last(), Some(&report(3, "completed", false)));
+        assert_eq!(
+            reports(&progress).last(),
+            Some(&report(3, "completed", false))
+        );
         core.shutdown().await;
     }
     /// INVARIANT MSG-19: the first tool call, or the first output, reports
@@ -1383,11 +1386,12 @@ mod tests {
         let (core, progress, _gate) = paced_turn(dir.path(), vec![text(), done()], 2).await;
         until("the turn ends", || progress_state(&progress) == "completed").await;
         let all = reports(&progress);
-        assert_eq!(all.last().map(|last| (last.1.as_str(), last.2)), Some(("completed", Some(true))));
         assert_eq!(
-            all.windows(2)
-                .filter(|pair| pair[0].2 != pair[1].2)
-                .count(),
+            all.last().map(|last| (last.1.as_str(), last.2)),
+            Some(("completed", Some(true)))
+        );
+        assert_eq!(
+            all.windows(2).filter(|pair| pair[0].2 != pair[1].2).count(),
             1,
             "it flips once and never goes back: {all:?}"
         );
@@ -1399,8 +1403,7 @@ mod tests {
     #[tokio::test]
     async fn acted_survives_a_restart_of_the_runtime() {
         let dir = tempfile::tempdir().unwrap();
-        let (core, progress, gate) =
-            paced_turn(dir.path(), vec![tool_call(), done()], 0).await;
+        let (core, progress, gate) = paced_turn(dir.path(), vec![tool_call(), done()], 0).await;
         until("the turn runs", || progress_state(&progress) == "running").await;
         gate.add_permits(1);
         until("acted is reported", || reports(&progress).len() == 3).await;
@@ -1423,7 +1426,10 @@ mod tests {
         let mut again = payload(dir.path());
         again.command_id = "message:2".into();
         progress.register(&again, "hmac-sha256:again").unwrap();
-        assert_eq!(reports(&progress).last(), Some(&report(1, "starting", false)));
+        assert_eq!(
+            reports(&progress).last(),
+            Some(&report(1, "starting", false))
+        );
         reopened.shutdown().await;
     }
     /// A command an earlier runtime registered has no record of what its turn
@@ -1442,7 +1448,9 @@ mod tests {
         progress
             .connect()
             .unwrap()
-            .execute_batch("DELETE FROM zuse_task_execution_outbox;DELETE FROM zuse_task_execution_acted")
+            .execute_batch(
+                "DELETE FROM zuse_task_execution_outbox;DELETE FROM zuse_task_execution_acted",
+            )
             .unwrap();
         progress
             .record(&zuse_engine::execution_progress::Fact {
