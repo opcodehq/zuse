@@ -196,7 +196,14 @@ pub(in crate::runtime) async fn self_started_tx(
     let added = sqlx::query("WITH message AS (INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) SELECT $1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10 WHERE NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$4 OR queue_id=$3)) ON CONFLICT DO NOTHING RETURNING 1) INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,runtime_generation,storage_incarnation_id,presentation_ciphertext,delivered_at,created_at,updated_at) SELECT $1,$7,$2,$4,$11,'starting',$12,$13,$14,$10,$10,$10 FROM message ON CONFLICT DO NOTHING")
         .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
         .bind(attempt.command).bind(&row.ciphertext).bind(row.origin).bind(row.now)
-        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(conn).await?;
+        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(&mut *conn).await?;
+    if added.rows_affected() == 1 {
+        let of = trace::Of::Message {
+            session: row.session,
+            message: row.message_id,
+        };
+        trace::note_tx(conn, row.workspace, of, Event::Accepted, None, row.now).await;
+    }
     Ok(added.rows_affected() == 1)
 }
 /// A waiting message removed by a person.

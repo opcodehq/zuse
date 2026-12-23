@@ -558,6 +558,7 @@ mod update_contracts;
 
 mod intern_calls;
 mod old_computers;
+mod released_app_interrupted;
 mod review_contracts;
 
 #[test]

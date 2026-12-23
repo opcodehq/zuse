@@ -61,11 +61,11 @@ async fn record(f: &Fixture, message: &str) -> MessageRecord {
     assert!(found.next().is_none(), "one message, one record");
     one
 }
-async fn shown(f: &Fixture, message: &str) -> (w::MessageState, Option<String>) {
+pub(super) async fn shown(f: &Fixture, message: &str) -> (w::MessageState, Option<String>) {
     let record = record(f, message).await;
     (record.state, record.held_reason)
 }
-async fn admission(f: &Fixture, message: &str) -> Value {
+pub(super) async fn admission(f: &Fixture, message: &str) -> Value {
     history(f).await["commandAdmissions"]
         .as_array()
         .unwrap()
@@ -1835,7 +1835,7 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
     assert_eq!(kept(&file), 0);
 
     // Stopped by a person, and dismissed after it failed or was interrupted:
-    // none runs again.
+    // none runs again. A dismissed one's files stay until they expire.
     let ends = [
         ("stopped", E::Cancelled),
         ("failed", E::Failed),
@@ -1858,6 +1858,10 @@ async fn an_interrupted_message_with_files_runs_again_with_them() {
             )
             .await;
             f.control.sweep_asset_releases_once(f.now).await.unwrap();
+            // A person may send it again as a new message, with the file.
+            assert_eq!(kept(&file), 2, "{name}: dismissed");
+            let expires = f.now + crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS;
+            f.control.sweep_asset_releases_once(expires).await.unwrap();
         }
         assert_eq!(kept(&file), 0, "{name}");
     }

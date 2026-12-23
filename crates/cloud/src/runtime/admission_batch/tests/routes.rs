@@ -13,7 +13,7 @@ use zuse_protocol::messages::{
     RefusalReason, Submit, answer_of,
 };
 
-fn contract(name: &str) -> Value {
+pub(super) fn contract(name: &str) -> Value {
     let path = format!(
         "{}/../protocol/fixtures/messages/{name}",
         env!("CARGO_MANIFEST_DIR")

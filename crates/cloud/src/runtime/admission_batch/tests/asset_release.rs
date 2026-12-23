@@ -217,7 +217,7 @@ async fn report(
         .unwrap();
 }
 
-async fn state(pool: &PgPool, asset: &Value) -> (String, Option<String>) {
+pub(super) async fn state(pool: &PgPool, asset: &Value) -> (String, Option<String>) {
     sqlx::query_as("SELECT state,release_reason FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2").bind(WS).bind(asset["assetId"].as_str().unwrap()).fetch_one(pool).await.unwrap()
 }
 
