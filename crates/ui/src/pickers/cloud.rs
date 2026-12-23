@@ -6,8 +6,8 @@ mod connections;
 pub(crate) mod launch;
 mod providers;
 mod reach;
-use crate::cloud_settings::CloudSettings;
 use crate::cloud_destination::{self as availability, CloudOffer};
+use crate::cloud_settings::CloudSettings;
 
 #[derive(Clone)]
 pub(crate) struct CloudCanvasChoices {

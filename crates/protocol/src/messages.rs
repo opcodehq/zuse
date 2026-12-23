@@ -475,24 +475,7 @@ impl SettingsPick {
     /// What a change of a chat's own settings picked. Settings that only mean
     /// something on that device are the server's to drop.
     pub fn between(before: &crate::ChatConfig, after: &crate::ChatConfig) -> Self {
-        let model = (before.harness != after.harness
-            || before.model != after.model
-            || before.reasoning != after.reasoning
-            || before.model_options != after.model_options)
-            .then(|| after.model.clone())
-            .flatten()
-            .map(|model| ModelPick {
-                harness: after.harness,
-                model,
-                reasoning: after.reasoning,
-                model_options: after.model_options.clone(),
-                payer: None,
-            });
-        Self {
-            model,
-            access: (before.sandbox != after.sandbox).then_some(after.sandbox),
-            plan: (before.plan != after.plan).then_some(after.plan),
-        }
+        crate::ChatConfigPatch::between(Some(before), after.clone()).settings_pick(None)
     }
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
