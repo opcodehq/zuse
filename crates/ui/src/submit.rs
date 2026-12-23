@@ -364,10 +364,9 @@ impl Route {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let target = match self {
-            Self::Engine(engine) => return engine.client().call(method, params).await,
-            Self::Cloud(target) => target,
-        };
+        if let Self::Engine(engine) = self {
+            return engine.client().call(method, params).await;
+        }
         let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
         let (verb, done) = match method {
             // The person removed it: it is cancelled and discarded.
@@ -383,11 +382,11 @@ impl Route {
             ),
             methods::SEND_QUEUED_MESSAGE_NOW => (Verb::SendNow, "sent"),
             methods::STEER_QUEUED_MESSAGE_NOW => (Verb::JoinTurn, "sent"),
-            // An edit holds a lease on the row, which only its own calls do.
+            // An edit is the composer's own act, at the revision it read.
             _ => {
-                let mut params = params;
-                params["cloudCommandId"] = json!(uuid::Uuid::new_v4().to_string());
-                return target.command(method, params).await;
+                return Err(RpcError::BadParams(format!(
+                    "{method} is no cloud queue verb"
+                )));
             }
         };
         let act = Act {
