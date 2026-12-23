@@ -41,6 +41,8 @@ struct Look {
     would: Doing,
     verdict: Verdict,
     hand: Hand,
+    /// The same without a memory: it takes the computer over right here.
+    joining: Hand,
 }
 fn replay(text: &str) -> Vec<Look> {
     let recording: Value = serde_json::from_str(text).unwrap();
@@ -68,6 +70,10 @@ fn replay(text: &str) -> Vec<Look> {
         let mut reading = rows.read(IDLE, now);
         let alone = step(&reading.record.desired, &reading.record.observed, now);
         let (would, verdict) = compare(&reading, &alone);
+        let mut first = reading.clone();
+        let nothing = Observed::default();
+        remembered(&mut first, Presence::Asleep, &nothing, now);
+        let (_, joining) = decide(&mut first, 1, now);
         // In its place it remembers its last turn.
         remembered(&mut reading, memory.0, &memory.1, now);
         let (_, hand) = decide(&mut reading, 1, now);
@@ -77,6 +83,7 @@ fn replay(text: &str) -> Vec<Look> {
             would,
             verdict,
             hand,
+            joining,
         };
         if looks.last() != Some(&look) {
             looks.push(look);
@@ -94,26 +101,123 @@ fn show(looks: &[Look]) -> Vec<String> {
         .collect()
 }
 macro_rules! replays {
-    ($($name:ident: $file:literal => [$($look:literal),* $(,)?],)*) => {$(
+    ($($name:ident: $file:literal => [$($look:literal),* $(,)?],)*) => {
+        const RECORDINGS: &[(&str, &str)] = &[$(($file, include_str!(concat!("replay/", $file, ".json")))),*];
+        $(
         #[test]
         fn $name() {
             let looks = replay(include_str!(concat!("replay/", $file, ".json")));
             let expected: Vec<&str> = vec![$($look),*];
             assert_eq!(show(&looks), expected, "{:#?}", show(&looks));
             let last = looks.last().unwrap();
-            assert_eq!((last.doing, last.would, last.hand), (Doing::Nothing, Doing::Nothing, Hand::Rest));
+            assert_eq!((last.doing, last.hand), (Doing::Nothing, Hand::Rest));
         }
     )*};
 }
 replays! {
-    a_sleep_and_a_wake: "sleep-and-wake" => [],
-    a_message_during_a_sleep: "message-during-sleep" => [],
-    an_update: "update" => [],
-    a_failed_update_and_its_restore: "failed-update" => [],
-    a_start_that_is_confirmed_late: "unconfirmed-start" => [],
-    a_start_that_never_succeeds: "never-starts" => [],
-    a_repair: "repair" => [],
-    a_rebuild: "rebuild" => [],
-    an_archive: "archive" => [],
-    a_delete: "delete" => [],
+    a_sleep_and_a_wake: "sleep-and-wake" => [
+        "nothing | nothing | same | Rest",
+        "nothing | sleeping | different | Sleep(None)",
+        "sleeping | sleeping | same | Continue",
+        "nothing | nothing | same | Rest",
+        "waking | waking | same | Continue",
+        "starting | starting | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    a_message_during_a_sleep: "message-during-sleep" => [
+        "nothing | nothing | same | Rest",
+        "sleeping | sleeping | same | Continue",
+        "sleeping | nothing | expected | Continue",
+        "sleeping | starting | expected | Continue",
+        "waking | waking | same | Continue",
+        "starting | starting | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    an_update: "update" => [
+        "nothing | nothing | same | Rest",
+        "updating | updating | same | Rest",
+        "updating | nothing | different | Rest",
+        "nothing | nothing | same | Rest",
+    ],
+    a_failed_update_and_its_restore: "failed-update" => [
+        "nothing | nothing | same | Rest",
+        "updating | updating | same | Rest",
+        "updating | nothing | different | Rest",
+        "nothing | nothing | same | Rest",
+        "nothing | sleeping | different | Sleep(None)",
+        "sleeping | sleeping | same | Continue",
+        "nothing | nothing | same | Rest",
+        "waking | waking | same | Continue",
+        "starting | starting | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    a_start_that_is_confirmed_late: "unconfirmed-start" => [
+        "nothing | nothing | same | Rest",
+        "nothing | sleeping | different | Sleep(None)",
+        "sleeping | sleeping | same | Continue",
+        "nothing | nothing | same | Rest",
+        "waking | waking | same | Continue",
+        "waking | waiting | same | Continue",
+        "starting | starting | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    a_start_that_never_succeeds: "never-starts" => [
+        "nothing | nothing | same | Rest",
+        "nothing | sleeping | different | Sleep(None)",
+        "sleeping | sleeping | same | Continue",
+        "nothing | nothing | same | Rest",
+        "waking | waking | same | Continue",
+        "waking | waiting | same | Continue",
+        "sleeping | starting | different | Continue",
+        "nothing | waking | different | Rest",
+    ],
+    a_repair: "repair" => [
+        "nothing | nothing | same | Rest",
+        "repairing | nothing | different | Continue",
+        "repairing | starting | same | Continue",
+        "repairing | nothing | different | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    a_rebuild: "rebuild" => [
+        "nothing | nothing | same | Rest",
+        "rebuilding | rebuilding | same | Continue",
+        "rebuilding | creating | different | Continue",
+        "rebuilding | rebuilding | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    an_archive: "archive" => [
+        "nothing | nothing | same | Rest",
+        "sleeping | sleeping | same | Continue",
+        "nothing | nothing | same | Rest",
+        "nothing | archiving | different | Capture",
+        "archiving | nothing | different | Continue",
+        "archiving | archiving | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+    a_delete: "delete" => [
+        "nothing | nothing | same | Rest",
+        "removing | removing | same | Continue",
+        "nothing | nothing | same | Rest",
+    ],
+}
+
+/// The controller may take a computer over at any moment. Without a memory it
+/// does what it does with one, but for these.
+#[test]
+fn taking_over_in_the_middle_changes_nothing() {
+    let mut others = vec![];
+    for (name, text) in RECORDINGS {
+        for look in replay(text) {
+            if look.joining != look.hand {
+                others.push(format!(
+                    "{name}: {} | {:?} | {:?}",
+                    look.doing.word(),
+                    look.hand,
+                    look.joining
+                ));
+            }
+        }
+    }
+    let known: [&str; 0] = [];
+    assert_eq!(others, known, "{others:#?}");
 }

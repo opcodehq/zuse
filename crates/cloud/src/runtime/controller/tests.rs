@@ -209,6 +209,7 @@ impl World {
         r.settle_stale_lifecycle(clock()).await.unwrap();
         r.recreation_once(clock()).await.unwrap();
         r.runtime_repair_once(&adapter, clock()).await.unwrap();
+        // A backup that starts gets no further with this machine.
         let _ = r.recovery_once(&adapter, clock()).await;
         let _ = r.lifecycle_once(&adapter, clock()).await.unwrap();
         let _ = r.delete_once(&adapter, clock()).await.unwrap();
@@ -626,16 +627,22 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         .apply_rollout(Switch::Off, clock())
         .await
         .unwrap();
-    // The backup fails here again and again, so its tries are what changes.
-    let tries = async || -> i64 {
-        sqlx::query_scalar("SELECT sum(attempts)::bigint FROM zuse_rust_jobs")
-            .fetch_one(&w.pool)
-            .await
-            .unwrap()
+    // The backup's job is tried again, now by the older worker.
+    let tried = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT sum(attempts)::bigint FROM zuse_rust_jobs WHERE kind='workspace-recovery'",
+        )
+        .fetch_one(&w.pool)
+        .await
+        .unwrap()
     };
-    let before = tries().await;
+    let before = tried().await;
     w.older_round().await;
-    assert!(tries().await > before, "nobody goes on with it");
+    assert!(
+        tried().await > before,
+        "nobody goes on with it: {:#}",
+        w.why().await
+    );
     w.close().await;
 }
 
