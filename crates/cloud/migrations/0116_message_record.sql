@@ -11,6 +11,9 @@ ALTER TABLE zuse_rust_task_command_queue
     ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1,
     -- Why the attempt before this one ended, when this one is a retry.
     ADD COLUMN IF NOT EXISTS retry_cause text,
+    -- The settings the message named were not adopted, and why: a refusal's
+    -- reason word. The conversation kept its own.
+    ADD COLUMN IF NOT EXISTS settings_kept text,
     -- Wakes of its computer started or tried for it, at most three, and when
     -- the next may be asked for (runtime/messages/wake.rs). Constant defaults:
     -- no rewrite of the table.
@@ -48,7 +51,7 @@ BEGIN
     IF current_schema() IN ('zuse_staging', 'zuse_production')
        AND EXISTS (SELECT FROM pg_roles WHERE rolname = app_role) THEN
         EXECUTE format(
-            'GRANT SELECT (held_reason, origin, attempt, retry_cause, wake_attempts, wake_next_at, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, wake_attempts, wake_next_at, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, wake_attempts, wake_next_at, cancelled_at) ON zuse_rust_task_command_queue TO %I',
+            'GRANT SELECT (held_reason, origin, attempt, retry_cause, settings_kept, wake_attempts, wake_next_at, cancelled_at), INSERT (held_reason, origin, attempt, retry_cause, settings_kept, wake_attempts, wake_next_at, cancelled_at), UPDATE (held_reason, origin, attempt, retry_cause, settings_kept, wake_attempts, wake_next_at, cancelled_at) ON zuse_rust_task_command_queue TO %I',
             app_role);
         EXECUTE format(
             'GRANT SELECT (delivered_at, started_at, finished_at, acted, notice_open), INSERT (delivered_at, started_at, finished_at, acted, notice_open), UPDATE (delivered_at, started_at, finished_at, acted, notice_open) ON zuse_rust_task_command_execution TO %I',

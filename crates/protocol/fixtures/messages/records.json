@@ -1,5 +1,5 @@
 {
-  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`.",
+  "_about": "Answers of GET \u2026/messages. `first`: no `since` (every unfinished record and the newest 64 finished, in accept order). `since`: only what changed after the revision asked, oldest change first. `more`: read again since `revision`. A cancelled record is in a `since` read so every device learns it; an id cancelled before its message arrived is in no read unless `ids` names it. `origin` is who sent it and `intent` what they asked; `paused` is there while the conversation's queue is paused, also when nothing waits. `steered-with-a-file` was sent with intent join-turn and a file: it waits as the next turn, so its `intent` reads `queue`. `input.runSelection` is the settings a message was sent with, absent when it named none (`finished` has them); in any settings `reasoning` is always written, `null` when none was picked, and a reader takes an omitted one the same.",
   "first": {
     "records": [
       {
@@ -13,6 +13,13 @@
         "revision": 12,
         "acceptedAt": 1000,
         "input": {
+          "runSelection": {
+            "harness": "codex",
+            "model": "gpt-6.3-astra",
+            "reasoning": null,
+            "modelOptions": {},
+            "sandbox": "workspace-write"
+          },
           "text": "First",
           "attachments": [],
           "fileRefs": [],
@@ -243,6 +250,13 @@
         "revision": 12,
         "acceptedAt": 1000,
         "input": {
+          "runSelection": {
+            "harness": "codex",
+            "model": "gpt-6.3-astra",
+            "reasoning": null,
+            "modelOptions": {},
+            "sandbox": "workspace-write"
+          },
           "text": "First",
           "attachments": [],
           "fileRefs": [],

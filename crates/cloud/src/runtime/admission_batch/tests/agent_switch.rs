@@ -388,7 +388,8 @@ async fn queued_selection(
     assert_eq!(run.reasoning, selected.reasoning);
     assert_eq!(run.model_options, selected.model_options);
     assert_eq!(run.sandbox, selected.sandbox);
-    // Final admission revalidates actual catalog, permissions and bound authority.
+    // The model is asked for when it is queued; final admission revalidates
+    // permissions and bound authority.
     for (suffix, mut choice, expected) in [
         ("model", selected.clone(), "cloud_task_model_not_installed"),
         (
@@ -401,7 +402,7 @@ async fn queued_selection(
             choice.model = "not-installed".into();
         }
         let q = format!("denied-{suffix}");
-        control
+        let queued = control
             .task_command_submit(
                 id,
                 access,
@@ -417,8 +418,23 @@ async fn queued_selection(
                 ),
                 now + 3,
             )
+            .await;
+        if suffix == "model" {
+            // A model this computer does not offer never waits: it is
+            // refused when it is queued, as when it is sent.
+            assert_eq!(queued.err().map(|refused| refused.code), Some(expected));
+            let kept: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id=$2",
+            )
+            .bind(id)
+            .bind(&q)
+            .fetch_one(pool)
             .await
             .unwrap();
+            assert_eq!(kept, 0);
+            continue;
+        }
+        queued.unwrap();
         if suffix == "revoked" {
             sqlx::query("UPDATE cloud_agent_connections SET state='revoked' WHERE connection_id='switch-grok'").execute(pool).await.unwrap();
         }
