@@ -74,9 +74,9 @@ async fn shard(index: u64) {
     if asked_seed().is_some() {
         return;
     }
-    let per_shard: u64 = std::env::var("ZUSE_MODEL_SEEDS")
-        .ok()
-        .map_or(50, |count| count.parse().expect("ZUSE_MODEL_SEEDS is a number"));
+    let per_shard: u64 = std::env::var("ZUSE_MODEL_SEEDS").ok().map_or(50, |count| {
+        count.parse().expect("ZUSE_MODEL_SEEDS is a number")
+    });
     let db = db::Db::open(&format!("shard{index}")).await;
     let mut failures = vec![];
     let mut steps = 0;
@@ -108,8 +108,16 @@ macro_rules! shards {
     )*};
 }
 shards!(
-    seeds_0 = 0, seeds_1 = 1, seeds_2 = 2, seeds_3 = 3, seeds_4 = 4,
-    seeds_5 = 5, seeds_6 = 6, seeds_7 = 7, seeds_8 = 8, seeds_9 = 9
+    seeds_0 = 0,
+    seeds_1 = 1,
+    seeds_2 = 2,
+    seeds_3 = 3,
+    seeds_4 = 4,
+    seeds_5 = 5,
+    seeds_6 = 6,
+    seeds_7 = 7,
+    seeds_8 = 8,
+    seeds_9 = 9
 );
 
 /// `ZUSE_MODEL_SEED=<n>`: that seed alone, with its whole trace printed.
@@ -128,7 +136,10 @@ async fn replay() {
         invariants::at_rest(&world).await
     }
     .await;
-    println!("{}", world.report(outcome.as_ref().err().map_or("passed", String::as_str)));
+    println!(
+        "{}",
+        world.report(outcome.as_ref().err().map_or("passed", String::as_str))
+    );
     db.close().await;
     assert!(outcome.is_ok(), "seed {seed} failed");
 }

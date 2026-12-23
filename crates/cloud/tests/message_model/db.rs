@@ -165,13 +165,10 @@ impl Db {
         .fetch_all(&self.pool)
         .await
         .unwrap();
-        sqlx::raw_sql(&format!(
-            "TRUNCATE {} RESTART IDENTITY",
-            tables.join(",")
-        ))
-        .execute(&self.pool)
-        .await
-        .unwrap();
+        sqlx::raw_sql(&format!("TRUNCATE {} RESTART IDENTITY", tables.join(",")))
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
 
     pub(super) async fn close(self) {
@@ -192,8 +189,11 @@ impl Db {
             RuntimeControl::from_pool(
                 self.pool.clone(),
                 crate::crypto::MasterKey::parse(&b64.encode([48u8; 32])).unwrap(),
-                crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
-                    .unwrap(),
+                crate::tickets::TicketSigner::from_jwk(
+                    &jwk.to_string(),
+                    "https://api.example.test",
+                )
+                .unwrap(),
             )
             .with_transcript_objects(objects),
         )

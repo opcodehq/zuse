@@ -74,7 +74,11 @@ impl Computer {
     }
 
     /// A lease arrived. One the journal already has is the same command.
-    pub(super) fn take(&mut self, lease: &zuse_protocol::cloud_commands::RuntimeLease, opened: &Value) {
+    pub(super) fn take(
+        &mut self,
+        lease: &zuse_protocol::cloud_commands::RuntimeLease,
+        opened: &Value,
+    ) {
         let command = lease.command.command_id.clone();
         if let Some(turn) = self.journal.get_mut(&command) {
             // Handed out again after a restart: the newest lease answers it.
@@ -120,12 +124,9 @@ impl Computer {
 
     /// Whether a turn occupies the conversation on the computer.
     pub(super) fn busy(&self) -> bool {
-        self.journal.values().any(|turn| {
-            matches!(
-                turn.phase,
-                Phase::Starting | Phase::Running | Phase::Acted
-            )
-        })
+        self.journal
+            .values()
+            .any(|turn| matches!(turn.phase, Phase::Starting | Phase::Running | Phase::Acted))
     }
 
     fn append(&mut self, command: &str, state: E, code: Option<&'static str>, acted: Option<bool>) {
@@ -152,7 +153,11 @@ impl Computer {
             Phase::Acted if !self.old => self.append(command, E::Running, None, Some(true)),
             Phase::Acted => {}
             Phase::Ended => {
-                let state = if code.is_some() { E::Failed } else { E::Completed };
+                let state = if code.is_some() {
+                    E::Failed
+                } else {
+                    E::Completed
+                };
                 let acted = from >= Phase::Acted;
                 self.append(command, state, code, Some(acted));
             }

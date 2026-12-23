@@ -64,7 +64,8 @@ pub(super) fn as_sent(world: &World<'_>, command: &str) -> Result<(), String> {
             turn.plan
         ));
     }
-    if *attempt > 1 && !world.computer.old && !turn.cut_off && known.acted.contains(&(attempt - 1)) {
+    if *attempt > 1 && !world.computer.old && !turn.cut_off && known.acted.contains(&(attempt - 1))
+    {
         return Err(format!(
             "retry: attempt {attempt} of {message} follows one that acted and is not sent as a continuation (cutOff)"
         ));
@@ -181,7 +182,10 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 }
             }
             if draft && !matches!(row.draft_cause, Some("refusal" | "receipt state=cancelled")) {
-                return Err(format!("I3: {} became a draft by {:?}", row.id, row.draft_cause));
+                return Err(format!(
+                    "I3: {} became a draft by {:?}",
+                    row.id, row.draft_cause
+                ));
             }
         }
     }
@@ -207,7 +211,9 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 ));
             }
         } else if known.by.is_some() {
-            return Err(format!("records: the stored content of {id} cannot be opened"));
+            return Err(format!(
+                "records: the stored content of {id} cannot be opened"
+            ));
         }
         if known.finished && seen.state != S::Finished {
             return Err(format!(
@@ -216,7 +222,9 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             ));
         }
         if seen.state == S::Finished && !known.finished {
-            return Err(format!("records: {id} reads finished and no turn of it ended"));
+            return Err(format!(
+                "records: {id} reads finished and no turn of it ended"
+            ));
         }
         if known.cancelled && seen.state != S::Cancelled && !gaps::open(Gap::CancelReceipt) {
             return Err(format!(
@@ -238,14 +246,15 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
             S::Finished | S::Cancelled => {}
             S::Failed | S::Interrupted => {
                 let lost = seen.code.as_deref();
-                let files = known
-                    .file
-                    .as_ref()
-                    .is_none_or(|file| snapshot.files.get(file).map(String::as_str) == Some("ready"));
+                let files = known.file.as_ref().is_none_or(|file| {
+                    snapshot.files.get(file).map(String::as_str) == Some("ready")
+                });
                 if seen.notice
                     && files
                     && seen.origin.as_deref() != Some("chat")
-                    && world.model.may_retry_itself(id, seen.attempt, lost, seen.ran)
+                    && world
+                        .model
+                        .may_retry_itself(id, seen.attempt, lost, seen.ran)
                     && world.model.plan
                 {
                     return Err(format!(
@@ -297,7 +306,10 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
     for (id, seen) in &snapshot.messages {
         let found: Vec<_> = records.iter().filter(|r| &r.message_id == id).collect();
         if found.len() > 1 {
-            return Err(format!("I1: the read answers {} records for {id}", found.len()));
+            return Err(format!(
+                "I1: the read answers {} records for {id}",
+                found.len()
+            ));
         }
         let Some(record) = found.first() else {
             let old_page = gaps::open(Gap::RecordsRead) && !seen.state.open() && finished > 64;

@@ -14,19 +14,42 @@ use zuse_protocol::messages::{Act, Intent, Verb};
 
 #[derive(Clone, Debug)]
 pub(super) enum Step {
-    Compose { client: usize, file: bool, plan: bool, queue: bool },
-    Upload { client: usize, commit: bool },
-    Send { client: usize },
-    Cancel { client: usize, id: String },
-    Retry { client: usize, id: String },
-    Dismiss { client: usize, id: String },
+    Compose {
+        client: usize,
+        file: bool,
+        plan: bool,
+        queue: bool,
+    },
+    Upload {
+        client: usize,
+        commit: bool,
+    },
+    Send {
+        client: usize,
+    },
+    Cancel {
+        client: usize,
+        id: String,
+    },
+    Retry {
+        client: usize,
+        id: String,
+    },
+    Dismiss {
+        client: usize,
+        id: String,
+    },
     ClientCrash(usize),
     ClientStart(usize),
     /// The person goes to another workspace, or comes back.
     Switch(usize),
     Acknowledge(usize),
     /// A server takes a request. `answer=false`: it crashed after its commit.
-    Handle { packet: usize, server: usize, answer: bool },
+    Handle {
+        packet: usize,
+        server: usize,
+        answer: bool,
+    },
     DropRequest(usize),
     DuplicateRequest(usize),
     /// A copy of a request under the same id with other bytes.
@@ -46,14 +69,21 @@ pub(super) enum Step {
     Begin(String),
     Run(String),
     Act(String),
-    End { command: String, failed: bool },
+    End {
+        command: String,
+        failed: bool,
+    },
     /// Send the oldest unsent report. `heard=false`: the answer was lost.
-    Report { heard: bool },
+    Report {
+        heard: bool,
+    },
     Kill,
     Restart,
     Sleep,
     PauseDone,
-    WakeDone { ok: bool },
+    WakeDone {
+        ok: bool,
+    },
     Tick(i64),
     PlanLost,
     PlanBack,
@@ -154,8 +184,20 @@ impl<'a> World<'a> {
             }
             if let Some(row) = client.head() {
                 if row.frozen.is_none() {
-                    steps.push((8, Step::Upload { client: c, commit: true }));
-                    steps.push((1, Step::Upload { client: c, commit: false }));
+                    steps.push((
+                        8,
+                        Step::Upload {
+                            client: c,
+                            commit: true,
+                        },
+                    ));
+                    steps.push((
+                        1,
+                        Step::Upload {
+                            client: c,
+                            commit: false,
+                        },
+                    ));
                 }
             }
             if client.next_packet().is_some() {
@@ -167,13 +209,31 @@ impl<'a> World<'a> {
                 let waiting = row.state == RowState::Sent
                     && seen.is_some_and(|seen| matches!(seen.state, S::Waiting | S::Sealed));
                 if !row.cancelling && (unanswered || waiting) {
-                    steps.push((1, Step::Cancel { client: c, id: row.id.clone() }));
+                    steps.push((
+                        1,
+                        Step::Cancel {
+                            client: c,
+                            id: row.id.clone(),
+                        },
+                    ));
                 }
             }
             for (id, seen) in &self.last.messages {
                 if matches!(seen.state, S::Failed | S::Interrupted) && seen.notice {
-                    steps.push((3, Step::Retry { client: c, id: id.clone() }));
-                    steps.push((1, Step::Dismiss { client: c, id: id.clone() }));
+                    steps.push((
+                        3,
+                        Step::Retry {
+                            client: c,
+                            id: id.clone(),
+                        },
+                    ));
+                    steps.push((
+                        1,
+                        Step::Dismiss {
+                            client: c,
+                            id: id.clone(),
+                        },
+                    ));
                 }
             }
             steps.push((1, Step::ClientCrash(c)));
@@ -189,8 +249,22 @@ impl<'a> World<'a> {
         }
         for packet in 0..self.requests.len() {
             for server in 0..self.servers.len() {
-                steps.push((6, Step::Handle { packet, server, answer: true }));
-                steps.push((1, Step::Handle { packet, server, answer: false }));
+                steps.push((
+                    6,
+                    Step::Handle {
+                        packet,
+                        server,
+                        answer: true,
+                    },
+                ));
+                steps.push((
+                    1,
+                    Step::Handle {
+                        packet,
+                        server,
+                        answer: false,
+                    },
+                ));
             }
             steps.push((1, Step::DropRequest(packet)));
             steps.push((1, Step::DuplicateRequest(packet)));
@@ -235,19 +309,47 @@ impl<'a> World<'a> {
             }
             for command in self.computer.in_phase(Phase::Running) {
                 steps.push((5, Step::Act(command.clone())));
-                steps.push((2, Step::End { command: command.clone(), failed: false }));
-                steps.push((1, Step::End { command, failed: true }));
+                steps.push((
+                    2,
+                    Step::End {
+                        command: command.clone(),
+                        failed: false,
+                    },
+                ));
+                steps.push((
+                    1,
+                    Step::End {
+                        command,
+                        failed: true,
+                    },
+                ));
             }
             for command in self.computer.in_phase(Phase::Acted) {
-                steps.push((6, Step::End { command: command.clone(), failed: false }));
-                steps.push((1, Step::End { command, failed: true }));
+                steps.push((
+                    6,
+                    Step::End {
+                        command: command.clone(),
+                        failed: false,
+                    },
+                ));
+                steps.push((
+                    1,
+                    Step::End {
+                        command,
+                        failed: true,
+                    },
+                ));
             }
             if !self.computer.outbox.is_empty() {
                 steps.push((10, Step::Report { heard: true }));
                 steps.push((1, Step::Report { heard: false }));
             }
             steps.push((2, Step::Kill));
-            if !self.last.busy() && !self.computer.busy() && self.computer.outbox.is_empty() && self.sleeps < 3 {
+            if !self.last.busy()
+                && !self.computer.busy()
+                && self.computer.outbox.is_empty()
+                && self.sleeps < 3
+            {
                 steps.push((2, Step::Sleep));
             }
         }
@@ -265,7 +367,14 @@ impl<'a> World<'a> {
         steps.push((3, Step::Tick(31_000)));
         steps.push((2, Step::Tick(301_000)));
         steps.push((1, Step::Tick(1_260_000)));
-        steps.push((1, if self.model.plan { Step::PlanLost } else { Step::PlanBack }));
+        steps.push((
+            1,
+            if self.model.plan {
+                Step::PlanLost
+            } else {
+                Step::PlanBack
+            },
+        ));
         steps
     }
 
@@ -320,7 +429,12 @@ impl<'a> World<'a> {
         let now = self.clock;
         let ids = self.ids().clone();
         match step {
-            Step::Compose { client, file, plan, queue } => {
+            Step::Compose {
+                client,
+                file,
+                plan,
+                queue,
+            } => {
                 let intent = if queue { Intent::Queue } else { Intent::Run };
                 let id = self.clients[client].compose(file, plan, intent);
                 self.model.known.insert(
@@ -332,54 +446,85 @@ impl<'a> World<'a> {
                         ..Known::default()
                     },
                 );
-                self.say(&format!("client-{client}"), format!("outbox_saved message={id} file={file} plan={plan} intent={intent:?}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("outbox_saved message={id} file={file} plan={plan} intent={intent:?}"),
+                );
             }
             Step::Upload { client, commit } => {
                 let Some(row) = self.clients[client].head().cloned() else {
                     return Ok(did);
                 };
                 let name = row.file.clone().unwrap_or_default();
-                self.say(&format!("client-{client}"), format!("upload_started message={} commit={commit}", row.id));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("upload_started message={} commit={commit}", row.id),
+                );
                 match server::upload(&self.servers[0], &ids, &name, commit, now).await {
                     Ok(Some(asset)) => {
-                        self.model.known.get_mut(&row.id).unwrap().file = Some(asset.asset_id.clone());
+                        self.model.known.get_mut(&row.id).unwrap().file =
+                            Some(asset.asset_id.clone());
                         self.clients[client].row(&row.id).freeze(vec![asset]);
                         self.clients[client].chunked = None;
-                        self.say(&format!("client-{client}"), format!("upload_finished message={}", row.id));
+                        self.say(
+                            &format!("client-{client}"),
+                            format!("upload_finished message={}", row.id),
+                        );
                     }
                     Ok(None) => self.clients[client].chunked = Some(name),
-                    Err(code) => self.say(&format!("client-{client}"), format!("upload_failed message={} code={code}", row.id)),
+                    Err(code) => self.say(
+                        &format!("client-{client}"),
+                        format!("upload_failed message={} code={code}", row.id),
+                    ),
                 }
             }
             Step::Send { client } => {
                 if let Some(packet) = self.clients[client].next_packet() {
-                    self.say(&format!("client-{client}"), format!("submit_sent {}", packet.label()));
+                    self.say(
+                        &format!("client-{client}"),
+                        format!("submit_sent {}", packet.label()),
+                    );
                     self.requests.push(packet);
                 }
             }
             Step::Cancel { client, id } => {
                 self.clients[client].row(&id).cancelling = true;
-                self.say(&format!("client-{client}"), format!("cancel_asked message={id}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("cancel_asked message={id}"),
+                );
             }
             Step::Retry { client, id } => {
                 let attempt = self.last.messages.get(&id).map_or(1, |seen| seen.attempt);
                 self.requests.push(Packet::Act {
                     client,
                     message: id.clone(),
-                    act: Act { verb: Verb::Retry, revision: None },
+                    act: Act {
+                        verb: Verb::Retry,
+                        revision: None,
+                    },
                     key: format!("retry:{id}:{attempt}"),
                 });
-                self.say(&format!("client-{client}"), format!("retry_asked message={id} attempt={attempt}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("retry_asked message={id} attempt={attempt}"),
+                );
             }
             Step::Dismiss { client, id } => {
                 let attempt = self.last.messages.get(&id).map_or(1, |seen| seen.attempt);
                 self.requests.push(Packet::Act {
                     client,
                     message: id.clone(),
-                    act: Act { verb: Verb::Dismiss, revision: None },
+                    act: Act {
+                        verb: Verb::Dismiss,
+                        revision: None,
+                    },
                     key: format!("dismiss:{id}:{attempt}"),
                 });
-                self.say(&format!("client-{client}"), format!("dismiss_asked message={id}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("dismiss_asked message={id}"),
+                );
             }
             Step::ClientCrash(client) => {
                 self.clients[client].crash();
@@ -392,22 +537,32 @@ impl<'a> World<'a> {
             Step::Switch(client) => {
                 self.clients[client].open = !self.clients[client].open;
                 let open = self.clients[client].open;
-                self.say(&format!("client-{client}"), format!("workspace_switched composer_open={open}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("workspace_switched composer_open={open}"),
+                );
             }
             Step::Acknowledge(client) => {
                 let saved = self.clients[client].acknowledge();
-                self.say(&format!("client-{client}"), format!("drafts_saved {saved:?}"));
+                self.say(
+                    &format!("client-{client}"),
+                    format!("drafts_saved {saved:?}"),
+                );
             }
-            Step::Handle { packet, server, answer } => {
+            Step::Handle {
+                packet,
+                server,
+                answer,
+            } => {
                 let packet = self.requests.remove(packet);
                 let control = self.servers[server].clone();
                 let reply = match &packet {
                     Packet::Submit { submit, shape, .. } => {
                         server::submit(&control, &ids, submit, *shape, now).await
                     }
-                    Packet::Act { message, act, key, .. } => {
-                        server::act(&control, &ids, message, act, key, now).await
-                    }
+                    Packet::Act {
+                        message, act, key, ..
+                    } => server::act(&control, &ids, message, act, key, now).await,
                 };
                 let heard = match &reply {
                     Reply::Receipt(_) => "receipt",
@@ -420,7 +575,8 @@ impl<'a> World<'a> {
                         if let Reply::Receipt(receipt) = &reply {
                             let known = self.model.known.get_mut(&submit.message_id).unwrap();
                             known.accepted = true;
-                            known.cancelled |= receipt.state == zuse_protocol::messages::MessageState::Cancelled;
+                            known.cancelled |=
+                                receipt.state == zuse_protocol::messages::MessageState::Cancelled;
                         }
                     }
                     (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => match act.verb {
@@ -438,18 +594,29 @@ impl<'a> World<'a> {
                     _ => {}
                 }
                 let text = match &reply {
-                    Reply::Receipt(receipt) => format!("receipt state={:?} held={:?} attempt={}", receipt.state, receipt.held_reason, receipt.attempt),
-                    Reply::Refused(refusal) => format!("refused reason={:?} code={}", refusal.reason, refusal.code),
+                    Reply::Receipt(receipt) => format!(
+                        "receipt state={:?} held={:?} attempt={}",
+                        receipt.state, receipt.held_reason, receipt.attempt
+                    ),
+                    Reply::Refused(refusal) => {
+                        format!("refused reason={:?} code={}", refusal.reason, refusal.code)
+                    }
                     Reply::None(why) => format!("no answer ({why})"),
                 };
-                self.say(&format!("api-{server}"), format!("handled {} -> {text}", packet.label()));
+                self.say(
+                    &format!("api-{server}"),
+                    format!("handled {} -> {text}", packet.label()),
+                );
                 if answer {
                     self.replies.push(Answer { to: packet, reply });
                 } else {
                     // The process died after its commit: the reply is lost and
                     // a new process has none of the old one's memory.
                     self.servers[server] = self.db.server(self.objects.clone());
-                    self.say(&format!("api-{server}"), "crashed after its commit; restarted".into());
+                    self.say(
+                        &format!("api-{server}"),
+                        "crashed after its commit; restarted".into(),
+                    );
                 }
             }
             Step::DropRequest(packet) => {
@@ -482,9 +649,15 @@ impl<'a> World<'a> {
                 let client = answer.to.client();
                 if self.clients[client].up {
                     let made = self.clients[client].hear(&answer);
-                    self.say(&format!("client-{client}"), format!("heard {} -> {made}", answer.to.label()));
+                    self.say(
+                        &format!("client-{client}"),
+                        format!("heard {} -> {made}", answer.to.label()),
+                    );
                 } else {
-                    self.say("network", format!("reply_dropped {} (client down)", answer.to.label()));
+                    self.say(
+                        "network",
+                        format!("reply_dropped {} (client down)", answer.to.label()),
+                    );
                 }
             }
             Step::DropReply(reply) => {
@@ -521,10 +694,19 @@ impl<'a> World<'a> {
                         let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
                             .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
                         let Some((message, attempt)) = owner else {
-                            return Err(format!("I1/I10: the computer was given {command}, which is no message's current attempt"));
+                            return Err(format!(
+                                "I1/I10: the computer was given {command}, which is no message's current attempt"
+                            ));
                         };
-                        self.model.attempt_of.insert(command.clone(), (message.clone(), attempt as i64));
-                        self.say("runtime", format!("claimed message={message} attempt={attempt} command={command}"));
+                        self.model
+                            .attempt_of
+                            .insert(command.clone(), (message.clone(), attempt as i64));
+                        self.say(
+                            "runtime",
+                            format!(
+                                "claimed message={message} attempt={attempt} command={command}"
+                            ),
+                        );
                         invariants::as_sent(self, &command)?;
                     }
                     if leases.is_empty() {
@@ -539,15 +721,32 @@ impl<'a> World<'a> {
             }
             Step::Ack(command) => {
                 let turn = self.computer.journal[&command].clone();
-                match server::ack(&self.servers[1], &ids, &command, &turn.token, &turn.fingerprint, now).await {
+                match server::ack(
+                    &self.servers[1],
+                    &ids,
+                    &command,
+                    &turn.token,
+                    &turn.fingerprint,
+                    now,
+                )
+                .await
+                {
                     Ok(()) => {
                         self.computer.journal.get_mut(&command).unwrap().acked = true;
-                        self.say("runtime", format!("delivery_acknowledged command={command}"));
+                        self.say(
+                            "runtime",
+                            format!("delivery_acknowledged command={command}"),
+                        );
                     }
                     Err(code) => {
                         // A lease from before a restart is answered by the next one.
-                        self.say("runtime", format!("delivery_ack refused command={command} code={code}"));
-                        if code != "cloud_command_lease_fenced" && code != "cloud_mailbox_lease_fenced" {
+                        self.say(
+                            "runtime",
+                            format!("delivery_ack refused command={command} code={code}"),
+                        );
+                        if code != "cloud_command_lease_fenced"
+                            && code != "cloud_mailbox_lease_fenced"
+                        {
                             self.computer.journal.get_mut(&command).unwrap().acked = true;
                         }
                     }
@@ -561,29 +760,53 @@ impl<'a> World<'a> {
                 invariants::may_start(self, &command)?;
                 self.computer.advance(&command, Phase::Running, None);
                 let (message, attempt) = self.model.attempt_of[&command].clone();
-                self.model.known.get_mut(&message).unwrap().starts.push((attempt, command.clone()));
-                self.say("runtime", format!("started message={message} attempt={attempt} command={command}"));
+                self.model
+                    .known
+                    .get_mut(&message)
+                    .unwrap()
+                    .starts
+                    .push((attempt, command.clone()));
+                self.say(
+                    "runtime",
+                    format!("started message={message} attempt={attempt} command={command}"),
+                );
             }
             Step::Act(command) => {
                 self.computer.advance(&command, Phase::Acted, None);
                 let (message, attempt) = self.model.attempt_of[&command].clone();
-                self.model.known.get_mut(&message).unwrap().acted.insert(attempt);
-                self.say("runtime", format!("acted message={message} attempt={attempt}"));
+                self.model
+                    .known
+                    .get_mut(&message)
+                    .unwrap()
+                    .acted
+                    .insert(attempt);
+                self.say(
+                    "runtime",
+                    format!("acted message={message} attempt={attempt}"),
+                );
             }
             Step::End { command, failed } => {
-                self.computer.advance(&command, Phase::Ended, failed.then_some("harness_crash"));
+                self.computer
+                    .advance(&command, Phase::Ended, failed.then_some("harness_crash"));
                 let (message, attempt) = self.model.attempt_of[&command].clone();
                 if !failed {
                     self.model.known.get_mut(&message).unwrap().finished = true;
                 }
-                self.say("runtime", format!("{} message={message} attempt={attempt}", if failed { "failed" } else { "finished" }));
+                self.say(
+                    "runtime",
+                    format!(
+                        "{} message={message} attempt={attempt}",
+                        if failed { "failed" } else { "finished" }
+                    ),
+                );
             }
             Step::Report { heard } => {
                 let Some(report) = self.computer.outbox.front().cloned() else {
                     return Ok(did);
                 };
                 let fingerprint = self.computer.journal[&report.command].fingerprint.clone();
-                let answer = server::report(&self.servers[1], &ids, &report, &fingerprint, now).await;
+                let answer =
+                    server::report(&self.servers[1], &ids, &report, &fingerprint, now).await;
                 let text = match &answer {
                     Ok(value) => value.to_string(),
                     Err(code) => format!("error {code}"),
@@ -593,7 +816,16 @@ impl<'a> World<'a> {
                 } else {
                     "answer lost: it reports again".into()
                 };
-                self.say("runtime", format!("report command={} revision={} state={} acted={:?} -> {text} ({made})", report.command, report.revision, serde_json::to_value(report.state).unwrap(), report.acted));
+                self.say(
+                    "runtime",
+                    format!(
+                        "report command={} revision={} state={} acted={:?} -> {text} ({made})",
+                        report.command,
+                        report.revision,
+                        serde_json::to_value(report.state).unwrap(),
+                        report.acted
+                    ),
+                );
             }
             Step::Kill => {
                 self.computer.kill();
@@ -604,7 +836,10 @@ impl<'a> World<'a> {
                 lifecycle::bootstrap(self.db, generation, self.computer.old).await;
                 lifecycle::renew(self.db, now).await;
                 let said = self.computer.restart(generation);
-                self.say("runtime", format!("runtime_restarted generation={generation} {said:?}"));
+                self.say(
+                    "runtime",
+                    format!("runtime_restarted generation={generation} {said:?}"),
+                );
             }
             Step::Sleep => {
                 self.sleeps += 1;
@@ -625,8 +860,14 @@ impl<'a> World<'a> {
                 match lifecycle::wake_done(self.db, ok, self.computer.old, now).await {
                     Some(generation) => {
                         let said = self.computer.restart(generation);
-                        self.say("lifecycle", format!("wake succeeded generation={generation}"));
-                        self.say("runtime", format!("runtime_restarted generation={generation} {said:?}"));
+                        self.say(
+                            "lifecycle",
+                            format!("wake succeeded generation={generation}"),
+                        );
+                        self.say(
+                            "runtime",
+                            format!("runtime_restarted generation={generation} {said:?}"),
+                        );
                     }
                     None => self.say("lifecycle", format!("wake_failed ok={ok}")),
                 }
@@ -667,8 +908,15 @@ impl<'a> World<'a> {
                     self.step(Step::Switch(client)).await?;
                 }
                 self.step(Step::Acknowledge(client)).await?;
-                if self.clients[client].head().is_some_and(|row| row.frozen.is_none()) {
-                    self.step(Step::Upload { client, commit: true }).await?;
+                if self.clients[client]
+                    .head()
+                    .is_some_and(|row| row.frozen.is_none())
+                {
+                    self.step(Step::Upload {
+                        client,
+                        commit: true,
+                    })
+                    .await?;
                 }
                 let waiting = self.requests.iter().any(|p| p.client() == client)
                     || self.replies.iter().any(|a| a.to.client() == client);
@@ -677,7 +925,12 @@ impl<'a> World<'a> {
                 }
             }
             while !self.requests.is_empty() {
-                self.step(Step::Handle { packet: 0, server: 0, answer: true }).await?;
+                self.step(Step::Handle {
+                    packet: 0,
+                    server: 0,
+                    answer: true,
+                })
+                .await?;
             }
             while !self.replies.is_empty() {
                 self.step(Step::Hear(0)).await?;
@@ -698,7 +951,9 @@ impl<'a> World<'a> {
                     .computer
                     .journal
                     .values()
-                    .filter(|turn| turn.phase >= Phase::Admitted && turn.phase != Phase::Ended && !turn.acked)
+                    .filter(|turn| {
+                        turn.phase >= Phase::Admitted && turn.phase != Phase::Ended && !turn.acked
+                    })
                     .map(|turn| turn.command.clone())
                     .collect();
                 for command in unacked {
@@ -708,7 +963,8 @@ impl<'a> World<'a> {
                     self.step(Step::Report { heard: true }).await?;
                 }
                 if !self.computer.busy() {
-                    if let Some(command) = self.computer.in_phase(Phase::Admitted).first().cloned() {
+                    if let Some(command) = self.computer.in_phase(Phase::Admitted).first().cloned()
+                    {
                         self.step(Step::Begin(command)).await?;
                     }
                 }
@@ -721,7 +977,11 @@ impl<'a> World<'a> {
                     self.step(Step::Act(command)).await?;
                 }
                 for command in self.computer.in_phase(Phase::Acted) {
-                    self.step(Step::End { command, failed: false }).await?;
+                    self.step(Step::End {
+                        command,
+                        failed: false,
+                    })
+                    .await?;
                 }
                 for _ in 0..self.computer.outbox.len() {
                     self.step(Step::Report { heard: true }).await?;
@@ -753,12 +1013,22 @@ impl<'a> World<'a> {
             .last
             .messages
             .iter()
-            .map(|(id, seen)| format!("{id}:{:?}:{}:{:?}:{}", seen.state, seen.attempt, seen.held, seen.notice))
+            .map(|(id, seen)| {
+                format!(
+                    "{id}:{:?}:{}:{:?}:{}",
+                    seen.state, seen.attempt, seen.held, seen.notice
+                )
+            })
             .collect();
         let rows: Vec<String> = self
             .clients
             .iter()
-            .flat_map(|client| client.outbox.iter().map(|row| format!("{}:{:?}:{}", row.id, row.state, row.cancelling)))
+            .flat_map(|client| {
+                client
+                    .outbox
+                    .iter()
+                    .map(|row| format!("{}:{:?}:{}", row.id, row.state, row.cancelling))
+            })
             .collect();
         let turns: Vec<String> = self
             .computer

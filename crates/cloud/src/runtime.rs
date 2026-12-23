@@ -54,6 +54,11 @@ mod launch_report;
 pub mod lifecycle;
 pub(crate) mod machine_layout;
 pub mod mailbox;
+/// The message path's model test (SIMPLE-PLAN.md 5a) lives with the other
+/// database tests of this crate's integration folder.
+#[cfg(test)]
+#[path = "../tests/message_model/mod.rs"]
+mod message_model;
 pub mod messages;
 mod object_writes;
 mod orchestration_creation;
@@ -79,11 +84,6 @@ pub mod transcript;
 mod update_attempts;
 pub(crate) mod user_image_sources;
 mod worker_scope;
-/// The message path's model test (SIMPLE-PLAN.md 5a) lives with the other
-/// database tests of this crate's integration folder.
-#[cfg(test)]
-#[path = "../tests/message_model/mod.rs"]
-mod message_model;
 pub mod workload_secrets;
 
 pub struct RuntimeConfig {

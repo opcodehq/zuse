@@ -58,15 +58,31 @@ fn command(world: &World<'_>, id: &str) -> Result<String, String> {
 /// A client writes a message and it reaches the server once.
 async fn send(world: &mut World<'_>, client: usize, file: bool) -> Result<String, String> {
     world
-        .step(Step::Compose { client, file, plan: false, queue: true })
+        .step(Step::Compose {
+            client,
+            file,
+            plan: false,
+            queue: true,
+        })
         .await?;
     let id = world.clients[client].outbox.last().unwrap().id.clone();
     if file {
-        world.step(Step::Upload { client, commit: true }).await?;
+        world
+            .step(Step::Upload {
+                client,
+                commit: true,
+            })
+            .await?;
     }
     world.step(Step::Send { client }).await?;
     let packet = world.requests.len() - 1;
-    world.step(Step::Handle { packet, server: 0, answer: true }).await?;
+    world
+        .step(Step::Handle {
+            packet,
+            server: 0,
+            answer: true,
+        })
+        .await?;
     let reply = world.replies.len() - 1;
     world.step(Step::Hear(reply)).await?;
     Ok(id)
@@ -89,7 +105,13 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
         world.computer.journal.contains_key(&command),
         &format!("{id} to be leased as {command}"),
     )?;
-    for next in [Phase::Admitted, Phase::Starting, Phase::Running, Phase::Acted, Phase::Ended] {
+    for next in [
+        Phase::Admitted,
+        Phase::Starting,
+        Phase::Running,
+        Phase::Acted,
+        Phase::Ended,
+    ] {
         if world.computer.journal[&command].phase >= phase {
             break;
         }
@@ -103,7 +125,10 @@ async fn bring(world: &mut World<'_>, id: &str, phase: Phase) -> Result<String, 
             Phase::Acted => world.step(Step::Act(command.clone())).await?,
             _ => {
                 world
-                    .step(Step::End { command: command.clone(), failed: false })
+                    .step(Step::End {
+                        command: command.clone(),
+                        failed: false,
+                    })
                     .await?
             }
         }
@@ -127,12 +152,20 @@ async fn launch_done(world: &mut World<'_>) -> Result<(), String> {
     bring(world, &launch, Phase::Ended).await.map(|_| ())
 }
 
-case!(one_message_is_accepted_run_and_finished, old = false, |world| {
-    launch_done(world).await?;
-    let id = send(world, 0, false).await?;
-    bring(world, &id, Phase::Ended).await?;
-    expect(world, state(world, &id) == Some(S::Finished), "the message to finish")?;
-});
+case!(
+    one_message_is_accepted_run_and_finished,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let id = send(world, 0, false).await?;
+        bring(world, &id, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &id) == Some(S::Finished),
+            "the message to finish",
+        )?;
+    }
+);
 
 // Flow 18: the turn acted, then its runtime was killed. M1 ends at Retry and
 // keeps its file, M2 runs and finishes, the conversation is idle.
@@ -141,23 +174,58 @@ case!(flow_18_runtime_killed_mid_turn, old = false, |world| {
     let m1 = send(world, 0, true).await?;
     bring(world, &m1, Phase::Acted).await?;
     let m2 = send(world, 1, false).await?;
-    expect(world, state(world, &m2) == Some(S::Waiting), "M2 to wait behind the running turn")?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Waiting),
+        "M2 to wait behind the running turn",
+    )?;
     kill_and_restart(world).await?;
-    expect(world, state(world, &m1) == Some(S::Interrupted), "M1 interrupted, not run again: its turn had acted")?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Interrupted),
+        "M1 interrupted, not run again: its turn had acted",
+    )?;
     expect(world, attempt(world, &m1) == 1, "M1 still on attempt 1")?;
-    expect(world, world.last.messages[&m1].notice, "M1 to show its notice (Retry)")?;
+    expect(
+        world,
+        world.last.messages[&m1].notice,
+        "M1 to show its notice (Retry)",
+    )?;
     bring(world, &m2, Phase::Ended).await?;
-    expect(world, state(world, &m2) == Some(S::Finished), "M2 to finish")?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
     expect(world, !world.last.busy(), "the conversation to be idle")?;
     let file = world.model.known[&m1].file.clone().unwrap();
-    expect(world, world.objects.holds(&file), "M1's file to be kept for Retry")?;
+    expect(
+        world,
+        world.objects.holds(&file),
+        "M1's file to be kept for Retry",
+    )?;
     // Step 5: a person's Retry runs it again as a continuation.
-    world.step(Step::Retry { client: 0, id: m1.clone() }).await?;
+    world
+        .step(Step::Retry {
+            client: 0,
+            id: m1.clone(),
+        })
+        .await?;
     let packet = world.requests.len() - 1;
-    world.step(Step::Handle { packet, server: 0, answer: true }).await?;
+    world
+        .step(Step::Handle {
+            packet,
+            server: 0,
+            answer: true,
+        })
+        .await?;
     expect(world, attempt(world, &m1) == 2, "Retry to make attempt 2")?;
     let command = bring(world, &m1, Phase::Ended).await?;
-    expect(world, world.computer.journal[&command].cut_off, "attempt 2 to be sent as a continuation (cutOff)")?;
+    expect(
+        world,
+        world.computer.journal[&command].cut_off,
+        "attempt 2 to be sent as a continuation (cutOff)",
+    )?;
 });
 
 // Flow 18b: killed before the first tool call. M1 runs again by itself,
@@ -169,13 +237,25 @@ case!(flow_18b_killed_before_it_acted, old = false, |world| {
     let m2 = send(world, 1, false).await?;
     for retry in 1..=3 {
         kill_and_restart(world).await?;
-        expect(world, attempt(world, &m1) == retry + 1, &format!("M1 to run again by itself (attempt {})", retry + 1))?;
-        expect(world, state(world, &m2) == Some(S::Waiting), "M2 to keep waiting behind M1")?;
+        expect(
+            world,
+            attempt(world, &m1) == retry + 1,
+            &format!("M1 to run again by itself (attempt {})", retry + 1),
+        )?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Waiting),
+            "M2 to keep waiting behind M1",
+        )?;
         bring(world, &m1, Phase::Running).await?;
     }
     kill_and_restart(world).await?;
     expect(world, attempt(world, &m1) == 4, "no fourth automatic retry")?;
-    expect(world, state(world, &m1) == Some(S::Interrupted), "M1 to end interrupted")?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Interrupted),
+        "M1 to end interrupted",
+    )?;
     expect(world, world.last.messages[&m1].notice, "M1 to show Retry")?;
     bring(world, &m2, Phase::Ended).await?;
 });
@@ -188,9 +268,17 @@ case!(flow_18_old_runtime, old = true, |world| {
     bring(world, &m1, Phase::Running).await?;
     let m2 = send(world, 1, false).await?;
     kill_and_restart(world).await?;
-    expect(world, state(world, &m1) == Some(S::Interrupted), "M1 interrupted: an old runtime never says it did nothing")?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Interrupted),
+        "M1 interrupted: an old runtime never says it did nothing",
+    )?;
     expect(world, attempt(world, &m1) == 1, "M1 still on attempt 1")?;
     bring(world, &m2, Phase::Ended).await?;
-    expect(world, state(world, &m2) == Some(S::Finished), "M2 to finish")?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
     expect(world, !world.last.busy(), "the conversation to be idle")?;
 });

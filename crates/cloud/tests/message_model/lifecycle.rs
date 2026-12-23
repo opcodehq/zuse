@@ -121,7 +121,10 @@ pub(super) async fn wake_done(db: &db::Db, ok: bool, old_runtime: bool, now: i64
             .bind(ws).execute(&db.pool).await.unwrap();
         return None;
     }
-    let generation = row["request_config"]["runtimeGeneration"].as_i64().unwrap_or(1) + 1;
+    let generation = row["request_config"]["runtimeGeneration"]
+        .as_i64()
+        .unwrap_or(1)
+        + 1;
     sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='ready',generation=$3,updated_at=$2 WHERE operation_id=$1")
         .bind(&op).bind(now).bind(generation).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_jobs SET state='completed',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind='workspace-lifecycle' AND resource_id=$1 AND payload->>'operationId'=$2 AND state IN ('pending','running')")

@@ -214,8 +214,14 @@ fn legal(from: S, to: S) -> bool {
         || matches!(
             (from, to),
             (Waiting, Sealed | Cancelled | Failed)
-                | (Sealed, Delivered | Started | Cancelled | Failed | Interrupted)
-                | (Delivered, Sealed | Started | Finished | Failed | Cancelled | Interrupted)
+                | (
+                    Sealed,
+                    Delivered | Started | Cancelled | Failed | Interrupted
+                )
+                | (
+                    Delivered,
+                    Sealed | Started | Finished | Failed | Cancelled | Interrupted
+                )
                 | (Started, Finished | Failed | Cancelled | Interrupted)
         )
 }
@@ -226,11 +232,20 @@ impl Model {
     }
 
     /// The plan's retry rule for an attempt that was lost with `cause`.
-    pub(super) fn may_retry_itself(&self, id: &str, attempt: i64, cause: Option<&str>, ran: bool) -> bool {
+    pub(super) fn may_retry_itself(
+        &self,
+        id: &str,
+        attempt: i64,
+        cause: Option<&str>,
+        ran: bool,
+    ) -> bool {
         let lost = cause.is_some_and(|cause| LOST.contains(&cause));
         let did_nothing = gaps::open(Gap::RetryRule)
             || !ran
-            || !self.known.get(id).is_some_and(|known| known.acted.contains(&attempt));
+            || !self
+                .known
+                .get(id)
+                .is_some_and(|known| known.acted.contains(&attempt));
         lost && did_nothing && self.automatic_retries(id, attempt) < 3
     }
 
@@ -282,7 +297,11 @@ impl Model {
                 }
                 events.push(format!(
                     "{} message={id} attempt={} code={}",
-                    if now.held.is_some() { "held" } else { "accepted" },
+                    if now.held.is_some() {
+                        "held"
+                    } else {
+                        "accepted"
+                    },
                     now.attempt,
                     now.held.as_deref().unwrap_or("-")
                 ));
@@ -294,7 +313,8 @@ impl Model {
                     was.attempt, now.attempt
                 ));
             }
-            if was.state == S::Finished && (now.state != S::Finished || now.attempt != was.attempt) {
+            if was.state == S::Finished && (now.state != S::Finished || now.attempt != was.attempt)
+            {
                 return Err(format!(
                     "I4: {id} had finished and is now {:?}, attempt {}",
                     now.state, now.attempt
@@ -322,8 +342,10 @@ impl Model {
                     self.known.get_mut(id).unwrap().retries_asked += 1;
                 } else if !revived {
                     let cause = now.retry_cause.as_deref();
-                    if !matches!(was.state, S::Sealed | S::Delivered | S::Started | S::Interrupted | S::Failed)
-                        || !self.may_retry_itself(id, was.attempt, cause, was.ran)
+                    if !matches!(
+                        was.state,
+                        S::Sealed | S::Delivered | S::Started | S::Interrupted | S::Failed
+                    ) || !self.may_retry_itself(id, was.attempt, cause, was.ran)
                     {
                         let known = &self.known[id];
                         return Err(format!(
