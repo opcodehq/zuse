@@ -8,6 +8,9 @@
 //!                └─ refusal ───────────▶ row `refused`   ┘ saved the draft and said so (`ack`)
 //! cancel ─▶ nothing left this device yet: `cancelled` at once
 //!        └▶ else the server is asked until it answers: `cancelled`, or the record stands
+//! prepare ─▶ a draft's file uploads now, under its own name ─▶ a row that names it takes
+//!            the upload along (waits for it; uploads it itself if that failed)
+//!         └▶ nobody sent it and the app let go: stopped
 //! ```
 //!
 //! What holds:
@@ -27,7 +30,10 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use tokio::{
     sync::{Notify, watch},
@@ -40,7 +46,9 @@ use zuse_protocol::{
         Act, Answer, MessageRecord, MessageState, RECENT_FINISHED, ReadQuery, Records, Refusal,
         RefusalReason, SettingsView, Verb,
     },
-    methods::outbox::{Ack, Conversation, LocalFile, Row, RowState, Send, Watch, Watched},
+    methods::outbox::{
+        Ack, Conversation, LocalFile, Prepare, Prepared, Row, RowState, Send, Watch, Watched,
+    },
 };
 use zuse_sync::DocsStore;
 
@@ -62,17 +70,53 @@ pub(crate) trait Server: std::marker::Send + Sync {
     /// `None`: no answer.
     async fn read(&self, to: &Conversation, query: &ReadQuery) -> Option<Records>;
     /// Put a file where the conversation's computer can read it. `upload`
-    /// names this file of its message, the same on every attempt.
+    /// names this file of its message, the same on every attempt. `sent`
+    /// is set to the bytes that are up as they go.
     async fn upload(
         &self,
         to: &Conversation,
         message: &str,
         upload: &str,
         file: &LocalFile,
+        sent: &AtomicU64,
     ) -> Result<Placed, UploadFailed>;
     /// One item each time something on `to`'s computer may have changed.
     fn changes(&self, _to: &Conversation) -> BoxStream<'static, ()> {
         futures::stream::pending().boxed()
+    }
+}
+
+/// How often a row says how much of its files is up.
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// How often a file uploading ahead of its message is tried.
+const AHEAD_TRIES: u32 = 3;
+
+/// A draft's file uploading ahead of its message, by its upload id.
+struct Ahead {
+    to: Conversation,
+    sent: Arc<AtomicU64>,
+    total: u64,
+    /// `None` while it goes; then where it is, or `Err`: the send uploads it.
+    placed: watch::Receiver<Option<Result<Placed, ()>>>,
+    /// A row names it: the app letting go no longer stops it.
+    claimed: Arc<AtomicBool>,
+    _upload: AbortOnDropHandle<()>,
+}
+type Aheads = Arc<Mutex<HashMap<String, Ahead>>>;
+fn aheads(aheads: &Aheads) -> MutexGuard<'_, HashMap<String, Ahead>> {
+    aheads.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Stops an upload nobody sent when the app lets go of it.
+struct LetGo {
+    aheads: Aheads,
+    id: String,
+    claimed: Arc<AtomicBool>,
+}
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        if !self.claimed.load(Ordering::SeqCst) {
+            aheads(&self.aheads).remove(&self.id);
+        }
     }
 }
 
@@ -249,6 +293,9 @@ impl Disk {
             .collect()
     }
 }
+fn size(file: &LocalFile) -> u64 {
+    std::fs::metadata(&file.path).map_or(0, |file| file.len())
+}
 fn digest(text: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let hash = Sha256::digest(text.as_bytes());
@@ -260,6 +307,7 @@ struct Inner {
     disk: Disk,
     timing: Timing,
     lanes: Mutex<HashMap<Conversation, Lane>>,
+    aheads: Aheads,
 }
 #[derive(Clone)]
 pub(crate) struct Submit(Arc<Inner>);
@@ -303,6 +351,7 @@ impl Submit {
             disk,
             timing,
             lanes: Mutex::default(),
+            aheads: Aheads::default(),
         }));
         let saved = submit
             .0
@@ -342,6 +391,14 @@ impl Submit {
                 let ack: Ack = serde_json::from_value(params).map_err(bad)?;
                 RpcReply::value(&serde_json::json!({ "removed": self.ack(&ack) }))
             }
+            methods::OUTBOX_PREPARE => {
+                let prepare: Prepare = serde_json::from_value(params).map_err(bad)?;
+                Ok(RpcReply::Stream(
+                    self.prepare(prepare)
+                        .map(|prepared| serde_json::json!(prepared))
+                        .boxed(),
+                ))
+            }
             methods::OUTBOX_WATCH => {
                 let watch: Watch = serde_json::from_value(params).map_err(bad)?;
                 Ok(RpcReply::Stream(
@@ -369,6 +426,7 @@ impl Submit {
                 timing: self.0.timing.clone(),
                 held: held.clone(),
                 read: read.clone(),
+                aheads: self.0.aheads.clone(),
                 current: String::new(),
                 retries: 0,
             };
@@ -431,6 +489,13 @@ impl Submit {
                 tracing::error!(message = %id, %error, "a message's files could not be saved before sending");
                 UNSAVED.to_owned()
             })?;
+        // Uploads started for its files are the message's from here on.
+        for upload in files.iter().filter_map(|file| file.upload_id.as_ref()) {
+            if let Some(ahead) = aheads(&self.0.aheads).get(upload) {
+                ahead.claimed.store(true, Ordering::SeqCst);
+            }
+        }
+        let upload_total = files.iter().map(size).sum();
         let saved = Saved {
             row: Row {
                 conversation: send.conversation,
@@ -438,6 +503,8 @@ impl Submit {
                 files,
                 created_at: chrono::Utc::now().timestamp_millis(),
                 cancelling: false,
+                uploaded: 0,
+                upload_total,
                 state: RowState::Sending,
             },
             placed: Vec::new(),
@@ -502,6 +569,87 @@ impl Submit {
         })
     }
 
+    /// Upload a draft's file now, ahead of its message: how far it is, until
+    /// the stream is dropped. Dropping it before a send named the upload
+    /// stops it.
+    pub(crate) fn prepare(&self, prepare: Prepare) -> BoxStream<'static, Prepared> {
+        let Prepare {
+            conversation: to,
+            upload_id: id,
+            file,
+        } = prepare;
+        let (sent, total, placed, claimed) = {
+            let mut aheads = aheads(&self.0.aheads);
+            let ahead = aheads.entry(id.clone()).or_insert_with(|| {
+                let sent = Arc::new(AtomicU64::new(0));
+                let (done, placed) = watch::channel(None);
+                let (server, timing) = (self.0.server.clone(), self.0.timing.clone());
+                let (to, id, file, up) = (to.clone(), id.clone(), file.clone(), sent.clone());
+                let total = size(&file);
+                let upload = async move {
+                    let mut tries = 0;
+                    let placed = loop {
+                        tries += 1;
+                        match server.upload(&to, &id, &id, &file, &up).await {
+                            Ok(placed) => break Ok(placed),
+                            Err(UploadFailed::NoAnswer(_)) if tries < AHEAD_TRIES => {
+                                tokio::time::sleep(timing.wait(tries)).await;
+                            }
+                            Err(_) => break Err(()),
+                        }
+                    };
+                    let _ = done.send(Some(placed));
+                };
+                Ahead {
+                    to: to.clone(),
+                    sent,
+                    total,
+                    placed,
+                    claimed: Arc::default(),
+                    _upload: AbortOnDropHandle::new(tokio::spawn(upload)),
+                }
+            });
+            (
+                ahead.sent.clone(),
+                ahead.total,
+                ahead.placed.clone(),
+                ahead.claimed.clone(),
+            )
+        };
+        let let_go = LetGo {
+            aheads: self.0.aheads.clone(),
+            id,
+            claimed,
+        };
+        futures::stream::unfold(
+            (let_go, placed, false),
+            move |(let_go, mut placed, ended)| {
+                let sent = sent.clone();
+                async move {
+                    if ended {
+                        // Held open: the app lets go by dropping it.
+                        return std::future::pending().await;
+                    }
+                    let done = tokio::select! {
+                        done = placed.wait_for(Option::is_some) => done.is_ok(),
+                        () = tokio::time::sleep(PROGRESS_EVERY) => placed.borrow().is_some(),
+                    };
+                    let up = match (done, &*placed.borrow()) {
+                        (true, Some(Ok(_))) => total,
+                        _ => sent.load(Ordering::Relaxed).min(total),
+                    };
+                    let now = Prepared {
+                        sent: up,
+                        total,
+                        done,
+                    };
+                    Some((now, (let_go, placed, done)))
+                }
+            },
+        )
+        .boxed()
+    }
+
     /// The conversation's rows, records and settings, now and whenever one
     /// changes.
     pub(crate) fn watch(&self, to: &Conversation) -> BoxStream<'static, Watched> {
@@ -526,6 +674,7 @@ struct Worker {
     timing: Timing,
     held: Arc<watch::Sender<Held>>,
     read: Arc<Notify>,
+    aheads: Aheads,
     /// The row being worked on and how often it went unanswered in a row.
     current: String,
     retries: u32,
@@ -619,20 +768,49 @@ impl Worker {
 
     async fn upload(&mut self, saved: &Saved) {
         let (id, index) = (saved.id().to_owned(), saved.placed.len());
-        let name = digest(&format!("{id}:{index}"));
         let file = &saved.row.files[index];
-        let upload = self.server.upload(&self.to, &id, &name, file);
-        let placed = tokio::select! {
-            biased;
-            () = self.interrupted(&id) => return,
-            placed = upload => placed,
+        let before: u64 = saved.row.files[..index].iter().map(size).sum();
+        // Started when it was attached: the same bytes under the same name.
+        let ahead = file.upload_id.as_ref().and_then(|upload| {
+            let aheads = aheads(&self.aheads);
+            let ahead = aheads.get(upload).filter(|ahead| ahead.to == self.to)?;
+            Some((ahead.placed.clone(), ahead.sent.clone()))
+        });
+        let mut placed = None;
+        if let (Some((mut ahead, sent)), Some(upload)) = (ahead, &file.upload_id) {
+            let waited = self
+                .progress(&id, before, &sent, async {
+                    let done = ahead.wait_for(Option::is_some).await;
+                    done.ok().and_then(|done| done.clone())
+                })
+                .await;
+            let Some(ended) = waited else { return };
+            aheads(&self.aheads).remove(upload);
+            placed = ended.and_then(Result::ok).map(Ok);
+        }
+        let placed = match placed {
+            Some(placed) => placed,
+            None => {
+                let name = match &file.upload_id {
+                    Some(upload) => upload.clone(),
+                    None => digest(&format!("{id}:{index}")),
+                };
+                let sent = AtomicU64::new(0);
+                let upload = self.server.upload(&self.to, &id, &name, file, &sent);
+                match self.progress(&id, before, &sent, upload).await {
+                    Some(placed) => placed,
+                    None => return,
+                }
+            }
         };
         match placed {
             Ok(placed) => {
                 self.retries = 0;
+                let up = before + size(file);
                 self.change(&id, |saved| {
                     if saved.placed.len() == index {
                         saved.placed.push(placed);
+                        saved.row.uploaded = up;
                     }
                 });
             }
@@ -664,6 +842,42 @@ impl Worker {
         self.change(saved.id(), |saved| {
             saved.body.get_or_insert(body);
         });
+    }
+
+    /// Run `work` on a file of row `id`, telling its watchers how far it is:
+    /// `before` bytes of earlier files and `sent` of this one. `None`: the
+    /// row went or was cancelled meanwhile.
+    async fn progress<T>(
+        &self,
+        id: &str,
+        before: u64,
+        sent: &AtomicU64,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(work);
+        let interrupted = self.interrupted(id);
+        tokio::pin!(interrupted);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut interrupted => return None,
+                done = &mut work => return Some(done),
+                () = tokio::time::sleep(PROGRESS_EVERY) => {
+                    let up = before + sent.load(Ordering::Relaxed);
+                    // Not saved: after a restart the file is counted again.
+                    self.held.send_if_modified(|held| {
+                        let row = held.rows.iter_mut().find(|saved| saved.id() == id);
+                        match row {
+                            Some(saved) if saved.row.uploaded < up => {
+                                saved.row.uploaded = up.min(saved.row.upload_total);
+                                true
+                            }
+                            _ => false,
+                        }
+                    });
+                }
+            }
+        }
     }
 
     /// Returns once row `id` is gone or the person cancelled it.

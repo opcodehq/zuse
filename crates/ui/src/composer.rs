@@ -8522,6 +8522,7 @@ impl Composer {
             input.set_attachment_chips(&scope, attachments, cx)
         });
         self.draft_changed(cx);
+        self.upload_ahead(cx);
     }
 
     /// Keep staged attachments and their chips in step: one whose last chip is

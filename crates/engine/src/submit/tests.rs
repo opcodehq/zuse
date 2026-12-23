@@ -130,8 +130,10 @@ impl Server for Fake {
         _: &str,
         _: &str,
         file: &LocalFile,
+        sent: &std::sync::atomic::AtomicU64,
     ) -> Result<Placed, UploadFailed> {
         let bytes = std::fs::read(&file.path).expect("the row's own copy of the file");
+        sent.store(bytes.len() as u64 / 2, Ordering::Relaxed);
         self.uploads.lock().unwrap().push(file.name.clone());
         let next = self.upload_script.lock().unwrap().pop_front();
         match next {
@@ -200,6 +202,7 @@ impl Device {
             name: name.into(),
             mime_type: "application/octet-stream".into(),
             path: path.to_string_lossy().into_owned(),
+            upload_id: None,
         }
     }
 }
@@ -652,4 +655,100 @@ async fn saved_messages_are_sent_with_nobody_watching() {
     });
     arrived.await.expect("sent without a watcher");
     assert_eq!(server.accepted(), ["m1"]);
+}
+
+/// A file that started uploading when it was attached goes with its message
+/// as it is: the send waits for that upload and does not upload it again.
+#[tokio::test(start_paused = true)]
+async fn a_file_uploaded_ahead_goes_with_its_message_and_is_not_uploaded_again() {
+    let server = Fake::new(vec![]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut file = device.file("shot.png", b"the picture");
+    file.upload_id = Some("upload-1".into());
+    let mut ahead = submit.prepare(Prepare {
+        conversation: conversation("s1"),
+        upload_id: "upload-1".into(),
+        file: file.clone(),
+    });
+    let done = loop {
+        let now = ahead.next().await.unwrap();
+        if now.done {
+            break now;
+        }
+    };
+    assert_eq!((done.sent, done.total), (11, 11));
+    let mut send = message("m1");
+    send.files = vec![file];
+    submit.send(send).await.unwrap();
+    // The app lets go once the message is saved: the upload is the row's.
+    drop(ahead);
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["m1"]);
+    assert_eq!(*server.uploads.lock().unwrap(), ["shot.png"]);
+    let sent = server.sent.lock().unwrap()[0].1.clone();
+    assert!(sent.contains("asset-shot.png"), "{sent}");
+    assert!(aheads(&submit.0.aheads).is_empty());
+}
+
+/// An upload ahead that failed, or that the app let go of before sending,
+/// costs nothing: the message uploads the file itself.
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_upload_ahead_failed_is_uploaded_with_its_message() {
+    let server = Fake::new(vec![]);
+    let refused = UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_REFUSED);
+    server
+        .upload_script
+        .lock()
+        .unwrap()
+        .push_back(Some(refused));
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut file = device.file("shot.png", b"the picture");
+    file.upload_id = Some("upload-1".into());
+    let prepare = Prepare {
+        conversation: conversation("s1"),
+        upload_id: "upload-1".into(),
+        file: file.clone(),
+    };
+    let mut ahead = submit.prepare(prepare.clone());
+    while !ahead.next().await.unwrap().done {}
+    let mut send = message("m1");
+    send.files = vec![file.clone()];
+    submit.send(send).await.unwrap();
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(server.accepted(), ["m1"]);
+    assert_eq!(server.uploads.lock().unwrap().len(), 2);
+    drop(ahead);
+
+    // Let go before any message named it: stopped and forgotten.
+    server.upload_script.lock().unwrap().push_back(None);
+    let mut ahead = submit.prepare(Prepare {
+        upload_id: "upload-2".into(),
+        ..prepare
+    });
+    assert!(!ahead.next().await.unwrap().done);
+    drop(ahead);
+    assert!(aheads(&submit.0.aheads).is_empty());
+}
+
+/// A row says how much of its files is up while they upload.
+#[tokio::test(start_paused = true)]
+async fn a_row_says_how_far_its_files_are() {
+    let server = Fake::new(vec![]);
+    // The first file never finishes.
+    server.upload_script.lock().unwrap().push_back(None);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut send = message("m1");
+    send.files = vec![
+        device.file("a.bin", &[1; 100]),
+        device.file("b.bin", &[2; 60]),
+    ];
+    submit.send(send).await.unwrap();
+    let rows = until(&submit, "s1", |rows| {
+        rows.iter().any(|row| row.uploaded > 0)
+    })
+    .await;
+    assert_eq!((rows[0].uploaded, rows[0].upload_total), (50, 160));
 }

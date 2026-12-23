@@ -1061,6 +1061,7 @@ pub const METHODS: &[Method] = &[
     m(OUTBOX_SEND).guest_blocked(),
     m(OUTBOX_WATCH).stream().read(),
     m(OUTBOX_ACK).guest_blocked(),
+    m(OUTBOX_PREPARE).stream().guest_blocked(),
     m(CLOUD_TASK_COMMAND)
         .route(Cloud)
         .cloud(Native)

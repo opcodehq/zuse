@@ -2839,6 +2839,7 @@ impl EngineRpc {
                 | methods::OUTBOX_SEND
                 | methods::OUTBOX_WATCH
                 | methods::OUTBOX_ACK
+                | methods::OUTBOX_PREPARE
         );
         let private_profile = !AuthRpc::handles(method)
             && !cloud_message
@@ -3667,7 +3668,10 @@ impl EngineRpc {
         }
         if matches!(
             method,
-            methods::OUTBOX_SEND | methods::OUTBOX_WATCH | methods::OUTBOX_ACK
+            methods::OUTBOX_SEND
+                | methods::OUTBOX_WATCH
+                | methods::OUTBOX_ACK
+                | methods::OUTBOX_PREPARE
         ) {
             return self.submit(method, params).await;
         }

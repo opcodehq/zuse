@@ -2,6 +2,7 @@
 use super::*;
 use crate::turn_activity::{self, TurnActivity};
 use serde_json::{Value, json};
+mod ahead;
 mod launch_upload;
 mod runtime_update;
 mod sending;
@@ -37,6 +38,8 @@ pub(super) struct Launch {
     pub(super) update_step: Option<&'static str>,
     /// Messages on their way out (see [`sending`]).
     pub(super) sending: sending::State,
+    /// The draft's files uploading ahead of their message (see [`ahead`]).
+    pub(super) ahead: ahead::State,
     /// The cloud computer's stage, set by the conversation that owns this
     /// composer and shown in the tray's single status line.
     status: Option<(String, bool)>,
@@ -158,6 +161,22 @@ impl AttachmentLimit {
             bytes: zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES,
         }
     }
+    /// The files that push a draft past this: in order, the first that fit
+    /// stay and every one after that doesn't is over.
+    pub(crate) fn over(&self, files: &[StagedAttachment]) -> HashSet<String> {
+        let (mut count, mut bytes) = (0usize, 0usize);
+        let over = files.iter().filter(|file| {
+            let size = file.bytes().len();
+            if count < self.files && bytes.saturating_add(size) <= self.bytes {
+                count += 1;
+                bytes += size;
+                false
+            } else {
+                true
+            }
+        });
+        over.map(|file| file.id.clone()).collect()
+    }
     /// `adding` cut to what fits beside `held`, in order: the first files
     /// that fit stay, and the rest come back as refused.
     pub(crate) fn fit(
@@ -255,6 +274,7 @@ impl Composer {
         });
         self.cloud.cached = None;
         self.watch_outbox(cx);
+        self.upload_ahead(cx);
         cx.notify();
     }
     /// Until the conversation's record has settings, those its saved `chat`

@@ -589,6 +589,9 @@ pub const OUTBOX_SEND: &str = "OutboxSend";
 pub const OUTBOX_WATCH: &str = "OutboxWatch";
 /// A refused or cancelled message is saved in a draft ([`outbox::Ack`]).
 pub const OUTBOX_ACK: &str = "OutboxAck";
+/// Upload a draft's file ahead of its message ([`outbox::Prepare`] → stream
+/// of [`outbox::Prepared`]).
+pub const OUTBOX_PREPARE: &str = "OutboxPrepare";
 
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";

@@ -87,28 +87,23 @@ pub(in crate::composer) struct Origin {
     key: String,
 }
 
-/// The files of a message as files on this device, for the engine to copy.
-fn written(id: &str, files: &[StagedAttachment]) -> std::io::Result<Vec<LocalFile>> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
+/// The files of a message as files on this device, for the engine to copy:
+/// each as a cloud computer gets it (images scaled down). `ahead` has those
+/// that started uploading when they were attached, by file id.
+fn written(
+    id: &str,
+    files: Vec<StagedAttachment>,
+    ahead: &HashMap<String, LocalFile>,
+) -> std::io::Result<Vec<LocalFile>> {
     let folder = std::env::temp_dir().join("zuse-outgoing").join(id);
-    std::fs::create_dir_all(&folder)?;
-    let mut local = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        let name = file.name.replace(['/', '\\'], "_");
-        let path = folder.join(format!("{index}-{name}"));
-        std::fs::write(&path, file.bytes())?;
-        local.push(LocalFile {
-            name: file.name.clone(),
-            mime_type: match file.image() {
-                Some(image) => image.format.mime_type().to_owned(),
-                None => "application/octet-stream".to_owned(),
-            },
-            path: path.to_string_lossy().into_owned(),
+    let written = files
+        .into_iter()
+        .enumerate()
+        .map(|(index, file)| match ahead.get(&file.id) {
+            Some(uploading) => Ok(uploading.clone()),
+            None => super::ahead::write_shrunk(&folder, index, file),
         });
-    }
-    Ok(local)
+    written.collect()
 }
 /// A file the engine kept of a message that came back. `Err`: its name.
 fn restaged(file: &LocalFile) -> Result<StagedAttachment, String> {
@@ -385,6 +380,11 @@ impl Composer {
                 message_id: message.id.clone(),
             });
         }
+        // Uploads that began when its files were attached are the message's.
+        let ahead = match &route {
+            Route::Cloud(target) => self.take_ahead(target, take.files()),
+            Route::Engine(_) => Vec::new(),
+        };
         cx.spawn(async move |this, cx| {
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
@@ -392,9 +392,13 @@ impl Composer {
             let mut take = take;
             let staged = take.files().to_vec();
             let id = message.id.clone();
+            let uploading: HashMap<String, LocalFile> = ahead
+                .iter()
+                .map(|(file, local, _)| (file.clone(), local.clone()))
+                .collect();
             let files = cx
                 .background_executor()
-                .spawn(async move { written(&id, &staged) })
+                .spawn(async move { written(&id, staged, &uploading) })
                 .await;
             let result = match files {
                 Ok(files) => {
@@ -407,6 +411,7 @@ impl Composer {
                 }
             };
             // The engine has its own copies now, or the draft has them back.
+            drop(ahead);
             let folder = std::env::temp_dir().join("zuse-outgoing").join(&message.id);
             cx.background_executor()
                 .spawn(async move { std::fs::remove_dir_all(folder) })
@@ -890,6 +895,31 @@ impl Composer {
                 .subtitle(format!("{next}{tail}"))
                 .glyph(crate::icons::CLOUD)
                 .action(copy_action("copy-cloud-message-held", said, theme)),
+        )
+    }
+    /// A sent message whose files are still going up: how far they are.
+    pub(in crate::composer) fn cloud_uploading_row(&self) -> Option<TrayPill> {
+        let uploading = self.cloud.sending.rows.iter().filter(|row| {
+            row.state == RowState::Sending && !row.cancelling && row.uploaded < row.upload_total
+        });
+        let (mut files, mut up, mut total) = (0, 0, 0);
+        for row in uploading {
+            files += row.files.len();
+            up += row.uploaded;
+            total += row.upload_total;
+        }
+        if total == 0 {
+            return None;
+        }
+        let title = if files == 1 {
+            "Uploading 1 file".to_owned()
+        } else {
+            format!("Uploading {files} files")
+        };
+        Some(
+            TrayPill::new("cloud-message-uploading", title)
+                .subtitle(format!("{}%", up * 100 / total))
+                .glyph(crate::icons::CLOUD),
         )
     }
     /// Retry or dismiss the message the row is about. Retry runs the same

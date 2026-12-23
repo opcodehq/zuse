@@ -13,7 +13,13 @@
 use super::{Auth, CloudApi};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use zuse_protocol::{
     cloud_assets::{Asset, CHUNK_BYTES, committed_name},
     messages::{Answer, ReadQuery, Records, act_path, answer_of, messages_path},
@@ -269,6 +275,7 @@ pub(crate) async fn upload(
     message: &str,
     upload: &str,
     file: &LocalFile,
+    sent: &AtomicU64,
 ) -> Result<Placed, UploadFailed> {
     use methods::outbox::{FILE_TOO_LARGE, FILE_UNREADABLE};
     if !open(auth, to) {
@@ -292,17 +299,18 @@ pub(crate) async fn upload(
     let computer =
         super::environment::connected(api, &to.account_id, organization, &to.workspace_id);
     if let Some(computer) = computer {
-        match to_computer(&computer, upload, &file.name, &bytes).await {
+        match to_computer(&computer, upload, &file.name, &bytes, sent).await {
             Ok(path) => {
                 tracing::info!(event = "upload_finished", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), route = "computer");
                 return Ok(Placed::Path(path));
             }
             Err(error) => {
                 tracing::warn!(message_id = %message, %error, "a file goes to object storage instead of its computer");
+                sent.store(0, Ordering::Relaxed);
             }
         }
     }
-    match to_storage(api, auth, to, upload, &file.name, &bytes).await {
+    match to_storage(api, auth, to, upload, &file.name, &bytes, sent).await {
         Ok(asset) => {
             tracing::info!(event = "upload_finished", message_id = %message, "ref" = %zuse_message_trace::ref_of(message), route = "storage");
             Ok(Placed::Held(asset))
@@ -320,6 +328,7 @@ async fn to_computer(
     upload: &str,
     name: &str,
     bytes: &[u8],
+    sent: &AtomicU64,
 ) -> Result<String, String> {
     let call = |method: &'static str, params: Value, wait: Duration| async move {
         tokio::time::timeout(wait, computer.call(method, params))
@@ -336,6 +345,7 @@ async fn to_computer(
     for (seq, chunk) in chunks.into_iter().enumerate() {
         let params = json!({"uploadId": upload, "seq": seq, "data": STANDARD.encode(chunk)});
         call(methods::UPLOAD_CHUNK, params, COMPUTER_CHUNK_WAIT).await?;
+        sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
     let params = json!({"uploadId": upload, "fileName": name});
     let reply = call(methods::UPLOAD_COMMIT, params, COMMIT_WAIT).await?;
@@ -352,6 +362,7 @@ async fn to_storage(
     upload: &str,
     name: &str,
     bytes: &[u8],
+    sent: &AtomicU64,
 ) -> anyhow::Result<Asset> {
     use futures::{StreamExt as _, TryStreamExt as _};
     let organization = to.organization_id.as_deref();
@@ -381,14 +392,19 @@ async fn to_storage(
         .into_iter()
         .enumerate()
         .map(|(seq, chunk)| {
-            json!({"uploadId": upload, "seq": seq, "size": size,
-                "data": STANDARD.encode(chunk), "directOnly": true})
+            let part = json!({"uploadId": upload, "seq": seq, "size": size,
+                "data": STANDARD.encode(chunk), "directOnly": true});
+            (part, chunk.len() as u64)
         })
         .collect();
     futures::stream::iter(parts)
-        .map(|params| forward(methods::UPLOAD_CHUNK, params, STORAGE_CHUNK_WAIT))
+        .map(|(params, bytes)| async move {
+            forward(methods::UPLOAD_CHUNK, params, STORAGE_CHUNK_WAIT).await?;
+            sent.fetch_add(bytes, Ordering::Relaxed);
+            anyhow::Ok(())
+        })
         .buffer_unordered(STORAGE_AT_ONCE)
-        .try_for_each(|_| async { Ok(()) })
+        .try_for_each(|()| async { Ok(()) })
         .await?;
     let params = json!({"uploadId": upload, "fileName": committed_name(name)});
     let reply = forward(methods::UPLOAD_COMMIT, params, COMMIT_WAIT).await?;

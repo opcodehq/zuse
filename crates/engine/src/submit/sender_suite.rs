@@ -130,6 +130,7 @@ impl Server for Wire {
         _: &str,
         _: &str,
         file: &LocalFile,
+        _: &std::sync::atomic::AtomicU64,
     ) -> Result<Placed, UploadFailed> {
         let bytes = std::fs::read(&file.path)
             .map_err(|_| UploadFailed::Refused(zuse_protocol::methods::outbox::FILE_UNREADABLE))?;
@@ -318,6 +319,7 @@ impl Client {
                         name: name.to_owned(),
                         mime_type: "application/octet-stream".into(),
                         path: path.to_string_lossy().into_owned(),
+                        upload_id: None,
                     });
                 }
                 let intent = step.get("intent").cloned().unwrap_or(json!("run"));

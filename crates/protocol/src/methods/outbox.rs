@@ -8,6 +8,8 @@
 //!                      ├─ receipt cancelled ─▶ row `cancelled` ┐ kept until a composer saved
 //!                      └─ refusal ───────────▶ row `refused`   ┘ the draft: OutboxAck
 //! OutboxWatch ─▶ {sending, records, settings}, now and on every change
+//! OutboxPrepare ─▶ a file attached to a draft starts uploading now; a send
+//!                  that names its `uploadId` takes the upload along
 //! ```
 //!
 //! Only the server's contract ([`crate::messages`]) crosses the network; these
@@ -35,6 +37,10 @@ pub struct LocalFile {
     /// Where it is on this device. In a [`Send`]: anywhere, and the engine
     /// copies it. In a [`Row`]: the engine's copy, there until the row goes.
     pub path: String,
+    /// The upload [`Prepare`] started for it, if one did: the same bytes
+    /// under the same name, so the engine uses what is already up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<String>,
 }
 
 /// `OutboxSend`. The same `submit.messageId` again is the same message: its
@@ -72,8 +78,35 @@ pub struct Row {
     /// The person asked to cancel it; the server has not answered yet.
     #[serde(default)]
     pub cancelling: bool,
+    /// The bytes of its files that are uploaded, of all of them. Both zero
+    /// without files.
+    #[serde(default)]
+    pub uploaded: u64,
+    #[serde(default)]
+    pub upload_total: u64,
     #[serde(flatten)]
     pub state: RowState,
+}
+
+/// `OutboxPrepare`: upload `file` for `conversation`'s computer now, ahead
+/// of the message it will go with. A stream of [`Prepared`] that stays open:
+/// closing it before a send named `upload_id` stops the upload. Never
+/// needed: a file that was not prepared, or whose upload failed, is uploaded
+/// when its message is sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepare {
+    pub conversation: Conversation,
+    pub upload_id: String,
+    pub file: LocalFile,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    pub sent: u64,
+    pub total: u64,
+    /// It ended: uploaded, or left for the send.
+    pub done: bool,
 }
 
 /// `OutboxWatch`: a stream of [`Watched`].
@@ -134,6 +167,8 @@ mod tests {
             files: vec![],
             created_at: 5,
             cancelling: false,
+            uploaded: 0,
+            upload_total: 0,
             state: RowState::Refused {
                 refusal: Refusal {
                     reason: RefusalReason::ModelNotOffered,

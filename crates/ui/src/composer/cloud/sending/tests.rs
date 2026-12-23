@@ -634,3 +634,148 @@ fn a_form_reply_leaves_the_draft_alone_and_returns_once(cx: &mut gpui::TestAppCo
     assert_eq!(draft.matches("half written").count(), 1, "{draft}");
     assert_eq!(staged(&chat, cx), 1);
 }
+
+/// A picture with no two pixels alike, `width` by `height`, as a PNG.
+fn noisy_png(width: u32, height: u32) -> Vec<u8> {
+    let mut seed = 7u32;
+    let picture = image::RgbImage::from_fn(width, height, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [r, g, b, _] = seed.to_be_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// A large picture goes to a cloud computer scaled down, exactly as
+/// `shrink_for_cloud` makes it (the limits every cloud upload has had); a
+/// small file goes byte for byte. The draft keeps the original.
+#[gpui::test]
+fn a_large_picture_is_shrunk_before_it_is_uploaded(cx: &mut gpui::TestAppContext) {
+    use crate::attachments::{CLOUD_IMAGE_MAX_EDGE, CLOUD_IMAGE_MAX_PIXELS, shrink_for_cloud};
+    let mut chat = Chat::new(cx);
+    let large = crate::attachments::stage_png_bytes("wide.png".into(), noisy_png(3000, 300));
+    let original = large.bytes().to_vec();
+    assert!(original.len() > 512 * 1024);
+    let expected = shrink_for_cloud(vec![large.clone()]).remove(0);
+    let small = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+    chat.composer.update(cx, |c, cx| {
+        c.adopt_staged_attachments(c.current_key.clone(), vec![large, small], cx)
+    });
+    chat.send("Look", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    let [picture, notes] = &message.files[..] else {
+        panic!("two files: {:?}", message.files);
+    };
+    let sent = std::fs::read(&picture.path).unwrap();
+    assert_eq!(sent, expected.bytes());
+    assert_eq!(picture.name, expected.name);
+    assert!(sent.len() < original.len());
+    let shrunk = image::load_from_memory(&sent).unwrap();
+    assert!(shrunk.width().max(shrunk.height()) <= CLOUD_IMAGE_MAX_EDGE);
+    assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= CLOUD_IMAGE_MAX_PIXELS);
+    assert_eq!(std::fs::read(&notes.path).unwrap(), b"hello");
+    // Refused: the draft has the picture as it was attached.
+    chat.refuse(&request, "cloud_plan_required", cx);
+    let back = chat.composer.read_with(cx, |c, _| c.staged().to_vec());
+    assert_eq!(back[0].bytes(), original);
+}
+
+/// A file attached to a cloud chat starts uploading at once, with a ring on
+/// its chip, and the message that takes it names that upload instead of
+/// uploading the file again.
+#[gpui::test]
+fn a_file_uploads_from_the_moment_it_is_attached(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let ring = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.read_with(cx, |c, cx| {
+            let rings = &c.input.read(cx).upload_rings;
+            rings.values().next().map(chip::UploadRing::fraction)
+        })
+    };
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"0123456789".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    let prepare = chat.asked(methods::OUTBOX_PREPARE, cx);
+    let params = &prepare["params"];
+    assert_eq!(params["conversation"]["workspaceId"], "task");
+    let path = params["file"]["path"].as_str().unwrap().to_owned();
+    assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
+    chat.stream(&prepare, json!({"sent":5,"total":10,"done":false}), cx);
+    assert_eq!(ring(&chat, cx), Some(0.5));
+
+    chat.send("Read this", false, cx);
+    let (_, message) = chat.handed_over(cx);
+    let [file] = &message.files[..] else {
+        panic!("one file: {:?}", message.files);
+    };
+    assert_eq!(file.upload_id.as_deref(), params["uploadId"].as_str());
+    assert_eq!(std::fs::read(&file.path).unwrap(), b"0123456789");
+    assert_eq!(ring(&chat, cx), None);
+}
+
+/// A sent message whose files are still going up says how far they are.
+#[gpui::test]
+fn a_sent_message_shows_its_upload(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"0123456789".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", false, cx);
+    let (request, _) = chat.handed_over(cx);
+    let mut row = taken(&request["params"]);
+    row["uploaded"] = json!(4);
+    row["uploadTotal"] = json!(10);
+    chat.answer(&request, row.clone(), cx);
+    chat.rows = vec![row.clone()];
+    chat.say(cx);
+    let shown = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer
+            .read_with(cx, |c, _| c.cloud_uploading_row().is_some())
+    };
+    assert!(shown(&chat, cx));
+    row["uploaded"] = json!(10);
+    chat.rows = vec![row];
+    chat.say(cx);
+    assert!(!shown(&chat, cx));
+}
+
+/// The files past what the computer takes are the ones marked, in order.
+#[test]
+fn the_files_over_the_limit_are_the_ones_past_it() {
+    let files: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|name| StagedAttachment::from_file(name, vec![0; 10]))
+        .collect();
+    let over = |limit: AttachmentLimit| {
+        let over = limit.over(&files);
+        let named = files.iter().filter(|file| over.contains(&file.id));
+        named.map(|file| file.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        over(AttachmentLimit {
+            files: 2,
+            bytes: 100
+        }),
+        ["c"]
+    );
+    assert_eq!(
+        over(AttachmentLimit {
+            files: 3,
+            bytes: 15
+        }),
+        ["b", "c"]
+    );
+    assert!(
+        over(AttachmentLimit {
+            files: 3,
+            bytes: 30
+        })
+        .is_empty()
+    );
+}

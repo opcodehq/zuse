@@ -55,12 +55,13 @@ impl Server for Cloud {
         message: &str,
         upload: &str,
         file: &LocalFile,
+        sent: &std::sync::atomic::AtomicU64,
     ) -> Result<Placed, UploadFailed> {
         let api = self
             .api
             .as_ref()
             .ok_or_else(|| UploadFailed::NoAnswer("cloud not configured".into()))?;
-        cloud::messages::upload(api, &self.auth, to, message, upload, file).await
+        cloud::messages::upload(api, &self.auth, to, message, upload, file, sent).await
     }
     fn changes(&self, to: &Conversation) -> BoxStream<'static, ()> {
         match &self.api {

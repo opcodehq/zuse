@@ -1089,6 +1089,7 @@ impl Composer {
         }
         rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
+        rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.live_cloud_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(
@@ -1630,11 +1631,17 @@ impl Composer {
             })
             .detach();
         }
+        // A draft a refused message returned to may hold more than its
+        // computer takes: the files past the limit are marked.
+        let over = match self.cloud_attachment_limit(cx) {
+            Some(limit) => limit.over(self.staged()),
+            None => HashSet::new(),
+        };
         let tiles: Vec<_> = self
             .staged()
             .iter()
             .map(|att| StagedTile {
-                over: false,
+                over: over.contains(&att.id),
                 missing: att.missing().map(|missing| missing.why.sentence(&att.name)),
                 id: att.id.clone(),
                 name: self
