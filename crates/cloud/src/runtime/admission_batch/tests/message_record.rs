@@ -2027,7 +2027,11 @@ async fn a_wake_that_fails_is_asked_three_times_then_the_computer_needs_attentio
     send(&f, again, f.now + 1_000_002).await.unwrap();
     assert_eq!(wakes(&f).await, 1);
     assert_eq!(wake_tries(&f, "m2").await, (1, Some(f.now + 1_030_002)));
-    assert_eq!(wake_tries(&f, "m1").await.0, 3, "the removed one stays as it was");
+    assert_eq!(
+        wake_tries(&f, "m1").await.0,
+        3,
+        "the removed one stays as it was"
+    );
     f.close().await;
 }
 
@@ -2078,7 +2082,11 @@ async fn a_sealed_message_whose_computer_did_not_start_is_woken_three_times_too(
     );
     assert_eq!(shown(&f, message).await, attention);
     assert_eq!(
-        count(&f, "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1").await,
+        count(
+            &f,
+            "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1"
+        )
+        .await,
         0,
         "nothing left to ask for on a timer"
     );
@@ -2104,11 +2112,21 @@ async fn a_message_sealed_while_its_computer_started_is_woken_when_the_start_fai
     assert_eq!(wake_tries(&f, message).await, (1, Some(f.now + 61_000)));
     // It started this time and took the message: nothing is asked again.
     awake(&f).await;
-    execute(&f.control, "run:early", &[E::Starting, E::Completed], f.now + 40_000).await;
+    execute(
+        &f.control,
+        "run:early",
+        &[E::Starting, E::Completed],
+        f.now + 40_000,
+    )
+    .await;
     drain(&f, f.now + 62_000).await;
     assert_eq!(wakes(&f).await, 1);
     assert_eq!(
-        count(&f, "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1").await,
+        count(
+            &f,
+            "SELECT count(*) FROM zuse_rust_task_command_drains WHERE workspace_id=$1"
+        )
+        .await,
         0
     );
     f.close().await;
