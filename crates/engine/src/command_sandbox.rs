@@ -15,7 +15,7 @@ use zuse_harness::{
 use zuse_protocol::{
     Chat, HarnessId, SandboxLevel,
     command_sandbox::{CommandSandboxChange, CommandSandboxStatus, TOOL},
-    permission::RuleEffect,
+    permission::{PermissionRule, RuleEffect},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,13 +136,16 @@ fn saved_grants(sessions: &SessionsEngine, chat: &str, cwd: &str) -> Vec<SavedGr
     let Some((project, _, _)) = sessions.permission_context(chat, None) else {
         return vec![];
     };
-    let mut rules = match sessions.permission_rules().snapshot(&project, chat) {
+    let rules = match sessions.permission_rules().snapshot(&project, chat) {
         Ok(snapshot) => snapshot.rules,
         Err(error) => {
             tracing::warn!(%error, "sandbox permissions could not be read; asking again");
             return vec![];
         }
     };
+    allowed(rules, cwd)
+}
+fn allowed(mut rules: Vec<PermissionRule>, cwd: &str) -> Vec<SavedGrant> {
     rules.retain(|rule| rule.tool == TOOL && rule.input["cwd"] == cwd);
     let overridden = |input: &serde_json::Value| {
         rules.iter().any(|rule| {
@@ -194,6 +197,46 @@ mod tests {
         sandboxes.change(&off).unwrap();
         assert!(!sandboxes.active());
         assert!(!CommandSandboxes::open(dir.path()).status(&[]).enabled);
+    }
+
+    #[test]
+    fn a_saved_permission_covers_later_commands_until_it_is_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = crate::permission_rules::PermissionRules::new(dir.path().join("rules.sqlite"));
+        let ask = |input: serde_json::Value| {
+            zuse_protocol::permission::ToolApproval::new(
+                TOOL,
+                serde_json::json!({"harness": "zuse", "cwd": "/work", "input": input}),
+                "Allow once",
+                "Deny",
+            )
+        };
+        let network = ask(serde_json::json!({
+            "allow": "network", "command": "npm install", "reason": "The sandbox blocked it."
+        }));
+        let alone = ask(serde_json::json!({
+            "allow": "unsandboxed", "command": "docker ps", "reason": "The sandbox blocked it."
+        }));
+        rules.save("p", Some("c"), &network).unwrap();
+        rules.save("p", Some("c"), &alone).unwrap();
+        let saved = |chat: &str, cwd: &str| allowed(rules.snapshot("p", chat).unwrap().rules, cwd);
+
+        let grants = saved("c", "/work");
+        assert_eq!(grants.len(), 2);
+        for saved in &grants {
+            // The network is for every command; leaving the sandbox for one.
+            match saved.grant {
+                SandboxGrant::Network => assert_eq!(saved.command, None),
+                _ => assert_eq!(saved.command.as_deref(), Some("docker ps")),
+            }
+        }
+        assert!(saved("another chat", "/work").is_empty());
+        assert!(saved("c", "/elsewhere").is_empty());
+
+        for rule in rules.snapshot("p", "c").unwrap().rules {
+            rules.remove("p", "c", &rule.id).unwrap();
+        }
+        assert!(saved("c", "/work").is_empty());
     }
 
     #[test]

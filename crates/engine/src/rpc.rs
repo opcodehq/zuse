@@ -6722,7 +6722,7 @@ impl EngineRpc {
                 let chats = self.workspace.read_chats().map_err(failed)?;
                 let status = tokio::task::spawn_blocking(move || sandboxes.status(&chats))
                     .await
-                    .map_err(failed)?;
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
             }
             // Zuse's own agent, whose commands this is about, needs macOS or Linux.
