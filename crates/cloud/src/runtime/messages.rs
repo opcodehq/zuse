@@ -41,8 +41,8 @@ pub(in crate::runtime) use accept::{Accepted, is_message, named};
 pub use accept::{NewMessage, Origin};
 pub(in crate::runtime) use legacy::input_of;
 pub use reference::reference;
-pub use self_started::SelfStarted;
 pub(in crate::runtime) use refusal::ID_TAKEN;
+pub use self_started::SelfStarted;
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),

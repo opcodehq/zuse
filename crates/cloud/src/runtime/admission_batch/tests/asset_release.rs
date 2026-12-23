@@ -1222,7 +1222,13 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
         let at = now + 10 * (round as i64 + 1);
         let sent = f
             .control
-            .message_submit(WS, &access(), SESSION, with_files(message, intent, &[&file]), at)
+            .message_submit(
+                WS,
+                &access(),
+                SESSION,
+                with_files(message, intent, &[&file]),
+                at,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1250,15 +1256,27 @@ async fn a_cancelled_messages_files_stay_for_the_next_message_that_names_them() 
     // The draft sent again is a new message: the file follows it.
     let next = f
         .control
-        .message_submit(WS, &access(), SESSION, with_files("next", "run", &[&file]), now + 40)
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("next", "run", &[&file]),
+            now + 40,
+        )
         .await
         .unwrap();
-    assert_eq!((next.state, next.held_reason.as_deref()), (S::Accepted, None));
+    assert_eq!(
+        (next.state, next.held_reason.as_deref()),
+        (S::Accepted, None)
+    );
     let command = sealed_as(&f, "next").await;
     execute(&f.control, &command, &[Starting, Running], now + 41).await;
     f.control.sweep_asset_releases_once(now + 42).await.unwrap();
     assert_eq!(state(&f.application, &file).await.0, "ready");
-    assert_eq!(fetch_direct(&f.control, &f.objects, id, now + 42).await, bytes);
+    assert_eq!(
+        fetch_direct(&f.control, &f.objects, id, now + 42).await,
+        bytes
+    );
     super::message_record::progress(&f, &command, 3, Completed, None, now + 43)
         .await
         .unwrap();
@@ -1310,32 +1328,55 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
     // One was sent and cancelled; one is named by a message that waits behind
     // a turn.
     f.control
-        .message_submit(WS, &access(), SESSION, with_files("draft", "queue", &[dropped]), now + 1)
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("draft", "queue", &[dropped]),
+            now + 1,
+        )
         .await
         .unwrap();
     assert_eq!(cancel(&f, "draft", now + 2).await.state, S::Cancelled);
     let running = f
         .control
-        .message_submit(WS, &access(), SESSION, with_files("turn", "run", &[]), now + 3)
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("turn", "run", &[]),
+            now + 3,
+        )
         .await
         .unwrap();
-    assert_eq!((running.state, running.held_reason.as_deref()), (S::Accepted, None));
+    assert_eq!(
+        (running.state, running.held_reason.as_deref()),
+        (S::Accepted, None)
+    );
     let turn = sealed_as(&f, "turn").await;
     execute(&f.control, &turn, &[Starting, Running], now + 4).await;
     let behind = f
         .control
-        .message_submit(WS, &access(), SESSION, with_files("behind", "queue", &[wanted]), now + 5)
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            with_files("behind", "queue", &[wanted]),
+            now + 5,
+        )
         .await
         .unwrap();
     assert_eq!(behind.state, S::Held);
 
     // Seven days after the uploads.
-    sqlx::query("UPDATE zuse_rust_launch_assets SET created_at=created_at-$2-1 WHERE workspace_id=$1")
-        .bind(WS)
-        .bind(crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS)
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE zuse_rust_launch_assets SET created_at=created_at-$2-1 WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .bind(crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     assert!(f.control.sweep_asset_releases_once(now + 6).await.unwrap());
     for gone in [unsent, dropped] {
         assert_eq!(
@@ -1351,12 +1392,23 @@ async fn a_file_goes_seven_days_after_its_upload_unless_a_message_still_needs_it
     for (message, file) in [("late", unsent), ("again", dropped)] {
         let refused = f
             .control
-            .message_submit(WS, &access(), SESSION, with_files(message, "run", &[file]), now + 7)
+            .message_submit(
+                WS,
+                &access(),
+                SESSION,
+                with_files(message, "run", &[file]),
+                now + 7,
+            )
             .await
             .unwrap_err();
         let refusal = crate::runtime::messages::refusal::refusal_of(&refused, Some(message))
             .unwrap_or_else(|| panic!("{} is not a refusal", refused.code));
-        assert_eq!(refusal.reason, RefusalReason::FileMissing, "{}", refused.code);
+        assert_eq!(
+            refusal.reason,
+            RefusalReason::FileMissing,
+            "{}",
+            refused.code
+        );
         let query = serde_json::from_value(json!({"ids":message})).unwrap();
         let read = f
             .control

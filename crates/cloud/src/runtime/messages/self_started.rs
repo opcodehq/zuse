@@ -80,7 +80,8 @@ impl RuntimeControl {
                     "cloud_task_command_encryption_failed",
                 ))
         };
-        let input = serde_json::to_string(&Input::text(turn.text.clone())).map_err(|_| invalid())?;
+        let input =
+            serde_json::to_string(&Input::text(turn.text.clone())).map_err(|_| invalid())?;
         let presentation =
             json!({"messageId":turn.message_id,"text":turn.text,"attachments":[]}).to_string();
         let actor = format!("automation:{}", turn.automation_id);

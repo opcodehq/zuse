@@ -1244,7 +1244,9 @@ mod tests {
     type Told = Arc<std::sync::Mutex<Vec<(&'static str, Value)>>>;
     /// A server that takes reports, and answers what it is told of a turn
     /// started here with `known`.
-    async fn server_told(known: axum::http::StatusCode) -> (Authority, Told, tokio::task::JoinHandle<()>) {
+    async fn server_told(
+        known: axum::http::StatusCode,
+    ) -> (Authority, Told, tokio::task::JoinHandle<()>) {
         let told: Told = Arc::default();
         let (reports, turns) = (told.clone(), told.clone());
         let app = axum::Router::new()
@@ -1252,7 +1254,11 @@ mod tests {
                 "/v1/cloud/workspaces/task/runtime/commands/progress",
                 axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
                     reports.lock().unwrap().push(("progress", body.clone()));
-                    async move { axum::Json(json!({"commandId":body["commandId"],"revision":body["revision"]})) }
+                    async move {
+                        axum::Json(
+                            json!({"commandId":body["commandId"],"revision":body["revision"]}),
+                        )
+                    }
                 }),
             )
             .route(
@@ -1306,8 +1312,16 @@ mod tests {
         );
         for ((_, report), state) in told[1..].iter().zip(["starting", "running", "completed"]) {
             assert_eq!(
-                (&report["commandId"], &report["fingerprint"], &report["state"]),
-                (&json!("automation-command:run"), &json!("self-started"), &json!(state))
+                (
+                    &report["commandId"],
+                    &report["fingerprint"],
+                    &report["state"]
+                ),
+                (
+                    &json!("automation-command:run"),
+                    &json!("self-started"),
+                    &json!(state)
+                )
             );
         }
         core.shutdown().await;
@@ -1337,7 +1351,10 @@ mod tests {
             told.iter()
                 .map(|(kind, body)| (*kind, body["commandId"].as_str().unwrap()))
                 .collect::<Vec<_>>(),
-            [("self-started", "automation-command:run"), ("progress", "command")]
+            [
+                ("self-started", "automation-command:run"),
+                ("progress", "command")
+            ]
         );
         core.shutdown().await;
     }

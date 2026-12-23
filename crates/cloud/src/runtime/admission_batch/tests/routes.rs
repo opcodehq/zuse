@@ -854,7 +854,10 @@ async fn a_turn_the_computer_started_itself_has_one_record() {
     let read = records().await;
     assert_eq!(ids(&read), [message]);
     assert_eq!(read.records[0].input.text, "Sweep the inbox");
-    assert_eq!((read.records[0].state, read.records[0].attempt), (S::Delivered, 1));
+    assert_eq!(
+        (read.records[0].state, read.records[0].attempt),
+        (S::Delivered, 1)
+    );
     let row = stored(&f, message).await;
     assert_eq!(
         (&row["origin"], &row["state"], &row["session_id"]),
@@ -910,11 +913,17 @@ async fn a_turn_the_computer_started_itself_has_one_record() {
     .unwrap();
     drain(&f, f.now + 10).await;
     let row = stored(&f, message).await;
-    assert_eq!((&row["state"], &row["attempt"]), (&json!("claimed"), &json!(1)));
+    assert_eq!(
+        (&row["state"], &row["attempt"]),
+        (&json!("claimed"), &json!(1))
+    );
     let read = records().await;
     assert_eq!(ids(&read), ["automation-message:run-1", message]);
     assert_eq!(read.records[1].state, S::Interrupted);
-    assert!(!read.records[1].can_retry, "nobody but its computer runs it");
+    assert!(
+        !read.records[1].can_retry,
+        "nobody but its computer runs it"
+    );
     let retry = serde_json::from_value(json!({"verb":"retry"})).unwrap();
     let refused = f
         .control

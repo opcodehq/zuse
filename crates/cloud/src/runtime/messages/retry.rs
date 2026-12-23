@@ -64,8 +64,7 @@ pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
         Some(acted) => !acted,
         None => attempt["started_at"].is_null(),
     };
-    lost
-        && did_nothing
+    lost && did_nothing
         && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
         && !self_started(message)
 }
