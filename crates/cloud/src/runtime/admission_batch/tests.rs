@@ -233,7 +233,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
             .seal_api("task-admission:user-test:crypto", &intent.to_string())
             .unwrap()
     );
-    created(&control, &application, &access, actual, &intent).await;
+    new_computer(&control, &application, &access, actual, &intent).await;
     let envelope: Value = sqlx::query_scalar(
         "SELECT envelope FROM zuse_rust_mailbox_commands WHERE workspace_id='crypto'",
     )
@@ -490,7 +490,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
 
 /// Write a new computer and accept its first message in one transaction, as
 /// creation does. Returns the computer's row.
-pub(super) async fn created(
+pub(super) async fn new_computer(
     control: &RuntimeControl,
     pool: &PgPool,
     access: &crate::access::Access,

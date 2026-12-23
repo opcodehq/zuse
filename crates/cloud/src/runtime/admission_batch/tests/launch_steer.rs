@@ -37,7 +37,7 @@ pub(super) async fn exercise(
             .unwrap(),
     )
     .unwrap();
-    created(control, pool, access, actual, &intent).await;
+    new_computer(control, pool, access, actual, &intent).await;
     // The launch turn is running on the computer.
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='launch-turn' WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(format!("launch:{id}")).execute(pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='applied',ever_leased=true WHERE workspace_id=$1").bind(id).execute(pool).await.unwrap();

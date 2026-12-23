@@ -76,7 +76,7 @@ async fn launched(
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    (row, intent, raw)
+    (row, intent, raw.to_string())
 }
 
 fn opened(raw: &str, envelope: Value) -> zuse_protocol::cloud_commands::CloudSessionCommand {

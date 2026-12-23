@@ -32,7 +32,7 @@ mod accept_lint;
 #[cfg(test)]
 mod writers_lint;
 
-pub(in crate::runtime) use accept::{Accepted, input_of, is_message, named};
+pub(in crate::runtime) use accept::{Accepted, is_message, named};
 pub use accept::{NewMessage, Origin};
 pub(in crate::runtime) use parts::{Part, Parts};
 pub const MIGRATION: &str = concat!(

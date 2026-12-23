@@ -181,7 +181,7 @@ pub(super) async fn computer_model(
             .unwrap(),
     )
     .unwrap();
-    created(control, pool, access, actual, &intent).await;
+    new_computer(control, pool, access, actual, &intent).await;
 }
 
 pub(super) fn run(id: &str, cid: &str, files: &[&str], full_access: bool) -> w::Request {

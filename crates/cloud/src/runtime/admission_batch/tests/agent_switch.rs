@@ -33,7 +33,7 @@ pub(super) async fn exercise(
             .unwrap(),
     )
     .unwrap();
-    created(control, pool, access, actual, &intent).await;
+    new_computer(control, pool, access, actual, &intent).await;
     for agent in ["claude", "grok"] {
         sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES($1,$2,$1,'fixture',$3,'api-key','connected','synthetic-not-opened',$4,$4)")
             .bind(format!("switch-{agent}")).bind(&access.owner_id).bind(agent).bind(now).execute(pool).await.unwrap();
