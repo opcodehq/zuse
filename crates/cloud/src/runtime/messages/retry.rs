@@ -40,9 +40,11 @@ fn cut_off(cause: Option<&str>) -> bool {
 /// all hold:
 /// 1. the computer was lost under it ([`LOST`]): not the agent's failure, not
 ///    a person's Stop;
-/// 2. it provably did nothing: its last report says it had not acted, or it
-///    says nothing about that (a runtime from before `acted`) and it never
-///    reported running. Running again what acted could do it twice;
+/// 2. it provably did nothing: it never reported running, and never said it
+///    had acted. A turn that ran is not proof, whatever it last said of
+///    `acted`: the report that says it acted can be lost with the computer,
+///    and nothing makes the computer wait for the server's answer before its
+///    agent's first tool call. Running again what acted could do it twice;
 /// 3. it is not past its third automatic retry;
 /// 4. the server accepted it. A turn its computer started itself
 ///    ([`Origin::SelfStarted`]) is that computer's to start again, and nobody
@@ -60,10 +62,7 @@ pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
     ) && attempt["error_code"]
         .as_str()
         .is_some_and(|code| LOST.contains(&code));
-    let did_nothing = match attempt["acted"].as_bool() {
-        Some(acted) => !acted,
-        None => attempt["started_at"].is_null(),
-    };
+    let did_nothing = attempt["started_at"].is_null() && attempt["acted"] != true;
     lost && did_nothing
         && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
         && !self_started(message)
@@ -143,9 +142,9 @@ impl RuntimeControl {
             return Ok(vec![]);
         }
         let id = required(workspace, "workspace_id")?;
-        // Each goes to the head of its queue: the last of them first, so they
-        // end up in the order they were sent.
-        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.position DESC,q.queue_id DESC FOR UPDATE OF q")
+        // In the order they were sent: each takes its place behind the ones
+        // sent before it that wait to run again (`transitions::retry_tx`).
+        let ended: Vec<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(q),to_jsonb(e) FROM zuse_rust_task_command_queue q JOIN zuse_rust_task_command_execution e ON e.workspace_id=q.workspace_id AND e.command_id=q.claimed_command_id JOIN zuse_rust_task_command_sessions s ON s.workspace_id=q.workspace_id AND s.session_id=q.session_id WHERE q.workspace_id=$1 AND q.claimed_command_id=ANY($2) AND q.state='claimed' AND s.state='active' AND NOT s.queue_paused ORDER BY q.created_at,q.position,q.queue_id FOR UPDATE OF q")
             .bind(id).bind(commands).fetch_all(&mut **tx).await?;
         let mut retried = vec![];
         for (message, _) in ended
@@ -308,8 +307,7 @@ mod tests {
                             seen += 1;
                             let lost = matches!(state, "failed" | "outcome-unknown")
                                 && code.is_some_and(|code| LOST.contains(&code));
-                            let did_nothing =
-                                acted == Some(false) || (acted.is_none() && started.is_none());
+                            let did_nothing = started.is_none() && acted != Some(true);
                             let attempted = json!({"state":state,"error_code":code,"acted":acted,"started_at":started});
                             assert!(
                                 !due(

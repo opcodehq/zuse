@@ -473,8 +473,9 @@ pub(in crate::runtime) async fn dismiss_tx(
 }
 
 /// Try a failed or interrupted message again: it waits once more, under the
-/// same id, as the next attempt, first in its conversation's queue: it was
-/// sent before everything that waits there (I5). The ended attempt keeps its
+/// same id, as the next attempt. It was sent before everything that has not
+/// been sent yet, so it goes ahead of that (I5), behind only the messages
+/// sent before it that wait to run again themselves. The ended attempt keeps its
 /// own row (its text is sealed with its command, and it carries the running
 /// time) and lets go of the message id. False when the message has not failed.
 pub(in crate::runtime) async fn retry_tx(
@@ -495,7 +496,7 @@ pub(in crate::runtime) async fn retry_tx(
     if again.rows_affected() != 1 {
         return Ok(false);
     }
-    sqlx::query("UPDATE zuse_rust_task_command_queue SET position=CASE WHEN message_id=$3 THEN 0 ELSE position+1 END WHERE workspace_id=$1 AND session_id=$2 AND state='queued'")
+    sqlx::query("WITH place AS (SELECT COALESCE(MAX(o.position)+1,0) AS at FROM zuse_rust_task_command_queue me LEFT JOIN zuse_rust_task_command_queue o ON o.workspace_id=me.workspace_id AND o.session_id=me.session_id AND o.state='queued' AND o.message_id<>me.message_id AND o.retry_cause IS NOT NULL AND o.created_at<=me.created_at WHERE me.workspace_id=$1 AND me.session_id=$2 AND me.message_id=$3) UPDATE zuse_rust_task_command_queue q SET position=CASE WHEN q.message_id=$3 THEN place.at ELSE q.position+1 END FROM place WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.state='queued' AND (q.message_id=$3 OR q.position>=place.at)")
         .bind(workspace).bind(session).bind(message).execute(&mut *conn).await?;
     let of = trace::Of::Message { session, message };
     trace::note_tx(conn, workspace, of, Event::Retried, Some(&cause), now).await;
