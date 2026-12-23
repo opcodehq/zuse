@@ -526,10 +526,7 @@ async fn a_new_intern_whose_wake_fails_is_woken_again_at_most_three_times(env: &
     .fetch_one(env.pool)
     .await
     .unwrap();
-    assert_eq!(
-        held.as_deref(),
-        Some("cloud_lifecycle_transition_unavailable")
-    );
+    assert_eq!(held.as_deref(), Some("computer-needs-attention"));
 }
 
 impl Env<'_> {

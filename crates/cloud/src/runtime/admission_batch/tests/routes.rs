@@ -818,3 +818,120 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
     assert_eq!(driven, all, "every request 0.29.4 sends is driven here");
     f.close().await;
 }
+
+/// The one turn the server does not accept itself: an automation's, started
+/// inside its computer. The computer tells of it before its first report, and
+/// from then on it is a record like any other: read with the conversation,
+/// moved on by its computer's reports. Telling twice is telling once. The
+/// server never runs it again by itself and starts no computer for it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_the_computer_started_itself_has_one_record() {
+    let f = idle().await;
+    let (chat, command, message) = (
+        "automation-chat",
+        "automation-command:run-1",
+        "automation-message:run-1",
+    );
+    let turn: crate::runtime::messages::SelfStarted = serde_json::from_value(json!({
+        "commandId":command,"sessionId":chat,"messageId":message,"automationId":"automation-1",
+        "text":"Sweep the inbox","fingerprint":"self-started","storageIncarnationId":DISK}))
+    .unwrap();
+    let operations = "SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1";
+    let before = count(&f, operations).await;
+    for at in [1, 2] {
+        f.control
+            .self_started_turn(WS, "runtime-fixture", &turn, f.now + at)
+            .await
+            .unwrap();
+    }
+    let records = || async {
+        f.control
+            .message_records(WS, &access(), chat, &ReadQuery::default())
+            .await
+            .unwrap()
+    };
+    let read = records().await;
+    assert_eq!(ids(&read), [message]);
+    assert_eq!(read.records[0].input.text, "Sweep the inbox");
+    assert_eq!(
+        (read.records[0].state, read.records[0].attempt),
+        (S::Delivered, 1)
+    );
+    let row = stored(&f, message).await;
+    assert_eq!(
+        (&row["origin"], &row["state"], &row["session_id"]),
+        (&json!("self-started"), &json!("claimed"), &json!(chat))
+    );
+    assert_eq!(attempts(&f, message).await, 1);
+    assert!(read.revision >= read.records[0].revision && read.records[0].revision > 0);
+
+    // Its computer's reports are taken like any turn's.
+    progress(&f, command, 1, E::Starting, None, f.now + 3)
+        .await
+        .unwrap();
+    progress(&f, command, 2, E::Running, None, f.now + 4)
+        .await
+        .unwrap();
+    assert_eq!(records().await.records[0].state, S::Started);
+    // Told again after it moved on: still one record, where it is now.
+    f.control
+        .self_started_turn(WS, "runtime-fixture", &turn, f.now + 5)
+        .await
+        .unwrap();
+    assert_eq!(ids(&records().await), [message]);
+    assert_eq!(attempt(&f, command).await["state"], "running");
+    progress(&f, command, 3, E::Completed, None, f.now + 6)
+        .await
+        .unwrap();
+    assert_eq!(records().await.records[0].state, S::Finished);
+
+    // One lost with its computer before it did anything: the server would
+    // run any other message again. This one is its computer's to start.
+    let (command, message) = ("automation-command:run-2", "automation-message:run-2");
+    let turn = crate::runtime::messages::SelfStarted {
+        command_id: command.into(),
+        message_id: message.into(),
+        ..turn
+    };
+    f.control
+        .self_started_turn(WS, "runtime-fixture", &turn, f.now + 7)
+        .await
+        .unwrap();
+    progress(&f, command, 1, E::Starting, None, f.now + 8)
+        .await
+        .unwrap();
+    progress(
+        &f,
+        command,
+        2,
+        E::OutcomeUnknown,
+        Some("runtime-process-lost"),
+        f.now + 9,
+    )
+    .await
+    .unwrap();
+    drain(&f, f.now + 10).await;
+    let row = stored(&f, message).await;
+    assert_eq!(
+        (&row["state"], &row["attempt"]),
+        (&json!("claimed"), &json!(1))
+    );
+    let read = records().await;
+    assert_eq!(ids(&read), ["automation-message:run-1", message]);
+    assert_eq!(read.records[1].state, S::Interrupted);
+    assert!(
+        !read.records[1].can_retry,
+        "nobody but its computer runs it"
+    );
+    let retry = serde_json::from_value(json!({"verb":"retry"})).unwrap();
+    let refused = f
+        .control
+        .message_act(WS, &access(), chat, message, &retry, f.now + 11)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "cloud_task_message_not_retryable");
+    assert!(lease(&f, f.now + 12).await.is_empty());
+    assert_eq!(count(&f, operations).await, before, "it wakes nothing");
+    f.close().await;
+}

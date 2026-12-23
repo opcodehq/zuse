@@ -542,6 +542,7 @@ mod launch;
 mod launch_steer;
 mod message_record;
 mod routes;
+mod timeline;
 
 mod runtime_outdated;
 
@@ -551,6 +552,7 @@ mod harness_updates;
 mod intern_sends;
 mod runtime_updates;
 mod runtime_wait_queue;
+mod self_started;
 mod send_wake;
 mod turn_liveness;
 

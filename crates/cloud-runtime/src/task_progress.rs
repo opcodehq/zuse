@@ -19,6 +19,7 @@ use zuse_engine::{
     EngineCore, JournaledEvent,
     execution_progress::{Fact, State},
 };
+use zuse_message_trace::{Event, Ids};
 use zuse_protocol::{
     AgentEvent,
     cloud::CloudRuntimeBootstrap,
@@ -27,6 +28,14 @@ use zuse_protocol::{
     session_commands::SessionCommandPayload,
 };
 static PROCESS: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+/// What a turn this computer started itself is kept under, where a command
+/// the server sealed has its fingerprint: nobody sealed it, and the engine's
+/// mailbox does not know it.
+const SELF_STARTED: &str = "self-started";
+/// How the engine names the turn an automation starts, and its command
+/// (`crates/engine/src/automations/mod.rs`): each ends in the run's id.
+const AUTOMATION_MESSAGE: &str = "automation-message:";
+const AUTOMATION_COMMAND: &str = "automation-command:";
 pub struct Publisher {
     database: PathBuf,
     workspace: String,
@@ -110,6 +119,11 @@ impl Publisher {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
         )?;
+        // Turns this computer started itself that the server has not been
+        // told of yet ([`Self::announce`]).
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_self_started(command_id TEXT PRIMARY KEY);",
+        )?;
         if start == Start::Redeliver {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute("INSERT OR IGNORE INTO zuse_task_execution_adopted SELECT command_id FROM zuse_task_execution_progress p WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND (state IN ('queued','starting','running','waiting-input') OR EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id))",params![out.workspace,out.generation,out.disk])?;
@@ -160,7 +174,7 @@ impl Publisher {
             let mut carried = Vec::new();
             let mut lost = Vec::new();
             for row in stale {
-                if unstarted(&db, core, &row)? {
+                if row.2 != SELF_STARTED && unstarted(&db, core, &row)? {
                     carried.push(row);
                 } else {
                     lost.push(row);
@@ -183,7 +197,8 @@ impl Publisher {
             *out.unconfirmed.lock().unwrap() = carried;
         }
         for (command, session, fingerprint) in &stale {
-            if core.workspace.chat(session)?.is_some() {
+            // A turn started here is the engine's own to settle.
+            if fingerprint != SELF_STARTED && core.workspace.chat(session)?.is_some() {
                 core.chat_runtime
                     .quarantine(session, command, fingerprint)?;
             }
@@ -268,6 +283,7 @@ impl Publisher {
     /// This command must never run here. A no-op on one that already ended.
     fn give_up(&self, (command, session, fingerprint): &(String, String, String)) -> Result<()> {
         if let Some(core) = self.core.upgrade()
+            && fingerprint != SELF_STARTED
             && core.workspace.chat(session)?.is_some()
         {
             core.chat_runtime
@@ -386,19 +402,41 @@ impl Publisher {
         } else {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
-        let Some(command) = command else {
-            // A turn this computer started itself (an Intern, an automation)
-            // was never admitted by the server, so it has nothing to report.
-            // A server command seen under another generation or disk is a
-            // fence violation, not an internal turn.
-            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
-            ensure!(!known, "task_progress_unregistered_execution");
-            return Ok(());
+        let command = match command {
+            Some(command) => command,
+            None => {
+                // A turn this computer started itself was never admitted by
+                // the server. A server command seen under another generation
+                // or disk is a fence violation, not an internal turn.
+                let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
+                ensure!(!known, "task_progress_unregistered_execution");
+                // An Intern's own turn has nothing to report. An automation's
+                // is kept from its first fact on, like a command the server
+                // sealed: the server is told of it before its first report.
+                let Some(run) = fact.message_id.strip_prefix(AUTOMATION_MESSAGE) else {
+                    return Ok(());
+                };
+                let command = format!("{AUTOMATION_COMMAND}{run}");
+                tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![command,self.workspace,fact.chat_id,fact.message_id,SELF_STARTED,self.generation,self.disk,PROCESS.as_str()])?;
+                tx.execute(
+                    "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
+                    [&command],
+                )?;
+                tx.execute(
+                    "INSERT INTO zuse_task_execution_self_started VALUES(?1)",
+                    [&command],
+                )?;
+                self.append_tx(&tx, &command, ExecutionState::Starting, None, None)?;
+                command
+            }
         };
         let (state, code) = execution_report(fact);
         // What the agent did since the last report belongs in this one: a
         // turn that acts and ends in one breath still ends as acted.
         let acted = self.acted_since(&command, state.terminal()) && acted_tx(&tx, &command)?;
+        if acted {
+            trace_tx(&tx, &command, Event::Acted, None);
+        }
         self.append_report_tx(
             &tx,
             &command,
@@ -532,6 +570,7 @@ impl Publisher {
             return Ok(());
         }
         self.append_report_tx(&tx, command, state, assistant.as_deref(), None, true)?;
+        trace_tx(&tx, command, Event::Acted, None);
         tx.commit()?;
         self.changed.notify_one();
         Ok(())
@@ -601,6 +640,11 @@ impl Publisher {
             params![command, revision, serde_json::to_string(&report)?],
         )?;
         tx.execute("UPDATE zuse_task_execution_progress SET state=?2,revision=?3,assistant_id=?4 WHERE command_id=?1",params![command,state_str,revision,assistant])?;
+        if prior != state_str
+            && let Some(event) = event_of(state)
+        {
+            trace_tx(tx, command, event, code);
+        }
         Ok(())
     }
     /// Queue a heartbeat for every live turn that still shows progress: an
@@ -652,6 +696,104 @@ impl Publisher {
             .upgrade()
             .and_then(|core| core.chat_runtime.latest_working_run_alive_at())
             .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
+    }
+    /// What the server is told of the turn this computer started itself as
+    /// `command`: which automation asked what, in which conversation. `None`
+    /// when the conversation no longer says.
+    fn self_started(&self, command: &str) -> Result<Option<Value>> {
+        let (session, message): (String, Option<String>) = self.connect()?.query_row(
+            "SELECT session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
+            [command],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(core) = self.core.upgrade() else {
+            return Ok(None);
+        };
+        let Ok(commands) = core
+            .chat_runtime
+            .reopen(&session)
+            .and_then(|chat| Ok(chat.doc().read_commands()?))
+        else {
+            return Ok(None);
+        };
+        Ok(commands.into_iter().find_map(|entry| {
+            let automation = entry.issued_by.strip_prefix("automation:")?;
+            match &entry.payload {
+                SessionCommandPayload::Run {
+                    message_id,
+                    request,
+                } if Some(message_id) == message.as_ref() => Some(json!({
+                    "commandId":command,"sessionId":session,"messageId":message_id,
+                    "automationId":automation,"text":request.prompt,
+                    "fingerprint":SELF_STARTED,"storageIncarnationId":self.disk,
+                })),
+                _ => None,
+            }
+        }))
+    }
+    /// Before the first report about a turn this computer started itself,
+    /// tell the server of it: it has no record of the turn until then. True
+    /// when the server has its record and reports may follow; false when the
+    /// turn was dropped and there is nothing to report. An error the caller
+    /// retries leaves everything as it was.
+    async fn announce(
+        &self,
+        authority: &Authority,
+        boot: &CloudRuntimeBootstrap,
+        command: &str,
+    ) -> Result<bool> {
+        let pending: bool = self.connect()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM zuse_task_execution_self_started WHERE command_id=?1)",
+            [command],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(true);
+        }
+        let told = match self.self_started(command)? {
+            Some(turn) => authority
+                .post(
+                    &self.workspace,
+                    &["runtime", "commands", "self-started"],
+                    &boot.runtime_credential,
+                    &turn,
+                )
+                .await
+                .map(|_| ()),
+            None => Err(anyhow::anyhow!("self_started_turn_unreadable")),
+        };
+        let kept = match told {
+            Ok(()) => true,
+            Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                return Err(error);
+            }
+            // A server that keeps no such record, or a turn nobody can read:
+            // as before there was one, nothing is reported about it. Its row
+            // stays, ended, so its later facts are known and say nothing.
+            Err(error) => {
+                tracing::warn!(%command, %error, "Turn started here is not reported");
+                false
+            }
+        };
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_self_started WHERE command_id=?1",
+            [command],
+        )?;
+        if !kept {
+            tx.execute(
+                "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+                [command],
+            )?;
+            tx.execute(
+                "UPDATE zuse_task_execution_progress SET state='cancelled' WHERE command_id=?1",
+                [command],
+            )?;
+            self.unacted.lock().unwrap().remove(command);
+        }
+        tx.commit()?;
+        Ok(kept)
     }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
@@ -741,6 +883,15 @@ impl Publisher {
                 boot.workspace_id == self.workspace && boot.runtime_generation == self.generation,
                 "task_progress_runtime_fenced"
             );
+            match self.announce(&authority, &boot, &report.command_id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                    tokio::select! {_=cancel.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             let result = authority
                 .post(
                     &self.workspace,
@@ -805,6 +956,9 @@ impl Publisher {
         // Run before a memory sleep with the credential just checked; a
         // fence here still stops the sleep rather than parking unreported.
         while let Some(report) = self.next()? {
+            if !self.announce(authority, boot, &report.command_id).await? {
+                continue;
+            }
             let response = authority
                 .post(
                     &self.workspace,
@@ -911,6 +1065,33 @@ fn acts(event: &AgentEvent) -> bool {
 }
 /// The state and error code a turn fact reports. A failed or unknown turn
 /// carries its fixed failure class, never the provider's text.
+/// The event of a message's life that an attempt reaching `state` is. The
+/// server stores the same one from the report (`Progress`).
+fn event_of(state: ExecutionState) -> Option<Event> {
+    match state {
+        ExecutionState::Queued => None,
+        ExecutionState::Starting => Some(Event::Claimed),
+        ExecutionState::Running => Some(Event::Started),
+        ExecutionState::WaitingInput => Some(Event::WaitingInput),
+        ExecutionState::Completed => Some(Event::Finished),
+        ExecutionState::Cancelled => Some(Event::Cancelled),
+        ExecutionState::Failed | ExecutionState::OutcomeUnknown => Some(Event::Failed),
+    }
+}
+/// Log one event of the message `command` is an attempt at, with the field
+/// names every hop uses (`zuse_message_trace::line`). A command that is no
+/// message's logs nothing, and nothing here can fail a report.
+fn trace_tx(tx: &rusqlite::Transaction<'_>, command: &str, event: Event, code: Option<&str>) {
+    let ids = tx.query_row(
+        "SELECT workspace_id,session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
+        [command],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+    );
+    if let Ok((workspace, session, Some(message))) = ids {
+        let ids = Ids::new(&workspace, &session, &message).command(command);
+        zuse_message_trace::line::emit(event, ids, code, None);
+    }
+}
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
     match fact.state {
         State::Running => (ExecutionState::Running, None),
@@ -1065,6 +1246,153 @@ mod tests {
             ..internal
         };
         assert!(progress.record(&registered).is_err());
+        core.shutdown().await;
+    }
+    /// What the engine's automations leave in a conversation for the turn
+    /// they start: the command, issued by the automation.
+    fn automation_turn(core: &EngineCore, root: &Path) {
+        let payload = json!({"kind":"run","messageId":"automation-message:run","request":{"prompt":"Sweep the inbox","cwd":root,"harness":"mock","model":"fixture","sandbox":"workspace-write"}});
+        core.chat_runtime
+            .reopen("session")
+            .unwrap()
+            .doc()
+            .queue_command(&zuse_doc::SessionCommandEntry {
+                id: "automation-command:run".into(),
+                payload: serde_json::from_value(payload).unwrap(),
+                issued_by: "automation:nightly".into(),
+                issued_at: 1,
+                based_on: None,
+                expires_at: None,
+                status: zuse_doc::SessionCommandStatus::Applied,
+                resolution: None,
+            })
+            .unwrap();
+    }
+    fn automation_fact(state: State) -> Fact {
+        Fact {
+            chat_id: "session".into(),
+            message_id: "automation-message:run".into(),
+            command_id: None,
+            assistant_message_id: None,
+            state,
+            at: 1,
+        }
+    }
+    type Told = Arc<std::sync::Mutex<Vec<(&'static str, Value)>>>;
+    /// A server that takes reports, and answers what it is told of a turn
+    /// started here with `known`.
+    async fn server_told(
+        known: axum::http::StatusCode,
+    ) -> (Authority, Told, tokio::task::JoinHandle<()>) {
+        let told: Told = Arc::default();
+        let (reports, turns) = (told.clone(), told.clone());
+        let app = axum::Router::new()
+            .route(
+                "/v1/cloud/workspaces/task/runtime/commands/progress",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    reports.lock().unwrap().push(("progress", body.clone()));
+                    async move {
+                        axum::Json(
+                            json!({"commandId":body["commandId"],"revision":body["revision"]}),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/task/runtime/commands/self-started",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    turns.lock().unwrap().push(("self-started", body));
+                    async move { (known, axum::Json(json!({"error":"not_found"}))) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority =
+            Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (authority, told, task)
+    }
+    /// A turn an automation started on this computer was never sealed by the
+    /// server. The server is told of it once, with what it was asked, before
+    /// the first report about it; its reports then go like any turn's. Any
+    /// other turn started here stays nobody's record.
+    #[tokio::test]
+    async fn a_turn_an_automation_started_here_is_told_before_its_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        automation_turn(&core, dir.path());
+        for state in [State::Running, State::Running, State::Completed] {
+            progress.record(&automation_fact(state)).unwrap();
+        }
+        progress
+            .record(&Fact {
+                message_id: "intern-delivery".into(),
+                command_id: Some("intern-delivery".into()),
+                ..automation_fact(State::Running)
+            })
+            .unwrap();
+        let (authority, told, task) = server_told(axum::http::StatusCode::OK).await;
+        progress.flush(&authority, &boot()).await.unwrap();
+        task.abort();
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            ["self-started", "progress", "progress", "progress"]
+        );
+        assert_eq!(
+            told[0].1,
+            json!({"commandId":"automation-command:run","sessionId":"session","messageId":"automation-message:run",
+                "automationId":"nightly","text":"Sweep the inbox","fingerprint":"self-started","storageIncarnationId":"disk"})
+        );
+        for ((_, report), state) in told[1..].iter().zip(["starting", "running", "completed"]) {
+            assert_eq!(
+                (
+                    &report["commandId"],
+                    &report["fingerprint"],
+                    &report["state"]
+                ),
+                (
+                    &json!("automation-command:run"),
+                    &json!("self-started"),
+                    &json!(state)
+                )
+            );
+        }
+        core.shutdown().await;
+    }
+    /// A server that keeps no such record (one from before it did) is asked
+    /// once: nothing more is sent about the turn, and nothing waits behind it.
+    #[tokio::test]
+    async fn a_server_that_keeps_no_record_of_such_a_turn_hears_no_more_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = setup(dir.path()).await;
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
+            .store_root()
+            .join("docs.sqlite3");
+        let progress = Publisher::open(&database, &boot(), &core).unwrap();
+        automation_turn(&core, dir.path());
+        progress.record(&automation_fact(State::Running)).unwrap();
+        progress
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
+            .unwrap();
+        let (authority, told, task) = server_told(axum::http::StatusCode::NOT_FOUND).await;
+        progress.flush(&authority, &boot()).await.unwrap();
+        progress.record(&automation_fact(State::Completed)).unwrap();
+        progress.flush(&authority, &boot()).await.unwrap();
+        task.abort();
+        let told = told.lock().unwrap().clone();
+        assert_eq!(
+            told.iter()
+                .map(|(kind, body)| (*kind, body["commandId"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("self-started", "automation-command:run"),
+                ("progress", "command")
+            ]
+        );
         core.shutdown().await;
     }
     #[tokio::test]
@@ -1996,3 +2324,37 @@ mod tests {
 
 #[cfg(test)]
 mod executor_tests;
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    /// Each state an attempt reports is one event of its message, by the
+    /// name the server stores for the same report; an end the agent did not
+    /// choose is a failure, and waiting for its lease is no event.
+    #[test]
+    fn each_reported_state_is_one_event_of_the_message() {
+        use ExecutionState::*;
+        let names = |state| event_of(state).map(Event::as_str);
+        assert_eq!(names(Queued), None);
+        assert_eq!(names(Starting), Some("claimed"));
+        assert_eq!(names(Running), Some("started"));
+        assert_eq!(names(WaitingInput), Some("waiting_input"));
+        assert_eq!(names(Completed), Some("finished"));
+        assert_eq!(names(Cancelled), Some("cancelled"));
+        assert_eq!(names(Failed), Some("failed"));
+        assert_eq!(names(OutcomeUnknown), Some("failed"));
+    }
+
+    /// A line is about a message: a command that is none's logs nothing, and
+    /// reading its ids never fails the report.
+    #[test]
+    fn a_line_needs_no_row_and_no_message() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        trace_tx(&tx, "nobody", Event::Started, None);
+        tx.execute_batch("CREATE TABLE zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT,session_id TEXT,message_id TEXT);INSERT INTO zuse_task_execution_progress VALUES('control','w','s',NULL),('run','w','s','m');").unwrap();
+        trace_tx(&tx, "control", Event::Started, None);
+        trace_tx(&tx, "run", Event::Failed, Some("stalled"));
+    }
+}

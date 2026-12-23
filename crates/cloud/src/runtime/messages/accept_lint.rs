@@ -3,6 +3,8 @@
 //! only by the functions listed here: the ones `accept_tx` reaches, and the
 //! controls that carry no message. A new caller fails until it is listed,
 //! which is the moment to ask why it is not a call to `accept_message`.
+//!
+//! The one exception is [`EXCEPTION`]: a turn a computer started itself.
 use super::writers_lint::{sources, test_only};
 use quote::ToTokens;
 use std::{collections::BTreeSet, path::Path};
@@ -10,6 +12,16 @@ use syn::visit::Visit;
 
 /// The one SQL statement that hands a computer a command.
 const INSERT: &str = "INSERT INTO zuse_rust_mailbox_commands";
+
+/// The single message that does not enter through `accept_tx`: a turn its
+/// computer started itself for an automation of its project. Nothing seals
+/// it, nothing is sent to a computer for it, and the server neither runs it
+/// again nor wakes for it; it is recorded when the computer tells of it, by
+/// this one writer from this one function.
+const EXCEPTION: (&str, (&str, &str)) = (
+    "self_started_tx",
+    ("runtime/messages/self_started.rs", "self_started_turn"),
+);
 
 /// What is guarded, and who may use it: `(file, function)`.
 const ALLOWED: &[(&str, &[(&str, &str)])] = &[
@@ -91,6 +103,7 @@ const ALLOWED: &[(&str, &[(&str, &str)])] = &[
         "sent_at_once_tx",
         &[("runtime/messages/accept.rs", "send_at_once_tx")],
     ),
+    (EXCEPTION.0, &[EXCEPTION.1]),
     // The way in itself: a request, or a new computer's first message.
     (
         "accept_labelled_tx",
@@ -209,6 +222,27 @@ fn every_message_enters_through_accept() {
     );
     let gone: Vec<_> = allowed.difference(&found).collect();
     assert!(gone.is_empty(), "listed but no longer there: {gone:#?}");
+}
+
+/// The exception is one writer with one caller, and that caller reaches
+/// nothing that sends a computer a command.
+#[test]
+fn the_one_exception_seals_nothing() {
+    let (writer, (file, function)) = EXCEPTION;
+    let users: Vec<_> = ALLOWED
+        .iter()
+        .filter(|(what, _)| *what == writer)
+        .flat_map(|(_, users)| users.iter())
+        .collect();
+    assert_eq!(users, [&(file, function)]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source = std::fs::read_to_string(root.join(file)).unwrap();
+    let used: Vec<_> = uses(&source)
+        .into_iter()
+        .filter(|(by, _)| by == function)
+        .map(|(_, what)| what)
+        .collect();
+    assert_eq!(used, [writer]);
 }
 
 #[test]

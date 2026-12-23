@@ -1,20 +1,10 @@
 //! A short name for one message, for logs and support.
-use sha2::{Digest, Sha256};
 
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-/// The first 8 characters of the Crockford base32 of the SHA-256 of
-/// `message_id`: what [`zuse_protocol::messages::Receipt::reference`] carries.
-pub fn reference(message_id: &str) -> String {
-    let digest = Sha256::digest(message_id.as_bytes());
-    let bits = digest[..5]
-        .iter()
-        .fold(0u64, |bits, byte| bits << 8 | u64::from(*byte));
-    (0..8)
-        .rev()
-        .map(|place| CROCKFORD[(bits >> (place * 5) & 31) as usize] as char)
-        .collect()
-}
+/// What [`zuse_protocol::messages::Receipt::reference`] carries: the first 8
+/// characters of the Crockford base32 of the SHA-256 of `message_id`. One
+/// implementation for the app, the server and the computer
+/// (`zuse_message_trace::reference`).
+pub use zuse_message_trace::ref_of as reference;
 
 #[cfg(test)]
 mod tests {

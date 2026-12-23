@@ -96,12 +96,44 @@ pub fn refusal_of(error: &ApiError, message: Option<&str>) -> Option<Refusal> {
         reason: *reason,
         code: error.code.to_owned(),
         reference: message.map(super::reference),
+        missing: vec![],
     })
+}
+
+impl crate::runtime::RuntimeControl {
+    /// [`refusal_of`], and for a file that is missing, which of `files` (the
+    /// asset ids the message carries) the server no longer holds ready.
+    pub async fn refusal(
+        &self,
+        workspace: &str,
+        error: &ApiError,
+        message: Option<&str>,
+        files: &[String],
+    ) -> Option<Refusal> {
+        let mut refusal = refusal_of(error, message)?;
+        if refusal.reason == RefusalReason::FileMissing && !files.is_empty() {
+            // Best effort: the refusal stands without the list.
+            let held: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=ANY($2) AND state='ready'")
+                .bind(workspace).bind(files).fetch_all(&self.pool).await.unwrap_or_else(|_| files.to_vec());
+            refusal.missing = files
+                .iter()
+                .filter(|file| !held.contains(file))
+                .cloned()
+                .collect();
+        }
+        Some(refusal)
+    }
 }
 
 /// The reply of a message route to `error`, about `message` when it names one.
 pub fn reply(error: ApiError, message: Option<&str>) -> Response {
-    let Some(refusal) = refusal_of(&error, message) else {
+    let refusal = refusal_of(&error, message);
+    reply_with(error, refusal)
+}
+
+/// The reply to `error` with the refusal it was read as.
+pub fn reply_with(error: ApiError, refusal: Option<Refusal>) -> Response {
+    let Some(refusal) = refusal else {
         return error.into_response();
     };
     let mut response = (error.status, Json(refusal)).into_response();
@@ -135,6 +167,7 @@ mod tests {
                 reason: RefusalReason::MessageChanged,
                 code: "cloud_task_queue_changed".into(),
                 reference: Some("KQNRG2T3".into()),
+                missing: vec![],
             })
         );
         for error in [

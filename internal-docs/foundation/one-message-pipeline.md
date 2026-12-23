@@ -995,7 +995,7 @@ Where the code differs from sections 3 and 4, and why.
 | `redeliverUnstarted` from the server's first day | A computer's bootstrap is cached per start, so one that is already running learns it at its next start. Until then a crash interrupts as before. | |
 | Automatic retry for every interrupted message | Not for one a chat app sent (the chat app asks again itself), one a person stopped, a goal, an agent's own failure, or a computer whose runtime lacks `rust-message-lifecycle-v1`. | Each would run something twice or against a person's decision. |
 | Retry keeps the message id | On an older runtime the computer sees `{message_id}:{attempt}`; the server still has one record. | That runtime refuses a message id it has seen. |
-| Files leave the server once the agent has them | They stay until the turn completed, was stopped, or its last attempt is dismissed; at most seven days. A message whose files expired fails and can't be retried. | A retry needs them. |
+| Files leave the server once the agent has them | They stay until the turn completed, was stopped, or its last attempt is dismissed, however long that takes. The seven days after an upload apply only to a file no message that is not over names (nobody sent it, or its message was cancelled). | A retry needs them. |
 | | A runtime found gone when its computer is put to sleep counts as interrupted: it is retried with one wake, within the same three retries. | |
 
 An automatic retry can repeat something the first attempt already did (a shell command, a deploy, a

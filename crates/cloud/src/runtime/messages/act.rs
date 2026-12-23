@@ -91,12 +91,20 @@ impl RuntimeControl {
         submit: Submit,
         now: i64,
     ) -> Result<Receipt, ApiError> {
-        let request = request_of(session, submit)?;
-        let acceptance = self
-            .task_command_submit_with(id, access, request, Origin::App, now)
-            .await?;
-        serde_json::from_value(acceptance["message"].clone())
-            .map_err(|_| ApiError::unavailable("cloud_task_message_receipt_unavailable"))
+        let message = submit.message_id.clone();
+        let taken = async {
+            let request = request_of(session, submit)?;
+            let acceptance = self
+                .task_command_submit_with(id, access, request, Origin::App, now)
+                .await?;
+            serde_json::from_value(acceptance["message"].clone())
+                .map_err(|_| ApiError::unavailable("cloud_task_message_receipt_unavailable"))
+        }
+        .await;
+        if let Err(refused) = &taken {
+            self.refused(id, session, &message, refused, now).await;
+        }
+        taken
     }
 
     /// `POST …/messages/{id}/act`: one act on one message, answered with the
@@ -140,7 +148,7 @@ impl RuntimeControl {
         tx.commit().await?;
         self.wrote("act")?;
         self.notify_task_drain();
-        tracing::info!(workspace = %id, message = %reference(message), state = ?receipt.state, "Message act answered");
+        tracing::info!(workspace = %id, session, message_id = message, "ref" = %reference(message), state = ?receipt.state, "Message act answered");
         Ok(receipt)
     }
 

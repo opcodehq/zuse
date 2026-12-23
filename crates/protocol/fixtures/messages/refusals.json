@@ -39,8 +39,11 @@
     "status": 409,
     "body": {
       "reason": "file-missing",
-      "code": "cloud_asset_not_found",
-      "reference": "7ZK3M9QA"
+      "code": "launch_asset_released",
+      "reference": "7ZK3M9QA",
+      "missing": [
+        "asset-1"
+      ]
     }
   },
   "plan-or-credits-needed": {
