@@ -91,7 +91,7 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
 
     let f = ArchiveFixture::start().await;
     f.control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
+        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
         .await
         .unwrap()
         .unwrap();
@@ -239,7 +239,7 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
 async fn delete_waits_for_a_live_verifier_and_cannot_be_undone_by_its_result() {
     let f = ArchiveFixture::start().await;
     f.control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
+        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
         .await
         .unwrap()
         .unwrap();
@@ -288,7 +288,7 @@ async fn delete_retires_a_partial_restore_target_without_launching_an_empty_gues
     .await
     .unwrap();
     f.control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
+        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis(), false)
         .await
         .unwrap()
         .unwrap();
