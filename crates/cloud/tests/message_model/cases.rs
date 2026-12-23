@@ -1536,7 +1536,12 @@ case!(
             })
             .await?;
         let next = world.clients[0].outbox.last().unwrap().id.clone();
-        world.clients[0].row(&next).frozen.as_mut().unwrap().settings = None;
+        world.clients[0]
+            .row(&next)
+            .frozen
+            .as_mut()
+            .unwrap()
+            .settings = None;
         world.step(Step::Send { client: 0 }).await?;
         deliver(world).await?;
         let command = bring(world, &next, Phase::Running).await?;
