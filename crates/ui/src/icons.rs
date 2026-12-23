@@ -244,6 +244,7 @@ icon_assets![
     (SITE_FIGMA, "site-figma"),
     (SITE_NOTION, "site-notion"),
     (SITE_LINEAR, "site-linear"),
+    (SITE_JIRA, "site-jira"),
     // A skill chip's stacked-block mark.
     (SKILL, "skill"),
     // Zuse's own agent mark: a pixel-stepped face with square eyes and an

@@ -31,6 +31,8 @@ pub(super) enum Pending {
 pub(super) enum AgentIntent {
     Generate,
     Suggest,
+    /// Asks for an account through the connect card an agent shows in a chat.
+    Connect(&'static str),
 }
 
 pub(super) struct HistorySheet {
@@ -805,7 +807,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         self.start_automation_chat(intent, cx);
-        if intent == AgentIntent::Generate {
+        if intent != AgentIntent::Suggest {
             window.focus(&self.chat.composer().focus_handle(cx), cx);
         }
     }
@@ -827,6 +829,9 @@ impl Shell {
                         match intent {
                     AgentIntent::Generate => {
                         composer.seed_draft("Create an automation that ".into(), cx)
+                    }
+                    AgentIntent::Connect(tracker) => {
+                        composer.seed_draft(format!("Connect {tracker}"), cx)
                     }
                     AgentIntent::Suggest => composer.start_with_prompt(
                         "Look at this project's recent work and suggest automations worth setting \
@@ -1230,6 +1235,7 @@ impl Shell {
             format::status(&record).into()
         };
         let note = format::attention(&record);
+        let connect = format::connect_target(&record).filter(|_| pending.is_none());
         let paused = note.is_some();
         let mut detail = format!(
             "{} · {}",
@@ -1337,7 +1343,21 @@ impl Shell {
                             ),
                     ),
             )
-            .child(
+            .when_some(connect, |el, tracker| {
+                el.child(
+                    controls::btn(
+                        theme,
+                        SharedString::from(format!("automation-connect-{}", record.id)),
+                        Variant::Outline,
+                        None,
+                        format!("Connect {tracker}"),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_automation_agent(AgentIntent::Connect(tracker), window, cx)
+                    })),
+                )
+            })
+            .when(connect.is_none(), |el| el.child(
                 div()
                     .id(SharedString::from(format!(
                         "automation-status-{}",
@@ -1359,7 +1379,7 @@ impl Shell {
                         theme.text_muted
                     })
                     .child(status),
-            )
+            ))
             .child(
                 controls::switch(
                     theme,
@@ -2037,6 +2057,7 @@ impl Shell {
             next_run_at: next,
             needs_approval: false,
             paused_reason: None,
+            problem: None,
         };
         let triage = rule(
             "triage",

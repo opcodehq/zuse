@@ -3,6 +3,7 @@
 //! wording, schedule presets, and the library filter.
 use chrono::{DateTime, Local, TimeZone, Utc};
 use zuse_protocol::automation as a;
+use zuse_protocol::issue_tracker::{IssueTracker, IssueTrigger};
 
 pub(super) type TriggerKind = &'static str;
 
@@ -12,6 +13,8 @@ pub(super) fn trigger_kind(t: &a::AutomationTrigger) -> TriggerKind {
         a::AutomationTrigger::Schedule { .. } => "schedule",
         a::AutomationTrigger::Slack { .. } => "slack",
         a::AutomationTrigger::Github { .. } => "github",
+        a::AutomationTrigger::Linear(_) => "linear",
+        a::AutomationTrigger::Jira(_) => "jira",
         a::AutomationTrigger::Webhook {} => "webhook",
         a::AutomationTrigger::SecurityScan {} => "security_scan",
         a::AutomationTrigger::SnapshotBuild {} => "snapshot_build",
@@ -23,6 +26,8 @@ pub(super) fn trigger_label(kind: &str) -> &'static str {
         "schedule" => "Schedule",
         "github" => "GitHub",
         "slack" => "Slack",
+        "linear" => "Linear",
+        "jira" => "Jira",
         "webhook" => "Webhook",
         "security_scan" => "Security scan",
         "snapshot_build" => "Snapshot build",
@@ -45,6 +50,21 @@ pub(super) const SLACK_EVENTS: &[(&str, &str)] = &[
     ("message", "Channel messages"),
     ("reaction", "Reactions"),
 ];
+
+pub(super) const ISSUE_EVENTS: &[(&str, &str)] = &[
+    ("assigned", "Assigned to me"),
+    ("labeled", "Label added"),
+    ("status", "Moved to a status"),
+];
+
+/// The events a trigger family offers.
+pub(super) fn events_of(family: &str) -> &'static [(&'static str, &'static str)] {
+    match family {
+        "github" => GITHUB_EVENTS,
+        "linear" | "jira" => ISSUE_EVENTS,
+        _ => SLACK_EVENTS,
+    }
+}
 
 /// The Action select: an action, whether it continues in one chat, its label
 /// and what it does.
@@ -117,10 +137,40 @@ pub(super) fn new_trigger(kind: &str) -> a::AutomationTrigger {
             bot_ids: vec![],
             alerts_only: false,
         },
+        "linear" => a::AutomationTrigger::Linear(new_issue_trigger("assigned")),
+        "jira" => a::AutomationTrigger::Jira(new_issue_trigger("assigned")),
         "webhook" => a::AutomationTrigger::Webhook {},
         "security_scan" => a::AutomationTrigger::SecurityScan {},
         "snapshot_build" => a::AutomationTrigger::SnapshotBuild {},
         _ => a::AutomationTrigger::Manual {},
+    }
+}
+
+pub(super) fn new_issue_trigger(event: &str) -> IssueTrigger {
+    IssueTrigger {
+        events: vec![event.to_owned()],
+        projects: vec![],
+        labels: vec![],
+        statuses: vec![],
+        comment: true,
+        start_status: None,
+        review_status: None,
+    }
+}
+
+/// What an issue trigger still needs before the host accepts it.
+pub(super) fn issue_error(
+    rules: &IssueTrigger,
+) -> Option<&'static str> {
+    let waits = |event: &str| rules.events.iter().any(|e| e == event);
+    if rules.events.is_empty() {
+        Some("Choose at least one event.")
+    } else if waits("labeled") && rules.labels.is_empty() {
+        Some("Enter the labels that start a run.")
+    } else if waits("status") && rules.statuses.is_empty() {
+        Some("Enter the statuses that start a run.")
+    } else {
+        None
     }
 }
 
@@ -486,6 +536,22 @@ pub(super) fn trigger_detail(t: &a::AutomationTrigger) -> String {
                 n => format!("{events} in {n} channels"),
             }
         }
+        a::AutomationTrigger::Linear(rules) | a::AutomationTrigger::Jira(rules) => {
+            let when = rules
+                .events
+                .iter()
+                .map(|event| match event.as_str() {
+                    "labeled" => format!("labelled {}", rules.labels.join(" or ")),
+                    "status" => format!("moved to {}", rules.statuses.join(" or ")),
+                    _ => "assigned to me".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" or ");
+            match rules.projects.is_empty() {
+                true => format!("issue {when}"),
+                false => format!("issue {when} in {}", rules.projects.join(", ")),
+            }
+        }
         a::AutomationTrigger::Webhook {}
         | a::AutomationTrigger::SecurityScan {}
         | a::AutomationTrigger::SnapshotBuild {} => "Incoming events".into(),
@@ -501,6 +567,9 @@ pub(super) fn describe_trigger(t: &a::AutomationTrigger) -> String {
             trigger_label(trigger_kind(t)),
             trigger_detail(t).to_lowercase()
         ),
+        a::AutomationTrigger::Linear(_) | a::AutomationTrigger::Jira(_) => {
+            format!("{} {}", trigger_label(trigger_kind(t)), trigger_detail(t))
+        }
         a::AutomationTrigger::Webhook {} => "Webhook events".into(),
         a::AutomationTrigger::SecurityScan {} => "Security scan events".into(),
         a::AutomationTrigger::SnapshotBuild {} => "Snapshot build events".into(),
@@ -564,6 +633,8 @@ pub(super) fn run_source_label(source: &str) -> String {
         "schedule" => "Schedule".into(),
         "github" => "GitHub event".into(),
         "slack" => "Slack event".into(),
+        "linear" => "Linear issue".into(),
+        "jira" => "Jira issue".into(),
         "webhook" => "Webhook".into(),
         "security_scan" => "Security scan".into(),
         "snapshot_build" => "Snapshot build".into(),
@@ -605,6 +676,8 @@ pub(super) fn status(record: &a::Automation) -> String {
         "Paused".into()
     } else if !record.config.enabled {
         "Off".into()
+    } else if record.problem.is_some() {
+        "Needs attention".into()
     } else if let Some(next) = record.next_run_at {
         format!("Next {}", format_time(next))
     } else {
@@ -612,15 +685,28 @@ pub(super) fn status(record: &a::Automation) -> String {
     }
 }
 
-/// What the owner should know before turning a row back on: why Zuse turned
-/// it off, or that its Intern wrote it.
+/// The issue tracker whose account keeps a row that is on from working.
+pub(super) fn connect_target(record: &a::Automation) -> Option<&'static str> {
+    let problem = record.problem.as_deref().filter(|_| record.config.enabled)?;
+    [IssueTracker::Linear, IssueTracker::Jira]
+        .into_iter()
+        .map(IssueTracker::name)
+        .find(|name| {
+            problem.starts_with(&format!("{name} isn't connected"))
+                || problem.starts_with(&format!("{name} needs you to sign in again"))
+        })
+}
+
+/// What the owner should know: why Zuse turned a row off, what keeps one that
+/// is on from working, or that its Intern wrote it.
 pub(super) fn attention(record: &a::Automation) -> Option<String> {
     if record.needs_approval {
         return Some("Its Intern wrote this. Read it before turning it on.".into());
     }
-    (!record.config.enabled)
-        .then(|| record.paused_reason.clone())
-        .flatten()
+    if record.config.enabled {
+        return record.problem.clone();
+    }
+    record.paused_reason.clone()
 }
 
 // ── Library filter ───────────────────────────────────────────────────────
@@ -674,5 +760,35 @@ mod status_tests {
         assert_eq!((status(&record), attention(&record)), ("On".into(), None));
         record.needs_approval = true;
         assert_eq!(status(&record), "Review");
+    }
+
+    #[test]
+    fn an_issue_trigger_reads_in_words_and_asks_for_its_account() {
+        let mut rules = new_issue_trigger("assigned");
+        rules.events.push("status".into());
+        assert_eq!(
+            issue_error(&rules),
+            Some("Enter the statuses that start a run.")
+        );
+        rules.statuses = vec!["To Do".into()];
+        rules.projects = vec!["WEB".into()];
+        assert_eq!(issue_error(&rules), None);
+        assert_eq!(
+            describe_trigger(&a::AutomationTrigger::Jira(rules)),
+            "Jira issue assigned to me or moved to To Do in WEB"
+        );
+        let mut record: a::Automation = serde_json::from_value(serde_json::json!({
+            "id":"a","revision":1,"createdAt":0,"updatedAt":0,"nextRunAt":null,
+            "config":{"projectId":"p","name":"Issues","enabled":true,"action":"new_session",
+                "prompt":"Fix it","triggers":[{"_tag":"manual"}],
+                "agent":{"harness":"codex","model":null,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}
+        }))
+        .unwrap();
+        record.problem =
+            Some("Jira isn't connected. Ask for it in a chat to connect it.".into());
+        assert_eq!(status(&record), "Needs attention");
+        assert_eq!(connect_target(&record), Some("Jira"));
+        record.config.enabled = false;
+        assert_eq!((attention(&record), connect_target(&record)), (None, None));
     }
 }

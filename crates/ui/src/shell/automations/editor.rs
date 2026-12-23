@@ -52,6 +52,10 @@ struct TriggerDraft {
     list_a: Entity<ComposerInput>,
     /// Actions (GitHub) or keywords (Slack).
     list_b: Entity<ComposerInput>,
+    /// Linear and Jira: what starts a run and where it moves the issue.
+    statuses: Entity<ComposerInput>,
+    start_status: Entity<ComposerInput>,
+    review_status: Entity<ComposerInput>,
     /// The user chose "Custom schedule". A preset-shaped cron (such as the
     /// daily default) would otherwise read back as that preset and hide the
     /// cron input, so the choice is remembered here.
@@ -169,6 +173,9 @@ fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
                 if events.is_empty() =>
             {
                 Some("Choose at least one event.".into())
+            }
+            a::AutomationTrigger::Linear(rules) | a::AutomationTrigger::Jira(rules) => {
+                f::issue_error(rules).map(Into::into)
             }
             _ => None,
         });
@@ -427,6 +434,7 @@ impl Shell {
             String::new(),
         );
         let (mut list_a, mut list_b) = (String::new(), String::new());
+        let (mut statuses, mut start, mut review) = (String::new(), String::new(), String::new());
         match trigger {
             a::AutomationTrigger::Schedule {
                 cron: expr,
@@ -459,10 +467,19 @@ impl Shell {
                 list_a = channel_ids.join(", ");
                 list_b = keywords.join(", ");
             }
+            a::AutomationTrigger::Linear(rules) | a::AutomationTrigger::Jira(rules) => {
+                list_a = rules.projects.join(", ");
+                list_b = rules.labels.join(", ");
+                statuses = rules.statuses.join(", ");
+                start = rules.start_status.clone().unwrap_or_default();
+                review = rules.review_status.clone().unwrap_or_default();
+            }
             _ => {}
         }
         let (a_placeholder, b_placeholder) = match trigger {
             a::AutomationTrigger::Slack { .. } => ("All channels", "Any message"),
+            a::AutomationTrigger::Linear(_) => ("All teams", "bug, agent"),
+            a::AutomationTrigger::Jira(_) => ("All projects", "bug, agent"),
             _ => ("All repositories", "All actions"),
         };
         let field = Field::Trigger(key);
@@ -482,6 +499,23 @@ impl Shell {
             timezone: self.automation_input("Timezone", true, &zone, field, subscriptions, cx),
             list_a: self.automation_input(a_placeholder, true, &list_a, field, subscriptions, cx),
             list_b: self.automation_input(b_placeholder, true, &list_b, field, subscriptions, cx),
+            statuses: self.automation_input("To Do", true, &statuses, field, subscriptions, cx),
+            start_status: self.automation_input(
+                "Don’t change it",
+                true,
+                &start,
+                field,
+                subscriptions,
+                cx,
+            ),
+            review_status: self.automation_input(
+                "Don’t change it",
+                true,
+                &review,
+                field,
+                subscriptions,
+                cx,
+            ),
             custom: false,
         }
     }
@@ -678,6 +712,11 @@ impl Shell {
                     text(&d.list_a),
                     text(&d.list_b),
                 );
+                let (statuses, start, review) = (
+                    text(&d.statuses),
+                    text(&d.start_status),
+                    text(&d.review_status),
+                );
                 let trigger = &mut e.config.triggers[index];
                 match trigger {
                     a::AutomationTrigger::Schedule { .. } => {
@@ -698,6 +737,16 @@ impl Shell {
                     } => {
                         *channel_ids = f::split_list(&list_a);
                         *keywords = f::split_list(&list_b);
+                    }
+                    a::AutomationTrigger::Linear(rules) | a::AutomationTrigger::Jira(rules) => {
+                        let status = |text: &str| {
+                            Some(text.trim().to_owned()).filter(|status| !status.is_empty())
+                        };
+                        rules.projects = f::split_list(&list_a);
+                        rules.labels = f::split_list(&list_b);
+                        rules.statuses = f::split_list(&statuses);
+                        rules.start_status = status(&start);
+                        rules.review_status = status(&review);
                     }
                     _ => {}
                 }

@@ -10,6 +10,7 @@
 		"local-test-in-browser",
 		"local-review-changes",
 		"local-complete-pull-request",
+		"start-from-issue",
 		"local-recover-task",
 		"resume-with-another-provider",
 		"local-configure-settings",

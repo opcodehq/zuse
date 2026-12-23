@@ -292,6 +292,8 @@ pub(super) fn trigger_icon(theme: &Theme, kind: &str, size: f32, color: gpui::Hs
             .text_color(theme.text)
             .into_any_element(),
         other => icon(match other {
+            "linear" => icons::SITE_LINEAR,
+            "jira" => icons::SITE_JIRA,
             "schedule" => icons::CALENDAR,
             "webhook" => icons::AUTOMATION_WEBHOOK,
             "security_scan" => icons::AUTOMATION_SECURITY,

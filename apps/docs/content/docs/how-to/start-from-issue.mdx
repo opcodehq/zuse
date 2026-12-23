@@ -1,0 +1,57 @@
+---
+title: "Start a chat from a Linear or Jira issue"
+icon: Workflow
+navTitle: "Start from an issue"
+description: "Set up an automation that starts a chat when an issue is assigned to you, labeled or moved, and comments back on it."
+section: how-to
+order: 29
+platforms: [desktop, browser]
+providers: []
+prerequisites: [/start/first-chat]
+related: [/composer/context-attachments, /composer/interns, /how-to/local-complete-pull-request]
+lastVerified: "2026-12-23"
+---
+
+## Goal
+
+Have an agent start on a Linear or Jira issue without copying it into a chat, and have the issue show where the work is.
+
+## Prerequisites
+
+- A project on the computer that will do the work. Zuse must be open on it: it looks for issues once a minute while it runs.
+- A Zuse account, and a Linear or Jira account you can comment with.
+
+## Connect Linear or Jira
+
+In any chat, ask **Connect Jira** or **Connect Linear**. The agent shows a card with a **Connect** button. Choose it and finish signing in. You only do this once.
+
+## Create the automation
+
+1. Open **Automations** in the sidebar.
+2. Under **Templates**, choose one of the Linear or Jira templates, such as **Start on My Jira Issues**.
+3. Choose which events start a chat: **Assigned to me**, **Label added** or **Moved to a status**. Any one of them is enough.
+4. To limit it, enter team or project keys, such as `WEB`.
+5. Choose the project, action, model and permissions, then save and turn it on.
+
+Issues that already match are left alone. Each new match starts one chat, and the same issue never starts a second one from the same automation. The issue's title, description, comments and links are attached to the first message.
+
+## What Zuse writes on the issue
+
+- **Comment on the issue** is on by default. Zuse comments with a link to the chat, and again with each pull request the chat opens. Turn it off to write no comments.
+- **Status when work starts** and **Status when a pull request opens** move the issue. Leave them empty to keep its status.
+
+## Attach one issue yourself
+
+Paste an issue link, or just its key, into the composer. Zuse attaches the issue to your message. If no connected account knows it, only the text you pasted stays.
+
+## Verify
+
+- The automation's **Runs** show **Linear issue** or **Jira issue** as the source, and **Open** goes to the chat.
+- The issue has a comment with the chat link.
+
+## Troubleshooting and recovery
+
+- **Jira isn't connected** or **needs you to sign in again:** choose **Connect Jira** on the automation and use the card in the chat.
+- **Too many issues match:** limit the trigger to fewer projects.
+- **Nothing starts:** check that the automation is on and Zuse is open on that computer. A sleeping cloud computer does not wake up for an issue.
+- **The status did not change:** check that the issue's workflow allows the move and that the name matches exactly.

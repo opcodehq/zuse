@@ -1,10 +1,10 @@
 //! The Triggers section (`automation-trigger-editor.tsx`): the Add menu with
-//! GitHub / Schedule / Slack submenus, one card per trigger, and each
+//! GitHub / Schedule / Slack / Linear / Jira submenus, one card per trigger, and each
 //! trigger family's fields.
 use super::*;
 
 /// Add-menu families with submenus.
-const FAMILIES: &[&str] = &["github", "schedule", "slack"];
+const FAMILIES: &[&str] = &["github", "schedule", "slack", "linear", "jira"];
 const PLAIN: &[&str] = &["webhook", "security_scan", "snapshot_build", "manual"];
 
 fn same_menu(a: Option<Menu>, b: Menu) -> bool {
@@ -252,6 +252,17 @@ impl Shell {
                 .iter()
                 .map(|(kind, label)| ((*label).to_owned(), f::schedule_trigger(*kind)))
                 .collect(),
+            "linear" | "jira" => f::ISSUE_EVENTS
+                .iter()
+                .map(|(event, label)| {
+                    let rules = f::new_issue_trigger(event);
+                    let trigger = match family {
+                        "linear" => a::AutomationTrigger::Linear(rules),
+                        _ => a::AutomationTrigger::Jira(rules),
+                    };
+                    ((*label).to_owned(), trigger)
+                })
+                .collect(),
             _ => f::SLACK_EVENTS
                 .iter()
                 .map(|(event, label)| {
@@ -425,6 +436,12 @@ impl Shell {
                     )
                     .into_any_element()
             }
+            a::AutomationTrigger::Linear(rules) => {
+                self.render_issue_fields(theme, key, "linear", rules, cx)
+            }
+            a::AutomationTrigger::Jira(rules) => {
+                self.render_issue_fields(theme, key, "jira", rules, cx)
+            }
             a::AutomationTrigger::Manual {} => div()
                 .text_size(c::xxs())
                 .text_color(theme.text_muted)
@@ -432,6 +449,95 @@ impl Shell {
                 .into_any_element(),
             _ => self.render_endpoint_fields(theme, cx),
         }
+    }
+
+    /// When a Linear or Jira issue starts a run, and what the run writes back
+    /// on it.
+    fn render_issue_fields(
+        &mut self,
+        theme: &Theme,
+        key: u64,
+        family: &'static str,
+        rules: &zuse_protocol::issue_tracker::IssueTrigger,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fields = self.render_event_fields(theme, key, family, &rules.events, cx);
+        let editor = self.automations.editor.as_ref().unwrap();
+        let Some(index) = editor.trigger_index(key) else {
+            return div().into_any_element();
+        };
+        let draft = &editor.triggers[index];
+        let waits = |event: &str| rules.events.iter().any(|e| e == event);
+        let input = |label: &'static str, input: &Entity<ComposerInput>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(c::field(theme, label, c::input_frame(theme, input, false), None))
+        };
+        let missing = f::issue_error(rules).filter(|_| !rules.events.is_empty());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(fields)
+            .when(waits("labeled") || waits("status"), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .when(waits("labeled"), |el| {
+                            el.child(input("Labels", &draft.list_b))
+                        })
+                        .when(waits("status"), |el| {
+                            el.child(input("Statuses", &draft.statuses))
+                        }),
+                )
+            })
+            .when(editor.attempted, |el| {
+                el.when_some(missing, |el, text| el.child(c::field_error(theme, text.into())))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .text_size(c::xs())
+                            .child("Comment on the issue with the chat and its pull request"),
+                    )
+                    .child(
+                        c::switch(
+                            theme,
+                            format!("automation-comment-{key}"),
+                            rules.comment,
+                            "Comment on the issue",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_editor(cx, |e, _| {
+                                if let Some(index) = e.trigger_index(key)
+                                    && let a::AutomationTrigger::Linear(rules)
+                                    | a::AutomationTrigger::Jira(rules) =
+                                        &mut e.config.triggers[index]
+                                {
+                                    rules.comment = !rules.comment;
+                                }
+                            })
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(input("Status when work starts", &draft.start_status))
+                    .child(input(
+                        "Status when a pull request opens",
+                        &draft.review_status,
+                    )),
+            )
+            .into_any_element()
     }
 
     fn render_schedule_fields(
@@ -602,7 +708,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// GitHub and Slack: Events multi-select plus two list inputs.
+    /// GitHub, Slack, Linear and Jira: Events multi-select plus list inputs.
     fn render_event_fields(
         &mut self,
         theme: &Theme,
@@ -618,11 +724,7 @@ impl Shell {
         let draft = &editor.triggers[index];
         let (list_a, list_b) = (draft.list_a.clone(), draft.list_b.clone());
         let open = editor.menu == Some(Menu::Events(key));
-        let options = if family == "github" {
-            f::GITHUB_EVENTS
-        } else {
-            f::SLACK_EVENTS
-        };
+        let options = f::events_of(family);
         let chosen: Vec<&str> = options
             .iter()
             .filter(|(id, _)| events.iter().any(|e| e == id))
@@ -677,6 +779,8 @@ impl Shell {
                                 let events = match &mut e.config.triggers[index] {
                                     a::AutomationTrigger::Github { events, .. }
                                     | a::AutomationTrigger::Slack { events, .. } => events,
+                                    a::AutomationTrigger::Linear(rules)
+                                    | a::AutomationTrigger::Jira(rules) => &mut rules.events,
                                     _ => return,
                                 };
                                 if let Some(at) = events.iter().position(|v| v == id) {
@@ -703,10 +807,12 @@ impl Shell {
                 None,
             ));
         }
-        let (a_label, b_label) = if family == "github" {
-            ("Repositories", "Actions")
-        } else {
-            ("Channel IDs", "Keywords")
+        let (a_label, b_label) = match family {
+            "github" => ("Repositories", Some("Actions")),
+            // An issue trigger shows its labels only when it waits for one.
+            "linear" => ("Team keys", None),
+            "jira" => ("Project keys", None),
+            _ => ("Channel IDs", Some("Keywords")),
         };
         let empty = events.is_empty();
         div()
@@ -729,12 +835,14 @@ impl Shell {
                         c::input_frame(theme, &list_a, false),
                         None,
                     )))
-                    .child(div().flex_1().min_w_0().child(c::field(
-                        theme,
-                        b_label,
-                        c::input_frame(theme, &list_b, false),
-                        None,
-                    ))),
+                    .when_some(b_label, |el, label| {
+                        el.child(div().flex_1().min_w_0().child(c::field(
+                            theme,
+                            label,
+                            c::input_frame(theme, &list_b, false),
+                            None,
+                        )))
+                    }),
             )
             .when(empty, |el| {
                 el.child(c::notice(

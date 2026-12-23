@@ -528,7 +528,7 @@ fn catalog() -> Vec<ToolDef> {
     for (name, description, properties, required) in [
         (
             "automation_catalog",
-            "Discover this project's saved automations, capabilities, templates and a config example. Call this first whenever the user asks to create, change or suggest automations (scheduled tasks, Slack/GitHub triggers, webhooks). Uses your originating chat's project, or supply project when running from a terminal.",
+            "Discover this project's saved automations, capabilities, templates and a config example. Call this first whenever the user asks to create, change or suggest automations (scheduled tasks, Linear/Jira/Slack/GitHub triggers, webhooks). Uses your originating chat's project, or supply project when running from a terminal.",
             json!({"project":{"type":"string"}}),
             json!([]),
         ),

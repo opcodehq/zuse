@@ -16,7 +16,7 @@ switch and a ⋯ menu (Run now, Runs, Edit, Duplicate, Delete); a search field a
 past six rules. **Templates** lists the catalog in two columns with a category filter.
 
 Editing opens a right-side sheet: name and description, trigger cards (+ Add menu
-with GitHub, Schedule and Slack submenus, plus Webhook, Security scan, Snapshot build
+with GitHub, Schedule, Slack, Linear and Jira submenus, plus Webhook, Security scan, Snapshot build
 and Manual), Instructions with Runs on, Action, Agent or Session, Model and
 Permissions, and a collapsible More options (project, notifications, limits,
 execution). Unsaved changes ask before discarding; ⌘/Ctrl+Enter saves. Runs open in
@@ -27,7 +27,8 @@ Settings the PR exposed but this contract does not store are omitted: MCP server
 selection, metadata/agent drafts, child sessions, run-as, network access and the
 cloud fallback switch; spend limit reads "Unavailable in this environment."
 
-The original 16 templates are included, plus Better Stack alert triage. Templates
+The original 16 templates are included, plus Better Stack alert triage and five for
+Linear and Jira issues. Templates
 are starting points: select the actual Slack channel and bot IDs, GitHub repository,
 agent and schedule before enabling. Alerts-only Slack rules require an explicit
 channel, allowed bot IDs and bot-message opt-in. They accept actionable production
@@ -39,7 +40,7 @@ automations of their own, shown on their page: see `interns.md`.
 A schedule whose last three runs failed is turned off, and its row says why. Turning it on
 again starts the count over.
 
-Local engines run manual actions and schedules while the host is running. Enabled
+Local engines run manual actions, schedules and issue triggers while the host is running. Enabled
 Slack, GitHub and public webhook triggers require a hosted cloud runtime; local
 engines can save disabled drafts. Capabilities distinguish infrastructure support
 from configured ingress and show linked Slack team IDs and a configured Connect
@@ -53,6 +54,42 @@ deployments, credential disclosure or production-data changes. Code scan actions
 force plan mode with approval-based access. Older saved read-only agent settings
 are upgraded to plan mode. Saved agent settings remain subject to normal engine
 permissions and harness availability.
+
+## Linear and Jira issues
+
+An issue trigger starts one chat for an issue that is assigned to the connected
+user, has a chosen label, or is in a chosen status, optionally only in some teams
+or projects. Any one event is enough. Unlike Slack and GitHub it works on a local
+engine: `crates/engine/src/automations/issues.rs` asks the tracker every minute.
+A webhook cannot reach a local engine, and the engine never holds the tracker's
+credential, so there is no REST client. Both reading and writing go through the
+tools of the connected Linear or Jira plugin (`crates/engine/src/issue_tracker.rs`),
+which is the account people connect with the card in a chat. A signed-out or missing
+account is shown on the rule's row (`Automation.problem`) with a button that opens
+a chat to connect it.
+
+- The first look after a rule is saved only records what already matches. Later
+  looks start a chat for issues that were not there, at most one per issue and rule,
+  so an issue that leaves a status and returns does not start another. What was
+  seen is kept in `issue-intake.json` and survives a restart.
+- A look that finds more than 500 issues starts nothing and asks for a narrower
+  trigger.
+- The issue (key, title, status, labels, description, comments and links) is
+  attached to the first message as `KEY.md` and is marked as untrusted. Interns and
+  cloud computers get it in the message instead.
+- `comment` (on by default) posts a comment with a link to the chat, and another
+  with each pull request the chat opens. `startStatus` and `reviewStatus` move the
+  issue when the chat starts and when the pull request opens; unset leaves it alone.
+  Existing comments are checked before a retry, and a write the tracker refuses
+  three times is dropped. Zuse follows a run's pull requests for 30 days.
+- Pasting an issue link, or a key alone, into the composer attaches that issue
+  through `automation.issue`. When no connected tracker knows it, only the text stays.
+
+Limits: a sleeping cloud computer does not wake for an issue, a chat on a cloud
+machine started by "Cloud machine" is not watched for pull requests, and comments
+from a cloud computer have no chat link. Apps older than this trigger cannot read
+a list that has one. This is separate from the workspace-level Linear webhook in
+`crates/cloud`.
 
 ## Agent tools and CLI
 
@@ -83,7 +120,7 @@ refetch after a conflict. `ZUSE_IPC_PORT` selects desktop/MCP IPC; the server CL
 also accepts its existing `--ipc-port` option.
 
 The host RPC methods are `automation.list`, `.get`, `.save`, `.delete`, `.run`,
-`.runs`, `.cancel`, `.dispatch`, `.templates` and `.capabilities`, with normal
+`.runs`, `.cancel`, `.dispatch`, `.issue`, `.templates` and `.capabilities`, with normal
 `targetDeviceId` routing. `projectId` is a workspace space ID. Definitions can only
 be saved on the project's host. Protocol: `crates/protocol/src/automation.rs`.
 Unknown configuration fields are rejected. Provider spending caps, per-rule MCP

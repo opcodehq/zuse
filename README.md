@@ -130,7 +130,7 @@ Move a chat to a fresh cloud computer when it should keep running after you clos
 - **Project actions** for setup, dev servers and tests, shared through a committed `zuse.json`.
 - **Plan mode, permissions and approvals** that work the same across agents.
 - **`zuse serve`** to run the workspace on a server and use it from a browser.
-- **Automations** that start agents on a schedule, a webhook, a Slack message or a GitHub event.
+- **Automations** that start agents on a schedule, a webhook, a Slack message, a GitHub event, or a Linear or Jira issue.
 
 ## Supported agents
 

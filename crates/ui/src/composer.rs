@@ -9136,6 +9136,47 @@ impl Composer {
         )
     }
 
+    /// A Linear or Jira link, or a key on its own, attaches the issue. The text
+    /// stays, and nothing else happens when no connected tracker knows it.
+    fn attach_pasted_issue(&mut self, pasted: &str, cx: &mut Context<Self>) {
+        if zuse_protocol::issue_tracker::parse_issue_reference(pasted).is_none() {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.catalog_params(cx)["targetDeviceId"].clone();
+        let params = serde_json::json!({"text": pasted.trim(), "targetDeviceId": target});
+        let destination = self.attachment_destination(cx);
+        cx.spawn(async move |this, cx| {
+            let Some(issue) = engine
+                .client()
+                .call(zuse_protocol::automation::ISSUE, params)
+                .await
+                .ok()
+                .and_then(|value| {
+                    serde_json::from_value::<zuse_protocol::issue_tracker::IssueAttachment>(value)
+                        .ok()
+                })
+            else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.stage_in_background_for(
+                    destination,
+                    move || {
+                        vec![Ok(StagedAttachment::from_file(
+                            &issue.file_name,
+                            issue.text.into_bytes(),
+                        ))]
+                    },
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+
     fn resolve_pasted_references(
         &mut self,
         range: Range<usize>,
@@ -9143,6 +9184,9 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let original = self.input.read(cx).text().to_owned();
+        if let Some(pasted) = original.get(range.clone()) {
+            self.attach_pasted_issue(pasted, cx);
+        }
         let tokens = pasted_reference_tokens(&original, range.clone());
         if tokens.is_empty() {
             return;

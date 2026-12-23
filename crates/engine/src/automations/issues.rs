@@ -388,7 +388,17 @@ impl Automations {
                         watch.problem = None;
                     }
                     Err(error) => {
-                        watch.failures = watch.failures.saturating_add(1);
+                        // Someone may be connecting the account right now.
+                        let mut trackers =
+                            watch.triggers.iter().filter_map(AutomationTrigger::issue);
+                        let account = trackers.any(|(kind, _)| {
+                            error == TrackerError::NotConnected(kind).to_string()
+                                || error == TrackerError::NeedsAuth(kind).to_string()
+                        });
+                        watch.failures = match account {
+                            true => 0,
+                            false => watch.failures.saturating_add(1),
+                        };
                         watch.problem = Some(error);
                     }
                 }
