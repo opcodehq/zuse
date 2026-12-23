@@ -187,17 +187,13 @@ impl RemoteComputerSource {
             .map(|chat| ChatRef::new(self.key.clone(), chat.clone()))
     }
 
-    /// Hold `text` for `chat` until this computer is back.
+    /// Hold `text` for `chat` until this computer is back. Only a person's
+    /// own computer holds one: a cloud computer's messages go to the server.
     pub(crate) fn hold(&mut self, chat: String, text: String, cx: &mut Context<Self>) {
         if chat.is_empty() {
             return;
         }
         self.held.insert(chat, HeldMessage { text });
-        // A cloud computer asleep comes back only when asked: the user
-        // pressing Send asks, so the message goes once it is up.
-        if self.client.read(cx).computer_asleep() {
-            AppState::wake_computer(self.client.clone(), cx);
-        }
         cx.notify();
     }
 

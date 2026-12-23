@@ -11007,20 +11007,20 @@ impl Composer {
         // held, and what it needs from the computer (the chat's confirmed
         // access, its references support) is checked again when it goes.
         let offline = state.computer_offline();
+        // A cloud computer's, connected or not (asleep, still starting).
+        let cloud = state.cloud_target(cx).is_some();
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
             // A cloud Intern's send goes to the server carrying its run
             // selection (model, reasoning, access) from the picks shown; it
             // never waits on its computer confirming the chat's saved choices.
-            access_unconfirmed: !offline
-                && engine.and_then(|engine| engine.cloud_target()).is_none()
-                && self.permission_blocked(cx),
+            access_unconfirmed: !offline && !cloud && self.permission_blocked(cx),
             references: offline || self.reference_delivery_supported(cx),
             connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
-            cloud: engine.is_some_and(|engine| engine.cloud_target().is_some()),
+            cloud,
         }
     }
 
@@ -11099,10 +11099,9 @@ impl Composer {
         // A cloud Intern's sends go to the server with their run selection
         // (model, reasoning, access) read from the picks shown, so a pick
         // still being written to its computer never holds the message back.
-        let intern_on_server = !self.native_cloud_task()
-            && state
-                .engine()
-                .is_some_and(|engine| engine.cloud_target().is_some());
+        // Also while that computer is asleep or still starting: the message
+        // is taken at once and the server wakes the computer for it.
+        let intern_on_server = !self.native_cloud_task() && state.cloud_target(cx).is_some();
         if !held_offline
             && !intern_on_server
             && state.configuration_blocked()
@@ -11495,6 +11494,12 @@ impl Composer {
         };
         let kind = match send_plan::plan(&target, &outgoing) {
             Ok(kind) => kind,
+            // A cloud computer coming up takes it as a local chat would: the
+            // message shows in the chat now, with the working line, and the
+            // server wakes the computer for it. Nothing says it is away.
+            Err(Refusal::EngineOffline) if self.send_while_away(text.clone(), keep_draft, cx) => {
+                return true;
+            }
             Err(refusal) => {
                 self.refuse(refusal, cx);
                 return false;

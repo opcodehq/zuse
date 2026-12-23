@@ -4134,15 +4134,25 @@ impl AppState {
             .is_some_and(|p| p.rejected.is_some() || self.delivery_overdue(p, now))
     }
 
-    /// Host-provided reason when the pending send's queued command was
-    /// rejected before writing a user message.
-    pub fn send_rejection_reason(&self, chat_id: &str) -> Option<&str> {
-        self.pending_sends
-            .get(chat_id)?
-            .rejected
-            .as_ref()?
-            .reason
-            .as_deref()
+    /// Why the pending send reads as not delivered, when that is known: the
+    /// host's reason for rejecting it, or its cloud computer that could not
+    /// be woken or never came up, with that reason's code and the message's
+    /// reference. Never silent: the line it shows on has Retry.
+    pub(crate) fn send_failure_reason(&self, chat_id: &str, now: DateTime<Utc>) -> Option<String> {
+        let pending = self.pending_sends.get(chat_id)?;
+        if let Some(rejected) = &pending.rejected {
+            return rejected.reason.clone();
+        }
+        let code = zuse_protocol::messages::held::COMPUTER_NEEDS_ATTENTION;
+        if let Some(error) = self
+            .computer_wake_error()
+            .filter(|_| self.cloud_wake_failed())
+        {
+            let tail = zuse_message_trace::reference::suffix(code, &pending.message_id);
+            return Some(format!("{error}{tail}"));
+        }
+        (self.cloud_computer_coming_up() && self.delivery_overdue(pending, now))
+            .then(|| zuse_message_trace::code::user_text(code, &pending.message_id))
     }
 
     /// The one delivery clock. A send is overdue when its computer's wake
@@ -9138,7 +9148,7 @@ mod tests {
             assert!(!state.send_pending("sent-chat", started));
             assert!(state.send_undelivered("sent-chat", started));
             assert_eq!(
-                state.send_rejection_reason("sent-chat"),
+                state.send_failure_reason("sent-chat", started).as_deref(),
                 Some("Could not refresh origin/main: fetch timed out.")
             );
             assert_eq!(state.indicator_for("sent-chat", started), Indicator::None);
@@ -9179,7 +9189,7 @@ mod tests {
             ));
             assert!(!state.send_pending("sent-chat", retry_at));
             assert_eq!(
-                state.send_rejection_reason("sent-chat"),
+                state.send_failure_reason("sent-chat", retry_at).as_deref(),
                 Some("still timed out")
             );
         });
