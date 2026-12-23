@@ -101,6 +101,11 @@ try {
     await page.key("Enter");
     await page.waitFor(`!!${chat("bravo (answered by")}`, 120000);
     await page.waitFor(`${everywhere}.every(view => Object.keys(view.defaultView.localStorage).filter(key => key.startsWith("zuse.web.outbox.")).length === 0)`);
+    // It went the one way a cloud message goes, named by the conversation's session.
+    const sent = traffic.filter(line => line.includes(" SubmitMessage ") && line.startsWith(">"));
+    assert.equal(sent.length, 1, `one submit, saw ${JSON.stringify(sent)}`);
+    assert.ok(sent[0].includes(`"sessionId":"${started.initialSessionId}"`), sent[0]);
+    assert.ok(traffic.some(line => line.startsWith(">") && line.includes(" ReadMessages ") && line.includes(`"sessionId":"${started.initialSessionId}"`)), "the page read the conversation's records");
     await shot("03-second-reply");
   });
   console.log(`Screenshots are in ${out}. Errors the page logged: ${JSON.stringify(page.errors.slice(0, 10))}`);
