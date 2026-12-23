@@ -29,8 +29,10 @@ mod read;
 mod reference;
 pub mod refusal;
 mod retry;
+mod self_started;
 mod settings;
 mod state;
+pub(in crate::runtime) mod trace;
 pub(in crate::runtime) mod transitions;
 pub(in crate::runtime) mod wake;
 #[cfg(test)]
@@ -41,6 +43,7 @@ pub use accept::{NewMessage, Origin};
 pub(in crate::runtime) use legacy::input_of;
 pub use reference::reference;
 pub(in crate::runtime) use refusal::ID_TAKEN;
+pub use self_started::SelfStarted;
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),

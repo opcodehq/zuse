@@ -1,0 +1,845 @@
+use super::super::test_chat::{Chat, refused, taken};
+use super::*;
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+fn unsent(chat: &Chat, cx: &mut gpui::TestAppContext) -> bool {
+    chat.composer
+        .read_with(cx, |c, cx| c.unsent_input_key(cx).is_some())
+}
+/// The messages handed to the engine from now on, in order, each saved.
+fn handed(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Vec<String> {
+    let mut texts = Vec::new();
+    while let Some(request) = chat.next(cx) {
+        if request["method"] == methods::OUTBOX_SEND {
+            texts.push(
+                request["params"]["submit"]["content"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            chat.saved(&request, cx);
+        }
+    }
+    texts
+}
+/// A message the server has, which ended badly.
+fn failed(id: &str, attempt: u32) -> Value {
+    json!({"messageId":id,"sessionId":"session","state":"failed","attempt":attempt,
+        "revision":attempt,"acceptedAt":1,"noticeOpen":true,"canRetry":true,
+        "input":{"text":"Run the tests"}})
+}
+
+#[gpui::test]
+fn a_message_only_this_window_has_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Look at this", false, cx);
+    let (request, _) = chat.handed_over(cx);
+    assert!(unsent(&chat, cx));
+    // The engine saved it: closing the app no longer loses it.
+    chat.saved(&request, cx);
+    assert!(!unsent(&chat, cx));
+    assert_eq!(chat.echoed(cx).len(), 1, "still on its way");
+}
+
+/// I3: nobody answers for an hour. The message stays in the chat under its
+/// id; it never returns to the draft and is never handed over again.
+#[gpui::test]
+fn an_unanswered_message_stays_in_the_chat_and_never_returns_to_the_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    for queue in [false, true] {
+        let mut chat = Chat::new(cx);
+        chat.send("Look at this", queue, cx);
+        let (request, message) = chat.handed_over(cx);
+        chat.saved(&request, cx);
+        for _ in 0..60 {
+            chat.wait(HOUR / 60, cx);
+        }
+        assert_eq!(chat.draft(cx), "");
+        assert_eq!(chat.failure(cx), None);
+        // In the chat, or behind the running turn: once.
+        let mut shown: Vec<_> = chat.echoed(cx).into_iter().map(|(_, text)| text).collect();
+        shown.extend(chat.queued(cx));
+        assert_eq!(shown, ["Look at this"]);
+        assert!(
+            handed(&mut chat, cx).is_empty(),
+            "one message, one hand-over"
+        );
+        // The same after the chat was closed and opened again.
+        chat.reopen(cx);
+        chat.say(cx);
+        assert_eq!(chat.draft(cx), "");
+        let id = message.submit.message_id.clone();
+        assert_eq!(chat.echoed(cx), [(id, "Look at this".to_owned())]);
+    }
+}
+
+/// Refused: it leaves the chat and returns to the draft with the reason, and
+/// only then does the engine let go of it.
+#[gpui::test]
+fn a_cloud_send_joins_the_chat_at_once_and_returns_to_the_draft_when_refused(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut chat = Chat::new(cx);
+    chat.send("Look at this", false, cx);
+    assert_eq!(chat.draft(cx), "", "the draft clears at once");
+    assert_eq!(chat.echoed(cx).len(), 1, "and it is in the chat at once");
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.intent, Intent::Run);
+    chat.refuse(&request, "cloud_workspace_deleted", cx);
+    assert!(chat.echoed(cx).is_empty());
+    assert_eq!(chat.draft(cx), "Look at this");
+    let failure = chat.failure(cx).unwrap();
+    assert!(failure.contains("cloud_workspace_deleted"), "{failure}");
+    assert!(handed(&mut chat, cx).is_empty(), "nothing sends it later");
+}
+
+/// Retry runs the same message again under its id: nothing is handed over,
+/// no new id is minted.
+#[gpui::test]
+fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.records = vec![failed("m1", 1)];
+    chat.say(cx);
+    chat.composer.update(cx, |c, cx| {
+        assert_eq!(c.cloud_notice().unwrap().message_id, "m1");
+        c.act_on_outcome(Verb::Retry, cx);
+    });
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], "m1");
+    assert_eq!(act["params"]["sessionId"], "session");
+    assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
+    let receipt = json!({"messageId":"m1","state":"accepted","attempt":2,"revision":7});
+    chat.answer(&act, json!({ "receipt": receipt }), cx);
+    chat.composer.update(cx, |c, _| {
+        assert!(
+            c.cloud_notice().is_none(),
+            "an older read can't bring it back"
+        );
+    });
+    assert!(handed(&mut chat, cx).is_empty());
+    // Its next failure is news.
+    chat.records = vec![failed("m1", 2)];
+    chat.say(cx);
+    chat.composer
+        .update(cx, |c, _| assert_eq!(c.cloud_notice().unwrap().attempt, 2));
+}
+
+/// A message sent before the chat was last closed is in it again, and one
+/// refused meanwhile returns to the draft of whoever opens the chat.
+#[gpui::test]
+fn a_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
+    let send = json!({"conversation":{"accountId":"owner","workspaceId":"task",
+        "sessionId":"session"},"submit":{"messageId":"old","content":{"text":"Before the restart"},
+        "intent":"run"}});
+    let mut chat = Chat::new(cx);
+    assert_eq!(
+        chat.earlier["params"]["conversation"]["workspaceId"],
+        "task"
+    );
+    chat.rows = vec![taken(&send)];
+    chat.say(cx);
+    let shown = [("old".to_owned(), "Before the restart".to_owned())];
+    assert_eq!(chat.echoed(cx), shown);
+    // Refused while nobody showed the chat.
+    let mut chat = Chat::new(cx);
+    chat.rows = vec![refused(&send, "cloud_plan_required")];
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "Before the restart");
+    assert!(chat.failure(cx).unwrap().contains("cloud_plan_required"));
+    assert!(chat.echoed(cx).is_empty());
+    let ack = chat.asked(methods::OUTBOX_ACK, cx);
+    assert_eq!(ack["params"]["messageId"], "old");
+    chat.answer(&ack, json!({}), cx);
+    // The engine says so once more before it lets go: nothing doubles.
+    chat.say(cx);
+    chat.rows.clear();
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "Before the restart");
+    // The chat is read once.
+    chat.composer.update(cx, |c, cx| c.watch_outbox(cx));
+    assert!(
+        std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_WATCH)
+    );
+}
+
+/// A message that comes back brings its files: the engine kept them.
+#[gpui::test]
+fn a_message_that_comes_back_keeps_its_files(cx: &mut gpui::TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (table, shot) = (
+        folder.path().join("0-sales.csv"),
+        folder.path().join("1-shot.png"),
+    );
+    std::fs::write(&table, b"a,b\n1,2\n").unwrap();
+    std::fs::write(&shot, b"not really a picture").unwrap();
+    let send = json!({"conversation":{"accountId":"owner","workspaceId":"task",
+        "sessionId":"session"},"submit":{"messageId":"with-files","content":{"text":"Plot this"},
+        "intent":"run"},"files":[
+            {"name":"sales.csv","mimeType":"text/csv","path":table},
+            {"name":"shot.png","mimeType":"image/png","path":shot},
+            {"name":"gone.txt","mimeType":"text/plain","path":folder.path().join("2-gone.txt")}]});
+    let mut chat = Chat::new(cx);
+    chat.rows = vec![refused(&send, "cloud_plan_required")];
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "Plot this");
+    chat.composer.read_with(cx, |c, _| {
+        let files: Vec<_> = c
+            .staged()
+            .iter()
+            .map(|file| {
+                (
+                    file.name.as_str(),
+                    file.bytes().to_vec(),
+                    file.source.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("sales.csv", b"a,b\n1,2\n".to_vec(), false),
+                ("shot.png", b"not really a picture".to_vec(), false),
+            ]
+        );
+    });
+    let failure = chat.failure(cx).unwrap();
+    assert!(
+        failure.contains("gone.txt") && failure.contains("again"),
+        "{failure}"
+    );
+    chat.asked(methods::OUTBOX_ACK, cx);
+}
+
+/// The files of a message go to the engine as files on this device, with
+/// the message: the app uploads nothing.
+#[gpui::test]
+fn a_message_takes_its_files_to_the_engine(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    assert!(message.submit.content.attachments.is_empty());
+    let [file] = &message.files[..] else {
+        panic!("one file: {:?}", message.files);
+    };
+    assert_eq!(file.name, "notes.txt");
+    assert_eq!(std::fs::read(&file.path).unwrap(), b"hello");
+    chat.saved(&request, cx);
+    assert!(
+        !std::path::Path::new(&file.path).exists(),
+        "the engine has its own copy"
+    );
+    assert!(chat.composer.read_with(cx, |c, _| c.staged().is_empty()));
+}
+
+/// Three sent quickly are handed over one after another, in order (I5).
+#[gpui::test]
+fn messages_are_handed_over_in_the_order_they_were_sent(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    for text in ["One", "Two", "Three"] {
+        chat.send(text, false, cx);
+    }
+    let (first, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.content.text, "One");
+    assert!(chat.next(cx).is_none(), "the second waits for the first");
+    chat.saved(&first, cx);
+    assert_eq!(handed(&mut chat, cx), ["Two", "Three"]);
+    assert_eq!(chat.echoed(cx).len(), 3);
+}
+
+/// The chat is closed while its message is handed over (a workspace switch):
+/// the message is still saved, and it is in the chat when it opens again,
+/// not in its draft.
+#[gpui::test]
+fn a_chat_closed_mid_send_still_sends_its_message(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Look at this", false, cx);
+    let (request, _) = chat.handed_over(cx);
+    chat.reopen(cx);
+    chat.saved(&request, cx);
+    assert_eq!(chat.draft(cx), "");
+    assert_eq!(chat.echoed(cx).len(), 1);
+    assert!(handed(&mut chat, cx).is_empty());
+}
+
+/// Two windows show one chat: a refused message returns to one draft, once.
+#[gpui::test]
+fn two_composers_on_one_chat_return_a_message_once(cx: &mut gpui::TestAppContext) {
+    let send = json!({"conversation":{"accountId":"owner","workspaceId":"task",
+        "sessionId":"session"},"submit":{"messageId":"both","content":{"text":"Seen twice"},
+        "intent":"run"}});
+    let mut chat = Chat::new(cx);
+    let first = chat.composer.clone();
+    let target = first.read_with(cx, |c, _| c.native_cloud_target().cloned().unwrap());
+    let second = cx.new(|cx| Composer::new(chat.state.clone(), cx));
+    second.update(cx, |c, cx| {
+        let config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
+        c.set_cloud_task(target, config, cx);
+    });
+    let other = chat.asked(methods::OUTBOX_WATCH, cx);
+    chat.rows = vec![refused(&send, "cloud_plan_required")];
+    chat.say(cx);
+    chat.stream(&other, json!({"sending": chat.rows, "records": []}), cx);
+    let drafts =
+        [&first, &second].map(|c| c.read_with(cx, |c, cx| c.input.read(cx).text().to_owned()));
+    assert_eq!(drafts, ["Seen twice".to_owned(), String::new()]);
+    let ack = chat.asked(methods::OUTBOX_ACK, cx);
+    chat.answer(&ack, json!({}), cx);
+    assert!(chat.next(cx).is_none(), "acknowledged once");
+}
+
+#[gpui::test]
+fn plain_cloud_followup_steers_without_catalog_or_picker_override(cx: &mut gpui::TestAppContext) {
+    let config = json!({"agent":"codex","model":"old-model","reasoning":"high"});
+    let mut chat = Chat::with(config, cx);
+    // The conversation's record: someone sent with another model.
+    chat.settings = json!({"sessionId":"session","revision":3,"settings":{"harness":"codex",
+        "model":"gpt-6.1-sol","reasoning":"high","sandbox":"workspace-write"}});
+    chat.say(cx);
+    chat.composer.update(cx, |c, cx| {
+        let choice = c.pickers.read(cx).cloud_task_choice().unwrap();
+        assert_eq!(choice.model.as_deref(), Some("gpt-6.1-sol"));
+        assert!(c.send_cloud_task_as("keep going".into(), true, false, cx));
+    });
+    assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
+}
+
+/// A pick is this person's until a message carries it: no call saves it,
+/// the message that is sent next has it, and a queued message keeps its own.
+#[gpui::test]
+fn a_pick_goes_with_the_next_message_and_nowhere_else(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::with(
+        json!({"agent":"grok","model":"selected-grok","reasoning":"high",
+            "modelOptions":{"speed":"fast"},"sandbox":"workspace-write"}),
+        cx,
+    );
+    chat.composer.update(cx, |c, cx| {
+        c.pickers.update(cx, |p, cx| {
+            p.change_cloud_task_model_for_test("picked-grok", cx);
+            p.set_cloud_task_sandbox(SandboxLevel::Auto, cx);
+        });
+    });
+    assert!(chat.next(cx).is_none(), "a pick asks nobody");
+    chat.send("Keep this queued draft", true, cx);
+    assert_eq!(
+        chat.draft(cx),
+        "",
+        "a queued message leaves the draft at once"
+    );
+    let (_, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.intent, Intent::Queue);
+    assert_eq!(message.submit.content.text, "Keep this queued draft");
+    let settings = message.submit.settings.unwrap();
+    assert_eq!(settings.harness, HarnessId::Grok);
+    assert_eq!(settings.model, "picked-grok");
+    assert_eq!(settings.model_options["speed"], "fast");
+    assert_eq!(settings.sandbox, SandboxLevel::Auto);
+}
+
+/// One view, one state: a chat on this computer and one on a cloud computer
+/// look the same at every step, sent or not.
+#[gpui::test]
+fn a_message_looks_the_same_in_a_local_and_a_cloud_chat(cx: &mut gpui::TestAppContext) {
+    type Step = (String, Vec<String>, bool);
+    fn screen(chat: &Chat, cx: &mut gpui::TestAppContext) -> Step {
+        let shown = chat.echoed(cx).into_iter().map(|(_, text)| text).collect();
+        let failure = chat.failure(cx).is_some_and(|why| why.contains("No room."));
+        (chat.draft(cx), shown, failure)
+    }
+    let mut seen: Vec<[Step; 4]> = Vec::new();
+    for cloud in [false, true] {
+        let method = if cloud {
+            methods::OUTBOX_SEND
+        } else {
+            methods::QUEUE_COMMAND
+        };
+        let open = |cx: &mut gpui::TestAppContext| {
+            if cloud {
+                Chat::new(cx)
+            } else {
+                Chat::local(cx)
+            }
+        };
+        let mut chat = open(cx);
+        chat.send("Look at this", false, cx);
+        let sent = screen(&chat, cx);
+        let request = chat.asked(method, cx);
+        if cloud {
+            chat.take(&request, cx);
+        } else {
+            chat.answer(&request, json!({"commandId":"c"}), cx);
+        }
+        let taken = screen(&chat, cx);
+        let mut chat = open(cx);
+        chat.send("Look at this", false, cx);
+        let on_the_way = screen(&chat, cx);
+        let request = chat.asked(method, cx);
+        chat.error(&request, "No room.", cx);
+        seen.push([sent, taken, on_the_way, screen(&chat, cx)]);
+    }
+    assert_eq!(seen[0], seen[1]);
+    let [sent, taken, _, refused] = &seen[1];
+    let shown = vec!["Look at this".to_owned()];
+    assert_eq!(*sent, (String::new(), shown.clone(), false));
+    assert_eq!(*taken, (String::new(), shown, false));
+    assert_eq!(*refused, ("Look at this".to_owned(), vec![], true));
+}
+
+#[gpui::test]
+fn cloud_model_pick_reverted_to_running_model_steers(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        c.pickers.update(cx, |p, cx| {
+            p.change_cloud_task_model_for_test("another-model", cx);
+            assert!(p.cloud_task_selection_changed());
+            p.change_cloud_task_model_for_test("gpt-6.1-sol", cx);
+            assert!(!p.cloud_task_selection_changed());
+        });
+    });
+    chat.send("Follow up", true, cx);
+    assert_eq!(chat.handed_over(cx).1.submit.intent, Intent::JoinTurn);
+}
+
+#[gpui::test]
+fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let target = chat.composer.update(cx, |c, cx| {
+        c.pickers.update(cx, |p, cx| {
+            p.change_cloud_task_model_for_test("another-model", cx);
+        });
+        c.native_cloud_target().cloned().unwrap()
+    });
+    chat.composer = cx.new(|cx| Composer::new(chat.state.clone(), cx));
+    chat.composer.update(cx, |c, cx| {
+        let config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access"});
+        c.set_cloud_task(target.clone(), config.clone(), cx);
+        // Repeated history refreshes must also preserve the unsent pick.
+        c.set_cloud_task(target, config, cx);
+        assert!(c.pickers.read(cx).cloud_task_selection_changed());
+    });
+    chat.asked(methods::OUTBOX_WATCH, cx);
+    chat.send("Follow up", true, cx);
+    let (_, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.intent, Intent::Queue);
+    assert_eq!(message.submit.settings.unwrap().model, "another-model");
+}
+
+fn annotation(note: &str) -> crate::context_items::ContextItem {
+    crate::context_items::chat_annotation("session", "Quoted answer", note)
+}
+fn staged_notes(chat: &Chat, cx: &mut gpui::TestAppContext) -> Vec<String> {
+    chat.composer.read_with(cx, |c, cx| {
+        let contexts = c.staged_contexts(cx);
+        contexts.into_iter().map(|context| context.body).collect()
+    })
+}
+
+#[gpui::test]
+fn cloud_annotations_travel_with_messages(cx: &mut gpui::TestAppContext) {
+    for queue in [false, true] {
+        let mut chat = Chat::new(cx);
+        let note = annotation("Fix this part");
+        chat.composer
+            .update(cx, |c, cx| c.stage_context(note.clone(), cx));
+        chat.send("Please fix it", queue, cx);
+        let (request, message) = chat.handed_over(cx);
+        assert_eq!(
+            message.submit.content.text,
+            crate::context_items::with_contexts("Please fix it", &[note.clone()])
+        );
+        assert!(staged_notes(&chat, cx).is_empty());
+        chat.refuse(&request, "cloud_plan_required", cx);
+        assert_eq!(chat.draft(cx), "Please fix it");
+        assert_eq!(staged_notes(&chat, cx), [note.body]);
+    }
+}
+
+/// Two messages in a row go in order, each with its own annotation; one that
+/// is refused joins the newer draft without replacing it, and holds up
+/// nothing behind it.
+#[gpui::test]
+fn annotations_stay_with_their_own_message(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let (first, second, third) = (annotation("one"), annotation("two"), annotation("three"));
+    let prompt = |text: &str, note: &crate::context_items::ContextItem| {
+        crate::context_items::with_contexts(text, &[note.clone()])
+    };
+    let stage =
+        |chat: &Chat, note: &crate::context_items::ContextItem, cx: &mut gpui::TestAppContext| {
+            chat.composer
+                .update(cx, |c, cx| c.stage_context(note.clone(), cx))
+        };
+    stage(&chat, &first, cx);
+    chat.send("First", false, cx);
+    stage(&chat, &second, cx);
+    chat.send("Second", false, cx);
+    assert!(staged_notes(&chat, cx).is_empty());
+    let (request, message) = chat.handed_over(cx);
+    assert_eq!(message.submit.content.text, prompt("First", &first));
+    assert!(chat.next(cx).is_none(), "the second waits for the first");
+
+    stage(&chat, &third, cx);
+    chat.composer.update(cx, |c, cx| {
+        c.input.update(cx, |input, cx| input.set_text("Third", cx))
+    });
+    chat.answer(&request, taken(&request["params"]), cx);
+    assert_eq!(handed(&mut chat, cx), [prompt("Second", &second)]);
+    chat.rows
+        .insert(0, refused(&request["params"], "cloud_plan_required"));
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "First\n\nThird");
+    assert!(staged_notes(&chat, cx).contains(&first.body));
+    assert!(staged_notes(&chat, cx).contains(&third.body));
+    assert!(chat.failure(cx).unwrap().contains("cloud_plan_required"));
+}
+
+#[gpui::test]
+fn a_queued_cloud_message_is_in_the_queue_at_once(cx: &mut gpui::TestAppContext) {
+    for sent in [true, false] {
+        let mut chat = Chat::new(cx);
+        chat.composer.update(cx, |c, cx| {
+            c.pickers.update(cx, |p, cx| {
+                p.change_cloud_task_model_for_test("another-model", cx)
+            });
+        });
+        chat.send("and also this", true, cx);
+        // Before anything answers: in the queue, out of the draft.
+        assert_eq!(chat.draft(cx), "");
+        assert_eq!(chat.queued(cx), ["and also this"]);
+        let (request, message) = chat.handed_over(cx);
+        if sent {
+            chat.take(&request, cx);
+            assert_eq!(chat.queued(cx), ["and also this"]);
+            // Shown by this app until the server's records know it.
+            assert!(chat.state.read_with(cx, |state, _| {
+                state
+                    .optimistic_queued(&message.submit.message_id)
+                    .is_some()
+            }));
+        } else {
+            chat.refuse(&request, "cloud_plan_required", cx);
+            assert!(chat.queued(cx).is_empty());
+            assert_eq!(chat.draft(cx), "and also this");
+        }
+    }
+}
+
+/// The owner's rule: Send never waits for the computer. Asleep, starting or
+/// not loaded yet, the message goes out with the settings on screen.
+#[gpui::test]
+fn a_sleeping_cloud_task_sends_with_the_access_mode_just_picked(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::with(
+        json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"auto"}),
+        cx,
+    );
+    chat.composer.update(cx, |c, cx| {
+        // Its configuration lives on the sleeping computer.
+        assert!(c.state.read(cx).configuration_blocked());
+        c.set_cloud_task_sleeping(true);
+        assert!(
+            !c.send_blocked(cx),
+            "the task's own saved settings are enough"
+        );
+        assert!(c.set_cloud_task_permission(SandboxLevel::DangerFullAccess, cx));
+    });
+    chat.send("Go ahead", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    let sandbox = |message: &zuse_protocol::methods::outbox::Send| {
+        message.submit.settings.as_ref().unwrap().sandbox
+    };
+    assert_eq!(sandbox(&message), SandboxLevel::DangerFullAccess);
+    // A later pick is the next message's; this one keeps its own.
+    chat.composer.update(cx, |c, cx| {
+        assert!(c.set_cloud_task_permission(SandboxLevel::WorkspaceWrite, cx));
+    });
+    chat.take(&request, cx);
+    chat.send("And then", false, cx);
+    assert_eq!(
+        sandbox(&chat.handed_over(cx).1),
+        SandboxLevel::WorkspaceWrite
+    );
+}
+
+/// Remove on a queued message that is still on its way is a cancel that
+/// keeps nothing: the engine is told to discard it, and when its row goes
+/// the text is in no draft.
+#[gpui::test]
+fn a_removed_queued_message_never_returns_to_the_draft(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Not this after all", true, cx);
+    let (request, message) = chat.handed_over(cx);
+    chat.saved(&request, cx);
+    let id = message.submit.message_id.clone();
+    let route = chat.composer.read_with(cx, |c, cx| c.route(cx).unwrap());
+    let executor = cx.executor();
+    let removed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.foreground_executor()
+        .spawn({
+            let (id, removed) = (id.clone(), removed.clone());
+            async move {
+                let params = json!({"chatId":"session","id":id});
+                let reply = route
+                    .queue_verb(&executor, methods::REMOVE_QUEUED_MESSAGE, params)
+                    .await;
+                *removed.borrow_mut() = Some(reply);
+            }
+        })
+        .detach();
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], id.as_str());
+    assert_eq!(act["params"]["act"], json!({"verb":"cancel"}));
+    assert_eq!(act["params"]["discard"], true);
+    chat.answer(&act, json!({"outbox":true}), cx);
+    let reply = removed.borrow_mut().take().expect("answered").unwrap();
+    assert_eq!(reply["removed"], true);
+    // The server confirmed the cancel: the engine's row is simply gone.
+    chat.rows.clear();
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "");
+    assert_eq!(chat.failure(cx), None);
+    assert!(
+        std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_ACK)
+    );
+}
+
+/// A reply from a form in the chat was never the draft: it leaves the draft
+/// and its files alone, and one that is refused joins the draft once.
+#[gpui::test]
+fn a_form_reply_leaves_the_draft_alone_and_returns_once(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let staged = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.read_with(cx, |c, _| c.staged().len())
+    };
+    chat.composer.update(cx, |c, cx| {
+        c.input
+            .update(cx, |input, cx| input.set_text("half written", cx));
+        let file = crate::attachments::stage_png_bytes("pasted.png".into(), b"png".to_vec());
+        let key = c.current_key.clone();
+        c.adopt_staged_attachments(key, vec![file], cx);
+        assert!(c.send("Yes".into(), false, false, true, cx));
+    });
+    let (request, sent) = chat.handed_over(cx);
+    assert_eq!(sent.submit.content.text, "Yes");
+    assert!(sent.files.is_empty());
+    assert_eq!(chat.draft(cx), "half written");
+    assert_eq!(staged(&chat, cx), 1);
+    chat.refuse(&request, "cloud_plan_required", cx);
+    let draft = chat.draft(cx);
+    assert_eq!(draft.matches("Yes").count(), 1, "{draft}");
+    assert_eq!(draft.matches("half written").count(), 1, "{draft}");
+    assert_eq!(staged(&chat, cx), 1);
+}
+
+/// A picture with no two pixels alike, `width` by `height`, as a PNG.
+fn noisy_png(width: u32, height: u32) -> Vec<u8> {
+    let mut seed = 7u32;
+    let picture = image::RgbImage::from_fn(width, height, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [r, g, b, _] = seed.to_be_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// A large picture goes to a cloud computer scaled down, exactly as
+/// `shrink_for_cloud` makes it (the limits every cloud upload has had); a
+/// small file goes byte for byte.
+#[gpui::test]
+fn a_large_picture_is_shrunk_before_it_is_uploaded(cx: &mut gpui::TestAppContext) {
+    use crate::attachments::{CLOUD_IMAGE_MAX_EDGE, CLOUD_IMAGE_MAX_PIXELS, shrink_for_cloud};
+    let mut chat = Chat::new(cx);
+    let large = crate::attachments::stage_png_bytes("wide.png".into(), noisy_png(3000, 300));
+    let original = large.bytes().to_vec();
+    assert!(original.len() > 512 * 1024);
+    let small = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+    let expected = chat.composer.update(cx, |c, cx| {
+        c.adopt_staged_attachments(c.current_key.clone(), vec![large, small], cx);
+        shrink_for_cloud(vec![c.staged()[0].clone()]).remove(0)
+    });
+    chat.send("Look", false, cx);
+    let (request, message) = chat.handed_over(cx);
+    let [picture, notes] = &message.files[..] else {
+        panic!("two files: {:?}", message.files);
+    };
+    let sent = std::fs::read(&picture.path).unwrap();
+    assert_eq!(sent, expected.bytes());
+    assert_eq!(picture.name, expected.name);
+    assert!(sent.len() < original.len());
+    let shrunk = image::load_from_memory(&sent).unwrap();
+    assert!(shrunk.width().max(shrunk.height()) <= CLOUD_IMAGE_MAX_EDGE);
+    assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= CLOUD_IMAGE_MAX_PIXELS);
+    assert_eq!(std::fs::read(&notes.path).unwrap(), b"hello");
+    // Shrinking what was already shrunk changes nothing: a message that
+    // comes back and is sent again uploads the very same bytes.
+    let again = crate::attachments::stage_png_bytes(picture.name.clone(), sent.clone());
+    assert_eq!(shrink_for_cloud(vec![again]).remove(0).bytes(), sent);
+    drop(request);
+}
+
+/// A file attached to a cloud chat starts uploading at once, with a ring on
+/// its chip, and the message that takes it names that upload instead of
+/// uploading the file again.
+#[gpui::test]
+fn a_file_uploads_from_the_moment_it_is_attached(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let ring = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.read_with(cx, |c, cx| {
+            let rings = &c.input.read(cx).upload_rings;
+            rings.values().next().map(chip::UploadRing::fraction)
+        })
+    };
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"0123456789".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    let prepare = chat.asked(methods::OUTBOX_PREPARE, cx);
+    let params = &prepare["params"];
+    assert_eq!(params["conversation"]["workspaceId"], "task");
+    let path = params["file"]["path"].as_str().unwrap().to_owned();
+    assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
+    chat.stream(&prepare, json!({"sent":5,"total":10,"done":false}), cx);
+    assert_eq!(ring(&chat, cx), Some(0.5));
+
+    chat.send("Read this", false, cx);
+    let (_, message) = chat.handed_over(cx);
+    let [file] = &message.files[..] else {
+        panic!("one file: {:?}", message.files);
+    };
+    assert_eq!(file.upload_id.as_deref(), params["uploadId"].as_str());
+    assert_eq!(std::fs::read(&file.path).unwrap(), b"0123456789");
+    assert_eq!(ring(&chat, cx), None);
+}
+
+/// A sent message whose files are still going up says how far they are.
+#[gpui::test]
+fn a_sent_message_shows_its_upload(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"0123456789".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", false, cx);
+    let (request, _) = chat.handed_over(cx);
+    let mut row = taken(&request["params"]);
+    row["uploaded"] = json!(4);
+    row["uploadTotal"] = json!(10);
+    chat.answer(&request, row.clone(), cx);
+    chat.rows = vec![row.clone()];
+    chat.say(cx);
+    let shown = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer
+            .read_with(cx, |c, _| c.cloud_uploading_row().is_some())
+    };
+    assert!(shown(&chat, cx));
+    row["uploaded"] = json!(10);
+    chat.rows = vec![row.clone()];
+    chat.say(cx);
+    assert!(!shown(&chat, cx));
+    // Its account is not the one open: the composer says it waits.
+    let waits = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer
+            .read_with(cx, |c, _| c.cloud_waiting_row().is_some())
+    };
+    assert!(!waits(&chat, cx));
+    row["waitingFor"] = json!("another-account-open");
+    chat.rows = vec![row];
+    chat.say(cx);
+    assert!(waits(&chat, cx));
+}
+
+/// The files past what the computer takes are the ones marked, in order.
+#[test]
+fn the_files_over_the_limit_are_the_ones_past_it() {
+    let files: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|name| StagedAttachment::from_file(name, vec![0; 10]))
+        .collect();
+    let over = |limit: AttachmentLimit| {
+        let over = limit.over(&files);
+        let named = files.iter().filter(|file| over.contains(&file.id));
+        named.map(|file| file.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        over(AttachmentLimit {
+            files: 2,
+            bytes: 100
+        }),
+        ["c"]
+    );
+    assert_eq!(
+        over(AttachmentLimit {
+            files: 3,
+            bytes: 15
+        }),
+        ["b", "c"]
+    );
+    assert!(
+        over(AttachmentLimit {
+            files: 3,
+            bytes: 30
+        })
+        .is_empty()
+    );
+}
+
+/// Editing a waiting message of a cloud chat takes no lease: the save is one
+/// edit act that names the revision the message was read at, and a message
+/// that changed meanwhile brings the edit back.
+#[gpui::test]
+fn a_cloud_queue_edit_is_one_act_at_the_revision_it_was_read(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let edit = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.update(cx, |c, cx| {
+            c.editing_queued = Some("row".into());
+            c.queue_edit_record = Some(crate::queue::CloudRow {
+                message: "message".into(),
+                input: serde_json::from_value(json!({"text":"old text","asGoal":true})).unwrap(),
+                kept: Vec::new(),
+            });
+            c.queue_edit_revision = Some(3);
+            c.queue_edit_chat_id = Some("session".into());
+            c.queue_edit_host_device_id = Some("cloud:task".into());
+            c.swap_in_queued_draft("old text".into(), Vec::new(), Vec::new(), cx);
+            c.input
+                .update(cx, |input, cx| input.set_text("new text", cx));
+            assert!(c.commit_queue_edit(cx));
+        });
+    };
+    edit(&chat, cx);
+    let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx)).collect();
+    let [act] = &asked[..] else {
+        panic!("one call, no lease: {asked:?}");
+    };
+    assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+    let params = &act["params"];
+    assert_eq!(params["messageId"], "message");
+    assert_eq!(params["act"]["verb"], "edit");
+    assert_eq!(params["act"]["revision"], 3);
+    assert_eq!(params["act"]["content"]["text"], "new text");
+    assert_eq!(params["act"]["content"]["asGoal"], true);
+    let receipt = json!({"messageId":"message","state":"accepted","attempt":1,"revision":4});
+    chat.answer(act, json!({ "receipt": receipt }), cx);
+    chat.composer.read_with(cx, |c, _| {
+        assert!(c.editing_queued.is_none() && c.failure.is_none());
+    });
+
+    // It changed on another device meanwhile: the edit is back, with why.
+    edit(&chat, cx);
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let refusal = json!({"reason":"message-changed","code":"cloud_message_changed"});
+    chat.answer(&act, json!({ "refusal": refusal }), cx);
+    chat.composer.read_with(cx, |c, cx| {
+        assert_eq!(c.editing_queued.as_deref(), Some("row"));
+        assert_eq!(c.input.read(cx).text(), "new text");
+        assert!(c.failure.is_some());
+    });
+}

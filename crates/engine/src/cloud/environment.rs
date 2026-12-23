@@ -994,6 +994,19 @@ pub(crate) async fn handle_with_api(
     Ok(RpcReply::Stream(stream))
 }
 
+/// The connection to `workspace`'s computer, when this engine has one that is
+/// ready now. Never opens one and never wakes a computer.
+pub(super) fn connected(
+    api: &CloudApi,
+    account: &str,
+    organization: Option<&str>,
+    workspace: &str,
+) -> Option<Arc<RpcClient>> {
+    api.environments
+        .get_scoped(account, organization, workspace)?
+        .ready_client()
+}
+
 /// Connect to `workspace` (waking a sleeping computer) and call `method` on
 /// it once it is ready, holding the connection for the call.
 pub(crate) async fn call_when_ready(

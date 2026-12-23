@@ -340,26 +340,22 @@ impl CloudConversation {
         if self.live_connected(cx) {
             return;
         }
-        let admissions = self.composer.read(cx).cloud_admissions().clone();
+        // What waits in the chat is the server's records' to say, never the
+        // saved history's.
+        let records = self.composer.read(cx).cloud_records().to_vec();
         self.state.update(cx, |state, cx| {
             state.chats = head.conversations.clone();
             if !state.chats.iter().any(|chat| chat.id == head.chat.id) {
                 state.chats.push(head.chat.clone());
             }
             state.selected_chat = Some(head.session_id.clone());
-            if let Ok(queue) =
-                serde_json::from_value::<Vec<zuse_doc::QueuedMessage>>(head.queue.clone())
-            {
-                state.set_queue_paused(&head.session_id, head.queue_paused);
-                state.apply_queue(queue);
-            }
             let _ = state.receive_transcript_update(head.transcript.clone(), cx);
             // This head already includes any verified retained live prefix.
             // Higher API cursors update its tail; equal stale snapshots cannot.
-            // New durable admissions still get a scoped echo.
-            let rows = crate::cloud_history::CloudHistory::admission_rows(
+            // A message the server took that it lacks still gets an echo.
+            let rows = crate::cloud_history::CloudHistory::record_rows(
                 head,
-                admissions.as_array().map(Vec::as_slice).unwrap_or(&[]),
+                &records,
                 state.transcript.clone(),
             );
             state.apply_transcript(rows);
@@ -374,10 +370,26 @@ mod tests {
     fn head(ids: &[&str], before: Option<i64>) -> Head {
         serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":"fixture","workspaceId":"task","sessionId":"session","runtimeGeneration":1,"cursor":{"epoch":"epoch","version":2},"chat":{"id":"session","deviceId":"cloud:task","archived":false,"createdAt":"2026-10-31T00:00:00Z"},"conversations":[],"transcript":{"reset":ids.iter().map(|id|json!({"id":id,"role":"assistant","parts":[{"id":id,"kind":"text","text":id}],"createdAt":1,"deviceId":"cloud:task"})).collect::<Vec<_>>()},"queue":[],"queuePaused":false,"olderMessageSequence":before})).unwrap()
     }
-    /// The owner's "yoo" chat: the launch admission names the first message
-    /// by one id, the computer's transcript records it under another and
-    /// replies. Exactly one user bubble shows, never a second one appended
-    /// after the reply.
+    /// The server's record of message `id`, accepted at `at`.
+    fn record(
+        id: &str,
+        text: &str,
+        state: zuse_protocol::messages::MessageState,
+        at: i64,
+    ) -> zuse_protocol::messages::MessageRecord {
+        serde_json::from_value(json!({
+            "messageId": id, "sessionId": "session", "state": state, "attempt": 1,
+            "revision": 1, "acceptedAt": at, "input": {"text": text},
+        }))
+        .unwrap()
+    }
+    use zuse_protocol::messages::MessageState::{
+        Accepted, Cancelled, Finished, Held, Interrupted, Started,
+    };
+    /// The owner's "yoo" chat: the record names the first message by one id,
+    /// the computer's transcript records it under another and replies.
+    /// Exactly one user bubble shows, never a second one appended after the
+    /// reply.
     #[test]
     fn first_message_recorded_under_the_computers_id_shows_once() {
         let entry = |id: &str, role, text: &str| zuse_model::SessionMessageEntry {
@@ -401,24 +413,30 @@ mod tests {
                 "Yoo! What are we working on?",
             ),
         ];
-        let admissions = vec![
-            json!({"commandId":"launch:task","messageId":"admitted-first",
-            "text":"yoo","executionState":"completed","createdAt":0}),
-        ];
-        let rows = crate::cloud_history::CloudHistory::admission_rows(
+        let records = vec![record("admitted-first", "yoo", Finished, 0)];
+        let rows = crate::cloud_history::CloudHistory::record_rows(
             &head(&[], None),
-            &admissions,
+            &records,
             transcript.clone(),
         );
         assert_eq!(rows.len(), 2, "one user bubble and the reply");
-        // A newer admission with the same text that the transcript has not
+        // A newer message with the same text that the transcript has not
         // reached yet still shows.
-        let mut more = admissions.clone();
-        more.push(json!({"commandId":"c2","messageId":"second","text":"yoo","executionState":"queued","createdAt":2}));
-        let rows =
-            crate::cloud_history::CloudHistory::admission_rows(&head(&[], None), &more, transcript);
+        let mut more = records.clone();
+        more.push(record("second", "yoo", Accepted, 2));
+        let rows = crate::cloud_history::CloudHistory::record_rows(
+            &head(&[], None),
+            &more,
+            transcript.clone(),
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
+        // One that waits in the queue is listed there, never as a bubble.
+        more[1].state = Held;
+        more[1].position = Some(1);
+        let rows =
+            crate::cloud_history::CloudHistory::record_rows(&head(&[], None), &more, transcript);
+        assert_eq!(rows.len(), 2);
     }
     /// The chat as the owner's long cloud chat had it: entries alternate
     /// the user's message and the agent's reply, one second apart.
@@ -457,14 +475,17 @@ mod tests {
     }
     /// The server's record of each user message in `chat`, finished. The
     /// computer records the first one under its own id.
-    fn sent(range: std::ops::Range<i64>) -> Vec<serde_json::Value> {
+    fn sent(range: std::ops::Range<i64>) -> Vec<zuse_protocol::messages::MessageRecord> {
         range
             .filter(|n| n % 2 == 1)
             .map(|n| {
-                let id = if n == 1 { "launch".to_owned() } else { format!("entry-{n}") };
-                json!({"commandId":format!("c{n}"),"messageId":id,"text":format!("message {n}"),
-                    "attachments":[],"executionState":if n == 7 { "cancelled" } else { "completed" },
-                    "createdAt":n * 1_000_000 - 500})
+                let id = if n == 1 {
+                    "launch".to_owned()
+                } else {
+                    format!("entry-{n}")
+                };
+                let state = if n == 7 { Cancelled } else { Finished };
+                record(&id, &format!("message {n}"), state, n * 1_000_000 - 500)
             })
             .collect()
     }
@@ -477,12 +498,11 @@ mod tests {
     #[test]
     fn finished_messages_before_the_loaded_page_add_no_bubbles() {
         let page = chat(17..49, Some(16));
-        let mut admissions = sent(1..49);
-        // Even an unreviewed unknown from that page stays with it.
-        admissions[2]["executionState"] = json!("outcome-unknown");
-        admissions[2]["unknownReviewed"] = json!(false);
-        let shown =
-            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        let mut records = sent(1..49);
+        // Even one from that page nobody looked at yet stays with it.
+        records[2].state = Interrupted;
+        records[2].notice_open = true;
+        let shown = crate::cloud_history::CloudHistory::record_rows(&page, &records, rows(&page));
         assert_eq!(
             ids(&shown),
             ids(&rows(&page)),
@@ -497,9 +517,9 @@ mod tests {
         let first = chat(17..49, Some(16));
         state.latest(first.clone()).unwrap();
         let merged = state.older(&first, chat(1..17, None)).unwrap();
-        let admissions = sent(1..49);
+        let records = sent(1..49);
         let shown =
-            crate::cloud_history::CloudHistory::admission_rows(&merged, &admissions, rows(&merged));
+            crate::cloud_history::CloudHistory::record_rows(&merged, &records, rows(&merged));
         let expected: Vec<String> = (1..49).map(|n| format!("entry-{n}")).collect();
         assert_eq!(
             ids(&shown),
@@ -511,20 +531,19 @@ mod tests {
     #[test]
     fn pending_messages_still_show_at_the_end_in_order() {
         let page = chat(17..49, Some(16));
-        let mut admissions = sent(1..49);
-        admissions.push(
-            json!({"commandId":"q2","messageId":"queued-later","text":"and this",
-            "attachments":[],"executionState":"queued","createdAt":60_000_000}),
-        );
-        admissions.push(
-            json!({"commandId":"q1","messageId":"running-now","text":"message 47",
-            "attachments":[],"executionState":"running","createdAt":50_000_000}),
-        );
-        let shown =
-            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        let mut records = sent(1..49);
+        records.push(record("sent-later", "and this", Accepted, 60_000_000));
+        records.push(record("running-now", "message 47", Started, 50_000_000));
+        // One that ended badly and nobody looked at yet may have run: it
+        // shows. One that is dealt with does not.
+        let mut lost = record("lost", "is it up?", Interrupted, 70_000_000);
+        lost.notice_open = true;
+        records.push(lost);
+        records.push(record("dismissed", "never mind", Interrupted, 80_000_000));
+        let shown = crate::cloud_history::CloudHistory::record_rows(&page, &records, rows(&page));
         let loaded = rows(&page);
         let mut expected = ids(&loaded);
-        expected.extend(["running-now", "queued-later"]);
+        expected.extend(["running-now", "sent-later", "lost"]);
         assert_eq!(ids(&shown), expected);
     }
     #[test]

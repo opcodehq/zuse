@@ -253,6 +253,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-zuse-request-id"),
+            header::HeaderName::from_static(refusal_log::REQUEST),
             header::HeaderName::from_static("x-zuse-chat-id"),
             header::HeaderName::from_static("dpop"),
             header::HeaderName::from_static("x-zuse-workspace"),
@@ -262,7 +263,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             header::HeaderName::from_static("last-event-id"),
             header::IF_NONE_MATCH,
         ])
-        .expose_headers([header::ETAG]);
+        .expose_headers([
+            header::ETAG,
+            header::HeaderName::from_static(refusal_log::REQUEST),
+        ]);
     let mut app = Router::new()
         .route(
             "/v1/cloud/events/ticket",
@@ -870,6 +874,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/commands/progress",
                 post(task_commands::progress).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/commands/self-started",
+                post(task_commands::self_started).layer(DefaultBodyLimit::max(512 * 1024)),
             )
             .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",

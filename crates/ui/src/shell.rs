@@ -6147,11 +6147,7 @@ impl ChatSurface {
             TranscriptEvent::UiBlockPlugin(action) => {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
-            // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::LoadEarlierHistory
-            | TranscriptEvent::RetryNotSent
-            | TranscriptEvent::RemoveNotSent
-            | TranscriptEvent::FocusRefusedDraft => {}
+            TranscriptEvent::LoadEarlierHistory | TranscriptEvent::FocusRefusedDraft => {}
         }
     }
 

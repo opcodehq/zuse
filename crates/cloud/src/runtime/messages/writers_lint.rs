@@ -168,7 +168,11 @@ fn each_message_transition_has_exactly_one_writer() {
             "queued",
             &["carried_back_tx", "retry_tx", "waiting_tx"],
         ),
-        ("queue", "claimed", &["sent_at_once_tx", "sent_tx"]),
+        (
+            "queue",
+            "claimed",
+            &["self_started_tx", "sent_at_once_tx", "sent_tx"],
+        ),
         ("queue", "carried", &["carry_tx"]),
         (
             "queue",
@@ -177,8 +181,13 @@ fn each_message_transition_has_exactly_one_writer() {
         ),
         ("execution", "queued", &["attempt_tx"]),
         ("execution", "cancelled", &["cancel_tx"]),
-        // The computer's answer and its reports carry the state they name.
-        ("execution", "?", &["delivered_tx", "report_tx"]),
+        // The computer's answer and its reports carry the state they name; a
+        // turn it started itself begins where it says it is.
+        (
+            "execution",
+            "?",
+            &["delivered_tx", "report_tx", "self_started_tx"],
+        ),
         ("execution", "outcome-unknown", &["INTERRUPTED"]),
         ("execution", "failed", &["lost_tx", "unsendable_tx"]),
     ];

@@ -1244,20 +1244,20 @@ impl ChatSurface {
         task_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.source().read(cx).engine().cloned() else {
+        let Some(route) = crate::submit::Route::of(self.source().read(cx), cx) else {
             return;
         };
         if !self.chat.background_stops.insert(task_id.to_owned()) {
             return;
         }
         cx.notify();
-        let params = serde_json::json!({
-            "chatId": chat_id,
-            "command": { "kind": "stopBackgroundTask", "taskId": task_id },
-        });
+        let command = zuse_doc::SessionCommandPayload::StopBackgroundTask {
+            task_id: task_id.to_owned(),
+        };
+        let chat_id = chat_id.to_owned();
         let task_id = task_id.to_owned();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = engine.client().call(methods::QUEUE_COMMAND, params).await {
+            if let Err(error) = route.control(&chat_id, command).await {
                 tracing::warn!(%error, "background task stop failed");
                 this.update(cx, |this, cx| {
                     this.chat.background_stops.remove(&task_id);

@@ -33,8 +33,8 @@ case "$suite" in
     # within one test while unrelated fixtures can reuse their workspace IDs.
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="python3 $PWD/scripts/ci_test_runner.py"
     args=(-p zuse-cloud -p zuse-cloud-runtime -p zuse-cloud-projection
-      -p zuse-cloud-api -p zuse-cloud-guest -p zuse-client -p zuse-protocol
-      --features zuse-cloud/runtime-acceptance,zuse-cloud-runtime/engine)
+      -p zuse-cloud-api -p zuse-cloud-guest -p zuse-client -p zuse-protocol -p zuse-message-trace
+      --features zuse-cloud/runtime-acceptance,zuse-cloud-runtime/engine,zuse-message-trace/postgres)
     if [ "$suite" = cloud ]; then
       cargo build "${build[@]}" "${args[@]}" --tests --bins
       # Keep cloud's opt-in PostgreSQL/guest tests enabled. Other packages retain

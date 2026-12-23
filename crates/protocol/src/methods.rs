@@ -1,4 +1,6 @@
 //! Canonical native/browser engine RPC method names. [`spec`] describes each one.
+pub mod local;
+pub mod outbox;
 mod spec;
 pub use spec::*;
 

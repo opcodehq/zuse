@@ -82,23 +82,6 @@ fn action_files(action: &wire::Action) -> usize {
     }
 }
 
-/// What a message that failed for a known refusal reason (its execution's
-/// `errorCode`) means for the user. `None` for failures with no such reason.
-pub fn refusal_message(code: &str) -> Option<&'static str> {
-    super::task_rejection(code)
-}
-
-/// What the queue header says while the server holds a conversation's
-/// queued messages (its `queueError`). `None` for anything else.
-pub fn queue_hold_message(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "workspace_plan_required" => "Waiting: this workspace needs a paid plan",
-        wire::QUEUE_REVIEW_REQUIRED => "Waiting: retry or discard the earlier message",
-        wire::QUEUE_COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
-        _ => return None,
-    })
-}
-
 pub const ASSET_PREFIX: &str = "cloud-asset://";
 pub fn asset_ref(asset: &Asset) -> Result<String> {
     let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(asset)?);
@@ -816,6 +799,44 @@ pub(super) fn computer_file_call(name: &str, p: &Value) -> bool {
         _ => false,
     }
 }
+/// How a computer's server takes commands, read at most every ten seconds.
+async fn mode(
+    api: &CloudApi,
+    auth: &Auth,
+    token: &str,
+    account: &str,
+    organization: Option<&str>,
+    workspace: &str,
+) -> Result<Mode> {
+    let key = (
+        account.to_owned(),
+        organization.map(str::to_owned),
+        workspace.to_owned(),
+    );
+    if let Some(mode) = api.task_commands.cached(&key) {
+        return Ok(mode);
+    }
+    let metadata = api
+        .request_scoped(
+            token,
+            &["v1", "cloud", "workspaces", workspace],
+            None,
+            organization,
+            &[],
+        )
+        .await?;
+    scoped(auth, account, organization)?;
+    let metadata = metadata.get("workspace").unwrap_or(&metadata);
+    let mode = Mode::from_metadata(metadata);
+    ensure!(
+        mode.v2
+            || metadata["commandDeliveryMode"].is_null()
+            || metadata["commandDeliveryMode"] == "mailbox-v1",
+        "Cloud command mode is unsupported. Reopen this computer."
+    );
+    api.task_commands.remember(key, mode);
+    Ok(mode)
+}
 /// Called before acquiring an execution environment. A sleeping guest stays asleep.
 pub(super) async fn maybe_forward(
     api: Arc<CloudApi>,
@@ -858,15 +879,7 @@ pub(super) async fn maybe_forward(
     let run=async {
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
-        let mode_key=(account.clone(),organization.clone(),workspace.clone());
-        let Mode{v2,queue_selection_version,attachment_limit}=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
-            let metadata=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace],None,organization.as_deref(),&[]).await?;
-            scoped(&auth,&account,organization.as_deref())?;
-            let metadata=metadata.get("workspace").unwrap_or(&metadata);
-            let mode=Mode::from_metadata(metadata);
-            ensure!(mode.v2||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
-            api.task_commands.remember(mode_key,mode);mode
-        };
+        let Mode{v2,queue_selection_version,attachment_limit,..}=mode(&api,&auth,&token,&account,organization.as_deref(),&workspace).await?;
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
             tracing::info!(
@@ -1097,7 +1110,7 @@ fn retry_starting_steer(
 /// The sentence for a failed cloud action. `error` is the server's code (or
 /// the error text when it gave none); `reason` is the stable reason the
 /// sentence always ends with, so a shown or copied failure says what failed.
-fn action_failure_message(error: &str, reason: &str) -> String {
+pub(super) fn action_failure_message(error: &str, reason: &str) -> String {
     let with_reason = |message: &str| {
         if reason.is_empty() || message.contains(reason) {
             message.to_owned()

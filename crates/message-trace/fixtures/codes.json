@@ -1,0 +1,194 @@
+[
+ {
+  "code": "computer-asleep",
+  "class": "waiting",
+  "retryable": true,
+  "text": "Waiting for the computer to wake."
+ },
+ {
+  "code": "computer-waking",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The computer is waking."
+ },
+ {
+  "code": "computer-starting",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The computer is starting."
+ },
+ {
+  "code": "computer-updating",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The computer is updating."
+ },
+ {
+  "code": "agent-updating",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The agent is updating."
+ },
+ {
+  "code": "computer-restarting",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The computer is restarting."
+ },
+ {
+  "code": "computer-recreating",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The computer is being rebuilt."
+ },
+ {
+  "code": "turn-running",
+  "class": "waiting",
+  "retryable": true,
+  "text": "Waiting for the current turn to end."
+ },
+ {
+  "code": "earlier-message",
+  "class": "waiting",
+  "retryable": true,
+  "text": "Waiting for an earlier message."
+ },
+ {
+  "code": "paused-by-person",
+  "class": "person",
+  "retryable": false,
+  "text": "The queue is paused."
+ },
+ {
+  "code": "being-edited",
+  "class": "person",
+  "retryable": false,
+  "text": "The message is being edited."
+ },
+ {
+  "code": "moving-to-another-computer",
+  "class": "waiting",
+  "retryable": true,
+  "text": "The chat is moving to another computer."
+ },
+ {
+  "code": "computer-needs-attention",
+  "class": "computer",
+  "retryable": false,
+  "text": "The computer could not start and needs attention."
+ },
+ {
+  "code": "plan-or-credits-needed",
+  "class": "plan",
+  "retryable": false,
+  "text": "A plan or more credits are needed to run this."
+ },
+ {
+  "code": "sender-access-changed",
+  "class": "person",
+  "retryable": false,
+  "text": "Your access to this workspace changed."
+ },
+ {
+  "code": "invalid",
+  "class": "bug",
+  "retryable": false,
+  "text": "The message could not be read by the server."
+ },
+ {
+  "code": "not-allowed",
+  "class": "person",
+  "retryable": false,
+  "text": "You are not allowed to send to this chat."
+ },
+ {
+  "code": "conversation-unavailable",
+  "class": "person",
+  "retryable": false,
+  "text": "This chat is no longer available."
+ },
+ {
+  "code": "model-not-offered",
+  "class": "person",
+  "retryable": false,
+  "text": "The chosen model is not available on this computer."
+ },
+ {
+  "code": "agent-not-connected",
+  "class": "person",
+  "retryable": false,
+  "text": "The agent is not connected. Connect it and send again."
+ },
+ {
+  "code": "file-missing",
+  "class": "person",
+  "retryable": false,
+  "text": "An attached file is no longer available. Attach it again."
+ },
+ {
+  "code": "message-changed",
+  "class": "person",
+  "retryable": false,
+  "text": "The message changed elsewhere. Check it and try again."
+ },
+ {
+  "code": "runtime-process-lost",
+  "class": "computer",
+  "retryable": true,
+  "text": "The computer stopped while working on this."
+ },
+ {
+  "code": "runtime-execution-replaced",
+  "class": "computer",
+  "retryable": true,
+  "text": "The computer restarted while working on this."
+ },
+ {
+  "code": "runtime_lost",
+  "class": "computer",
+  "retryable": true,
+  "text": "The computer was lost while working on this."
+ },
+ {
+  "code": "stalled",
+  "class": "computer",
+  "retryable": true,
+  "text": "The agent stopped responding."
+ },
+ {
+  "code": "harness_crash",
+  "class": "computer",
+  "retryable": true,
+  "text": "The agent stopped unexpectedly."
+ },
+ {
+  "code": "launch_asset_released",
+  "class": "person",
+  "retryable": false,
+  "text": "The files of this message are no longer stored. Send it again with its files."
+ },
+ {
+  "code": "upload-failed",
+  "class": "transient",
+  "retryable": true,
+  "text": "A file could not be uploaded."
+ },
+ {
+  "code": "upload-expired",
+  "class": "transient",
+  "retryable": true,
+  "text": "The upload took too long and has to start again."
+ },
+ {
+  "code": "no-answer",
+  "class": "transient",
+  "retryable": true,
+  "text": "The server has not answered yet. Still sending."
+ },
+ {
+  "code": "signed-out",
+  "class": "person",
+  "retryable": false,
+  "text": "You are signed out. Sign in to send this."
+ }
+]

@@ -114,6 +114,8 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
     link(&slack).await;
     task_tables(&slack).await;
     thread(&slack).await;
+    sqlx::raw_sql("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,1) ON CONFLICT DO NOTHING")
+        .execute(&pool).await.unwrap();
     // A computer that takes commands in its mailbox only.
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='ws-bob'")
         .bind(json!({"agent":"claude-code","rustCommandMailboxEnabled":true,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
@@ -121,9 +123,18 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
         .await
         .unwrap();
     ingress(&slack, MENTION).await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         step(&slack, "Ev_MENTION").await;
     }
+    // The refusal ends the step, and is what the thread is told next.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=0 WHERE event_id='Ev_MENTION'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        slack.work_once().await.unwrap_err().code,
+        "server_command_admission_update_required"
+    );
     step(&slack, "Ev_MENTION").await;
     assert_eq!(phase(&pool, "Ev_MENTION").await, "done");
     let kept: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands)+(SELECT COUNT(*) FROM zuse_rust_task_command_queue)")
@@ -148,9 +159,21 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn slack_waits_for_the_servers_retry_and_never_sends_again() {
-    let (admin, pool, schema, slack, calls) = fixture().await;
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
     launched_chat(&slack).await;
+    // Its computer has published nothing yet.
+    slack.app.store = slack.app.store.clone().with_transcripts(
+        Arc::new(OneObject {
+            key: String::new(),
+            bytes: vec![],
+        }),
+        MasterKey::parse(&{
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+            B64.encode([27; 32])
+        })
+        .unwrap(),
+    );
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
         step(&slack, "Ev_MENTION").await;
