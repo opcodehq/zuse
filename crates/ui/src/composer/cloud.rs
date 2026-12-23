@@ -82,6 +82,14 @@ pub(super) struct Launch {
     registering: bool,
 }
 impl Launch {
+    /// The cloud chat this composer is bound to.
+    pub(super) fn chat_target(&self) -> Option<&crate::state::CloudTarget> {
+        self.native.as_ref().map(|task| &task.target)
+    }
+    /// It shows a saved conversation nothing is written in.
+    pub(super) fn read_only(&self) -> bool {
+        self.cached.is_some()
+    }
     pub(super) fn admitted(&self) -> bool {
         self.accepted.is_some()
     }
@@ -1379,18 +1387,20 @@ impl Composer {
                     let Some(progress) = progress else {
                         return;
                     };
-                    let engine = controller.clone();
-                    let account = subject.clone();
-                    let scope = organization.clone();
-                    let call =
-                        launch_upload::asset_call(&engine, &id, &account, scope.as_deref());
+                    let target = crate::state::CloudTarget {
+                        controller: controller.clone(),
+                        subject: subject.clone(),
+                        organization: organization.clone(),
+                        workspace: id.clone(),
+                        initial_session: initial.clone(),
+                    };
                     let executor = cx.background_executor().clone();
-                    let mut upload = std::pin::pin!(launch_upload::upload_files(
-                        &call,
+                    let mut upload = std::pin::pin!(uploads::to_cloud(
                         &executor,
-                        &launch_upload::STORAGE_ROUTE,
+                        &target,
+                        None,
                         &staged,
-                        &progress
+                        |_| Some(progress.clone()),
                     ));
                     let result = loop {
                         let paint = executor.timer(launch_upload::PAINT_INTERVAL);
@@ -1410,7 +1420,7 @@ impl Composer {
                     };
                     let _ = this.update(cx, |this, cx| {
                         this.on_launch(&key, cx, |this, cx| match result {
-                            Ok(()) => {
+                            Ok(_) => {
                                 this.finish_admitted_launch(workspace, subject, organization, cx)
                             }
                             Err(failure) => this.launch_upload_failure(failure, cx),
@@ -1952,31 +1962,6 @@ pub(crate) async fn computer_engine(
             Err(_) => return Err(ComputerWait::Gone),
         }
     }
-}
-/// Upload files straight to a connected cloud computer, two at a time (each
-/// upload holds its whole encoded file), keeping their order. Returns their
-/// paths on the computer.
-pub(crate) async fn upload_to_computer(
-    engine: &crate::state::EngineHandle,
-    executor: &gpui::BackgroundExecutor,
-    staged: &[StagedAttachment],
-) -> Result<Vec<String>, String> {
-    use futures::{StreamExt as _, TryStreamExt as _};
-    futures::stream::iter(staged.iter())
-        .map(|attachment| {
-            uploads::upload_attachment(
-                engine,
-                executor,
-                uploads::Destination::Computer,
-                &attachment.id,
-                attachment,
-                None,
-            )
-        })
-        .buffered(2)
-        .try_collect::<Vec<_>>()
-        .await
-        .map_err(|error| format!("The files couldn't reach the computer: {error}"))
 }
 /// Record where a message's files landed on its computer.
 

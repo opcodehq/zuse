@@ -84,6 +84,8 @@ pub(crate) enum Refusal {
     TooManyCloudFiles(usize),
     /// Files too large together for one cloud message.
     CloudFilesTooLarge,
+    /// An attached file is gone; the sentence says which and why.
+    FileMissing(String),
     CloudQueueDropsChoice,
     CloudChoiceLoading,
     CloudChoiceIncomplete,
@@ -125,6 +127,7 @@ impl Refusal {
             Self::CloudFilesTooLarge => {
                 format!("{} {PRESERVED}", zuse_protocol::cloud_assets::TOO_LARGE_MESSAGE)
             }
+            Self::FileMissing(why) => format!("{why} Remove it or attach it again. {PRESERVED}"),
             Self::CloudQueueDropsChoice => format!("This server cannot save the selected agent with queued messages yet. {PRESERVED} Wait for this turn to finish, then Send."),
             Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),
             Self::CloudChoiceIncomplete => format!("Choose an available agent and model for this task. {PRESERVED}"),

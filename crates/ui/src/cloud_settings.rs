@@ -201,6 +201,20 @@ impl CloudSettings {
             state.settle();
         }
     }
+    /// The picks the conversation doesn't have yet, kept with a saved draft.
+    pub(crate) fn unsaved(&self) -> Option<ChatConfigPatch> {
+        let state = self.0.borrow();
+        (!state.picked.is_empty()).then(|| state.picked.clone())
+    }
+    /// Picks from a saved draft. Only what was picked comes back, so changes
+    /// others made since stay; a newer pick here wins.
+    pub(crate) fn restore(&self, picked: ChatConfigPatch) {
+        let mut state = self.0.borrow_mut();
+        if state.picked.is_empty() && !state.sharing {
+            state.picked = picked;
+            state.settle();
+        }
+    }
     /// The picks to save on the server now, if any. Answer with
     /// [`Self::shared`].
     pub(crate) fn share(&self, payer: Option<Payer>) -> Option<SettingsPick> {
@@ -289,6 +303,23 @@ mod tests {
         settings.shared(Ok(serde_json::from_value(view(5, "two", FULL)).unwrap()));
         assert_eq!(settings.current(), Some(chose("two", FULL)));
         assert!(settings.share(None).is_none(), "nothing left to save");
+    }
+
+    /// A draft kept over a restart brings back its own pick, not the access
+    /// someone else changed meanwhile.
+    #[test]
+    fn a_restored_pick_keeps_what_others_changed_since() {
+        let before = CloudSettings::default();
+        before.observe(read(&history(1, "one", EDIT), "s").unwrap());
+        assert_eq!(before.unsaved(), None);
+        before.pick(chose("two", EDIT));
+        let kept = serde_json::to_value(before.unsaved().unwrap()).unwrap();
+
+        let after = CloudSettings::default();
+        after.observe(read(&history(2, "one", FULL), "s").unwrap());
+        after.restore(serde_json::from_value(kept).unwrap());
+        assert_eq!(after.current(), Some(chose("two", FULL)));
+        assert_eq!(after.share(None).unwrap().access, None);
     }
 
     /// A chat opened empty takes a pick before it has any settings.

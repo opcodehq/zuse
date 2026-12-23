@@ -147,6 +147,24 @@ pub struct DraftConfig {
     pub checkout: CheckoutKind,
 }
 
+/// The picks a saved draft keeps, so it comes back as it was left.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct DraftSettings {
+    harness: Option<HarnessId>,
+    model: Option<String>,
+    reasoning: Option<ReasoningLevel>,
+    sandbox: Option<SandboxLevel>,
+    plan: bool,
+    account: Option<(HarnessId, String)>,
+    /// The project the branch and checkout below are picks in.
+    project: Option<String>,
+    branch: Option<String>,
+    new_worktree: bool,
+    /// A cloud chat's picks its next message carries.
+    cloud: Option<zuse_protocol::ChatConfigPatch>,
+}
+
 /// Where a new session runs (`local | worktree`). "Current
 /// worktree" is NOT a third mode — it's `Local` when the picked ref is already
 /// materialized as a worktree (the session reuses that checkout's path).
@@ -1144,6 +1162,77 @@ pub struct Pickers {
 }
 
 impl Pickers {
+    /// The unsent picks of the draft in front: a new chat's, or a cloud
+    /// chat's before a message carries them. An open chat's other picks are
+    /// saved with the chat itself. The outer `None` means the picks shown
+    /// aren't this draft's (yet).
+    pub(crate) fn draft_settings(&self, cx: &App) -> Option<Option<DraftSettings>> {
+        if self.cloud.task_binding.is_some() {
+            let cloud = self.unsent_cloud_task_choice();
+            return Some(cloud.map(|choice| DraftSettings {
+                cloud: Some(choice),
+                ..Default::default()
+            }));
+        }
+        let state = self.state.read(cx);
+        if state.selected_chat.is_some() {
+            return Some(None);
+        }
+        if self.draft_owner.is_some() || state.selected_space != self.space_owner {
+            return None;
+        }
+        let config = &self.config;
+        Some(Some(DraftSettings {
+            harness: config.harness,
+            model: config.model.clone(),
+            reasoning: config.reasoning,
+            sandbox: config.sandbox,
+            plan: config.plan,
+            account: self.accounts.selected.clone(),
+            project: self.space_owner.clone(),
+            branch: config.branch.clone(),
+            new_worktree: config.checkout == CheckoutKind::NewWorktree,
+            cloud: None,
+        }))
+    }
+
+    /// Bring a saved draft's picks back for the draft in front.
+    pub(crate) fn restore_draft_settings(
+        &mut self,
+        settings: DraftSettings,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(choice) = settings.cloud {
+            self.restore_cloud_task_choice(choice, cx);
+            return;
+        }
+        let state = self.state.read(cx);
+        if state.selected_chat.is_some() || self.cloud.task_binding.is_some() {
+            return;
+        }
+        // The change that brought the draft in front must not drop its picks.
+        self.draft_owner = None;
+        if settings.project == state.selected_space {
+            self.space_owner = settings.project;
+            self.config.branch = settings.branch;
+            self.config.checkout = if settings.new_worktree {
+                CheckoutKind::NewWorktree
+            } else {
+                CheckoutKind::Local
+            };
+        }
+        self.accounts.selected = settings.account;
+        self.config.harness = settings.harness;
+        self.config.model = settings.model;
+        self.config.reasoning = settings.reasoning;
+        // The model may be gone since; the lists say so once they load.
+        self.config.revalidate_local_model = self.config.model.is_some();
+        self.config.sandbox = settings.sandbox;
+        self.config.plan = settings.plan;
+        self.catalog_rev += 1;
+        cx.notify();
+    }
+
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         Self::build(state, None, false, None, cx)
     }

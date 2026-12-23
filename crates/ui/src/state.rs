@@ -282,7 +282,7 @@ mod cloud_sidebar;
 pub(crate) mod connection_health;
 mod controller;
 mod foreground;
-pub(crate) use foreground::status_in;
+pub(crate) use foreground::{status_in, workspace_name};
 mod conversation_end;
 pub(crate) use conversation_end::Ended;
 mod overlay;
@@ -1418,6 +1418,9 @@ pub struct AppState {
     /// by hand: nothing has minted it, no registry row, no doc, until its
     /// first send.
     unsaved_side_chat: bool,
+    /// Whose drafts these are, when this state can't tell itself (a side
+    /// chat's; see `composer::draft_disk`).
+    pub(crate) draft_home: Option<crate::composer::draft_disk::Home>,
     pub sessions: Vec<Session>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
@@ -1743,6 +1746,7 @@ impl AppState {
             workspace_presentation_scope: None,
             chat_configuration: Default::default(),
             unsaved_side_chat: false,
+            draft_home: None,
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
@@ -3555,6 +3559,14 @@ impl AppState {
     /// Stable setup/presentation identity, including account-scoped legacy personal
     /// workspaces. No identity during bootstrap: never mistake reconnecting for
     /// switching to a local workspace.
+    /// The signed-in account and the name of the workspace it has open.
+    pub(crate) fn workspace_name_open(&self) -> Option<(String, String)> {
+        Some((
+            self.cloud_user_id()?.to_owned(),
+            workspace_name(self.cloud_organization_id()),
+        ))
+    }
+
     pub(crate) fn workspace_identity(&self) -> Option<String> {
         if let Some(user) = self.account.user_id() {
             return Some(match self.account.organization_id() {
@@ -5693,9 +5705,11 @@ impl AppState {
         unsaved: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let draft_home = crate::composer::draft_disk::home_of(parent, cx);
         let source = parent.read(cx);
         let engine = source.engine.clone();
         let mut state = Self::new();
+        state.draft_home = draft_home;
         state.workspace_content_revoked = source.workspace_content_revoked;
         state.chats = source.chats.clone();
         state.spaces = source.spaces.clone();
