@@ -438,9 +438,18 @@ impl ArchiveFixture {
             .execute(&self.api.pool)
             .await
             .unwrap();
-        self.control
+        let ran = self
+            .control
             .recovery_once(&self.machine, chrono::Utc::now().timestamp_millis())
-            .await
+            .await;
+        // A second look at the machine in the same millisecond is no look:
+        // its running time would never be counted. Some hosts' clocks move
+        // only every 20 ms.
+        let looked = chrono::Utc::now().timestamp_millis();
+        while chrono::Utc::now().timestamp_millis() <= looked {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        ran
     }
     async fn phase(&self) -> String {
         sqlx::query_scalar("SELECT phase FROM zuse_rust_recovery_operations WHERE workspace_id='ws-bob' ORDER BY created_at DESC LIMIT 1").fetch_one(&self.api.pool).await.unwrap()
