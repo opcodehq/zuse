@@ -59,11 +59,6 @@ impl UploadError {
             Self::Refused(error.to_owned())
         }
     }
-    /// Nothing refused the file: the same upload may work once the
-    /// connection is back.
-    pub(crate) fn passes(&self) -> bool {
-        matches!(self, Self::Offline | Self::Unreachable | Self::TimedOut)
-    }
 }
 impl From<RpcError> for UploadError {
     fn from(error: RpcError) -> Self {
@@ -722,18 +717,22 @@ mod tests {
             assert!(says(down).to_string().contains("may be offline"));
         }
         let unreachable = zuse_protocol::cloud_task_commands::TASK_UNREACHABLE;
-        for (error, passes) in [
-            (RpcError::Capability(unreachable.into()), true),
-            (RpcError::Failed("Upload too large".into()), false),
+        for (error, refused) in [
+            (RpcError::Capability(unreachable.into()), false),
+            (RpcError::Failed("Upload too large".into()), true),
             (
                 RpcError::Failed(
                     "Workspace changed. Reopen this workspace before continuing.".into(),
                 ),
-                false,
+                true,
             ),
         ] {
             let error = says(error);
-            assert_eq!(error.passes(), passes, "{error:?}");
+            assert_eq!(
+                matches!(error, UploadError::Refused(_)),
+                refused,
+                "{error:?}"
+            );
             assert!(!error.to_string().contains("offline"), "{error}");
         }
         assert_eq!(
