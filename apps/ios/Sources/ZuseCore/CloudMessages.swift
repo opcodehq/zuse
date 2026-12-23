@@ -178,6 +178,8 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
   public let acceptedAt: Date
   public let text: String
   public let files: Int
+  /// Its files on the chat's computer: what a phone can put back into its composer.
+  public let paths: [String]
   public var id: String { messageID }
 
   public init?(_ value: JSONValue) {
@@ -196,7 +198,8 @@ public struct MessageRecord: Equatable, Sendable, Identifiable {
     acceptedAt = Date(timeIntervalSince1970: Double(value["acceptedAt"].int ?? 0) / 1000)
     let input = value["input"]
     text = MessageQueue.written(input["text"].string ?? "")
-    files = input["attachments"].array.count + input["computerFiles"].array.count
+    paths = input["computerFiles"].array.compactMap(\.string)
+    files = input["attachments"].array.count + paths.count
   }
   public var wait: Wait? {
     guard state == .held else { return state == .accepted ? .computer : nil }

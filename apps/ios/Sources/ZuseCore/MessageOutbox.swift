@@ -44,13 +44,13 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
   /// A row that only asks the server to cancel a message it already has.
   public init(
     cancelling messageID: String, to cancel: Cancel, workspaceID: String, sessionID: String,
-    text: String
+    text: String, attachments: [JSONValue] = []
   ) {
     self.messageID = messageID
     self.workspaceID = workspaceID
     self.sessionID = sessionID
     self.text = text
-    attachments = []
+    self.attachments = attachments
     followUp = false
     createdAt = Date()
     body = ""
@@ -231,14 +231,16 @@ public actor MessageOutbox {
   }
   /// Takes a message back: the server is asked to cancel it, so that a copy still on its way
   /// never runs. Once the server says `cancelled` it is gone, or with `toEdit` a draft again.
-  /// Which of the two is saved first, like a send.
+  /// Which of the two is saved first, like a send. `attachments` are the files of a message
+  /// this device no longer has a row for.
   public func cancel(
-    _ messageID: String, sessionID: String, text: String, toEdit: Bool = false
+    _ messageID: String, sessionID: String, text: String, attachments: [JSONValue] = [],
+    toEdit: Bool = false
   ) async throws {
     try await store.cancelOutbox(
       OutboxRow(
         cancelling: messageID, to: toEdit ? .edit : .discard, workspaceID: workspaceID,
-        sessionID: sessionID, text: text))
+        sessionID: sessionID, text: text, attachments: attachments))
     ZuseTrace.log("outbox", "message=\(messageID) cancelling")
     await notify(.changed(sessionID: sessionID))
     kick(sessionID)
@@ -301,7 +303,13 @@ public actor MessageOutbox {
     switch CloudMessages.answer(reply, messageID: row.messageID) {
     case .receipt(let receipt):
       ZuseTrace.log("outbox", "message=\(row.messageID) receipt state=\(receipt.state.rawValue)")
-      return await settle(row, cancelled: receipt.cancelled)
+      if receipt.cancelled || row.cancelling != nil {
+        return await settle(row, cancelled: receipt.cancelled)
+      }
+      // Taken; a row the person took back while this was out stays, to ask for the cancel.
+      let taken = await change(row) { $0.cancelling == nil ? nil : $0 }
+      if taken { await notify(.receipt(sessionID: row.sessionID)) }
+      return taken
     case .refusal(let refusal) where row.cancelling != nil:
       ZuseTrace.log("outbox", "message=\(row.messageID) cancel refused code=\(refusal.code)")
       // A message that was only ever a cancel has nothing else to ask.

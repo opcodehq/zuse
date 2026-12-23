@@ -61,8 +61,8 @@ struct QueuedMessages: View {
         .frame(maxHeight: .infinity).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      // Its files can't come back into the composer.
-      .disabled(message.row == nil || message.files > 0 || busy(message) || locked(message))
+      .disabled(
+        message.row == nil || !workspace.canRewrite(message) || busy(message) || locked(message))
       .accessibilityLabel("Queued: \(title(message))")
       .accessibilityHint("Edits it in the composer")
       if message.row == nil || busy(message) {
