@@ -12,7 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.KeyGenerator
 import javax.crypto.KeyGeneratorSpi
 import javax.crypto.SecretKey
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -83,19 +83,26 @@ class CloudOutboxTests {
         fail("$what; error=${model.error}, pending=${model.pending.toList()}, sent=$sent")
     }
 
-    private fun pass(millis: Long) = repeat((millis / 50).toInt()) {
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
-        Thread.sleep(2)
+    /** The vault's lock may wait for something on the main thread, so that keeps going meanwhile. */
+    private fun <T> vault(read: suspend Vault.() -> T): T {
+        val answer = CoroutineScope(Dispatchers.IO).async { app.vault.read() }
+        while (!answer.isCompleted) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(1)
+        }
+        return runBlocking { answer.await() }
     }
 
-    private fun saved() = runBlocking { app.vault.readMetadata(key).pending }
+    private fun saved() = vault { readMetadata(key).pending }
 
     private fun open(vararg pending: PendingMessage) {
-        runBlocking { app.vault.updateMetadata(key) { it.copy(pending = pending.toList()) } }
+        vault { updateMetadata(key) { it.copy(pending = pending.toList()) } }
         model = WorkspaceViewModel(app)
         until("signs in") { model.signedIn }
         model.openCloud(chat)
-        until("opens") { model.inputsReady }
+        until("opens") { model.inputsReady && model.cloudTakesMessages }
+        // The lists of this cloud answer nothing, which isn't what is tested.
+        model.error = null
     }
 
     private fun message(id: String) = PendingMessage("p-$id", id, "s", id)
@@ -126,7 +133,7 @@ class CloudOutboxTests {
         open(message("m1"))
         until("gives up a round of attempts and starts another") { sent.size > 13 }
         assertEquals(1, sent.toSet().size)
-        assertNull(model.error)
+        assertNull(model.error, model.error)
         records = "[${record("m1", "accepted")}]"
         until("learns that one landed") { model.pending.isEmpty() && model.recordedMessages.size == 1 }
         assertTrue(saved().isEmpty())
@@ -136,8 +143,6 @@ class CloudOutboxTests {
     fun removingAMessageThatLandedStopsItOnTheServer() {
         // It went out through the computer, so there is no request to repeat.
         open(message("m1").copy(attempted = true))
-        until("reads") { model.cloudTakesMessages }
-        pass(500)
         records = "[${record("m1", "held", ""","heldReason":"turn-running"""")}]"
         model.removePending("p-m1")
         until("removes it there") { sent.any { it.field("action").text("type") == "delete" } }
@@ -148,11 +153,9 @@ class CloudOutboxTests {
     @Test
     fun aMessageIsKeptWhenNobodyCanSayWhetherItLanded() {
         open(message("m1").copy(attempted = true))
-        until("reads") { model.cloudTakesMessages }
-        pass(500)
         reads = false
         model.removePending("p-m1")
-        until("says so") { model.error != null }
+        until("says so") { model.error?.contains("Couldn’t check") == true }
         assertEquals(1, saved().size)
     }
 
