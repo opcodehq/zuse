@@ -779,24 +779,8 @@ impl RuntimeControl {
                 .as_deref()
                 .ok_or_else(|| error("cloud_task_model_required"))?;
             catalogs::cli::require_run(tx, id, *harness, selected).await?;
-            let model = catalog
-                .resolve_model(selected)
-                .ok_or_else(|| error("cloud_task_model_not_installed"))?;
-            if request
-                .reasoning
-                .is_some_and(|r| !model.reasoning_levels.contains(&r))
-            {
-                return Err(error("cloud_task_model_reasoning_invalid"));
-            }
-            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
-                tracing::warn!(
-                    agent = ?harness,
-                    model = %model.id,
-                    option = %name,
-                    "Run refused a model option the cloud catalog does not offer"
-                );
-                return Err(error("cloud_task_model_option_invalid"));
-            }
+            let model =
+                super::require_model(catalog, selected, request.reasoning, &request.model_options)?;
             // A turn whose launch path changed in a newer runtime waits for
             // that runtime instead of failing on the computer's older code
             // (typically the first message, on a runtime baked into an older
@@ -856,8 +840,8 @@ impl RuntimeControl {
                 _ => (zuse_protocol::SandboxLevel::WorkspaceWrite, false),
             };
             if request.sandbox != sandbox || request.auto_approve != auto {
-                // Access is chosen per message: a different, valid mode
-                // becomes the task's policy from this message on.
+                // Access belongs to the conversation, so a different, valid
+                // mode runs as sent.
                 let mode = requested_runtime_mode(request.sandbox, request.auto_approve)
                     .ok_or_else(|| error("cloud_task_permission_policy_invalid"))?;
                 // An unchanged mode is admitted as before, so plain messages
@@ -867,10 +851,14 @@ impl RuntimeControl {
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
                 }
-                let mut updated = policy.clone();
-                updated.runtime_mode = mode;
-                self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
-                    .await?;
+                // Without conversation settings it is the whole computer's
+                // from this message on.
+                if !self.message_parts.on(messages::Part::Settings) {
+                    let mut updated = policy.clone();
+                    updated.runtime_mode = mode;
+                    self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
+                        .await?;
+                }
             }
             let billing = zuse_protocol::cloud_launch::Billing::of(
                 *harness,

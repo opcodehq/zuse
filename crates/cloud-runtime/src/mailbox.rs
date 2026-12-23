@@ -156,6 +156,40 @@ pub trait Executor: Send + Sync {
     ) -> Result<zuse_protocol::intern_relay::Reply> {
         Err(reject("intern-call-unsupported"))
     }
+    /// Bring this computer's copy of a conversation's settings up to date.
+    /// `false`: it has no such conversation yet.
+    async fn apply_settings(&self, _view: &zuse_protocol::messages::SettingsView) -> Result<bool> {
+        Ok(true)
+    }
+}
+/// The settings the server sent and this process still has to apply.
+#[derive(Default)]
+struct Settings {
+    /// The newest revision read; 0 asks for everything once per process.
+    after: i64,
+    waiting: BTreeMap<String, zuse_protocol::messages::SettingsView>,
+}
+impl Settings {
+    /// Never holds up the messages behind it: each carries its own settings.
+    async fn apply(
+        &mut self,
+        executor: &dyn Executor,
+        changed: Vec<zuse_protocol::messages::SettingsView>,
+    ) {
+        for view in changed {
+            self.after = self.after.max(view.revision);
+            self.waiting.insert(view.session_id.clone(), view);
+        }
+        for (session, view) in std::mem::take(&mut self.waiting) {
+            match executor.apply_settings(&view).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.waiting.insert(session, view);
+                }
+                Err(error) => tracing::warn!(%session, %error, "conversation settings not applied"),
+            }
+        }
+    }
 }
 pub struct CommandKey(Zeroizing<[u8; 32]>);
 impl CommandKey {
@@ -904,6 +938,7 @@ impl Mailbox {
         let mut preparing: BTreeMap<String, (String, CancellationToken)> = BTreeMap::new();
         let mut pacer = pacing::Pacer::new(self.push.clone());
         let mut reclaimed = std::collections::BTreeSet::new();
+        let mut settings = Settings::default();
         loop {
             while let Some(Some(done)) = pending.next().now_or_never() {
                 preparing.remove(&done?);
@@ -964,7 +999,7 @@ impl Mailbox {
             // The pacer may have slept across a credential renewal; a lease
             // must present the credential the identity holds now.
             let boot = bootstrap.borrow().clone();
-            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
+            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available,"settingsAfter":settings.after,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
             // Keep the same lease HTTP future alive while preparing earlier
             // commands: dropping its response could lose a committed lease.
             let page = authority.post(
@@ -982,7 +1017,7 @@ impl Mailbox {
                     response=&mut page=>break response,
                 }
             };
-            let page: LeasePage = match response {
+            let mut page: LeasePage = match response {
                 Ok(page) => serde_json::from_value(page)
                     .map_err(|_| anyhow::anyhow!("runtime-mailbox-page-invalid"))?,
                 Err(error) if retry(&error) => {
@@ -991,6 +1026,9 @@ impl Mailbox {
                 }
                 Err(error) => return Err(error),
             };
+            settings
+                .apply(&*self.executor, std::mem::take(&mut page.settings))
+                .await;
             self.swap_token.lock().unwrap().take();
             pacer.leased(page.leases.len());
             pacer.swap_retry(page.swap_retry_after_ms);

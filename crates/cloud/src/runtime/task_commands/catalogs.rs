@@ -7,7 +7,7 @@ use zuse_protocol::{
     cloud_catalog::{CatalogUpdate, CloudAgentCatalog},
 };
 
-pub(super) mod cli;
+pub(in crate::runtime) mod cli;
 use cli::CliSupport;
 
 impl Policy {

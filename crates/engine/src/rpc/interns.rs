@@ -690,8 +690,7 @@ impl EngineRpc {
                     config.model = model.model.clone();
                     config.model_options = model.model_options.clone().unwrap_or_default();
                 }
-                config.sandbox = zuse_protocol::SandboxLevel::Auto;
-                config.plan = false;
+                crate::interns::Interns::set_access(&mut config);
                 if current.as_ref() != Some(&config) {
                     anyhow::ensure!(
                         self.workspace

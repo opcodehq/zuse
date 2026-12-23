@@ -132,6 +132,7 @@ async fn lease(State(state): State<Arc<Server>>, Json(body): Json<Value>) -> Jso
         mailbox_revision: 1,
         fence_required: false,
         expired: Vec::new(),
+        settings: Vec::new(),
     })
 }
 const PART_KEY: [u8; 32] = [3; 32];

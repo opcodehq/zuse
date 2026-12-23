@@ -89,6 +89,7 @@ async fn run_on_computer(
         storage_incarnation_id: format!("disk:{WS}"),
         wait_ms: Some(0),
         after_revision: None,
+        settings_after: None,
     };
     let page = control
         .command_lease(WS, "runtime-fixture", &request, now)

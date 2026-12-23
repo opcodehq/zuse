@@ -101,6 +101,46 @@ pub(super) async fn sessions(
             .await?,
     ))
 }
+pub(super) async fn settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .conversation_settings(&id, &access, &session)
+            .await?,
+    ))
+}
+pub(super) async fn pick_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, session)): Path<(String, String)>,
+    Json(pick): Json<zuse_protocol::messages::SettingsPick>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let now = chrono::Utc::now().timestamp_millis();
+    Ok(Json(
+        runtime(&state)?
+            .pick_settings(&id, &access, &session, &pick, now)
+            .await?,
+    ))
+}
+/// A pick an earlier app made on the computer itself.
+pub(super) async fn computer_pick(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(report): Json<zuse_protocol::messages::ComputerPick>,
+) -> Result<Json<zuse_protocol::messages::SettingsView>, ApiError> {
+    let now = chrono::Utc::now().timestamp_millis();
+    Ok(Json(
+        runtime(&state)?
+            .runtime_pick_settings(&id, runtime_bearer(&headers)?, &report, now)
+            .await?,
+    ))
+}
 pub(super) async fn progress(
     State(state): State<AppState>,
     headers: HeaderMap,

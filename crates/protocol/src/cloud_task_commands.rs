@@ -55,6 +55,10 @@ pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
 /// [`RuntimeBinding::cut_off`]. The server keeps what such a computer already
 /// had across its restarts, and retries what was interrupted by itself.
 pub const MESSAGE_LIFECYCLE_CAPABILITY: &str = "rust-message-lifecycle-v1";
+/// The computer keeps its chats' settings in step with the server's: it takes
+/// changes with its lease poll and sends the server a pick made on it. Without
+/// it, an Intern's own turns see a pick only once a message carries it.
+pub const CONVERSATION_SETTINGS_CAPABILITY: &str = "rust-conversation-settings-v1";
 /// In a computer's bootstrap: the server keeps messages it already delivered
 /// here, so one no agent got may run after a crash too. Without it the server
 /// may have given such a message up, and running it could run it twice.
