@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 48 | 13 | 30 | 5 (ZAP-16, 17, 19, 49, 52); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 48 | 13 | 31 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 3 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 19 | 11 | 7 | 1 (UPD-15) |
@@ -56,7 +56,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **173** | **87** | **49** | **37** |
 | **Total (excluding reconnect)** | | **174** | **87** | **50** | **37** |
 | **Total (excluding reconnect)** | | **175** | **87** | **51** | **37** |
-| **Total (excluding reconnect)** | | **177** | **87** | **53** | **37** |
+| **Total (excluding reconnect)** | | **177** | **87** | **54** | **36** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
