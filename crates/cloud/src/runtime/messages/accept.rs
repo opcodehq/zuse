@@ -126,6 +126,7 @@ impl RuntimeControl {
             return Ok(existing);
         }
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
+        let mut waking = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
@@ -143,13 +144,14 @@ impl RuntimeControl {
                 }
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
+                    waking = held::wake_failed(refused.code);
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
             }
         }
         if let Some(code) = held {
-            self.may_hold(request, code)?;
+            self.may_hold(row, &request.action, code, waking)?;
         }
         let waiting = waiting_form(request)?;
         let mut acceptance = self
@@ -162,9 +164,29 @@ impl RuntimeControl {
             self.record_settings_tx(tx, row, sender, &request.session_id, selection, now)
                 .await?;
         }
+        if origin == Origin::Thread
+            && request.wake != wire::WakePolicy::ExplicitResume
+            && let Some(message) = named(&request.action)
+        {
+            transitions::wakes_nobody_tx(
+                &mut **tx,
+                required(row, "workspace_id")?,
+                &request.session_id,
+                message,
+            )
+            .await?;
+        }
         if held.is_none()
             && let Some(acceptance) = self
-                .join_turn_tx(tx, row, sender, request, origin, now)
+                .join_turn_tx(
+                    tx,
+                    row,
+                    sender,
+                    request,
+                    origin,
+                    acceptance["revision"].as_i64().unwrap_or(1),
+                    now,
+                )
                 .await?
         {
             return Ok(Accepted {
@@ -188,7 +210,7 @@ impl RuntimeControl {
                     return Err(refused);
                 }
                 Err(refused) => {
-                    self.may_hold(request, refused.code)?;
+                    self.may_hold(row, &request.action, refused.code, true)?;
                     tracing::warn!(workspace = %row["workspace_id"], code = refused.code, "Message waits: its computer could not wake");
                     if let Some(message) = named(&request.action) {
                         transitions::wake_owed_tx(
@@ -242,28 +264,53 @@ impl RuntimeControl {
             .then_some(held::OPENING))
     }
 
-    /// With holds turned off, only a message meant to run at once waits, for
-    /// what it always waited for.
-    fn may_hold(&self, request: &wire::Request, code: &'static str) -> Result<(), ApiError> {
+    /// With holds turned off, what waits is what the server before this one
+    /// kept: any message whose computer could not wake (`waking`) or still has
+    /// to register a new Intern's conversation, and one sent to run at once
+    /// while its computer updates or comes back.
+    fn may_hold(
+        &self,
+        row: &Value,
+        action: &wire::Action,
+        code: &'static str,
+        waking: bool,
+    ) -> Result<(), ApiError> {
         use zuse_protocol::cloud_runtime_updates as updates;
-        let waited = matches!(
-            &request.action,
+        if self.message_parts.on(Part::Holds) {
+            return Ok(());
+        }
+        let run = matches!(
+            action,
             wire::Action::Submit {
                 payload: Payload::Run { .. },
                 ..
             }
-        ) && matches!(
-            code,
-            updates::RECREATING
-                | updates::RESTARTING
-                | updates::RUNTIME_UPDATING
-                | updates::CODEX_UPDATING
         );
-        if waited || self.message_parts.on(Part::Holds) {
-            Ok(())
-        } else {
-            Err(error(code))
+        let click = matches!(
+            action,
+            wire::Action::SendNow { .. } | wire::Action::SteerNow { .. }
+        );
+        let queued = matches!(action, wire::Action::Queue { .. });
+        let kept = match code {
+            held::OPENING => run || queued || click,
+            _ if waking => run || queued || click,
+            updates::RECREATING
+            | updates::RESTARTING
+            | updates::RUNTIME_UPDATING
+            | updates::RUNTIME_UPDATE_UNAVAILABLE
+            | updates::CODEX_UPDATING => run,
+            _ => false,
+        };
+        if kept {
+            return Ok(());
         }
+        Err(error(match code {
+            held::RECOVERY_REQUIRED if super::super::lifecycle::valid_memory_recovery(row) => {
+                "codex_memory_transport_recovery_required"
+            }
+            held::RECOVERY_REQUIRED | updates::RESTARTING => "runtime_repair_attention_required",
+            code => code,
+        }))
     }
 
     /// Send now, or join the running turn with, a message that already waits.
@@ -278,6 +325,9 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Accepted, ApiError> {
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
+        if let Some(code) = held {
+            self.may_hold(row, &request.action, code, false)?;
+        }
         if held.is_none() {
             let mut attempt = sqlx::Acquire::begin(&mut **tx).await?;
             match self
@@ -293,6 +343,8 @@ impl RuntimeControl {
                 }
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
+                    let waking = held::wake_failed(refused.code);
+                    self.may_hold(row, &request.action, refused.code, waking)?;
                     held = Some(refused.code);
                 }
                 Err(refused) => return Err(refused),
@@ -342,6 +394,7 @@ impl RuntimeControl {
     /// A message meant for the running turn, just accepted as a waiting one,
     /// joins it. `None` when it does not fit that turn or the computer can't
     /// take it now: it stays the next turn.
+    #[allow(clippy::too_many_arguments)]
     async fn join_turn_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -349,6 +402,7 @@ impl RuntimeControl {
         sender: &crate::access::Access,
         request: &wire::Request,
         origin: Origin,
+        revision: i64,
         now: i64,
     ) -> Result<Option<Value>, ApiError> {
         let wire::Action::Queue {
@@ -366,7 +420,7 @@ impl RuntimeControl {
             action: wire::Action::SteerNow {
                 explicit: true,
                 queue_id: queue_id.clone(),
-                revision: 1,
+                revision,
                 based_on: None,
             },
         };
@@ -417,9 +471,9 @@ impl RuntimeControl {
 
     /// The message this conversation already has under the request's message
     /// id, when it is the same message sent again (a lost reply, resent under
-    /// a new command). The same id with different content is refused. One a
+    /// a new command or in another shape). The same id with different content is refused. One a
     /// person removed is not in the way: sending it again is a new decision.
-    async fn accepted_before_tx(
+    pub(in crate::runtime) async fn accepted_before_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
@@ -433,20 +487,47 @@ impl RuntimeControl {
         };
         let stored: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(q) FROM zuse_rust_task_command_queue q WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3 AND state<>'deleted' FOR UPDATE")
             .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
-        let Some(stored) = stored else {
-            return Ok(None);
-        };
+        let conflict = || error("cloud_task_queue_identity_conflict");
         let input = input_of(&request.action)?;
-        // Edited since: what it says now is the person's last word.
-        let edited = stored["claimed_command_id"].is_null() && stored["revision"] != 1;
-        let same = edited || {
-            let kept = self.open_queue_input(row, &request.session_id, &stored)?;
+        let same = |kept: &Input| {
             kept.text == input.text
                 && json!(kept.attachments) == json!(input.attachments)
                 && kept.computer_files == input.computer_files
         };
+        let Some(stored) = stored else {
+            // Sent at once by a server that kept no row for it.
+            let sent: Option<(Value, Option<String>)> = sqlx::query_as("SELECT to_jsonb(e),a.actor_id FROM zuse_rust_task_command_execution e LEFT JOIN zuse_rust_task_command_actions a ON a.workspace_id=e.workspace_id AND a.command_id=e.command_id WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.message_id=$3 AND NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id AND q.message_id=e.message_id) ORDER BY e.created_at DESC LIMIT 1")
+                .bind(required(row, "workspace_id")?).bind(&request.session_id).bind(message_id).fetch_optional(&mut **tx).await?;
+            let Some((sent, actor)) = sent else {
+                return Ok(None);
+            };
+            // What it kept has the text and server-held files, not the paths
+            // of files that were uploaded to the computer.
+            let kept = self.open_presentation(
+                required(row, "account_id")?,
+                required(row, "workspace_id")?,
+                &request.session_id,
+                &sent,
+            )?;
+            if kept.text != input.text
+                || json!(kept.attachments) != json!(input.attachments)
+                || actor.as_deref() != Some(sender.actor.account_id.as_str())
+            {
+                return Err(conflict());
+            }
+            return Ok(Some(Accepted {
+                acceptance: json!({
+                    "id":message_id,"messageId":message_id,"revision":1,
+                    "state":"accepted","executionCommandId":sent["command_id"],
+                }),
+                held: None,
+            }));
+        };
+        // Edited since: what it says now is the person's last word.
+        let edited = stored["claimed_command_id"].is_null() && stored["revision"] != 1;
+        let same = edited || same(&self.open_queue_input(row, &request.session_id, &stored)?);
         if !same || stored["actor_id"] != sender.actor.account_id.as_str() {
-            return Err(error("cloud_task_queue_identity_conflict"));
+            return Err(conflict());
         }
         let mut acceptance = json!({
             "id":stored["queue_id"],"messageId":message_id,"revision":stored["revision"],
@@ -568,7 +649,8 @@ impl RuntimeControl {
     ) -> Result<Option<Value>, ApiError> {
         let asleep = row["desired_state"] == "paused"
             && origin != Origin::Thread
-            && self.message_parts.on(Part::QueuedWakes);
+            && (self.message_parts.on(Part::QueuedWakes)
+                || matches!(request.action, wire::Action::Queue { .. }));
         if request.wake != wire::WakePolicy::ExplicitResume && !asleep {
             return Ok(None);
         }
@@ -593,7 +675,12 @@ impl RuntimeControl {
             .await
         {
             Ok(wake) => {
-                transitions::woken_tx(&mut *attempt, required(row, "workspace_id")?).await?;
+                let id = required(row, "workspace_id")?;
+                if wake["state"] == "waking" {
+                    transitions::woken_tx(&mut *attempt, id).await?;
+                } else {
+                    transitions::wake_settled_tx(&mut *attempt, id).await?;
+                }
                 attempt.commit().await?;
                 Ok(wake)
             }

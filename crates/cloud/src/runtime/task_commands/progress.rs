@@ -225,22 +225,43 @@ impl RuntimeControl {
             self.record_activity_tx(&mut tx, &row, now, reported.terminal())
                 .await?;
         }
-        // The computer fetches every server-held file a run binds before its
-        // turn starts, so these states prove delivery. A command that ends
-        // without starting only stops holding its files.
-        let release = match reported {
+        if matches!(
+            reported,
             wire::ExecutionState::Running
-            | wire::ExecutionState::WaitingInput
-            | wire::ExecutionState::Completed => {
-                // The agent took the task's first prompt.
-                super::super::stamp_initial_command_timing(
-                    &mut tx,
-                    id,
-                    &report.command_id,
-                    "firstTurnStartedAt",
-                    now,
-                )
-                .await?;
+                | wire::ExecutionState::WaitingInput
+                | wire::ExecutionState::Completed
+        ) {
+            // The agent took the task's first prompt.
+            super::super::stamp_initial_command_timing(
+                &mut tx,
+                id,
+                &report.command_id,
+                "firstTurnStartedAt",
+                now,
+            )
+            .await?;
+        }
+        // The computer fetches every server-held file a run binds before its
+        // turn starts, so from then on it has them. A turn that may run again
+        // keeps them here too: only one that finished or was stopped is done
+        // with them. A command that ends without starting only stops holding
+        // its files.
+        let may_repeat =
+            self.message_parts.on(messages::Part::Retries) && existing["message_id"].is_string();
+        let started = matches!(
+            existing["state"].as_str(),
+            Some("running" | "waiting-input")
+        );
+        let release = match reported {
+            wire::ExecutionState::Completed => {
+                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
+                    .await?
+            }
+            wire::ExecutionState::Cancelled if may_repeat && started => {
+                self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
+                    .await?
+            }
+            wire::ExecutionState::Running | wire::ExecutionState::WaitingInput if !may_repeat => {
                 self.settle_command_assets_tx(&mut tx, id, &report.command_id, true, now)
                     .await?
             }

@@ -7,8 +7,8 @@ ALTER TABLE zuse_rust_task_command_sessions
     ADD COLUMN IF NOT EXISTS settings_revision bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS settings_actor_id text,
     ADD COLUMN IF NOT EXISTS settings_updated_at bigint;
-CREATE INDEX IF NOT EXISTS zuse_rust_task_command_sessions_settings
-    ON zuse_rust_task_command_sessions(workspace_id, settings_revision);
+-- No index: a computer has few conversations, and the primary key starts with
+-- its id.
 
 DO $grants$
 DECLARE app_role text := 'zuse_cloud_' || split_part(current_schema(), '_', 2);

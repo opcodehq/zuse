@@ -2,9 +2,10 @@
 //! them. Lifecycle of one asset:
 //!
 //!   uploading -> ready -> (bound by commands / queued messages)
-//!     -> delivered: a binding command is reported running, waiting for input
-//!        or completed (the computer fetches every bound file before its turn
-//!        starts), and no other command or queued message still needs it
+//!     -> delivered: the turn of a binding command can't run again (it
+//!        completed, was stopped, or its failure was dismissed), and no other
+//!        command or queued message still needs it. With automatic and asked
+//!        retries turned off, as soon as the turn is reported running
 //!     -> releasing -> released (objects deleted; the row keeps metadata only)
 //!
 //!   uploading | ready -> expired after `UNDELIVERED_ASSET_TTL_MS` -> releasing
@@ -21,7 +22,10 @@ pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
-const LIVE_HOLD: &str = "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND e.state IN ('queued','starting'))))";
+const FETCHES: &str = "e.state IN ('queued','starting')";
+/// Or one whose message can run again: a retry fetches them once more, maybe
+/// on another disk.
+const FETCHES_OR_RETRIES: &str = "(e.state IN ('queued','starting') OR (e.message_id IS NOT NULL AND (e.state IN ('running','waiting-input') OR (e.state IN ('failed','outcome-unknown') AND e.notice_open))))";
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Holder<'a> {
@@ -33,6 +37,36 @@ pub(in crate::runtime) enum Holder<'a> {
 }
 
 impl RuntimeControl {
+    /// The hold `h` keeps its file.
+    fn live_hold(&self) -> String {
+        use crate::runtime::messages::Part;
+        let command = if self.message_parts.on(Part::Retries) {
+            FETCHES_OR_RETRIES
+        } else {
+            FETCHES
+        };
+        format!(
+            "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND {command})))"
+        )
+    }
+
+    /// Whether every one of these files can still be fetched. It stays so for
+    /// this transaction.
+    pub(in crate::runtime) async fn assets_kept_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &str,
+        assets: &[Asset],
+    ) -> Result<bool, ApiError> {
+        if assets.is_empty() {
+            return Ok(true);
+        }
+        let ids: Vec<&str> = assets.iter().map(|a| a.asset_id.as_str()).collect();
+        let kept: Vec<String> = sqlx::query_scalar("SELECT asset_id FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=ANY($2) AND state='ready' ORDER BY asset_id FOR SHARE")
+            .bind(workspace).bind(&ids).fetch_all(&mut **tx).await?;
+        Ok(ids.iter().all(|id| kept.iter().any(|kept| kept == id)))
+    }
+
     pub(in crate::runtime) async fn asset_release_ready<'e>(
         &self,
         db: impl sqlx::PgExecutor<'e>,
@@ -84,7 +118,7 @@ impl RuntimeControl {
     }
 
     /// Called with a command's accepted execution report. `delivered` means
-    /// the computer has its files. Returns assets to delete after commit.
+    /// nothing will fetch its files again. Returns assets to delete after commit.
     pub(in crate::runtime) async fn settle_command_assets_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -121,7 +155,8 @@ impl RuntimeControl {
         if locked.is_empty() {
             return Ok(vec![]);
         }
-        Ok(sqlx::query_scalar(&format!("UPDATE zuse_rust_launch_assets a SET state='releasing',release_reason='delivered',updated_at=$3 WHERE a.workspace_id=$1 AND a.asset_id=ANY($2) AND a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {LIVE_HOLD}) RETURNING a.asset_id")).bind(workspace).bind(&locked).bind(now).fetch_all(&mut **tx).await?)
+        let live = self.live_hold();
+        Ok(sqlx::query_scalar(&format!("UPDATE zuse_rust_launch_assets a SET state='releasing',release_reason='delivered',updated_at=$3 WHERE a.workspace_id=$1 AND a.asset_id=ANY($2) AND a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) RETURNING a.asset_id")).bind(workspace).bind(&locked).bind(now).fetch_all(&mut **tx).await?)
     }
 
     /// Delete released assets' objects, then record them released. Runs with
@@ -191,7 +226,8 @@ impl RuntimeControl {
         tx.commit().await?;
         // A delivered asset may have waited on another command that has since
         // ended without fetching it, or on a queued message since removed.
-        let candidates: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {LIVE_HOLD}) ORDER BY a.created_at LIMIT $1")).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
+        let live = self.live_hold();
+        let candidates: Vec<(String, String)> = sqlx::query_as(&format!("SELECT a.workspace_id,a.asset_id FROM zuse_rust_launch_assets a WHERE a.state='ready' AND EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND h.delivered_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM zuse_rust_launch_asset_holds h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.asset_id AND {live}) ORDER BY a.created_at LIMIT $1")).bind(SWEEP_BATCH).fetch_all(&self.pool).await?;
         for (workspace, asset) in candidates {
             let mut tx = self.pool.begin().await?;
             worked |= !self

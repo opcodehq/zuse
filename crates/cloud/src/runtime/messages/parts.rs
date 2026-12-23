@@ -1,21 +1,29 @@
 //! What of this module can be turned off without another release:
 //! `ZUSE_CLOUD_MESSAGES_OFF`, a comma-separated list, read when the server
 //! starts. Off means the behaviour of the server before it; nothing stored is
-//! lost or changes its meaning.
+//! lost or changes its meaning. Not among them: no conversation waits for a
+//! person to review a message any more.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::runtime) enum Part {
     /// History reads carry `messages`. Apps that read them fall back.
     Records,
-    /// A queued message wakes a sleeping computer by itself.
+    /// Every message wakes a sleeping computer, also one sent to run at once
+    /// without asking for it, and what waits when a computer is made to sleep
+    /// or could not wake after a pause. Off, only a queued one does, when it is
+    /// sent.
     QueuedWakes,
-    /// A message its computer can't take now waits, whoever sent it. Off, only
-    /// a chat message an app sends to run at once does.
+    /// A message its computer can't take now waits, whoever sent it. Off, that
+    /// is so for a computer that can't wake and a new Intern's conversation;
+    /// while a computer updates or comes back, only for a message sent to run
+    /// at once.
     Holds,
     /// A message its computer had but no agent got survives that computer's
     /// restart. Off, it is interrupted.
     Redelivery,
-    /// An interrupted message runs again by itself. Off, a person retries it.
+    /// An interrupted message runs again: by itself, and when a person asks. Off,
+    /// it is sent as a new message, and its files leave the server once the
+    /// agent has them.
     Retries,
     /// The server owns a conversation's settings: picks, their revision, and
     /// the computer kept up to date. Off, a message's access mode is the whole

@@ -374,6 +374,11 @@ pub(super) async fn fixture_as(
     );
     let (_, wrapped) = master.create_transcript_key(owner, WS).unwrap();
     let mut config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"rustCommandMailboxEnabled":true,"agent":"codex","agentConnectionId":"connection","agentConnectionOwnerId":owner,"rustRuntimeStorage":{"storageIncarnationId":DISK}});
+    let mut extra = extra;
+    // What the launch itself says, apart from the computer's settings.
+    let launch = extra
+        .as_object_mut()
+        .and_then(|extra| extra.remove("launchIntent"));
     for (key, value) in extra.as_object().into_iter().flatten() {
         config[key] = value.clone();
     }
@@ -396,6 +401,9 @@ pub(super) async fn fixture_as(
         .collect();
     let mut intent = intent;
     intent["attachments"] = json!(pending);
+    for (key, value) in launch.iter().filter_map(Value::as_object).flatten() {
+        intent[key] = value.clone();
+    }
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let plan = json!({
         "workspaceId":WS,"ownerId":owner,"projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:{owner}:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,
@@ -523,6 +531,9 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     assert!(!control.sweep_asset_releases_once(now).await.unwrap());
     assert_eq!(objects.keys(shared_id), 2);
     execute(&control, "run:b", &[Starting, Running], now).await;
+    assert_eq!(objects.keys(shared_id), 2, "run:b may have to run again");
+    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:b'").bind(WS).fetch_one(&application).await.unwrap();
+    report(&control, "run:b", &fingerprint, 3, Completed, now).await;
     assert_eq!(
         state(&application, &shared).await,
         ("released".into(), Some("delivered".into()))
@@ -546,8 +557,6 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         .await
         .unwrap_err();
     assert_eq!(error.code, "launch_asset_released");
-    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id='run:b'").bind(WS).fetch_one(&application).await.unwrap();
-    report(&control, "run:b", &fingerprint, 3, Completed, now).await;
 
     // Refused before fetching: the command fails while starting. The file is
     // kept (it may be sent again) and only expiry removes it.
@@ -645,6 +654,9 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     assert!(control.work_task_drain_for(WS, now).await.unwrap());
     let claimed: String = sqlx::query_scalar("SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='m:run:wait'").bind(WS).fetch_one(&application).await.unwrap();
     execute(&control, &claimed, &[Starting, Running], now).await;
+    assert_eq!(objects.keys(waiting_id), 2, "it may have to run again");
+    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(WS).bind(&claimed).fetch_one(&application).await.unwrap();
+    report(&control, &claimed, &fingerprint, 3, Completed, now).await;
     assert_eq!(
         state(&application, &waiting).await,
         ("released".into(), Some("delivered".into()))
@@ -654,8 +666,6 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
         0,
         "left object storage once delivered"
     );
-    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2").bind(WS).bind(&claimed).fetch_one(&application).await.unwrap();
-    report(&control, &claimed, &fingerprint, 3, Completed, now).await;
 
     // Abandoned chunk ciphertext does not linger in PostgreSQL.
     sqlx::query("INSERT INTO zuse_rust_launch_assets(workspace_id,asset_id,state,created_at,updated_at) VALUES($1,'asset_abandoned_upload_fixture','uploading',$2,$2)").bind(WS).bind(now).execute(&application).await.unwrap();
@@ -841,7 +851,7 @@ async fn fetch_direct(
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn direct_uploads_never_pass_file_bytes_through_the_server() {
-    use w::ExecutionState::{Running, Starting};
+    use w::ExecutionState::{Completed, Running, Starting};
     let fixture = fixture(&["shot"]).await;
     let (control, application, objects, now) = (
         fixture.control.clone(),
@@ -964,8 +974,8 @@ async fn direct_uploads_never_pass_file_bytes_through_the_server() {
         assert!(!row.contains("shot.txt"), "readable metadata in PostgreSQL");
     }
 
-    // Delivered: its parts leave object storage.
-    execute(&control, &launch, &[Starting, Running], now + 4).await;
+    // Done with: its parts leave object storage.
+    execute(&control, &launch, &[Starting, Running, Completed], now + 4).await;
     assert_eq!(
         state(&application, &committed["asset"]).await,
         ("released".into(), Some("delivered".into()))

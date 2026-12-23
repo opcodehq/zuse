@@ -412,6 +412,38 @@ async fn a_new_intern_takes_messages_before_its_computer_is_up(env: &Env<'_>) {
     );
 }
 
+/// Its computer went to sleep before it registered the conversation, and could
+/// not wake when the first message came.
+async fn a_new_intern_asleep_wakes_once_it_can(env: &Env<'_>) {
+    let id = "intern-new-asleep";
+    env.asleep(id, "quiesced").await;
+    enrolled(
+        env.owner,
+        id,
+        "paused",
+        "paused",
+        json!({
+            "computerPurpose": zuse_protocol::interns::COMPUTER_PURPOSE,
+            "zapperLaunch": {"zapperId": "sleeper"},
+        }),
+    )
+    .await;
+    let session = zuse_protocol::interns::first_coordinator_chat("sleeper");
+    let first = queued(&session, "asleep-first", w::WakePolicy::PreserveSleep);
+    let accepted = env.send(id, first, env.now).await.unwrap();
+    assert_eq!(accepted["wake"]["state"], "held");
+    env.drain(id, env.now + 1).await;
+    assert!(wakes(env.pool, id).await.is_empty());
+    sqlx::query("UPDATE zuse_rust_lifecycle_operations SET phase='paused' WHERE workspace_id=$1")
+        .bind(id)
+        .execute(env.owner)
+        .await
+        .unwrap();
+    env.drain(id, env.now + 60_000).await;
+    assert_eq!(wakes(env.pool, id).await.len(), 1);
+    assert_eq!(env.queue_state(id, "asleep-first").await, "queued");
+}
+
 pub(super) async fn exercise(
     control: &std::sync::Arc<RuntimeControl>,
     owner: &PgPool,
@@ -437,6 +469,7 @@ pub(super) async fn exercise(
         "intern-no-capacity",
         "intern-steer-late",
         "intern-new",
+        "intern-new-asleep",
     ] {
         computer(
             control,
@@ -477,5 +510,6 @@ pub(super) async fn exercise(
     case!(a_send_without_capacity_starts_no_computer);
     case!(a_steer_on_a_message_already_sent_is_answered);
     case!(a_new_intern_takes_messages_before_its_computer_is_up);
+    case!(a_new_intern_asleep_wakes_once_it_can);
     assert!(failed.is_empty(), "{failed:?}");
 }
