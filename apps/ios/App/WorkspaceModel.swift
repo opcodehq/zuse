@@ -2085,10 +2085,14 @@ private struct CloudLaunch {
         await settingsChange?.value
         let settings = await cloudSettings(of: session)
         guard generation == sessionGeneration else { return nil }
+        // An Intern takes what is said while it works into the turn it is on, whatever is
+        // picked: changed settings apply from its next turn. Any other chat's message waits.
+        let running = transcript.activeTurnID != nil
+        let steers = running && internKeepsChat(session.id, threadId: session.threadId)
         row = try OutboxRow(
           workspaceID: workspaceID, sessionID: session.id, text: text,
           attachments: submittedAttachments, settings: settings,
-          followUp: transcript.activeTurnID != nil)
+          followUp: running && !steers, steer: steers)
       } else {
         let input: JSONValue? =
           submittedAttachments.isEmpty

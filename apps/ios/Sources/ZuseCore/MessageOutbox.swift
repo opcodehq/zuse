@@ -11,7 +11,7 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
   public let text: String
   /// The composer's own references to its files, for giving the draft back.
   public let attachments: [JSONValue]
-  /// It waits for the turn before it rather than starting one.
+  /// It waits for the turn before it rather than starting one or joining the one that runs.
   public let followUp: Bool
   public let createdAt: Date
   /// Why the person took it back; the server is asked to cancel it rather than to take it.
@@ -28,7 +28,8 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
 
   public init(
     workspaceID: String, sessionID: String, text: String, attachments: [JSONValue] = [],
-    settings: JSONValue? = nil, followUp: Bool = false, messageID: String = UUID().uuidString
+    settings: JSONValue? = nil, followUp: Bool = false, steer: Bool = false,
+    messageID: String = UUID().uuidString
   ) throws {
     self.messageID = messageID
     self.workspaceID = workspaceID
@@ -39,7 +40,7 @@ public struct OutboxRow: Codable, Identifiable, Sendable, Equatable {
     createdAt = Date()
     body = try CloudMessages.submit(
       messageID: messageID, text: text, files: CloudMessages.files(attachments),
-      settings: settings, intent: followUp ? .queue : .run)
+      settings: settings, intent: steer ? .joinTurn : followUp ? .queue : .run)
   }
   /// A row that only asks the server to cancel a message it already has.
   public init(
