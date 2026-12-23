@@ -4096,8 +4096,11 @@ impl DocHost {
                 ));
             }
         }
-        if let Some(moved) = self.sessions().and_then(|s| s.chat_move(chat_id)) {
-            return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
+        if let Some(sessions) = self.sessions() {
+            sessions.require_not_removing(chat_id)?;
+            if let Some(moved) = sessions.chat_move(chat_id) {
+                return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
+            }
         }
         Ok(())
     }
@@ -7429,7 +7432,11 @@ impl DocHost {
             return;
         };
         if let Err(error) = project_actions
-            .prepare_worktree(Path::new(&spec.repo_path), Path::new(&worktree.path))
+            .prepare_worktree(
+                spec.space_id.as_deref(),
+                Path::new(&spec.repo_path),
+                Path::new(&worktree.path),
+            )
             .await
         {
             tracing::warn!(path = %worktree.path, %error, "worktree environment not prepared");

@@ -909,3 +909,117 @@ async fn a_send_during_a_mid_turn_steerable_turn_steers_it_immediately() {
     let _ = harness.finish.send(DoneStatus::Completed);
     core.shutdown().await;
 }
+
+/// A teardown action runs for a while after the agent was stopped and before
+/// the chat counts as archived. A row queued behind the stopped turn must not
+/// start a turn in the worktree meanwhile, nor get lost with one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_row_stays_held_while_an_archive_runs_its_teardown() {
+    use zuse_rpc::methods;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("file.txt"), "text\n").unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-m",
+            "init",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+    }
+    let (harness, prompts) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let core = assemble_at(&root.join("data"), harness);
+    core.workspace
+        .create_space(
+            "project",
+            &core.device_id,
+            &repo.to_string_lossy(),
+            None,
+            true,
+        )
+        .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    let call = async |method: &str, params| client.call(method, params).await.expect(method);
+    call(
+        methods::SET_WORKTREE_SETTINGS,
+        serde_json::json!({"useCustomDirectory": true, "customDirectory": root.join("worktrees")}),
+    )
+    .await;
+    call(
+        methods::UPSERT_PROJECT_ACTION,
+        serde_json::json!({"spaceId": "project", "action": {
+            "name": "Stop services",
+            "command": "touch \"$ZUSE_PROJECT_ROOT/started\"; sleep 2",
+            "icon": "configure", "runOnWorktreeCreate": false, "runOnWorktreeRemove": true,
+        }}),
+    )
+    .await;
+    let created = call(
+        methods::CREATE_WORKTREE,
+        serde_json::json!({"repoPath": repo, "branch": "HEAD", "spaceId": "project"}),
+    )
+    .await;
+    let worktree = created["worktree"]["path"]
+        .as_str()
+        .or(created["path"].as_str())
+        .expect("worktree path")
+        .to_owned();
+    call(
+        methods::MUTATE,
+        serde_json::json!({
+            "op": "createChat", "chatId": CHAT, "spaceId": "project", "cwd": worktree,
+            "config": {"harness": "mock", "sandbox": "workspace-write"},
+        }),
+    )
+    .await;
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .unwrap();
+    wait_for(|| prompts.lock().unwrap().len() == 1, "the turn to start").await;
+    core.doc_host
+        .queue_message(CHAT, "later", Vec::new())
+        .unwrap();
+
+    let archive = call(
+        methods::MUTATE,
+        serde_json::json!({"op": "setChatArchived", "chatId": CHAT, "archived": true}),
+    );
+    let during = async {
+        wait_for(|| repo.join("started").exists(), "the teardown to start").await;
+        // Long enough for the ended turn to wake the queue.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!core.workspace.chat(CHAT).unwrap().unwrap().archived);
+        assert_eq!(queue_texts(&core), vec!["later"]);
+        assert!(
+            core.doc_host
+                .queue_message(CHAT, "refused", Vec::new())
+                .is_err()
+        );
+    };
+    let (archived, ()) = tokio::join!(archive, during);
+    assert_eq!(archived["archive"]["storageReclaimed"], true);
+    assert!(archived["archive"]["teardown"]["error"].is_null());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*prompts.lock().unwrap(), vec!["opening"]);
+    assert_eq!(queue_texts(&core), vec!["later"]);
+    let doc = core.doc_host.open(CHAT).unwrap();
+    assert_eq!(doc.doc().queue_paused(), Some(true));
+    core.shutdown().await;
+}

@@ -18,9 +18,11 @@
 //! spawn failure, stream error, engine-restart recovery).
 
 mod handoff_fence;
+mod removal_fence;
 mod usage_resume;
 
 pub(crate) use handoff_fence::HandoffFence;
+pub(crate) use removal_fence::RemovalFence;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -382,6 +384,8 @@ struct Inner {
     /// wait until it finishes (see [`handoff_fence`]).
     handoff_fenced: Mutex<HashMap<String, usize>>,
     handoff_released: tokio::sync::Notify,
+    /// Chats whose worktree is being taken down (see [`removal_fence`]).
+    removing: Mutex<HashMap<String, usize>>,
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// The engine is shutting down: dying runs re-dispatch nothing.
@@ -669,6 +673,7 @@ impl SessionsEngine {
                 filesystem_admissions: Mutex::new(HashMap::new()),
                 handoff_fenced: Mutex::new(HashMap::new()),
                 handoff_released: tokio::sync::Notify::new(),
+                removing: Mutex::new(HashMap::new()),
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1105,6 +1110,7 @@ impl SessionsEngine {
                 ));
             }
         }
+        self.require_not_removing(chat_id)?;
         // One chat, one active location: a chat that moved away is inactive.
         if let Some(moved) = self.chat_move(chat_id) {
             return Err(EngineError::Other(moved_away(&moved)));

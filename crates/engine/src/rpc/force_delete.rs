@@ -1,5 +1,5 @@
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zuse_protocol::WorktreeTeardown;
 
 impl EngineRpc {
@@ -12,22 +12,43 @@ impl EngineRpc {
         let this = self.clone();
         let chat_id = chat_id.to_owned();
         tokio::spawn(async move {
-            let teardown = this
+            let (teardown, _fence) = this
                 .teardown_before_removal(&chat_id, Removal::Delete)
-                .await;
-            let worktree = this.workspace.chat(&chat_id).ok().flatten();
-            this.force_delete_chat_inner(&chat_id).await?;
-            // A folder that stayed belongs to another chat or to the user.
-            if let Some(cwd) = worktree.and_then(|chat| chat.cwd)
-                && !Path::new(&cwd).exists()
+                .await
+                .unzip();
+            let deleted = this.workspace.chat(&chat_id).ok().flatten();
+            let result = this.force_delete_chat_inner(&chat_id).await;
+            if let Err(mut error) = result {
+                if teardown.is_some() {
+                    note_teardown_ran(&mut error);
+                }
+                return Err(error);
+            }
+            if let Some(chat) = deleted
+                && let Some(cwd) = this.abandoned_worktree(&chat)
             {
-                this.release_worktree(cwd.into(), Removal::Delete, None)
-                    .await;
+                this.release_worktree(cwd, Removal::Delete, None).await;
             }
             Ok(teardown)
         })
         .await
         .map_err(|error| RpcError::Failed(format!("Delete interrupted: {error}")))?
+    }
+
+    /// The removed worktree of a deleted chat, once nothing can restore it.
+    fn abandoned_worktree(&self, deleted: &zuse_protocol::Chat) -> Option<PathBuf> {
+        let cwd = PathBuf::from(deleted.cwd.as_deref()?);
+        let shared = |chats: Vec<zuse_protocol::Chat>| {
+            chats
+                .iter()
+                .any(|row| row.device_id == deleted.device_id && row.cwd == deleted.cwd)
+        };
+        let abandoned = deleted.parent_chat_id.is_none()
+            && deleted.thread_id.is_none()
+            && !cwd.exists()
+            && !shared(self.workspace.read_chats().ok()?)
+            && self.archives.record(&cwd).ok()?.is_none();
+        abandoned.then_some(cwd)
     }
 
     async fn force_delete_chat_inner(&self, chat_id: &str) -> Result<(), RpcError> {

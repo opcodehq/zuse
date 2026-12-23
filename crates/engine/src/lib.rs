@@ -508,9 +508,15 @@ impl EngineCore {
             project_creation::ProjectCreationService::open(profile.store_root(), device_id.clone())
                 .map_err(EngineError::Other)?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
-        project_actions
-            .clone()
-            .reserve_for_existing_worktrees(archives::Archives::new(repos.data_dir()));
+        project_actions.clone().reserve_for_existing_worktrees(
+            archives::Archives::new(repos.data_dir()),
+            workspace
+                .read_spaces()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|space| space.device_id == device_id)
+                .collect(),
+        );
         doc_host.set_project_creation(project_creation.clone());
         boot.mark("automations_project_stores");
         let previews = zuse_preview::PreviewService::new(

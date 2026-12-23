@@ -85,7 +85,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
 use tokio::sync::watch;
-use worktree_environment::{Removal, chat_family};
+use worktree_environment::{Removal, chat_family, note_teardown_ran};
 
 use zuse_doc::{MessagePart, SessionCommandPayload};
 use zuse_protocol::chat_queue;
@@ -7062,9 +7062,16 @@ impl EngineRpc {
                     setup_error: None,
                 };
                 let environment = if created {
+                    let project = match &setup_space {
+                        Some((space, _)) => Some(space.id.clone()),
+                        None => self
+                            .project_at(std::path::Path::new(&p.repo_path))
+                            .map(|space| space.id),
+                    };
                     let prepared = self
                         .project_actions
                         .prepare_worktree(
+                            project.as_deref(),
                             std::path::Path::new(&p.repo_path),
                             std::path::Path::new(&outcome.worktree.path),
                         )
@@ -7129,31 +7136,9 @@ impl EngineRpc {
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
                 let worktree = std::path::PathBuf::from(&p.worktree_path);
-                let action = self
-                    .project_actions
-                    .teardown_action(std::path::Path::new(&p.repo_path))
-                    .filter(|_| worktree.exists());
-                let teardown = match action {
-                    Some(action) => Some(
-                        crate::project_actions::run_project_teardown(
-                            &self.terminals,
-                            &action,
-                            std::path::Path::new(&p.repo_path),
-                            &worktree,
-                            "",
-                        )
-                        .await,
-                    ),
-                    None => None,
-                };
-                self.repos
-                    .delete_worktree(
-                        std::path::Path::new(&p.repo_path),
-                        std::path::Path::new(&p.worktree_path),
-                    )
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                self.release_worktree(worktree, Removal::Delete, None).await;
+                let teardown = self
+                    .delete_worktree(std::path::Path::new(&p.repo_path), worktree)
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "ok": true, "teardown": teardown }))
             }
             methods::CHECK_CHAT_DIRECTORY => {
@@ -7233,8 +7218,10 @@ impl EngineRpc {
                                     .restore_worktree(repo, cwd, chat.branch.as_deref())
                                     .await
                                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                                if let Err(error) =
-                                    self.project_actions.prepare_worktree(repo, cwd).await
+                                if let Err(error) = self
+                                    .project_actions
+                                    .prepare_worktree(chat.space_id.as_deref(), repo, cwd)
+                                    .await
                                 {
                                     tracing::warn!(%error, "worktree environment not prepared");
                                 }
@@ -8326,10 +8313,13 @@ impl EngineRpc {
             .map(|chat| chat.thread_id().to_owned())
             .unwrap_or_else(|| chat_id.to_owned());
         tokio::spawn(async move {
-            let teardown = if archived {
-                this.teardown_before_removal(&chat, Removal::Archive).await
+            // The fence stays until the chat is archived, or is not.
+            let (teardown, _fence) = if archived {
+                this.teardown_before_removal(&chat, Removal::Archive)
+                    .await
+                    .unzip()
             } else {
-                None
+                (None, None)
             };
             let mut result = this.archive_chat_inner(&chat, archived).await;
             match &mut result {
@@ -8344,6 +8334,7 @@ impl EngineRpc {
                     outcome.teardown = teardown;
                 }
                 Ok(_) => this.ensure_chat_environment(&chat).await,
+                Err(error) if teardown.is_some() => note_teardown_ran(error),
                 Err(_) => {}
             }
             // Retained main/shared folders have no checkpoint phase write, but

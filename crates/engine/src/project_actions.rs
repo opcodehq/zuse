@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zuse_protocol::{
     ProjectAction, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot,
-    ProjectEnvironment, ProjectEnvironmentSettings, WorktreeEnvironment, WorktreeTeardown,
+    ProjectEnvironment, ProjectEnvironmentSettings, Space, WorktreeEnvironment, WorktreeTeardown,
 };
 
 use crate::terminals::CommandEnd;
@@ -194,17 +194,16 @@ impl ProjectActionsStore {
         Ok(snapshot_of(space_id, project_root, project))
     }
 
-    fn project_at(&self, project_root: &Path) -> Option<StoredProjectActions> {
-        lock(&self.inner.state)
-            .projects
-            .values()
-            .find(|project| project.is_for(project_root))
-            .cloned()
+    /// What is saved for one project. Never found by folder alone: a removed
+    /// project keeps its entry, and its folder may since have been added again.
+    fn saved(&self, space_id: Option<&str>, project_root: &Path) -> Option<StoredProjectActions> {
+        let project = lock(&self.inner.state).projects.get(space_id?).cloned()?;
+        project.is_for(project_root).then_some(project)
     }
 
-    fn environment_for(&self, project_root: &Path) -> ProjectEnvironment {
+    fn environment_for(&self, space_id: Option<&str>, project_root: &Path) -> ProjectEnvironment {
         let saved = self
-            .project_at(project_root)
+            .saved(space_id, project_root)
             .and_then(|project| project.environment);
         saved
             .or_else(|| read_project_file(project_root).environment)
@@ -215,10 +214,12 @@ impl ProjectActionsStore {
     /// Runs before its setup action and its first agent.
     pub async fn prepare_worktree(
         &self,
+        space_id: Option<&str>,
         project_root: &Path,
         worktree: &Path,
     ) -> Result<WorktreeEnvironment, EngineError> {
         self.on_environments(
+            space_id,
             project_root,
             worktree,
             |environments, project, worktree, settings| {
@@ -232,10 +233,12 @@ impl ProjectActionsStore {
     /// was restored, or created before worktrees had ports.
     pub async fn ensure_worktree(
         &self,
+        space_id: Option<&str>,
         project_root: &Path,
         worktree: &Path,
     ) -> Result<WorktreeEnvironment, EngineError> {
         self.on_environments(
+            space_id,
             project_root,
             worktree,
             |environments, project, worktree, settings| {
@@ -246,14 +249,20 @@ impl ProjectActionsStore {
     }
 
     /// Worktrees created before they had ports get theirs once, in the
-    /// background so start-up does not wait for it.
-    pub(crate) fn reserve_for_existing_worktrees(self, archives: crate::archives::Archives) {
+    /// background so start-up does not wait for it. `spaces` are this
+    /// computer's current projects.
+    pub(crate) fn reserve_for_existing_worktrees(
+        self,
+        archives: crate::archives::Archives,
+        spaces: Vec<Space>,
+    ) {
         tokio::task::spawn_blocking(move || {
             for (project, worktree) in archives.present_worktrees() {
                 if matches!(self.inner.environments.get(&worktree), Ok(Some(_))) {
                     continue;
                 }
-                let settings = self.environment_for(&project);
+                let space = space_at(&spaces, &project).map(|space| space.id.as_str());
+                let settings = self.environment_for(space, &project);
                 if let Err(error) = self
                     .inner
                     .environments
@@ -267,6 +276,7 @@ impl ProjectActionsStore {
 
     async fn on_environments(
         &self,
+        space_id: Option<&str>,
         project_root: &Path,
         worktree: &Path,
         work: impl FnOnce(
@@ -279,9 +289,10 @@ impl ProjectActionsStore {
         + 'static,
     ) -> Result<WorktreeEnvironment, EngineError> {
         let store = self.clone();
+        let space_id = space_id.map(str::to_owned);
         let (project_root, worktree) = (project_root.to_path_buf(), worktree.to_path_buf());
         tokio::task::spawn_blocking(move || {
-            let settings = store.environment_for(&project_root);
+            let settings = store.environment_for(space_id.as_deref(), &project_root);
             work(
                 &store.inner.environments,
                 &project_root,
@@ -298,8 +309,8 @@ impl ProjectActionsStore {
     }
 
     /// The action that runs before one of the project's worktrees is removed.
-    pub fn teardown_action(&self, project_root: &Path) -> Option<ProjectAction> {
-        self.project_at(project_root)?
+    pub fn teardown_action(&self, space_id: &str, project_root: &Path) -> Option<ProjectAction> {
+        self.saved(Some(space_id), project_root)?
             .actions
             .into_iter()
             .find(|action| action.run_on_worktree_remove)
@@ -625,7 +636,7 @@ async fn run_teardown_within(
     let result = terminals
         .run_to_end(
             owner,
-            &format!("{} (teardown)", action.name),
+            "Teardown",
             &root_string(worktree),
             &environment,
             &action.command,
@@ -636,14 +647,11 @@ async fn run_teardown_within(
         Ok((terminal, CommandEnd::Exited(0))) => (Some(terminal.id), None),
         Ok((terminal, CommandEnd::Exited(code))) => (
             Some(terminal.id),
-            Some(format!("it exited with status {code}")),
+            Some(format!("exited with status {code}")),
         ),
         Ok((terminal, CommandEnd::TimedOut)) => (
             Some(terminal.id),
-            Some(format!(
-                "it was stopped after {} seconds",
-                timeout.as_secs()
-            )),
+            Some(format!("stopped after {} seconds", timeout.as_secs())),
         ),
         Err(error) => (None, Some(error.to_string())),
     };
@@ -655,6 +663,15 @@ async fn run_teardown_within(
         error,
         terminal_id,
     }
+}
+
+/// The project at a folder, for callers that only know its path.
+pub(crate) fn space_at<'a>(spaces: &'a [Space], project_root: &Path) -> Option<&'a Space> {
+    let root = std::fs::canonicalize(project_root).ok();
+    spaces.iter().find(|space| {
+        Path::new(&space.path) == project_root
+            || (root.is_some() && std::fs::canonicalize(&space.path).ok() == root)
+    })
 }
 
 fn empty_file() -> ProjectActionsFile {

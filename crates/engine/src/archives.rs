@@ -1346,7 +1346,7 @@ mod tests {
             call(methods::MUTATE, json!({"op":"createChat","chatId":id,"spaceId":"project","cwd":f.checkout,"config":{"harness":"mock","sandbox":"workspace-write"}})).await;
         }
         core.project_actions
-            .ensure_worktree(&f.repo, &f.checkout)
+            .ensure_worktree(Some("project"), &f.repo, &f.checkout)
             .await
             .unwrap();
         let before = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
@@ -1377,7 +1377,7 @@ mod tests {
         );
         let terminals = call(methods::LIST_TERMINALS, json!({"chatId":"first"})).await;
         assert_eq!(terminals[0]["id"], teardown["terminalId"]);
-        assert_eq!(terminals[0]["title"], "Stop services (teardown)");
+        assert_eq!(terminals[0]["title"], "Teardown");
         let after = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
         assert_eq!(after["ports"], json!([]));
         assert_eq!(after["teardown"]["error"], teardown["error"]);
@@ -1389,6 +1389,142 @@ mod tests {
         .await;
         let restored = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
         assert_eq!(restored["ports"], before["ports"]);
+    }
+
+    /// A project whose teardown action adds a line to `ran` in its folder.
+    #[cfg(unix)]
+    async fn project_with_teardown(f: &Fixture) -> crate::EngineCore {
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&f.data).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let repo = f.repo.to_string_lossy();
+        core.workspace
+            .create_space("project", &core.device_id, &repo, None, true)
+            .unwrap();
+        core.project_actions
+            .upsert(
+                "project",
+                &f.repo,
+                None,
+                zuse_protocol::ProjectActionDraft {
+                    name: "Stop services".into(),
+                    command: "echo done >> \"$ZUSE_PROJECT_ROOT/ran\"".into(),
+                    icon: zuse_protocol::ProjectActionIcon::Configure,
+                    run_on_worktree_create: false,
+                    run_on_worktree_remove: true,
+                },
+            )
+            .unwrap();
+        core
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_archive_that_fails_after_its_teardown_says_the_teardown_ran() {
+        use serde_json::json;
+        use zuse_rpc::{RpcService, methods};
+        let f = Fixture::new().await;
+        std::fs::create_dir_all(f.checkout.join(".context")).unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(f.checkout.join(".context/app.sock")).unwrap();
+        let core = project_with_teardown(&f).await;
+        let rpc = core.rpc_service();
+        rpc.handle(methods::MUTATE, json!({"op":"createChat","chatId":"chat","spaceId":"project","cwd":f.checkout,"config":{"harness":"mock","sandbox":"workspace-write"}})).await.unwrap();
+        let error = rpc
+            .handle(
+                methods::MUTATE,
+                json!({"op":"setChatArchived","chatId":"chat","archived":true}),
+            )
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("Cannot preserve special file"), "{error}");
+        assert!(
+            error.contains("teardown action already ran. Run setup again"),
+            "{error}"
+        );
+        assert!(f.repo.join("ran").exists());
+        // The chat stays usable.
+        assert!(!core.workspace.chat("chat").unwrap().unwrap().archived);
+        core.sessions.require_not_removing("chat").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleting_by_path_tears_down_only_worktrees_zuse_created() {
+        use serde_json::json;
+        use zuse_rpc::{RpcReply, RpcService, methods};
+        let f = Fixture::new().await;
+        let core = project_with_teardown(&f).await;
+        let rpc = core.rpc_service();
+        let delete = async |path: &Path| {
+            let params = json!({"repoPath": f.repo, "worktreePath": path});
+            let Ok(RpcReply::Value(value)) = rpc.handle(methods::DELETE_WORKTREE, params).await
+            else {
+                panic!("expected one reply")
+            };
+            value
+        };
+        let elsewhere = f._temp.path().join("elsewhere");
+        let path = elsewhere.to_string_lossy();
+        text(&f.repo, &["worktree", "add", "--detach", &path])
+            .await
+            .unwrap();
+        assert!(delete(&elsewhere).await["teardown"].is_null());
+        assert!(!f.repo.join("ran").exists());
+
+        let terminal = core
+            .terminals
+            .open(&f.checkout.to_string_lossy(), 80, 24)
+            .unwrap();
+        let deleted = delete(&f.checkout).await;
+        assert_eq!(deleted["teardown"]["actionName"], "Stop services");
+        assert!(deleted["teardown"]["error"].is_null());
+        assert!(deleted["teardown"]["terminalId"].is_null());
+        assert!(f.repo.join("ran").exists());
+        assert!(!f.checkout.exists());
+        assert!(core.terminals.close(&terminal.id).is_err(), "still open");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_archived_worktree_keeps_its_record_until_its_last_chat_is_deleted() {
+        use serde_json::json;
+        use zuse_rpc::{RpcService, methods};
+        let f = Fixture::new().await;
+        let core = project_with_teardown(&f).await;
+        core.project_actions
+            .ensure_worktree(Some("project"), &f.repo, &f.checkout)
+            .await
+            .unwrap();
+        let rpc = core.rpc_service();
+        let mutate = async |params| {
+            rpc.handle(methods::MUTATE, params).await.unwrap();
+        };
+        for (id, parent) in [("first", None), ("second", None), ("side", Some("first"))] {
+            mutate(json!({"op":"createChat","chatId":id,"spaceId":"project","cwd":f.checkout,"parentChatId":parent,"config":{"harness":"mock","sandbox":"workspace-write"}})).await;
+        }
+        for id in ["second", "first"] {
+            mutate(json!({"op":"setChatArchived","chatId":id,"archived":true})).await;
+        }
+        assert!(!f.checkout.exists());
+        let record = || {
+            core.project_actions
+                .environments()
+                .get(&f.checkout)
+                .unwrap()
+        };
+        for id in ["side", "second"] {
+            mutate(json!({"op":"forceDeleteChat","chatId":id})).await;
+            assert!(record().unwrap().teardown.is_some(), "lost with {id}");
+        }
+        mutate(json!({"op":"forceDeleteChat","chatId":"first"})).await;
+        assert!(record().is_none());
     }
 
     #[tokio::test]
