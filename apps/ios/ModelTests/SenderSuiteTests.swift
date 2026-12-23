@@ -136,14 +136,26 @@ import ZuseCore
       run.environment = environment
       let output = Pipe()
       run.standardOutput = output
-      guard (try? run.run()) != nil else { return nil }
+      // Kept in a file, so that a long build error never fills a pipe nobody reads yet.
+      let errors = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "\(UUID().uuidString).log")
+      FileManager.default.createFile(atPath: errors.path, contents: nil)
+      defer { try? FileManager.default.removeItem(at: errors) }
+      run.standardError = try? FileHandle(forWritingTo: errors)
+      do { try run.run() } catch {
+        problem = "scripts/\(script) did not start: \(error)"
+        return nil
+      }
       let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
       run.waitUntilExit()
-      return run.terminationStatus == 0
-        ? text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+      guard run.terminationStatus == 0 else {
+        let said = (try? Data(contentsOf: errors)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        problem = "scripts/\(script) exited with \(run.terminationStatus): \(said.suffix(4000))"
+        return nil
+      }
+      return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     guard let contract = shell("contract.sh"), let binary = shell("fake-messages.sh") else {
-      problem = "scripts/fake-messages.sh could not build the fake server"
       return
     }
     let folder = URL(fileURLWithPath: contract).appendingPathComponent(
