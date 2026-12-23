@@ -484,6 +484,8 @@ struct StartRig {
     /// One permit lets one start report through.
     take_start: Arc<Semaphore>,
     server: tokio::task::JoinHandle<()>,
+    /// The computer's report loop, as it runs beside every turn.
+    reporting: tokio::task::JoinHandle<Result<()>>,
     _dir: tempfile::TempDir,
 }
 type StartAnswer = fn(&Value) -> (axum::http::StatusCode, Value);
@@ -555,6 +557,14 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
     });
     let (credentials, updates) = watch::channel(boot);
     std::mem::forget(credentials);
+    let reporting = tokio::spawn({
+        let (progress, authority, updates) = (progress.clone(), authority.clone(), updates.clone());
+        async move {
+            progress
+                .run(authority, updates, CancellationToken::new())
+                .await
+        }
+    });
     let executor = Arc::new(EngineExecutor {
         core: core.clone(),
         thread: "thread".into(),
@@ -570,6 +580,7 @@ async fn start_rig(answer: StartAnswer) -> StartRig {
         reports,
         take_start,
         server,
+        reporting,
         _dir: dir,
     }
 }
@@ -602,6 +613,7 @@ impl StartRig {
         reports.iter().filter(|r| r["state"] == "running").count()
     }
     async fn close(self) {
+        self.reporting.abort();
         self.server.abort();
         self.core.shutdown().await;
     }
@@ -617,7 +629,11 @@ async fn the_agent_is_not_launched_before_the_server_took_the_start() {
     let admitted = rig.admit();
     // The server has not answered: nothing launches, however long it takes.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(rig.launches(), 0, "launched before the server took the start");
+    assert_eq!(
+        rig.launches(),
+        0,
+        "launched before the server took the start"
+    );
     rig.until("the start is reported", |rig| rig.start_reports() >= 1)
         .await;
     assert!(!admitted.is_finished(), "the turn waits for the answer");
