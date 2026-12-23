@@ -44,7 +44,19 @@ object MessageCodes {
         )
 
     /** The held reasons that clear by themselves (class `waiting` of the same table): nothing for a person to do. */
-    val waiting: Set<String> = emptySet()
+    val waiting: Set<String> =
+        setOf(
+            "computer-asleep",
+            "computer-waking",
+            "computer-starting",
+            "computer-updating",
+            "agent-updating",
+            "computer-restarting",
+            "computer-recreating",
+            "turn-running",
+            "earlier-message",
+            "moving-to-another-computer",
+        )
 
     /** Shaped like a code: anything else is some error's text and is never shown as one. */
     fun valid(code: String): Boolean = code.length in 1..64 && code.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
