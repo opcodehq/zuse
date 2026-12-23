@@ -8169,6 +8169,147 @@ mod tests {
         assert!(delivered.try_recv().is_err());
     }
 
+    /// A runtime that says what it was started with and what it was steered,
+    /// and ends its turn when told to wrap up.
+    struct SettingsFixture {
+        seen: mpsc::UnboundedSender<String>,
+    }
+    #[async_trait::async_trait]
+    impl Harness for SettingsFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::Codex
+        }
+        fn display_name(&self) -> &str {
+            "Settings fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let model = request.model.clone().unwrap_or_default();
+            self.seen
+                .send(format!("run {model}: {}", request.prompt))
+                .unwrap();
+            let start = futures::stream::iter([Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Codex,
+                model,
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "live-thread".into(),
+                assistant_message_id: "assistant".into(),
+            })]);
+            let updates =
+                futures::stream::unfold(Some((controls, self.seen.clone())), |state| async move {
+                    let (mut controls, seen) = state?;
+                    let message = tokio::select! {
+                        _ = controls.interrupt.cancelled() => return None,
+                        message = controls.steering.recv() => message?,
+                    };
+                    seen.send(format!("steer: {}", message.prompt)).unwrap();
+                    if message.prompt == "wrap up" {
+                        let done = AgentEvent::Done {
+                            status: DoneStatus::Completed,
+                            result: None,
+                            error: None,
+                            session_id: None,
+                        };
+                        return Some((Ok(done), None));
+                    }
+                    let taken = AgentEvent::DeliveryAcknowledged {
+                        message_id: message.message_id.unwrap(),
+                    };
+                    Some((Ok(taken), Some((controls, seen))))
+                });
+            Ok(start.chain(updates).boxed())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_with_other_settings_joins_the_running_turn_and_the_next_turn_uses_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seen, mut said) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(SettingsFixture { seen }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Codex, None)
+                .unwrap();
+        let chat = "steer-other-settings";
+        async fn next(said: &mut mpsc::UnboundedReceiver<String>) -> String {
+            tokio::time::timeout(std::time::Duration::from_secs(5), said.recv())
+                .await
+                .expect("the runtime said nothing")
+                .unwrap()
+        }
+        let run_id = core
+            .sessions
+            .dispatch(chat, HarnessId::Codex, request(), Some("first".into()))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut said).await, "run grok-4.6: first");
+        assert!(core.sessions.turn_in_flight(chat));
+
+        // Another model and another reasoning level, while the turn runs.
+        let mut other = request();
+        other.prompt = "second".into();
+        other.model = Some("other-model".into());
+        other.reasoning = Some(zuse_protocol::ReasoningLevel::Low);
+        let joined = core
+            .sessions
+            .dispatch(chat, HarnessId::Codex, other, Some("second".into()))
+            .await
+            .unwrap();
+        // The turn in flight took it: the same run, never a new runtime.
+        assert_eq!(joined, run_id);
+        assert_eq!(next(&mut said).await, "steer: second");
+        // Its settings are the conversation's now.
+        let kept = core.sessions.last_request(chat).unwrap();
+        assert_eq!(kept.model.as_deref(), Some("other-model"));
+        assert_eq!(kept.reasoning, Some(zuse_protocol::ReasoningLevel::Low));
+
+        assert_eq!(
+            core.sessions
+                .steer(chat, "wrap up", Some("wrap".into()))
+                .await
+                .unwrap(),
+            SteerOutcome::Accepted
+        );
+        assert_eq!(next(&mut said).await, "steer: wrap up");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight(chat) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the turn never ended");
+
+        // The next turn starts with them.
+        let mut third = kept;
+        third.prompt = "third".into();
+        third.resume = None;
+        core.sessions
+            .dispatch(chat, HarnessId::Codex, third, Some("third".into()))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut said).await, "run other-model: third");
+        core.sessions.shutdown().await;
+    }
+
     struct ContinuityFixture {
         id: HarnessId,
         calls: tokio::sync::mpsc::UnboundedSender<(HarnessId, RunRequest)>,
