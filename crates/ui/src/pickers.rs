@@ -1879,8 +1879,13 @@ impl Pickers {
                 && let Ok(harness) =
                     HarnessId::try_from(intern.config.coordinator_model.harness.clone())
             {
+                // All of them the Intern's: this composer's last reasoning and
+                // options are another chat's.
+                let model = &intern.config.coordinator_model;
                 config.harness = Some(harness);
-                config.model = intern.config.coordinator_model.model.clone();
+                config.model = model.model.clone();
+                config.reasoning = None;
+                config.model_options = model.model_options.clone().unwrap_or_default();
             }
         }
         config

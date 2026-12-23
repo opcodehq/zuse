@@ -206,16 +206,16 @@ impl Composer {
             cx.notify();
             return true;
         }
-        let changed = self.pickers.read(cx).cloud_task_selection_changed();
         let target = send_plan::Target::CloudChat {
             limit: AttachmentLimit::new(task.attachment_limit),
             queue_keeps_choice: true,
-            steers_mid_turn: !changed,
         };
         let outgoing = Outgoing {
             text: &text,
             busy: queue,
-            steer: (steer || queue) && !changed,
+            // A message sent while a turn runs joins it, whatever settings
+            // it carries: they are the conversation's from the next turn.
+            steer: steer || queue,
             files: if alone { 0 } else { self.staged().len() },
             file_bytes: if alone {
                 0
@@ -321,10 +321,8 @@ impl Composer {
         // The chat's own settings are read from its computer: until they are
         // known here the message carries none, and the chat's apply.
         let settings = state.selected_chat_row().map(|_| {
-            self.pickers
-                .read(cx)
-                .resolved(cx)
-                .settings(crate::settings::current(cx).prompt_suggestions_enabled)
+            // A cloud computer makes no suggestions from this device's setting.
+            self.pickers.read(cx).resolved(cx).settings(false)
         });
         let message = Message {
             id: uuid::Uuid::new_v4().to_string(),

@@ -1605,25 +1605,15 @@ impl SessionsEngine {
     /// turn-boundary agent mid-turn. The agent reads it only after the turn,
     /// but a mailbox delivery writes the user message now — above the reply
     /// still streaming for the message before it. Such prompts belong in the
-    /// visible queue. `request` = a Run that may differ from the live config
-    /// (one the runtime adopts in place still lands in its mailbox; any other
-    /// config restarts the runtime instead, which is no hold).
-    pub fn defers_to_turn_end(
-        &self,
-        chat_id: &str,
-        request: Option<(HarnessId, &RunRequest)>,
-    ) -> bool {
+    /// visible queue, whatever settings they carry.
+    pub fn defers_to_turn_end(&self, chat_id: &str) -> bool {
         if !self.turn_in_flight(chat_id) {
             return false;
         }
-        let live = lock(&self.inner.runs).get(chat_id).map(|h| {
-            (
-                h.runtime_config.harness_id,
-                h.steerable
-                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r).is_some()),
-            )
-        });
-        live.is_some_and(|(harness, routable)| routable && !self.steers_mid_turn(harness))
+        let live = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| (h.runtime_config.harness_id, h.steerable));
+        live.is_some_and(|(harness, steerable)| steerable && !self.steers_mid_turn(harness))
     }
 
     /// Whether an accepted agent update gates the chat's live run, so a new
@@ -2061,6 +2051,10 @@ impl SessionsEngine {
                 h.run_id.clone(),
                 h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
                 h.runtime_config.route(harness_id, &request),
+                (
+                    h.runtime_config.harness_id,
+                    h.runtime_config.request.model.clone(),
+                ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
                 h.fork_history_sent.clone(),
@@ -2068,8 +2062,17 @@ impl SessionsEngine {
                 h.turn.clone(),
             )
         });
-        if let Some((run_id, steerable, route, steer_tx, ledger, history_sent, retiring, turn)) =
-            routed
+        if let Some((
+            run_id,
+            steerable,
+            route,
+            (live_harness, live_model),
+            steer_tx,
+            ledger,
+            history_sent,
+            retiring,
+            turn,
+        )) = routed
         {
             if idle {
                 // No prompt rides an idle start, so nothing could carry an
@@ -2084,9 +2087,19 @@ impl SessionsEngine {
             let mut bootstrap = None;
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
-            let accepted = if steerable && same_runtime {
+            // A message sent while a turn runs joins that turn as it is,
+            // whatever settings it carries: they are the conversation's from
+            // the next turn on. Replacing the runtime for them would kill the
+            // turn in flight.
+            let joins = !same_runtime && steerable && self.turn_in_flight(chat_id);
+            let (ran_on, ran_model) = if joins {
+                (live_harness, live_model)
+            } else {
+                (harness_id, request.model.clone())
+            };
+            let accepted = if steerable && (same_runtime || joins) {
                 bootstrap =
-                    self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent)?;
+                    self.warm_fork_history(chat_id, ran_on, &request.prompt, &history_sent)?;
                 self.note_turn_start(chat_id, &request.cwd).await;
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // Warm dispatch uses the same mailbox as explicit steering.
@@ -2095,10 +2108,10 @@ impl SessionsEngine {
                     // OpenCode must see the canonical selection before it
                     // decodes the provider command: a project-scoped command
                     // can disappear between composer discovery and delivery.
-                    prompt: if harness_id == HarnessId::Opencode {
+                    prompt: if ran_on == HarnessId::Opencode {
                         delivered.to_owned()
                     } else {
-                        zuse_protocol::invocation::harness_prompt(delivered, harness_id)
+                        zuse_protocol::invocation::harness_prompt(delivered, ran_on)
                     },
                     message_id: Some(user_id.clone()),
                     // Images ride the mailbox too: replacing the runtime just
@@ -2107,12 +2120,12 @@ impl SessionsEngine {
                     // Native deliveries carry their complete selection until
                     // consumption confirms it; multiple pending selections
                     // must not rely on a speculative live configuration.
-                    config: (reconfigure || harness_id == HarnessId::Zuse)
+                    config: (!joins && (reconfigure || harness_id == HarnessId::Zuse))
                         .then(|| Box::new(request.clone())),
                 };
                 publish_steer(
                     &self.inner.registry,
-                    harness_id,
+                    ran_on,
                     &steer_tx,
                     &ledger,
                     &retiring,
@@ -2128,7 +2141,7 @@ impl SessionsEngine {
                         request: Some(Box::new(request.clone())),
                     },
                     || {
-                        if harness_id == HarnessId::Zuse {
+                        if ran_on == HarnessId::Zuse {
                             self.set_status(chat_id, SessionStatus::Working, false);
                         }
                     },
@@ -2139,6 +2152,11 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                if joins {
+                    // The runtime keeps what it runs with; the next turn is
+                    // compared against that and starts with these.
+                    lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
+                }
                 if reconfigure && harness_id != HarnessId::Zuse {
                     // The runtime runs this configuration from now on: later
                     // sends compare against it, and a re-dispatch of an
@@ -2165,7 +2183,7 @@ impl SessionsEngine {
                 if let Some(source) = &turn_source {
                     handle.record_message_source(&user_id, source)?;
                 }
-                self.record_agent_context(chat_id, &user_id, harness_id, request.model.clone())?;
+                self.record_agent_context(chat_id, &user_id, ran_on, ran_model)?;
                 if user_id.starts_with("automation-message:") {
                     self.inner.publish(
                         chat_id,
@@ -2183,7 +2201,7 @@ impl SessionsEngine {
                     // impossible for an observer to hold [new message, old status]
                     // — that gap read as unseen-with-no-live-run = a phantom
                     // "completed" flash on every remote send (2026-07-31).
-                    if harness_id != HarnessId::Zuse {
+                    if ran_on != HarnessId::Zuse {
                         self.set_status(chat_id, SessionStatus::Working, false);
                     }
                     self.inner.note_message(chat_id, &request.prompt);
