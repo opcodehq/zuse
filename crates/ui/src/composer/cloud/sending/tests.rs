@@ -780,3 +780,56 @@ fn the_files_over_the_limit_are_the_ones_past_it() {
         .is_empty()
     );
 }
+
+/// Editing a waiting message of a cloud chat takes no lease: the save is one
+/// edit act that names the revision the message was read at, and a message
+/// that changed meanwhile brings the edit back.
+#[gpui::test]
+fn a_cloud_queue_edit_is_one_act_at_the_revision_it_was_read(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let edit = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+        chat.composer.update(cx, |c, cx| {
+            c.editing_queued = Some("row".into());
+            c.queue_edit_record = Some(crate::queue::CloudRow {
+                message: "message".into(),
+                input: serde_json::from_value(json!({"text":"old text","asGoal":true})).unwrap(),
+                kept: Vec::new(),
+            });
+            c.queue_edit_revision = Some(3);
+            c.queue_edit_chat_id = Some("session".into());
+            c.queue_edit_host_device_id = Some("cloud:task".into());
+            c.swap_in_queued_draft("old text".into(), Vec::new(), Vec::new(), cx);
+            c.input
+                .update(cx, |input, cx| input.set_text("new text", cx));
+            assert!(c.commit_queue_edit(cx));
+        });
+    };
+    edit(&chat, cx);
+    let asked: Vec<Value> = std::iter::from_fn(|| chat.next(cx)).collect();
+    let [act] = &asked[..] else {
+        panic!("one call, no lease: {asked:?}");
+    };
+    assert_eq!(act["method"], methods::ACT_ON_MESSAGE);
+    let params = &act["params"];
+    assert_eq!(params["messageId"], "message");
+    assert_eq!(params["act"]["verb"], "edit");
+    assert_eq!(params["act"]["revision"], 3);
+    assert_eq!(params["act"]["content"]["text"], "new text");
+    assert_eq!(params["act"]["content"]["asGoal"], true);
+    let receipt = json!({"messageId":"message","state":"accepted","attempt":1,"revision":4});
+    chat.answer(act, json!({ "receipt": receipt }), cx);
+    chat.composer.read_with(cx, |c, _| {
+        assert!(c.editing_queued.is_none() && c.failure.is_none());
+    });
+
+    // It changed on another device meanwhile: the edit is back, with why.
+    edit(&chat, cx);
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    let refusal = json!({"reason":"message-changed","code":"cloud_message_changed"});
+    chat.answer(&act, json!({ "refusal": refusal }), cx);
+    chat.composer.read_with(cx, |c, cx| {
+        assert_eq!(c.editing_queued.as_deref(), Some("row"));
+        assert_eq!(c.input.read(cx).text(), "new text");
+        assert!(c.failure.is_some());
+    });
+}
