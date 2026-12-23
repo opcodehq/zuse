@@ -33,7 +33,7 @@ pub(super) struct Hardware {
     /// What the next runtime launches end with; after them they succeed.
     launches: Mutex<VecDeque<(i32, &'static str)>>,
     /// Every launch ends like this, once the queue is empty.
-    broken: Mutex<Option<(i32, &'static str)>>,
+    pub broken: Mutex<Option<(i32, &'static str)>>,
     unpacked: AtomicBool,
 }
 impl Hardware {
