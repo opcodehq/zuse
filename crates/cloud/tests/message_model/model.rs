@@ -175,6 +175,8 @@ pub(super) struct Known {
     pub accepted: bool,
     /// A receipt said cancelled.
     pub cancelled: bool,
+    /// Its cancel came before the server saw the message: a tombstone.
+    pub tombstone: bool,
     /// Receipts of a person's Retry.
     pub retries_asked: i64,
     /// `(attempt, command)` of every turn the computer started for it.
@@ -196,6 +198,8 @@ pub(super) struct Did {
     pub retry: Option<String>,
     /// A person's Dismiss was answered.
     pub dismiss: Option<String>,
+    /// A cancel of this id was answered with a receipt.
+    pub cancel: Option<String>,
 }
 
 #[derive(Default)]
@@ -206,6 +210,9 @@ pub(super) struct Model {
     /// `(message, attempt)` of each command the computer was given.
     pub attempt_of: BTreeMap<String, (String, i64)>,
     pub plan: bool,
+    /// Answers the server took that no computer has been given yet: an
+    /// answer may start a sleeping computer, as a message may.
+    pub answers_owed: u32,
 }
 
 fn legal(from: S, to: S) -> bool {
@@ -291,6 +298,17 @@ impl Model {
         }
         for (id, now) in &after.messages {
             let submitted = did.submit.as_ref().filter(|(message, _)| message == id);
+            // The tombstone of a cancel that came before its message.
+            if !before.messages.contains_key(id)
+                && did.cancel.as_deref() == Some(id.as_str())
+                && now.state == S::Cancelled
+            {
+                let known = self.known.entry(id.clone()).or_default();
+                known.cancelled = true;
+                known.tombstone = true;
+                events.push(format!("cancelled message={id} attempt={} code=tombstone", now.attempt));
+                continue;
+            }
             let Some(known) = self.known.get_mut(id) else {
                 return Err(format!(
                     "I10: a record for {id}, which nobody sent through accept"
@@ -433,6 +451,10 @@ impl Model {
                 })
                 .map(|(id, _)| id)
                 .collect();
+            if waiting.is_empty() && self.answers_owed > 0 {
+                events.push(format!("wake_started wakes={} for an answer", after.wakes));
+                return Ok(events);
+            }
             if waiting.is_empty() {
                 return Err(
                     "I6: the server started the computer and no unstarted message of a person waits"

@@ -88,6 +88,32 @@ pub(super) enum Step {
     Tick(i64),
     PlanLost,
     PlanBack,
+    /// A person changes what a waiting message says.
+    Edit {
+        client: usize,
+        id: String,
+    },
+    /// A person moves a waiting message among the waiting.
+    Move {
+        client: usize,
+        id: String,
+        to: usize,
+    },
+    /// An act on a message: pressed on a stale view (the message has moved
+    /// on) or on an id the server never saw.
+    Press {
+        client: usize,
+        id: String,
+        verb: u8,
+    },
+    /// Uploads older than the server keeps an unsent file for.
+    Expire,
+    /// The running turn asks the person a question.
+    Ask(String),
+    /// The person answers the question that turn waits on.
+    Answer(String),
+    /// The sleeping computer is archived and restored: a new disk.
+    Replace,
 }
 
 pub(super) struct World<'a> {
@@ -110,6 +136,17 @@ pub(super) struct World<'a> {
     sleeps: u32,
     /// Each act as it first left its client: a resend carries the same bytes.
     acts: BTreeMap<String, wire::Request>,
+    /// Acts pressed so far: each has its own identity.
+    pressed: u32,
+    /// The clock passed the age at which today's server deletes a file.
+    pub expired: bool,
+    /// The disk the computer runs on, once it was replaced.
+    disk: Option<String>,
+    /// What the last step answered an act with, to be checked against the
+    /// stored facts around it.
+    answered: Option<(String, Act, Reply)>,
+    /// The server's answer to each answer a person gave, by its command.
+    pub answers: BTreeMap<String, Result<Value, String>>,
 }
 
 impl<'a> World<'a> {
@@ -155,6 +192,11 @@ impl<'a> World<'a> {
             budget: 3,
             sleeps: 0,
             acts: BTreeMap::new(),
+            pressed: 0,
+            expired: false,
+            disk: None,
+            answered: None,
+            answers: BTreeMap::new(),
         }
     }
 
@@ -239,6 +281,40 @@ impl<'a> World<'a> {
                         },
                     ));
                 }
+            }
+            if self.pressed < 12 {
+                for row in &client.outbox {
+                    let seen = self.last.messages.get(&row.id);
+                    if row.state == RowState::Sent
+                        && !row.cancelling
+                        && row.file.is_none()
+                        && seen.is_some_and(|seen| seen.state == S::Waiting)
+                    {
+                        steps.push((
+                            1,
+                            Step::Edit {
+                                client: c,
+                                id: row.id.clone(),
+                            },
+                        ));
+                        steps.push((
+                            1,
+                            Step::Move {
+                                client: c,
+                                id: row.id.clone(),
+                                to: 0,
+                            },
+                        ));
+                    }
+                }
+                steps.push((
+                    1,
+                    Step::Press {
+                        client: c,
+                        id: String::new(),
+                        verb: 0,
+                    },
+                ));
             }
             steps.push((1, Step::ClientCrash(c)));
             steps.push((1, Step::Switch(c)));
@@ -371,6 +447,9 @@ impl<'a> World<'a> {
         steps.push((3, Step::Tick(31_000)));
         steps.push((2, Step::Tick(301_000)));
         steps.push((1, Step::Tick(1_260_000)));
+        if !self.expired && self.last.files.values().any(|state| state == "ready") {
+            steps.push((1, Step::Expire));
+        }
         steps.push((
             1,
             if self.model.plan {
@@ -403,6 +482,29 @@ impl<'a> World<'a> {
                 queue: self.rng.percent(50),
             };
         }
+        if let Step::Move { client, id, .. } = &picked {
+            let (client, id) = (*client, id.clone());
+            picked = Step::Move {
+                client,
+                id,
+                to: self.rng.below(3),
+            };
+        }
+        if let Step::Press { client, .. } = &picked {
+            let client = *client;
+            // Half the time an id the server never saw, else any message.
+            let ids: Vec<String> = self.last.messages.keys().cloned().collect();
+            let id = if self.rng.percent(50) || ids.is_empty() {
+                format!("never-sent-{}", self.pressed)
+            } else {
+                ids[self.rng.below(ids.len())].clone()
+            };
+            picked = Step::Press {
+                client,
+                id,
+                verb: self.rng.below(4) as u8,
+            };
+        }
         picked
     }
 
@@ -423,15 +525,107 @@ impl<'a> World<'a> {
         for event in events {
             self.say("server", event);
         }
+        if let Some((message, act, reply)) = self.answered.take() {
+            invariants::act_answered(self, &self.last, &after, &message, &act, &reply)?;
+            self.applied(&after, &message, &act, &reply)?;
+        }
         invariants::files_kept(self, &after)?;
         self.last = after;
+        Ok(())
+    }
+
+    /// What an edit or a move that was answered with a receipt did to the
+    /// stored message, followed by the model.
+    fn applied(
+        &mut self,
+        after: &Snapshot,
+        message: &str,
+        act: &Act,
+        reply: &Reply,
+    ) -> Result<(), String> {
+        if !matches!(reply, Reply::Receipt(_)) {
+            return Ok(());
+        }
+        let Some(seen) = after.messages.get(message) else {
+            return Ok(());
+        };
+        match &act.verb {
+            Verb::Edit { content } => {
+                let stored =
+                    server::stored_input(&self.servers[0], self.ids(), &after.workspace, &seen.row)
+                        .map(|input| input.text);
+                let known = self.model.known.get_mut(message).unwrap();
+                if stored.as_deref() == Some(content.text.as_str()) {
+                    if seen.state != S::Waiting
+                        && self.last.messages.get(message).map(|was| was.state) != Some(S::Waiting)
+                    {
+                        return Err(format!(
+                            "acts: an edit changed {message}, which was {:?}: only a waiting message is edited",
+                            seen.state
+                        ));
+                    }
+                    known.text = content.text.clone();
+                } else if stored.as_deref() != Some(known.text.as_str()) && seen.state != S::Cancelled {
+                    return Err(format!(
+                        "acts: after an edit {message} says {stored:?}: neither what it said ({:?}) nor the edit ({:?})",
+                        known.text, content.text
+                    ));
+                }
+            }
+            Verb::Move { to_index } => {
+                // The waiting messages, in the model's order and the stored one.
+                let waiting: Vec<String> = self
+                    .model
+                    .order
+                    .iter()
+                    .filter(|id| {
+                        after
+                            .messages
+                            .get(*id)
+                            .is_some_and(|seen| seen.state == S::Waiting)
+                    })
+                    .cloned()
+                    .collect();
+                let mut stored = waiting.clone();
+                stored.sort_by_key(|id| after.messages[id].position);
+                if stored == waiting {
+                    // It no longer applied, or it moved to where it was.
+                    return Ok(());
+                }
+                let mut moved = waiting.clone();
+                moved.retain(|id| id != message);
+                if seen.state != S::Waiting
+                    || self.last.messages.get(message).map(|was| was.state) != Some(S::Waiting)
+                {
+                    return Err(format!(
+                        "acts: a move of {message}, which was not waiting, reordered the waiting messages to {stored:?}"
+                    ));
+                }
+                moved.insert((*to_index).min(moved.len()), message.to_owned());
+                if stored != moved {
+                    return Err(format!(
+                        "acts: {message} was moved to place {to_index} among {waiting:?}; the stored order is {stored:?}"
+                    ));
+                }
+                let mut next = moved.into_iter();
+                for slot in self.model.order.iter_mut() {
+                    if waiting.contains(slot) {
+                        *slot = next.next().unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
 
     async fn act(&mut self, step: Step) -> Result<Did, String> {
         let mut did = Did::default();
         let now = self.clock;
-        let ids = self.ids().clone();
+        let mut ids = self.ids().clone();
+        if let Some(disk) = &self.disk {
+            ids.disk = disk.clone();
+        }
         match step {
             Step::Compose {
                 client,
@@ -587,10 +781,11 @@ impl<'a> World<'a> {
                                 receipt.state == zuse_protocol::messages::MessageState::Cancelled;
                         }
                     }
-                    (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => match act.verb {
+                    (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => match &act.verb {
                         Verb::Retry => did.retry = Some(message.clone()),
                         Verb::Dismiss => did.dismiss = Some(message.clone()),
                         Verb::Cancel => {
+                            did.cancel = Some(message.clone());
                             if receipt.state == zuse_protocol::messages::MessageState::Cancelled {
                                 if let Some(known) = self.model.known.get_mut(message) {
                                     known.cancelled = true;
@@ -600,6 +795,9 @@ impl<'a> World<'a> {
                         _ => {}
                     },
                     _ => {}
+                }
+                if let Packet::Act { message, act, .. } = &packet {
+                    self.answered = Some((message.clone(), act.clone(), reply.clone()));
                 }
                 let text = match &reply {
                     Reply::Receipt(receipt) => format!(
@@ -698,6 +896,32 @@ impl<'a> World<'a> {
                     for lease in &leases {
                         let opened = server::open(&self.servers[0], &ids, lease).await;
                         let command = lease.command.command_id.clone();
+                        let (kind, request) = server::kind(&opened);
+                        if kind != "run" {
+                            // Not a turn: an answer or another control. The
+                            // computer takes it and says so at once.
+                            self.computer.controls.push(command.clone());
+                            self.model.answers_owed = self.model.answers_owed.saturating_sub(1);
+                            let acked = server::ack(
+                                &self.servers[1],
+                                &ids,
+                                &command,
+                                &lease.lease_token,
+                                &lease.command.fingerprint,
+                                now,
+                            )
+                            .await;
+                            let resumed = request
+                                .as_deref()
+                                .and_then(|request| self.computer.answered(request));
+                            self.say(
+                                "runtime",
+                                format!(
+                                    "control_delivered command={command} kind={kind} ack={acked:?} resumed={resumed:?}"
+                                ),
+                            );
+                            continue;
+                        }
                         self.computer.take(lease, &opened);
                         let owner: Option<(String, i32)> = sqlx::query_as("SELECT message_id,attempt FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND claimed_command_id=$2")
                             .bind(&ids.workspace).bind(&command).fetch_optional(&self.db.pool).await.unwrap();
@@ -902,6 +1126,149 @@ impl<'a> World<'a> {
                     lifecycle::renew(self.db, self.clock).await;
                 }
                 self.say("clock", format!("+{ms}ms"));
+            }
+            Step::Edit { client, id } => {
+                self.pressed += 1;
+                let revision = self
+                    .last
+                    .messages
+                    .get(&id)
+                    .and_then(|seen| seen.row["revision"].as_i64());
+                let text = format!("text of {id} (edit {})", self.pressed);
+                self.requests.push(Packet::Act {
+                    client,
+                    message: id.clone(),
+                    act: Act {
+                        verb: Verb::Edit {
+                            content: Box::new(zuse_protocol::messages::Content {
+                                text,
+                                ..Default::default()
+                            }),
+                        },
+                        revision,
+                    },
+                    key: format!("edit:{id}:{}", self.pressed),
+                });
+                self.say(
+                    &format!("client-{client}"),
+                    format!("edit_asked message={id} revision={revision:?}"),
+                );
+            }
+            Step::Move { client, id, to } => {
+                self.pressed += 1;
+                let revision = self
+                    .last
+                    .messages
+                    .get(&id)
+                    .and_then(|seen| seen.row["revision"].as_i64());
+                self.requests.push(Packet::Act {
+                    client,
+                    message: id.clone(),
+                    act: Act {
+                        verb: Verb::Move { to_index: to },
+                        revision,
+                    },
+                    key: format!("move:{id}:{}", self.pressed),
+                });
+                self.say(
+                    &format!("client-{client}"),
+                    format!("move_asked message={id} to={to} revision={revision:?}"),
+                );
+            }
+            Step::Press { client, id, verb } => {
+                self.pressed += 1;
+                let revision = self
+                    .last
+                    .messages
+                    .get(&id)
+                    .and_then(|seen| seen.row["revision"].as_i64());
+                // An edit says nothing of files: only for a message without.
+                let filed = self
+                    .model
+                    .known
+                    .get(&id)
+                    .is_some_and(|known| known.file.is_some());
+                let (name, verb) = match verb {
+                    0 => ("retry", Verb::Retry),
+                    3 if filed => ("dismiss", Verb::Dismiss),
+                    1 => ("dismiss", Verb::Dismiss),
+                    2 => ("move", Verb::Move { to_index: 0 }),
+                    _ => (
+                        "edit",
+                        Verb::Edit {
+                            content: Box::new(zuse_protocol::messages::Content {
+                                text: format!("text of {id} (edit {})", self.pressed),
+                                ..Default::default()
+                            }),
+                        },
+                    ),
+                };
+                self.requests.push(Packet::Act {
+                    client,
+                    message: id.clone(),
+                    act: Act {
+                        verb,
+                        revision: revision.or(Some(1)),
+                    },
+                    key: format!("{name}:{id}:press{}", self.pressed),
+                });
+                self.say(
+                    &format!("client-{client}"),
+                    format!("{name}_pressed message={id}"),
+                );
+            }
+            Step::Expire => {
+                self.clock += crate::runtime::assets::UNDELIVERED_ASSET_TTL_MS + 1_000;
+                self.expired = true;
+                if self.computer.alive && self.machine() == Machine::Up {
+                    lifecycle::renew(self.db, self.clock).await;
+                }
+                self.say("clock", "+7 days: unsent uploads are past their age".into());
+            }
+            Step::Ask(command) => {
+                let request = self.computer.ask(&command);
+                let (message, attempt) = self.model.attempt_of[&command].clone();
+                self.model
+                    .known
+                    .get_mut(&message)
+                    .unwrap()
+                    .acted
+                    .insert(attempt);
+                self.say(
+                    "runtime",
+                    format!("waiting_input message={message} attempt={attempt} request={request}"),
+                );
+            }
+            Step::Answer(command) => {
+                let key = format!("answer:{command}:{}", self.answers.len() + 1);
+                let said =
+                    server::answer(&self.servers[0], &ids, &key, &format!("ask:{command}"), now)
+                        .await;
+                if said.is_ok() {
+                    self.model.answers_owed += 1;
+                }
+                self.say(
+                    "api-0",
+                    format!(
+                        "handled answer {key} -> {}",
+                        match &said {
+                            Ok(_) => "accepted".to_owned(),
+                            Err(code) => format!("refused code={code}"),
+                        }
+                    ),
+                );
+                self.answers.insert(key, said);
+            }
+            Step::Replace => {
+                let disk = format!("{}:restored", self.db.ids.disk);
+                let generation =
+                    lifecycle::replace(self.db, &disk, self.computer.old, now).await;
+                self.disk = Some(disk.clone());
+                self.computer.replace(generation);
+                self.say(
+                    "lifecycle",
+                    format!("archived and restored: disk={disk} generation={generation}"),
+                );
             }
             Step::PlanLost => {
                 self.db.plan(false).await;

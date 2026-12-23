@@ -41,6 +41,8 @@ pub(super) struct Turn {
     pub phase: Phase,
     pub acked: bool,
     pub revision: i64,
+    /// The question its turn waits on, by the request's id.
+    pub asking: Option<String>,
 }
 
 #[derive(Clone)]
@@ -60,6 +62,9 @@ pub(super) struct Computer {
     pub generation: i64,
     pub journal: BTreeMap<String, Turn>,
     pub outbox: VecDeque<Report>,
+    /// Every command that is not a turn (an answer, a Stop), once per time
+    /// it was handed to this computer.
+    pub controls: Vec<String>,
 }
 
 impl Computer {
@@ -70,6 +75,7 @@ impl Computer {
             generation: 1,
             journal: BTreeMap::new(),
             outbox: VecDeque::new(),
+            controls: vec![],
         }
     }
 
@@ -107,6 +113,7 @@ impl Computer {
                 phase: Phase::Leased,
                 acked: false,
                 revision: 0,
+                asking: None,
             },
         );
     }
@@ -166,6 +173,39 @@ impl Computer {
         self.journal.get_mut(command).unwrap().phase = to;
     }
 
+    /// The running turn asks the person a question and waits. A question is
+    /// output: the turn has acted. Returns the request's id.
+    pub(super) fn ask(&mut self, command: &str) -> String {
+        let request = format!("ask:{command}");
+        self.append(command, E::WaitingInput, None, Some(true));
+        let turn = self.journal.get_mut(command).unwrap();
+        turn.phase = Phase::Acted;
+        turn.asking = Some(request.clone());
+        request
+    }
+
+    /// The answer to `request` arrived: its turn runs on. Returns the turn.
+    pub(super) fn answered(&mut self, request: &str) -> Option<String> {
+        let command = self
+            .journal
+            .values()
+            .find(|turn| turn.asking.as_deref() == Some(request) && turn.phase == Phase::Acted)?
+            .command
+            .clone();
+        self.journal.get_mut(&command).unwrap().asking = None;
+        self.append(&command, E::Running, None, Some(true));
+        Some(command)
+    }
+
+    /// The computer comes back on another disk (archived, then restored):
+    /// nothing of what it had is there.
+    pub(super) fn replace(&mut self, generation: i64) {
+        self.alive = true;
+        self.generation = generation;
+        self.journal.clear();
+        self.outbox.clear();
+    }
+
     pub(super) fn kill(&mut self) {
         self.alive = false;
     }
@@ -184,6 +224,11 @@ impl Computer {
                 Phase::Leased => {
                     self.journal.remove(&command);
                     said.push(format!("{command}: forgotten, never taken"));
+                }
+                // A turn that waits for an answer is carried by a runtime
+                // that keeps its messages: it still waits.
+                Phase::Acted if !self.old && self.journal[&command].asking.is_some() => {
+                    said.push(format!("{command}: carried, still asking"));
                 }
                 Phase::Running | Phase::Acted => {
                     self.append(

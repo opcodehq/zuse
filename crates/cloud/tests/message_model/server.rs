@@ -124,6 +124,27 @@ pub(super) async fn act(
         Verb::Dismiss => wire::Action::Dismiss {
             message_id: message.into(),
         },
+        // Today's requests for a waiting message name the row's revision.
+        Verb::Edit { content } => {
+            // An edit replaces what the message says and nothing else: it
+            // keeps the settings it was sent with.
+            let stored: Option<(Value, Value)> = sqlx::query_as("SELECT to_jsonb(w),to_jsonb(q) FROM zuse_rust_task_command_queue q JOIN api_cloud_workspaces w USING(workspace_id) WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.message_id=$3")
+                .bind(&ids.workspace).bind(&ids.session).bind(message).fetch_optional(&control.pool).await.unwrap();
+            let settings = stored
+                .and_then(|(workspace, row)| stored_input(control, ids, &workspace, &row))
+                .and_then(|input| input.run_selection);
+            wire::Action::Edit {
+                queue_id: message.into(),
+                revision: act.revision.unwrap_or(0),
+                input: (**content).clone().into_input(settings),
+                lease_id: None,
+            }
+        }
+        Verb::Move { to_index } => wire::Action::Move {
+            queue_id: message.into(),
+            revision: act.revision.unwrap_or(0),
+            to_index: *to_index,
+        },
         other => return Reply::None(format!("the model does not send {other:?}")),
     };
     let request = wire::Request {
@@ -138,6 +159,71 @@ pub(super) async fn act(
             .task_command_submit(&ids.workspace, &ids.access(), request, now)
             .await,
     )
+}
+
+/// A person answers the question a turn waits on. An answer may start a
+/// sleeping computer. Returns the server's acceptance, or its code.
+pub(super) async fn answer(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    key: &str,
+    request: &str,
+    now: i64,
+) -> Result<Value, String> {
+    let request = wire::Request {
+        command_id: key.into(),
+        session_id: ids.session.clone(),
+        wake: wire::WakePolicy::ExplicitResume,
+        action: wire::Action::Submit {
+            message_id: format!("answer:{key}"),
+            payload: zuse_protocol::session_commands::SessionCommandPayload::RespondInput {
+                request_id: request.into(),
+                answers: vec![],
+            },
+            attachments: vec![],
+            based_on: None,
+        },
+    };
+    control
+        .task_command_submit(&ids.workspace, &ids.access(), request, now)
+        .await
+        .map_err(|error| error.code.to_owned())
+}
+
+/// What a leased command is: `run` for a turn, else the control's name, and
+/// the request an answer answers.
+pub(super) fn kind(opened: &Value) -> (String, Option<String>) {
+    (
+        opened["payload"]["kind"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned(),
+        opened["payload"]["requestId"].as_str().map(str::to_owned),
+    )
+}
+
+/// How a command stands in the computer's mailbox.
+pub(super) async fn command_state(control: &RuntimeControl, ids: &db::Ids, command: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
+        .bind(&ids.workspace)
+        .bind(command)
+        .fetch_optional(&control.pool)
+        .await
+        .unwrap()
+}
+
+/// The contract's records read. `since` and `ids` are the plan's; today only
+/// the plain read exists.
+pub(super) async fn read(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    since: Option<i64>,
+    wanted: &[String],
+) -> Result<Vec<MessageRecord>, String> {
+    if since.is_none() && wanted.is_empty() {
+        return records(control, ids, &[]).await;
+    }
+    Err("the records read with `since` and `ids` is not built".into())
 }
 
 /// Every record a reader can reach for these ids, however old. Today one

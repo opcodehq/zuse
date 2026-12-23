@@ -141,3 +141,18 @@ pub(super) async fn wakes(db: &db::Db) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1 AND action='resume'")
         .bind(&db.ids.workspace).fetch_one(&db.pool).await.unwrap()
 }
+
+/// The computer was archived while it slept and is restored: it is up on a
+/// new disk, as a new runtime generation. Returns that generation.
+pub(super) async fn replace(db: &db::Db, disk: &str, old_runtime: bool, now: i64) -> i64 {
+    let row = db.workspace().await;
+    let generation = row["request_config"]["runtimeGeneration"]
+        .as_i64()
+        .unwrap_or(1)
+        + 1;
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online',status_code='ready',request_config=jsonb_set(jsonb_set(request_config,'{rustRuntimeStorage,storageIncarnationId}',to_jsonb($2::text)),'{rustStorageEnrollment,storageIncarnationId}',to_jsonb($2::text)),revision=revision+1 WHERE workspace_id=$1")
+        .bind(&db.ids.workspace).bind(disk).execute(&db.pool).await.unwrap();
+    bootstrap(db, generation, old_runtime).await;
+    renew(db, now).await;
+    generation
+}

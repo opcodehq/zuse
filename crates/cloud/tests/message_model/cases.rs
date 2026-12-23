@@ -1,7 +1,11 @@
 //! Named fixed cases beside the seeds: one script each, checked after every
 //! step like any run and brought to rest at the end.
 use super::*;
+use client::{Packet, RowState};
 use computer::Phase;
+use lifecycle::Machine;
+use server::Reply;
+use zuse_protocol::messages::{MessageState, RefusalReason};
 use model::S;
 use world::{Step, World};
 
@@ -28,8 +32,27 @@ macro_rules! case {
                 Err(violation) => Some(format!("{}{}", world.report(violation), world.facts().await)),
             };
             db.close().await;
-            if let Some(report) = report {
-                panic!("{report}");
+            match (gaps::pending(stringify!($name)), report) {
+                (None, None) => {}
+                (None, Some(report)) => panic!("{report}"),
+                (Some((finding, words)), Some(report)) if report.contains(words) => {
+                    let said = report
+                        .lines()
+                        .find(|line| line.contains(words))
+                        .unwrap_or_default();
+                    println!(
+                        "PENDING {}: still fails as reported in {finding}: {said}",
+                        stringify!($name)
+                    );
+                }
+                (Some((finding, words)), Some(report)) => panic!(
+                    "{} is pending for {finding} and fails another way (its failure does not say {words:?}):\n{report}",
+                    stringify!($name)
+                ),
+                (Some((finding, _)), None) => panic!(
+                    "{} passes now: {finding} is fixed. Remove its line from gaps::PENDING.",
+                    stringify!($name)
+                ),
             }
         }
     };
@@ -284,4 +307,800 @@ case!(flow_18_old_runtime, old = true, |world| {
         "M2 to finish",
     )?;
     expect(world, !world.last.busy(), "the conversation to be idle")?;
+});
+
+/// The newest request reaches server 0 and its answer reaches the client.
+async fn deliver(world: &mut World<'_>) -> Result<Reply, String> {
+    let packet = world.requests.len() - 1;
+    world
+        .step(Step::Handle {
+            packet,
+            server: 0,
+            answer: true,
+        })
+        .await?;
+    let reply = world.replies.last().unwrap().reply.clone();
+    world.step(Step::Hear(world.replies.len() - 1)).await?;
+    Ok(reply)
+}
+
+/// The client asks to cancel `id` and hears the answer.
+async fn cancel(world: &mut World<'_>, client: usize, id: &str) -> Result<Reply, String> {
+    world
+        .step(Step::Cancel {
+            client,
+            id: id.into(),
+        })
+        .await?;
+    world.step(Step::Send { client }).await?;
+    deliver(world).await
+}
+
+/// An act pressed on any id: 0 retry, 1 dismiss, 2 move to the front, 3 edit.
+async fn press(world: &mut World<'_>, client: usize, id: &str, verb: u8) -> Result<Reply, String> {
+    world
+        .step(Step::Press {
+            client,
+            id: id.into(),
+            verb,
+        })
+        .await?;
+    deliver(world).await
+}
+
+fn receipt(reply: &Reply) -> Option<MessageState> {
+    match reply {
+        Reply::Receipt(receipt) => Some(receipt.state),
+        _ => None,
+    }
+}
+
+fn said(reply: &Reply) -> String {
+    match reply {
+        Reply::Receipt(receipt) => format!("a receipt, {:?}", receipt.state),
+        Reply::Refused(refusal) => format!("a refusal, {:?} ({})", refusal.reason, refusal.code),
+        Reply::None(why) => format!("no answer ({why})"),
+    }
+}
+
+fn machine(world: &World<'_>) -> Machine {
+    lifecycle::machine(&world.last.workspace)
+}
+
+/// The bytes the client froze for `id`.
+fn frozen(world: &World<'_>, client: usize, id: &str) -> zuse_protocol::messages::Submit {
+    world.clients[client]
+        .outbox
+        .iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.frozen.clone())
+        .expect("a frozen request")
+}
+
+// ------------------------------------------------- one case per known bug
+
+// Double send: the request is duplicated on the way, one server commits and
+// dies before it answers, the client sends the same bytes again. One record,
+// one turn.
+case!(bug_double_send, old = false, |world| {
+    launch_done(world).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: false,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let id = world.clients[0].outbox.last().unwrap().id.clone();
+    world.step(Step::Send { client: 0 }).await?;
+    world.step(Step::DuplicateRequest(0)).await?;
+    world
+        .step(Step::Handle {
+            packet: 0,
+            server: 0,
+            answer: false,
+        })
+        .await?;
+    world
+        .step(Step::Handle {
+            packet: 0,
+            server: 1,
+            answer: true,
+        })
+        .await?;
+    world.step(Step::Send { client: 0 }).await?;
+    world
+        .step(Step::Handle {
+            packet: 0,
+            server: 0,
+            answer: true,
+        })
+        .await?;
+    while !world.replies.is_empty() {
+        world.step(Step::Hear(0)).await?;
+    }
+    expect(
+        world,
+        world.clients[0].outbox[0].state == RowState::Sent,
+        "the row to be sent",
+    )?;
+    bring(world, &id, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &id) == Some(S::Finished),
+        "the message to finish",
+    )?;
+    expect(
+        world,
+        world.model.known[&id].starts.len() == 1,
+        "one turn for a message sent three times",
+    )?;
+});
+
+// The app dies while a file uploads. The row was saved first: after a
+// restart the upload is done again and the message goes out once.
+case!(bug_crash_mid_upload, old = false, |world| {
+    launch_done(world).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: true,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let id = world.clients[0].outbox.last().unwrap().id.clone();
+    world
+        .step(Step::Upload {
+            client: 0,
+            commit: false,
+        })
+        .await?;
+    world.step(Step::ClientCrash(0)).await?;
+    world.step(Step::ClientStart(0)).await?;
+    expect(
+        world,
+        world.clients[0].head().is_some_and(|row| row.id == id),
+        "the message to be in the outbox after the crash",
+    )?;
+    world
+        .step(Step::Upload {
+            client: 0,
+            commit: true,
+        })
+        .await?;
+    world.step(Step::Send { client: 0 }).await?;
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply).is_some(),
+        &format!("a receipt for the message; it was answered {}", said(&reply)),
+    )?;
+    bring(world, &id, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &id) == Some(S::Finished),
+        "the message to finish",
+    )?;
+});
+
+// The person goes to another workspace while a message is on its way. It is
+// sent from the outbox all the same, and one that comes back (cancelled) is
+// a draft only once its composer is open again: nothing is lost in between.
+case!(bug_workspace_switch_mid_send, old = false, |world| {
+    launch_done(world).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: true,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let m1 = world.clients[0].outbox.last().unwrap().id.clone();
+    world.step(Step::Switch(0)).await?;
+    world
+        .step(Step::Upload {
+            client: 0,
+            commit: true,
+        })
+        .await?;
+    world.step(Step::Send { client: 0 }).await?;
+    deliver(world).await?;
+    expect(
+        world,
+        state(world, &m1).is_some(),
+        "the message to be sent while its composer is closed",
+    )?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: false,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let m2 = world.clients[0].outbox.last().unwrap().id.clone();
+    world.step(Step::Send { client: 0 }).await?;
+    deliver(world).await?;
+    let reply = cancel(world, 0, &m2).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Cancelled),
+        &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+    )?;
+    world.step(Step::Acknowledge(0)).await?;
+    expect(
+        world,
+        world.clients[0].outbox[1].state == RowState::Cancelled,
+        "the cancelled message to stay in the outbox while its composer is closed",
+    )?;
+    world.step(Step::Switch(0)).await?;
+    world.step(Step::Acknowledge(0)).await?;
+    expect(
+        world,
+        world.clients[0].outbox[1].state == RowState::Draft,
+        "the cancelled message to be a draft once the person is back",
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+});
+
+// A failed message shows Retry and keeps its file; the next message runs
+// past it; Retry runs it again with the file. Nothing is wedged.
+case!(bug_retry_needing_files, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, true).await?;
+    let command = bring(world, &m1, Phase::Running).await?;
+    world
+        .step(Step::End {
+            command,
+            failed: true,
+        })
+        .await?;
+    reports(world).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Failed) && world.last.messages[&m1].notice,
+        "M1 failed and showing Retry",
+    )?;
+    world.step(Step::Sweep(0)).await?;
+    let file = world.model.known[&m1].file.clone().unwrap();
+    expect(
+        world,
+        world.objects.holds(&file),
+        "M1's file to be kept while Retry shows",
+    )?;
+    let m2 = send(world, 1, false).await?;
+    bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to run past the failed message",
+    )?;
+    world
+        .step(Step::Retry {
+            client: 0,
+            id: m1.clone(),
+        })
+        .await?;
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply).is_some() && attempt(world, &m1) == 2,
+        &format!("Retry to make attempt 2; the answer was {}", said(&reply)),
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished),
+        "M1 to finish on its second attempt, with its file",
+    )?;
+});
+
+// A new Intern's first message on a computer that went to sleep before it
+// ran: the server starts the computer for it.
+case!(bug_new_intern_left_asleep, old = false, |world| {
+    world.step(Step::Sleep).await?;
+    world.step(Step::Drain(0)).await?;
+    expect(
+        world,
+        machine(world) == Machine::Waking,
+        &format!(
+            "the server to start the sleeping computer for the first message; the computer is {:?}",
+            machine(world)
+        ),
+    )?;
+    world.step(Step::WakeDone { ok: true }).await?;
+    launch_done(world).await?;
+    let launch = world.db.ids.launch_message();
+    expect(
+        world,
+        state(world, &launch) == Some(S::Finished),
+        "the first message to finish",
+    )?;
+});
+
+// The runtime is killed mid-turn and never comes back. The turn ends, the
+// conversation is idle, and the next message starts the computer and runs.
+case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Acted).await?;
+    let m2 = send(world, 1, false).await?;
+    world.step(Step::Kill).await?;
+    world
+        .step(Step::Tick(db::CREDENTIAL_MS + 181_000))
+        .await?;
+    world.step(Step::Backstop(0)).await?;
+    if machine(world) == Machine::Pausing {
+        world.step(Step::PauseDone).await?;
+    }
+    expect(
+        world,
+        matches!(state(world, &m1), Some(S::Interrupted | S::Failed)),
+        &format!(
+            "the turn of the dead runtime to end; M1 is {:?}",
+            state(world, &m1)
+        ),
+    )?;
+    expect(
+        world,
+        !world.last.messages[&m1].state.attempt_open(),
+        "the conversation not to read busy",
+    )?;
+    for _ in 0..3 {
+        world.step(Step::Drain(0)).await?;
+        if machine(world) == Machine::Waking {
+            world.step(Step::WakeDone { ok: true }).await?;
+        }
+    }
+    bring(world, &m2, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m2) == Some(S::Finished),
+        "M2 to finish",
+    )?;
+});
+
+// A turn waits for an answer; its computer is archived while asleep and
+// restored on a new disk. The turn ends, nothing is held for review, the
+// next message runs, and a late answer to the lost question blocks nothing.
+case!(
+    waiting_input_turn_on_a_replaced_computer_ends_and_blocks_nothing,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let command = bring(world, &m1, Phase::Running).await?;
+        world.step(Step::Ask(command.clone())).await?;
+        reports(world).await?;
+        world.step(Step::Sleep).await?;
+        world.step(Step::Replace).await?;
+        world.step(Step::Lease).await?;
+        world.step(Step::Lease).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Interrupted) && attempt(world, &m1) == 1,
+            &format!(
+                "the waiting turn to end interrupted with its computer, not to run again by itself; M1 is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        let m2 = send(world, 1, false).await?;
+        expect(
+            world,
+            world.last.messages[&m2].held.is_none(),
+            &format!(
+                "the next message not to be held; it is held for {:?}",
+                world.last.messages[&m2].held
+            ),
+        )?;
+        bring(world, &m2, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m2) == Some(S::Finished),
+            "the next message to finish",
+        )?;
+        world.step(Step::Answer(command)).await?;
+        let m3 = send(world, 0, false).await?;
+        bring(world, &m3, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m3) == Some(S::Finished),
+            "a message after the late answer to finish",
+        )?;
+    }
+);
+
+// The agent asks, the computer goes to sleep, the person answers. The answer
+// is kept, starts the computer, reaches the waiting turn exactly once under
+// the new runtime generation, and the turn finishes as its first attempt.
+case!(
+    answer_given_while_the_computer_sleeps_reaches_the_turn_once,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let command = bring(world, &m1, Phase::Running).await?;
+        world.step(Step::Ask(command.clone())).await?;
+        reports(world).await?;
+        world.step(Step::Sleep).await?;
+        world.step(Step::Answer(command.clone())).await?;
+        let (key, taken) = world.answers.iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
+        expect(
+            world,
+            taken.is_ok(),
+            &format!("the answer to be accepted while the computer sleeps; the server said {taken:?}"),
+        )?;
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking,
+            &format!(
+                "the answer to start the sleeping computer; the computer is {:?}",
+                machine(world)
+            ),
+        )?;
+        world.step(Step::WakeDone { ok: true }).await?;
+        world.step(Step::Lease).await?;
+        reports(world).await?;
+        world.step(Step::Lease).await?;
+        let times = world.computer.controls.iter().filter(|c| **c == key).count();
+        expect(
+            world,
+            times == 1,
+            &format!(
+                "the answer to reach the computer exactly once after it woke; it reached it {times} time(s) and stands as {:?}",
+                server::command_state(&world.servers[0], &world.db.ids, &key).await
+            ),
+        )?;
+        expect(
+            world,
+            world.computer.journal[&command].asking.is_none()
+                && world.computer.journal[&command].phase == Phase::Acted,
+            "the waiting turn to run on with its answer",
+        )?;
+        reports(world).await?;
+        world
+            .step(Step::End {
+                command: command.clone(),
+                failed: false,
+            })
+            .await?;
+        reports(world).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished) && attempt(world, &m1) == 1,
+            &format!(
+                "the turn to finish as its first attempt; M1 is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        world.step(Step::Lease).await?;
+        world.step(Step::Lease).await?;
+        let times = world.computer.controls.iter().filter(|c| **c == key).count();
+        expect(world, times == 1, "the answer never to be handed out again")?;
+    }
+);
+
+// ------------------------------------- 200 entries, and a file past its age
+
+// I9: with 200 finished messages every record is still reachable.
+case!(history_of_200_entries_is_readable, old = false, |world| {
+    launch_done(world).await?;
+    for n in 0..200usize {
+        let id = send(world, n % 2, false).await?;
+        bring(world, &id, Phase::Ended).await?;
+    }
+    let missing = invariants::unreachable(world).await?;
+    expect(
+        world,
+        missing.is_empty(),
+        &format!(
+            "every one of the 201 records through the read; {} are not reachable, the first is {:?}",
+            missing.len(),
+            missing.first()
+        ),
+    )?;
+});
+
+// I7: a message that shows Retry keeps its file, however long it shows.
+case!(file_is_kept_while_its_message_shows_retry, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, true).await?;
+    let command = bring(world, &m1, Phase::Running).await?;
+    world
+        .step(Step::End {
+            command,
+            failed: true,
+        })
+        .await?;
+    reports(world).await?;
+    world.step(Step::Expire).await?;
+    world.step(Step::Sweep(0)).await?;
+    world.step(Step::Sweep(0)).await?;
+    let file = world.model.known[&m1].file.clone().unwrap();
+    expect(
+        world,
+        world.objects.holds(&file) && world.last.files.get(&file).map(String::as_str) == Some("ready"),
+        &format!(
+            "the file of a message that shows Retry to be kept past seven days; it is {:?}",
+            world.last.files.get(&file)
+        ),
+    )?;
+    world
+        .step(Step::Retry {
+            client: 0,
+            id: m1.clone(),
+        })
+        .await?;
+    deliver(world).await?;
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished),
+        "M1 to finish on Retry, with its file",
+    )?;
+});
+
+// An upload nobody sent is deleted after seven days, and a message that
+// then names it is refused as file-missing: it comes back as a draft.
+case!(unsent_upload_expires_and_its_message_is_refused, old = false, |world| {
+    launch_done(world).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: true,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let id = world.clients[0].outbox.last().unwrap().id.clone();
+    world
+        .step(Step::Upload {
+            client: 0,
+            commit: true,
+        })
+        .await?;
+    let file = world.model.known[&id].file.clone().unwrap();
+    world.step(Step::Expire).await?;
+    world.step(Step::Sweep(0)).await?;
+    world.step(Step::Sweep(0)).await?;
+    expect(
+        world,
+        !world.objects.holds(&file),
+        "an upload no message names to be deleted after seven days",
+    )?;
+    world.step(Step::Send { client: 0 }).await?;
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::FileMissing),
+        &format!(
+            "the message naming the deleted file to be refused as file-missing; the answer was {}",
+            said(&reply)
+        ),
+    )?;
+});
+
+// --------------------------------- the open gaps, one failing case for each
+
+// Finding 2. A turn that never ran is lost with its runtime: it runs again by
+// itself, also on a runtime that says nothing of `acted`.
+case!(
+    gap_turn_lost_before_it_ran_runs_again_on_an_old_runtime,
+    old = true,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Starting).await?;
+        kill_and_restart(world).await?;
+        expect(
+            world,
+            attempt(world, &m1) == 2,
+            &format!(
+                "M1 to run again by itself: its turn never ran; it is {:?}, attempt {}",
+                state(world, &m1),
+                attempt(world, &m1)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+    }
+);
+
+// Finding 3. A cancelled id never runs: a late copy of its submit, however a
+// sender words it, is answered cancelled.
+case!(gap_cancelled_id_never_runs_again, old = false, |world| {
+    launch_done(world).await?;
+    let m0 = send(world, 0, false).await?;
+    bring(world, &m0, Phase::Running).await?;
+    let m1 = send(world, 1, false).await?;
+    let reply = cancel(world, 1, &m1).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Cancelled),
+        &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+    )?;
+    let submit = frozen(world, 1, &m1);
+    world.requests.push(Packet::Submit {
+        client: 1,
+        submit,
+        shape: 1,
+    });
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Cancelled) && state(world, &m1) == Some(S::Cancelled),
+        &format!(
+            "the late copy of a cancelled id to be answered cancelled; the answer was {} and the record is {:?}",
+            said(&reply),
+            state(world, &m1)
+        ),
+    )?;
+    bring(world, &m0, Phase::Ended).await?;
+});
+
+// Finding 4. A cancel that arrives before its message is answered cancelled
+// and remembered: the late submit is answered cancelled too, and the
+// tombstone is in no read unless the read names it.
+case!(gap_cancel_of_an_unknown_id_leaves_a_tombstone, old = false, |world| {
+    launch_done(world).await?;
+    world
+        .step(Step::Compose {
+            client: 0,
+            file: false,
+            plan: false,
+            queue: true,
+        })
+        .await?;
+    let id = world.clients[0].outbox.last().unwrap().id.clone();
+    let submit = frozen(world, 0, &id);
+    let reply = cancel(world, 0, &id).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Cancelled),
+        &format!(
+            "the cancel of an id the server never saw to be answered cancelled; the answer was {}",
+            said(&reply)
+        ),
+    )?;
+    world.requests.push(Packet::Submit {
+        client: 0,
+        submit,
+        shape: 0,
+    });
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Cancelled),
+        &format!("the late submit to be answered cancelled; the answer was {}", said(&reply)),
+    )?;
+    let plain = server::read(&world.servers[0], &world.db.ids, None, &[]).await?;
+    expect(
+        world,
+        !plain.iter().any(|record| record.message_id == id),
+        "the tombstone to be in no read that does not name it",
+    )?;
+    let named = server::read(&world.servers[0], &world.db.ids, None, &[id.clone()])
+        .await
+        .map_err(|why| format!("case: expected the tombstone in a read that names it: {why}"))?;
+    expect(
+        world,
+        named
+            .iter()
+            .any(|record| record.message_id == id && record.state == MessageState::Cancelled),
+        "the tombstone in a read that names it",
+    )?;
+});
+
+// Finding 4. The cancel of a message that has started is answered with its
+// receipt, and the record stands.
+case!(gap_cancel_of_a_started_message_answers_its_receipt, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Running).await?;
+    let reply = cancel(world, 0, &m1).await?;
+    expect(
+        world,
+        receipt(&reply) == Some(MessageState::Started),
+        &format!(
+            "the cancel of a started message to be answered with its receipt (started); the answer was {}",
+            said(&reply)
+        ),
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+    expect(
+        world,
+        state(world, &m1) == Some(S::Finished),
+        "the started message to finish",
+    )?;
+});
+
+// A message for a sleeping computer starts it at most three times; then it is
+// held for `computer-needs-attention`.
+case!(gap_wake_is_tried_three_times_then_asks_for_attention, old = false, |world| {
+    launch_done(world).await?;
+    world.step(Step::Sleep).await?;
+    let m1 = send(world, 0, false).await?;
+    for wake in 1..=3 {
+        world.step(Step::Drain(0)).await?;
+        expect(
+            world,
+            machine(world) == Machine::Waking && world.last.wakes == wake,
+            &format!(
+                "wake {wake} for M1; the computer is {:?} after {} wake(s)",
+                machine(world),
+                world.last.wakes
+            ),
+        )?;
+        world.step(Step::WakeDone { ok: false }).await?;
+        world.step(Step::Tick(1_260_000)).await?;
+    }
+    world.step(Step::Drain(0)).await?;
+    expect(
+        world,
+        machine(world) == Machine::Asleep
+            && world.last.wakes == 3
+            && world.last.messages[&m1].held.as_deref() == Some("computer-needs-attention"),
+        &format!(
+            "no fourth wake and M1 held for computer-needs-attention; {} wake(s), held for {:?}",
+            world.last.wakes,
+            world.last.messages[&m1].held
+        ),
+    )?;
+});
+
+// The id alone identifies a message: a repeat with other bytes is answered
+// with the stored receipt and changes nothing.
+case!(gap_same_id_with_other_bytes_answers_the_stored_receipt, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    let mut submit = frozen(world, 0, &m1);
+    submit.content.text.push_str(" (other bytes)");
+    world.requests.push(Packet::Submit {
+        client: 0,
+        submit,
+        shape: 0,
+    });
+    let reply = deliver(world).await?;
+    expect(
+        world,
+        receipt(&reply).is_some(),
+        &format!(
+            "a repeat of the id with other bytes to be answered with the stored receipt; the answer was {}",
+            said(&reply)
+        ),
+    )?;
+    bring(world, &m1, Phase::Ended).await?;
+});
+
+// Every act can be repeated: one that no longer applies answers the current
+// receipt; only an id the server never saw is refused, as message-changed.
+case!(gap_an_act_that_no_longer_applies_answers_the_current_receipt, old = false, |world| {
+    launch_done(world).await?;
+    let m1 = send(world, 0, false).await?;
+    bring(world, &m1, Phase::Ended).await?;
+    for (verb, name) in [(0, "Retry"), (1, "Dismiss"), (2, "Move"), (3, "Edit")] {
+        let reply = press(world, 0, &m1, verb).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Finished),
+            &format!(
+                "{name} of a finished message to be answered with its receipt; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+    }
+    let reply = press(world, 0, "never-sent", 0).await?;
+    expect(
+        world,
+        matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::MessageChanged),
+        &format!(
+            "Retry of an id the server never saw to be refused as message-changed; the answer was {}",
+            said(&reply)
+        ),
+    )?;
 });

@@ -22,6 +22,14 @@ pub(super) enum Gap {
     /// Plan 2 records read with `since` and `ids`: every record reachable at
     /// any history length. Today: the newest 64 finished.
     RecordsRead,
+    /// Contract: every act is repeatable (one that already applied or no
+    /// longer applies answers the current receipt); `message-changed` only
+    /// for edit/move on a stale revision and non-cancel acts on an unknown
+    /// id. Today's requests refuse by their own codes.
+    ActsRepeatable,
+    /// I7: a file is kept while a message that names it is not terminal.
+    /// Today a file is deleted seven days after upload whoever waits for it.
+    FileExpiry,
 }
 
 /// Empty when the server branch implements the plan.
@@ -31,7 +39,24 @@ pub(super) const OPEN: &[Gap] = &[
     Gap::CancelReceipt,
     Gap::IdOnlyDedupe,
     Gap::RecordsRead,
+    Gap::ActsRepeatable,
+    Gap::FileExpiry,
 ];
+
+/// Named cases that fail today because of an open gap: the case, the finding
+/// reported to the server stream, and words its failure must contain. A
+/// listed case is still run. While it fails that way the test passes and
+/// prints why; once it passes the test fails until its line is removed
+/// here, so a gap that closes is seen. A listed case that fails any other way
+/// fails the test.
+pub(super) const PENDING: &[(&str, &str, &str)] = &[];
+
+pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
+    PENDING
+        .iter()
+        .find(|(name, ..)| *name == case)
+        .map(|(_, finding, words)| (*finding, *words))
+}
 
 pub(super) fn open(gap: Gap) -> bool {
     OPEN.contains(&gap)

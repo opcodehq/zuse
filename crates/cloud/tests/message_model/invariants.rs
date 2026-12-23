@@ -8,7 +8,7 @@ use gaps::Gap;
 use lifecycle::Machine;
 use model::{S, Snapshot};
 use world::World;
-use zuse_protocol::messages::MessageState;
+use zuse_protocol::messages::{Act, MessageState, Verb};
 
 /// For files, a message is done with them when it finished, was cancelled,
 /// or failed or was interrupted and someone dismissed it (plan 2, "Terminal
@@ -24,6 +24,9 @@ fn done_with_files(seen: &model::Seen) -> bool {
 /// I7, after every step: a file exists while a message that names it is not
 /// terminal.
 pub(super) fn files_kept(world: &World<'_>, after: &Snapshot) -> Result<(), String> {
+    if world.expired && gaps::open(Gap::FileExpiry) {
+        return Ok(());
+    }
     for (id, known) in &world.model.known {
         let (Some(file), Some(seen)) = (&known.file, after.messages.get(id)) else {
             continue;
@@ -130,6 +133,7 @@ pub(super) fn may_start(world: &World<'_>, command: &str) -> Result<(), String> 
     if let Some(file) = &known.file
         && (world.last.files.get(file).map(String::as_str) != Some("ready")
             || !world.objects.holds(file))
+        && !(world.expired && gaps::open(Gap::FileExpiry))
     {
         return Err(format!(
             "I7: attempt {attempt} of {message} starts and its file is {:?}",
@@ -150,6 +154,120 @@ fn shown(state: S) -> &'static [MessageState] {
         S::Cancelled => &[Cancelled],
         S::Interrupted => &[Interrupted],
     }
+}
+
+/// The contract's rules for the answer to one act, checked as it is given.
+/// `before` and `after` are the stored facts around the step that handled it.
+pub(super) fn act_answered(
+    world: &World<'_>,
+    before: &Snapshot,
+    after: &Snapshot,
+    message: &str,
+    act: &Act,
+    reply: &server::Reply,
+) -> Result<(), String> {
+    use zuse_protocol::messages::RefusalReason;
+    let was = before.messages.get(message);
+    let cancel = act.verb == Verb::Cancel;
+    // The server has seen an id it holds a record or a tombstone for.
+    let tombstone = world
+        .model
+        .known
+        .get(message)
+        .is_some_and(|known| known.cancelled);
+    let unknown = was.is_none() && !tombstone;
+    let started = was.is_some_and(|seen| {
+        matches!(
+            seen.state,
+            S::Started | S::Finished | S::Failed | S::Interrupted
+        )
+    });
+    match reply {
+        server::Reply::None(_) => Ok(()),
+        server::Reply::Receipt(receipt) => {
+            if receipt.message_id != message {
+                return Err(format!(
+                    "acts: {:?} of {message} was answered with the receipt of {}",
+                    act.verb, receipt.message_id
+                ));
+            }
+            if let Some(now) = after.messages.get(message) {
+                if i64::from(receipt.attempt) != now.attempt
+                    || !shown(now.state).contains(&receipt.state)
+                {
+                    return Err(format!(
+                        "acts: {:?} of {message} was answered {:?} attempt {}; the record is {:?} attempt {}",
+                        act.verb, receipt.state, receipt.attempt, now.state, now.attempt
+                    ));
+                }
+            }
+            if cancel && !gaps::open(Gap::CancelReceipt) {
+                let cancelled = receipt.state == MessageState::Cancelled;
+                if !started && !cancelled {
+                    return Err(format!(
+                        "cancel: {message} had not started and its cancel was answered {:?}",
+                        receipt.state
+                    ));
+                }
+                if started && cancelled {
+                    return Err(format!(
+                        "cancel: {message} had started ({:?}) and its cancel was answered cancelled: the record stands",
+                        was.map(|seen| seen.state)
+                    ));
+                }
+            }
+            if !cancel && unknown && !gaps::open(Gap::ActsRepeatable) {
+                return Err(format!(
+                    "acts: {:?} of {message}, an id the server never saw, was answered with a receipt; it is refused as message-changed",
+                    act.verb
+                ));
+            }
+            Ok(())
+        }
+        server::Reply::Refused(refusal) => {
+            if cancel {
+                if gaps::open(Gap::CancelReceipt) {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "cancel: the cancel of {message} was refused ({}); a cancel is always answered with a receipt",
+                    refusal.code
+                ));
+            }
+            if gaps::open(Gap::ActsRepeatable) {
+                return Ok(());
+            }
+            let stale = matches!(act.verb, Verb::Edit { .. } | Verb::Move { .. })
+                && act.revision != was.and_then(|seen| seen.row["revision"].as_i64());
+            let changed = refusal.reason == RefusalReason::MessageChanged;
+            if changed && !(unknown || stale) {
+                return Err(format!(
+                    "acts: {:?} of {message} ({:?}) was refused as message-changed; an act that already applied or no longer applies answers the current receipt",
+                    act.verb,
+                    was.map(|seen| seen.state)
+                ));
+            }
+            if unknown && !changed {
+                return Err(format!(
+                    "acts: {:?} of {message}, an id the server never saw, was refused as {:?} ({}); it is message-changed",
+                    act.verb, refusal.reason, refusal.code
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The ids no read answers (I9, without the allowance of an open gap).
+pub(super) async fn unreachable(world: &World<'_>) -> Result<Vec<String>, String> {
+    let wanted: Vec<String> = world.last.messages.keys().cloned().collect();
+    let records = server::records(&world.servers[0], &world.db.ids, &wanted)
+        .await
+        .map_err(|code| format!("I9: the records read failed: {code}"))?;
+    Ok(wanted
+        .into_iter()
+        .filter(|id| !records.iter().any(|record| &record.message_id == id))
+        .collect())
 }
 
 /// Everything that must hold once nothing moves any more.
@@ -354,6 +472,40 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                 .is_none_or(|file| snapshot.files.get(file).map(String::as_str) == Some("ready"));
             if files {
                 return Err(format!("liveness: {id} is interrupted and offers no Retry"));
+            }
+        }
+    }
+    // What a cancel leaves is read by the contract's rules: a tombstone only
+    // in a read that names it, a cancelled record in a read of changes.
+    if !gaps::open(Gap::CancelReceipt) && !gaps::open(Gap::RecordsRead) {
+        let plain = server::read(control, ids, None, &[]).await?;
+        let changes = server::read(control, ids, Some(0), &[]).await?;
+        for (id, known) in &world.model.known {
+            let has = |records: &[zuse_protocol::messages::MessageRecord]| {
+                records.iter().any(|record| &record.message_id == id)
+            };
+            if known.tombstone {
+                if has(&plain) || has(&changes) {
+                    return Err(format!(
+                        "cancel: the tombstone of {id} is in a read that does not name it"
+                    ));
+                }
+                let named = server::read(control, ids, None, std::slice::from_ref(id)).await?;
+                if !named
+                    .iter()
+                    .any(|record| &record.message_id == id && record.state == MessageState::Cancelled)
+                {
+                    return Err(format!(
+                        "cancel: the tombstone of {id} is not in a read that names it"
+                    ));
+                }
+            } else if known.cancelled
+                && snapshot.messages.get(id).is_some_and(|seen| seen.state == S::Cancelled)
+                && !has(&changes)
+            {
+                return Err(format!(
+                    "cancel: the cancelled record of {id} is not in a read of changes"
+                ));
             }
         }
     }
