@@ -232,8 +232,8 @@ pub(in crate::runtime) struct Slept {
 /// Sleep a computer that nothing else will bring further, through the ordinary
 /// retained lifecycle: a pause that starts `quiescing` when its runtime is
 /// alive to answer, and `quiesced` otherwise (its recorded turns are then
-/// settled as lost, and named in [`Slept::lost`]). What a runtime that was
-/// asked still holds when its pause completes is settled then, the same way
+/// settled as lost, and named in [`Slept::lost`]). What the computer still
+/// holds when its pause completes is settled then, the same way
 /// (`wake_when_paused_tx`). Every job of a superseded lifecycle operation is retired.
 ///
 /// The caller holds the workspace lock (from `row`) and has decided the
@@ -310,11 +310,10 @@ pub(in crate::runtime) async fn force_sleep_tx(
 }
 
 /// Mark every turn still recorded as starting, running or waiting for input
-/// on this computer, and every message it took and had not begun, as lost
-/// (`outcome-unknown`, `runtime-process-lost`), as the next runtime would on
-/// its cold start, and tell open apps so each shows the message was
-/// interrupted. `cause` says which of them are over ([`Lost`]). A command of
-/// theirs the computer still held is never handed out again.
+/// on this computer as lost (`outcome-unknown`, `runtime-process-lost`), as
+/// the next runtime would on its cold start, and tell open apps so each shows
+/// the message was interrupted. `cause` says which of them are over
+/// ([`Lost`]).
 pub(in crate::runtime) async fn settle_lost_turns_tx(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
@@ -326,9 +325,6 @@ pub(in crate::runtime) async fn settle_lost_turns_tx(
         .await?
         .into_iter()
         .unzip();
-    // As for a replaced runtime (`task_fence_previous_executions_tx`).
-    sqlx::query("UPDATE zuse_rust_mailbox_commands SET state='outcome-unknown',category='runtime-process-lost',lease_token=NULL,lease_deadline=NULL,updated_at=$3 WHERE workspace_id=$1 AND command_id=ANY($2) AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')")
-        .bind(id).bind(&commands).bind(now).execute(&mut **tx).await?;
     sessions.sort();
     sessions.dedup();
     if let Some(owner) = row["account_id"].as_str() {
