@@ -99,6 +99,14 @@ impl EngineRpc {
                 RpcReply::value(&service.cancel(&p.run_id).await.map_err(fail)?)
             }
             a::CAPABILITIES => RpcReply::value(&service.capabilities()),
+            a::ISSUE => {
+                #[derive(Deserialize)]
+                struct P {
+                    text: String,
+                }
+                let p: P = parse_params(params)?;
+                RpcReply::value(&service.issue(&p.text).await.map_err(fail)?)
+            }
             a::TEMPLATES => RpcReply::value(&zuse_automations::templates()),
             _ => Err(RpcError::BadParams("Unknown automation method".into())),
         }

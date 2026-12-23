@@ -38,6 +38,7 @@ fn state() -> State {
         next_run_at: None,
         needs_approval: false,
         paused_reason: None,
+        problem: None,
     };
     State {
         definitions: [(a.id.clone(), a)].into(),

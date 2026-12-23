@@ -1371,8 +1371,14 @@ pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) 
         .iter()
         .rposition(|entry| entry.role == zuse_model::MessageRole::User)
         .map_or(0, |index| index + 1);
+    pull_requests_in(&entries[turn..])
+}
+
+/// Every pull request these entries opened, as [`opened_pull_requests`] reads
+/// one turn.
+pub(crate) fn pull_requests_in(entries: &[zuse_model::SessionMessageEntry]) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
-    for url in entries[turn..]
+    for url in entries
         .iter()
         .flat_map(|entry| &entry.parts)
         .filter_map(|part| match part {

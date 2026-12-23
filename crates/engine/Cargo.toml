@@ -89,5 +89,7 @@ tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 # In-process registry server for the two-engine workspace integration tests.
 zuse-sync = { workspace = true, features = ["mock-server"] }
+# Loopback plugin services, for issue triggers.
+zuse-plugins = { workspace = true, features = ["test-support"] }
 # The chat queue's scenario suite, run against the session-doc store.
 zuse-protocol = { workspace = true, features = ["test-support"] }

@@ -5,6 +5,7 @@ pub mod signatures;
 #[cfg(test)]
 mod tests;
 use zuse_protocol::automation::*;
+use zuse_protocol::issue_tracker::{self, IssueTrigger};
 
 pub fn templates() -> serde_json::Value {
     serde_json::from_str(include_str!("templates.json")).expect("checked-in automation templates")
@@ -68,6 +69,12 @@ pub fn matches_triggers(triggers: &[AutomationTrigger], event: &AutomationDispat
                         || keywords
                             .iter()
                             .any(|word| lower.contains(&word.to_lowercase())))
+            }
+            (AutomationTrigger::Linear(rules), "linear")
+            | (AutomationTrigger::Jira(rules), "jira") => {
+                let of = |key: &str| event.context.get(key).map_or("", String::as_str);
+                let labels: Vec<_> = of("labels").split('\n').collect();
+                rules.matches(of("event"), of("project"), &labels, of("status"))
             }
             _ => false,
         })
@@ -275,8 +282,54 @@ pub fn validate_triggers(triggers: &[AutomationTrigger]) -> Result<(), String> {
                     return Err("Production alert rules require an explicit channel, bot ID and bot-message opt-in".into());
                 }
             }
+            AutomationTrigger::Linear(rules) | AutomationTrigger::Jira(rules) => {
+                validate_issue_trigger(rules)?
+            }
             _ => {}
         }
+    }
+    Ok(())
+}
+fn validate_issue_trigger(rules: &IssueTrigger) -> Result<(), String> {
+    names(&rules.events, issue_tracker::EVENTS.len())?;
+    names(&rules.projects, 20)?;
+    names(&rules.labels, 20)?;
+    names(&rules.statuses, 20)?;
+    if rules.events.is_empty()
+        || rules
+            .events
+            .iter()
+            .any(|e| !issue_tracker::EVENTS.contains(&e.as_str()))
+    {
+        return Err("Choose when an issue starts a run".into());
+    }
+    let chosen = |event: &str| rules.events.iter().any(|e| e == event);
+    if chosen(issue_tracker::LABELED) && rules.labels.is_empty() {
+        return Err("Enter the labels that start a run".into());
+    }
+    if chosen(issue_tracker::STATUS) && rules.statuses.is_empty() {
+        return Err("Enter the statuses that start a run".into());
+    }
+    if rules
+        .projects
+        .iter()
+        .any(|key| !issue_tracker::is_issue_key(&format!("{}-1", key.trim())))
+    {
+        return Err("Use team or project keys, such as ENG".into());
+    }
+    let written = [&rules.start_status, &rules.review_status];
+    for status in written.into_iter().flatten() {
+        text(status, 200, "issue status")?;
+    }
+    // These values go into a tracker query.
+    if rules
+        .labels
+        .iter()
+        .chain(&rules.statuses)
+        .chain(written.into_iter().flatten())
+        .any(|value| value.chars().any(char::is_control))
+    {
+        return Err("Invalid label or status".into());
     }
     Ok(())
 }
@@ -403,6 +456,8 @@ pub fn validate_event(event: &AutomationDispatch) -> Result<(), String> {
         "webhook",
         "security_scan",
         "snapshot_build",
+        "linear",
+        "jira",
     ]
     .contains(&event.source.as_str())
     {

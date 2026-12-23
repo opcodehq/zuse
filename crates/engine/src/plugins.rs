@@ -517,6 +517,65 @@ impl Plugins {
         db.execute("INSERT INTO preferences(subject,tenant) VALUES (?1,?2) ON CONFLICT(subject) DO UPDATE SET tenant=excluded.tenant", params![credential.subject,tenant]).map_err(|_| PluginError::Unavailable)?;
         Ok(response)
     }
+    /// Tools for the engine's own work, such as issue triggers, with no chat
+    /// to bind an account to: the signed-in account's selected workspace.
+    pub async fn account_tools(
+        &self,
+        request: &PluginToolRequest,
+    ) -> anyhow::Result<serde_json::Value> {
+        let runtime = self
+            .runtime
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(runtime) = runtime {
+            return runtime.tools(request).await;
+        }
+        let credential = PluginCredentials::current(&self.account).await?;
+        let tenant = match self.checked_scope(&credential.subject)? {
+            Some(scope) => scope.to_owned(),
+            None => selected(
+                &self.bindings.lock().unwrap_or_else(|e| e.into_inner()),
+                &credential.subject,
+            )?,
+        };
+        let local = match self.local_root {
+            Some(_) => Some(self.local(&credential.subject).await?),
+            None => None,
+        };
+        if let PluginToolRequest::Schema { address } | PluginToolRequest::Call { address, .. } =
+            request
+            && local::owns_address(address)
+        {
+            let local = local.ok_or(PluginError::Local(
+                "This local server is not available on this computer.",
+            ))?;
+            return Ok(local.tools(request).await?);
+        }
+        let hosted = async {
+            self.client(&credential.subject)
+                .await?
+                .tools_in_tenant(
+                    &tenant,
+                    request,
+                    true,
+                    &self.account.session_cancellation(),
+                )
+                .await
+        };
+        match request {
+            PluginToolRequest::List | PluginToolRequest::Search { .. } => {
+                let (hosted, found) = tokio::join!(hosted, async {
+                    match &local {
+                        Some(local) => Some(local.tools(request).await),
+                        None => None,
+                    }
+                });
+                Ok(merge(hosted, found)?)
+            }
+            _ => Ok(hosted.await?),
+        }
+    }
     pub async fn tools(
         &self,
         chat_id: &str,
@@ -597,6 +656,13 @@ impl Plugins {
             }
             _ => Ok(hosted.await?),
         }
+    }
+}
+
+#[async_trait]
+impl crate::issue_tracker::IssueTools for Plugins {
+    async fn request(&self, request: &PluginToolRequest) -> anyhow::Result<serde_json::Value> {
+        self.account_tools(request).await
     }
 }
 

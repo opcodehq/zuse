@@ -30,6 +30,7 @@ const Interns = lazy(() => import("@/features/interns/Page").then(m => ({ defaul
 const InternConfig = lazy(() => import("@/features/interns/Config").then(m => ({ default: m.ConfigPage })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
+const Automations = lazy(() => import("@/features/automations/Page").then(m => ({ default: m.AutomationsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
 const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
@@ -242,6 +243,7 @@ function Frame() {
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
+              <Match when={view.route.kind === "automations"}><Automations /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>
               <Match when={view.route.kind === "archive"}><ProjectArchive /></Match>

@@ -68,6 +68,7 @@ pub mod chat2_host;
 pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
+pub mod chat_links;
 mod chat_persistence;
 mod code_reviews;
 pub mod desktop_import;
@@ -111,6 +112,7 @@ mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
 pub mod interns;
+pub mod issue_tracker;
 mod model_catalogs;
 pub mod model_connections;
 #[cfg(unix)]
@@ -920,6 +922,13 @@ impl EngineCore {
         if let Some(thread) = automation_thread {
             core.set_hosted_thread(thread);
         }
+        core.automations
+            .set_issue_services(automations::IssueServices {
+                tools: Arc::new(core.plugins.clone()),
+                uploads: core.uploads.clone(),
+                links: Some(core.pull_request_links.clone()),
+                scope: core.workspace_scope,
+            });
         core.automations.start();
         boot.mark("links_start");
         boot.finish();

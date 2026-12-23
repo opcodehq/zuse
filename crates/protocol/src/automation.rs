@@ -1,5 +1,5 @@
 //! Project automations, owned and executed by the project's host engine.
-use crate::ChatConfig;
+use crate::{ChatConfig, issue_tracker::IssueTrigger};
 use serde::{Deserialize, Serialize};
 
 pub const LIST: &str = "automation.list";
@@ -12,10 +12,13 @@ pub const CANCEL: &str = "automation.cancel";
 pub const DISPATCH: &str = "automation.dispatch";
 pub const CAPABILITIES: &str = "automation.capabilities";
 pub const TEMPLATES: &str = "automation.templates";
+/// The Linear or Jira issue a pasted link or key names, as a file to attach.
+pub const ISSUE: &str = "automation.issue";
 pub fn handles(method: &str) -> bool {
     matches!(
         method,
         LIST | GET | SAVE | DELETE | RUN | RUNS | CANCEL | DISPATCH | CAPABILITIES | TEMPLATES
+            | ISSUE
     )
 }
 
@@ -49,6 +52,19 @@ pub enum AutomationTrigger {
         #[serde(default)]
         alerts_only: bool,
     },
+    Linear(IssueTrigger),
+    Jira(IssueTrigger),
+}
+impl AutomationTrigger {
+    /// The tracker and rules of an issue trigger.
+    pub fn issue(&self) -> Option<(crate::issue_tracker::IssueTracker, &IssueTrigger)> {
+        use crate::issue_tracker::IssueTracker;
+        match self {
+            Self::Linear(rules) => Some((IssueTracker::Linear, rules)),
+            Self::Jira(rules) => Some((IssueTracker::Jira, rules)),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +238,10 @@ pub struct Automation {
     /// Why the engine turned it off by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
+    /// What keeps it from working while it stays on, such as a signed-out
+    /// Jira account. Filled in when it is read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

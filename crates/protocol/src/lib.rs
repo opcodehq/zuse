@@ -40,6 +40,7 @@ pub mod github;
 pub mod handoff;
 pub mod input_answers;
 pub mod invocation;
+pub mod issue_tracker;
 pub mod machine_setup;
 pub mod managed_connection;
 pub mod methods;

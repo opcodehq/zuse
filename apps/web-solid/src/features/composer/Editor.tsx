@@ -26,6 +26,8 @@ export interface EditorProps {
   onModifiedSubmit: () => void;
   onKeyDown?: (event: KeyboardEvent) => boolean;
   onPasteFiles: (files: File[]) => void;
+  /** The text a paste adds; it goes in as usual. */
+  onPasteText?: (text: string) => void;
   onWorkspaceCommand: (row: Extract<SlashRow, { kind: "workspace" }>) => void;
   ref?: (api: EditorApi) => void;
 }
@@ -276,7 +278,9 @@ export function Editor(props: EditorProps) {
     if (files.length) {
       event.preventDefault();
       props.onPasteFiles(files);
+      return;
     }
+    props.onPasteText?.(event.clipboardData?.getData("text/plain") ?? "");
   };
 
   return (

@@ -2,7 +2,8 @@
 export type Trigger =
   | { _tag: "schedule"; cron: string; timezone: string; onceAt?: string | null }
   | { _tag: "github"; events: string[]; repositories: string[]; actions?: string[] }
-  | { _tag: "slack"; events: string[]; channelIds: string[] }
+  | { _tag: "slack"; events: string[]; channelIds: string[]; keywords?: string[]; includeBotMessages?: boolean }
+  | { _tag: "linear" | "jira"; events: string[]; projects: string[]; labels: string[]; statuses: string[]; comment?: boolean; startStatus?: string; reviewStatus?: string }
   | { _tag: "manual" } | { _tag: "webhook" } | { _tag: "security_scan" } | { _tag: "snapshot_build" };
 export interface AutomationRun { status: string; createdAt: number; startedAt?: number | null; finishedAt?: number | null; error?: string | null }
 export interface InternAutomation {
@@ -97,6 +98,11 @@ function describeTrigger(trigger: Trigger, here: string): string {
     case "slack": {
       const channels = trigger.channelIds.length;
       return `Slack ${names(trigger.events, SLACK).toLowerCase()}${channels ? ` in ${channels} ${channels === 1 ? "channel" : "channels"}` : ""}`;
+    }
+    case "linear":
+    case "jira": {
+      const when = trigger.events.map(event => event === "labeled" ? `labelled ${trigger.labels.join(" or ")}` : event === "status" ? `moved to ${trigger.statuses.join(" or ")}` : "assigned to me").join(" or ");
+      return `${trigger._tag === "jira" ? "Jira" : "Linear"} issue ${when}${trigger.projects.length ? ` in ${trigger.projects.join(", ")}` : ""}`;
     }
     case "webhook": return "Webhook events";
     case "security_scan": return "Security scan events";

@@ -1132,6 +1132,7 @@ pub const METHODS: &[Method] = &[
     m(automation::DISPATCH).device(),
     m(automation::CAPABILITIES).device(),
     m(automation::TEMPLATES).device(),
+    m(automation::ISSUE).device(),
     m(permission::LIST).device(),
     m(permission::UPDATE)
         .device()

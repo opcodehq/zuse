@@ -189,3 +189,75 @@ fn intern_action_requires_a_single_stable_destination() {
     c.action = AutomationAction::NewSession;
     assert!(validate_config(&c).is_err());
 }
+fn issue_event(source: &str, event: &str, context: &[(&str, &str)]) -> AutomationDispatch {
+    AutomationDispatch {
+        automation_id: "a".into(),
+        event_id: "e".into(),
+        source: source.into(),
+        prompt: String::new(),
+        context: context
+            .iter()
+            .chain(&[("event", event)])
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+fn issue_trigger(tag: &str, rules: serde_json::Value) -> AutomationTrigger {
+    let mut value = rules;
+    value["_tag"] = json!(tag);
+    serde_json::from_value(value).unwrap()
+}
+#[test]
+fn issue_triggers_match_their_tracker_event_project_label_and_status() {
+    let jira = issue_trigger(
+        "jira",
+        json!({"events":["assigned","labeled","status"],"projects":["web"],"labels":["Agent"],"statuses":["To Do"]}),
+    );
+    let hit = |event: &AutomationDispatch| matches_triggers(std::slice::from_ref(&jira), event);
+    let web = ("project", "WEB");
+    assert!(hit(&issue_event("jira", "assigned", &[web])));
+    assert!(!hit(&issue_event("linear", "assigned", &[web])));
+    assert!(!hit(&issue_event("jira", "assigned", &[("project", "OPS")])));
+    assert!(hit(&issue_event(
+        "jira",
+        "labeled",
+        &[web, ("labels", "bug\nagent")]
+    )));
+    assert!(!hit(&issue_event("jira", "labeled", &[web, ("labels", "agents")])));
+    assert!(hit(&issue_event("jira", "status", &[web, ("status", "to do")])));
+    assert!(!hit(&issue_event("jira", "status", &[web, ("status", "Done")])));
+    assert!(!hit(&issue_event("jira", "created", &[web])));
+}
+#[test]
+fn issue_triggers_write_back_unless_turned_off_and_need_their_filters() {
+    let saved = issue_trigger("linear", json!({"events":["assigned"]}));
+    let AutomationTrigger::Linear(rules) = &saved else {
+        panic!("linear trigger")
+    };
+    assert!(rules.comment && rules.start_status.is_none());
+    validate_triggers(&[saved]).unwrap();
+    for rules in [
+        json!({"events":[]}),
+        json!({"events":["created"]}),
+        json!({"events":["labeled"]}),
+        json!({"events":["status"]}),
+        json!({"events":["assigned"],"projects":["WEB\" OR 1=1"]}),
+        json!({"events":["labeled"],"labels":["a\nb"]}),
+        json!({"events":["assigned"],"startStatus":" "}),
+    ] {
+        assert!(
+            validate_triggers(&[issue_trigger("jira", rules.clone())]).is_err(),
+            "{rules}"
+        );
+    }
+}
+#[test]
+fn every_template_has_a_valid_trigger() {
+    for template in templates().as_array().unwrap() {
+        let trigger: AutomationTrigger =
+            serde_json::from_value(template["trigger"].clone()).unwrap();
+        if trigger.issue().is_some() {
+            validate_triggers(&[trigger]).unwrap();
+        }
+    }
+}

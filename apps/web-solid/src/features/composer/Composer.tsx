@@ -16,6 +16,7 @@ import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft 
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
+import { attachIssue } from "./issues";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
 import { ContextRow } from "./Targets";
@@ -309,6 +310,7 @@ function Live() {
               onModifiedSubmit={modifiedSubmit}
               onKeyDown={onKeyDown}
               onPasteFiles={stage}
+              onPasteText={text => attachIssue(text, key())}
               onWorkspaceCommand={(row) => runWorkspaceCommand(row.command, openModelPicker)}
               ref={(api) => (editor = api)}
             />

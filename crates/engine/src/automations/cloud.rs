@@ -115,6 +115,15 @@ impl Automations {
                 .list(None)
                 .iter()
                 .map(AutomationRegistration::from)
+                // This engine watches issues itself, and an older server
+                // refuses every automation when it doesn't know one trigger.
+                .map(|mut registration| {
+                    registration.triggers.retain(|t| t.issue().is_none());
+                    if registration.triggers.is_empty() {
+                        registration.triggers.push(AutomationTrigger::Manual {});
+                    }
+                    registration
+                })
                 .collect(),
         }
     }
