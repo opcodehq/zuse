@@ -807,3 +807,9 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .au-card .pc-dither > canvas, .us-root .pc-dither > canvas { position: absolute; inset: 0; display: block; image-rendering: pixelated; }
 .au-row-meter.pc-dither { width: 56px; }
 .au-share-meter.pc-dither { width: 88px; }
+
+/* Pull requests: a code host's mark beside its name, and the connect form. */
+.st-host { display: inline-flex; align-items: center; gap: 8px; }
+.st-host-error { color: var(--danger); }
+.st-host-form { display: flex; flex-direction: column; gap: 14px; }
+.st-host-form .st-select { width: 100%; }

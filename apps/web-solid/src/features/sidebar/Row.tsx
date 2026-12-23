@@ -1,3 +1,4 @@
+import { requestNoun, requestNumber } from "@/core/code-hosts";
 import { ActivityRowContent } from "./ActivityRowContent";
 import { registerRowTip, type RowTipInfo } from "./RowHover";
 import { ActivityRowActions } from "./ActivityRowActions";
@@ -237,7 +238,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
       `${s ? spaceName(s) : "No project"} · ${deviceName(props.chat.deviceId) ?? "Unknown device"}`,
       branchOf(props.chat) && `Branch ${branchOf(props.chat)}`,
       [harnessOf(props.chat), props.chat.config?.model].filter(Boolean).join(" · "),
-      request && `#${request.number} ${request.state} pull request`,
+      request && `${requestNumber(request.url, request.number)} ${request.state} ${requestNoun(request.url)}`,
       at && `Active ${new Date(at).toLocaleString()}`,
     ];
     return { title: name(), lines: lines.filter((line): line is string => !!line) };
@@ -374,7 +375,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                       <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
                     </span>
                     <Show when={harness()}>{provider => <span style={{ display: "inline-flex", color: agentTint(provider(), props.chat.config?.model) ?? undefined }}><Icon name={agentIcon(provider(), props.chat.config?.model)} size={11} /></span>}</Show>
-                    <Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show>
+                    <Show when={pullRequest()}>{pr => <span>{requestNumber(pr().url, pr().number)}</span>}</Show>
                     <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
                   </span>
                 </Show>
@@ -419,7 +420,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
           </>
         }>
           <ActivityRowContent editing={renaming() === id()} title={<><Show when={renaming() === id()} fallback={name()}><RenameField chat={props.chat} menuOpen={menuOpen()} /></Show><Show when={renaming() !== id() && quiet()}><span class="sb-row-quiet">{compactQuiet()}</span></Show></>}
-            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show><Show when={harness()}>{h => <Icon name={agentIcon(h(), props.chat.config?.model)} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /></span></>}
+            metadata={<><Show when={showAvatar() && space()}>{s => <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />}</Show><span class="sb-activity-project">{locationLabel(props.chat)}</span><Show when={branch()}>{b => <span class="sb-activity-branch">{b()}</span>}</Show><span class="sb-activity-marks"><Show when={pullRequest()}>{pr => <span>{requestNumber(pr().url, pr().number)}</span>}</Show><Show when={harness()}>{h => <Icon name={agentIcon(h(), props.chat.config?.model)} size={12} />}</Show><Icon name={isRemote(props.chat) ? "remote-server" : "monitor"} size={12} /></span></>}
             age={props.item.shelf === "snoozed" ? compactQuiet() ?? age() : age()}
             status={status() !== "idle" ? <StatusMark chatId={id()} status={status()} /> : undefined} pinned={props.item.shelf === "pinned"}
             button={{ "aria-label": `${title()}${label() ? `, ${label() === "Input" ? "needs input" : label()!.toLowerCase()}` : ""}`, "aria-keyshortcuts": "F2 Shift+F10", "aria-current": selected() ? "page" : undefined, onClick: () => selectChat(id()), onDblClick: () => setRenaming(id()), onKeyDown: (e: KeyboardEvent) => { if (e.key === "F2") { e.preventDefault(); setRenaming(id()); } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); openMenu(); } } }}

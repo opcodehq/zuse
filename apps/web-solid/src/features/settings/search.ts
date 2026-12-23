@@ -138,6 +138,14 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Play audio alerts when tasks complete, require input, or encounter errors.",
     keywords: ["audio", "sound", "chime", "completed", "input", "error"],
   },
+  // ---- Pull requests ----
+  {
+    section: "pull-requests",
+    group: "Code hosts",
+    title: "Code hosts",
+    description: "Connect GitLab, Bitbucket, Gitea, Forgejo or Azure DevOps with an access token.",
+    keywords: ["github", "gitlab", "bitbucket", "gitea", "forgejo", "azure", "merge request", "token", "self-hosted"],
+  },
   // ---- Providers ----
   {
     section: "providers",

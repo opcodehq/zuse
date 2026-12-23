@@ -8,6 +8,7 @@ const LOCAL_SECTIONS = new Map<SectionId, string>([
   ["providers", "Providers"],
   ["defaults", "Default models"],
   ["plugins", "Plugins"],
+  ["pull-requests", "Pull requests"],
   ["devices", "Remote access"],
   ["cloud", "Cloud workspaces"],
   ["appearance", "Appearance"],
@@ -70,4 +71,10 @@ test("groups multiple hits under the same section once", () => {
   const groups = searchSettings("sound", LOCAL_SECTIONS);
   const ids = groups.map((g) => g.section);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test("finds a code host by its name", () => {
+  const groups = searchSettings("bitbucket", LOCAL_SECTIONS);
+  assert.equal(groups[0]!.section, "pull-requests");
+  assert.equal(searchSettings("bitbucket", HOSTED_SECTIONS).length, 0);
 });

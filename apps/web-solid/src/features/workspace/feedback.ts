@@ -183,10 +183,10 @@ export function fixPrompt(entry: FeedbackItem) {
 }
 
 /** Every open item as one numbered prompt. */
-export function fixAllPrompt(entries: readonly FeedbackItem[], pr: { number: number; title: string }) {
+export function fixAllPrompt(entries: readonly FeedbackItem[], pr: Pick<ChangeRequestDetail, "number" | "title" | "host">) {
   if (entries.length === 1) return fixPrompt(entries[0]!);
   const body = entries.map((entry, index) => `${index + 1}. ${fixPrompt(entry).replace(/\n/g, "\n   ")}`).join("\n\n");
-  return `Fix these ${entries.length} review comments on #${pr.number} (${pr.title}):\n\n${body}`;
+  return `Fix these ${entries.length} review comments on ${pr.host?.prefix ?? "#"}${pr.number} (${pr.title}):\n\n${body}`;
 }
 
 

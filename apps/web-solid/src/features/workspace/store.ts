@@ -1,3 +1,4 @@
+import { linksToChats } from "@/core/code-hosts";
 import { refreshPrSummaries, summaryKey, summaryRequests, summaryTarget } from "./pr-summary-refresh";
 // Workspace data for the selected chat: diff sizes, pull request, previews, live Git status.
 // Engine-owned rows live here keyed by id; components read them and send requests.
@@ -380,7 +381,7 @@ createRoot(() => {
       const pr = t ? workspace.changeRequests[t.chatId]?.changeRequest : null;
       const owned = workspace.ownedPullRequests;
       // Cloud chats are linked by the cloud when their branch's pull request opens.
-      return t && !t.archived && !t.deviceId.startsWith("cloud:") && pr?.url && pr.state === "open" ? { chatId: t.chatId, deviceId: t.deviceId, url: pr.url, owned } : null;
+      return t && !t.archived && !t.deviceId.startsWith("cloud:") && pr?.url && linksToChats(pr.url) && pr.state === "open" ? { chatId: t.chatId, deviceId: t.deviceId, url: pr.url, owned } : null;
     },
     (next) => {
       if (!next || next.owned.some((o) => o.url === next.url)) return;

@@ -1,5 +1,6 @@
 // Git controls: stage, commit, push/pull/fetch, branches and pull request creation.
 // Same behaviour as crates/viewport/src/git_controls.rs (rendered by desktop's GitPanel); actions never replay.
+import { capitalized, GITHUB } from "@/core/code-hosts";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
@@ -31,6 +32,7 @@ export function GitPanel(props: { target: Target }) {
   const chatId = props.target.chatId;
   const git = () => workspace.git[chatId] ?? emptyGit();
   const snapshot = () => git().snapshot;
+  const host = () => snapshot()?.host ?? GITHUB;
   const [pending, setPending] = createSignal<null | { mutation: boolean; label: string }>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [message, setMessage] = createSignal("");
@@ -107,7 +109,7 @@ export function GitPanel(props: { target: Target }) {
           if (settled) return;
           const text = error instanceof RpcError && error.outcomeUnknown ? "Connection interrupted. Refresh Git before repeating an action." : errorText(error);
           if (mutation) {
-            setNotice(operation?.action === "createPullRequest" ? `${text} Check pull requests before trying Create again.` : text);
+            setNotice(operation?.action === "createPullRequest" ? `${text} Check ${host().noun}s before trying Create again.` : text);
             // Like desktop: the pre-action snapshot may be wrong now, so nothing acts on it until Git reports again.
             setWorkspace(draft => { draft["git"]![chatId] = ((prev) => ({ ...emptyGit(), ...prev, snapshot: null }))(draft["git"]![chatId]); });
           } else setWorkspace(draft => { draft["git"]![chatId] = ((prev) => ({ ...emptyGit(), ...prev, error: text }))(draft["git"]![chatId]); });
@@ -140,7 +142,7 @@ export function GitPanel(props: { target: Target }) {
       ...(publish ? [] : [{ label: "Pull", icon: "arrow-down", disabled: busy(), onSelect: () => send({ action: "pull" }, "Pulling") }]),
       { label: publish ? "Publish branch" : "Push", icon: "arrow-up", disabled: busy(), onSelect: () => send({ action: "push" }, publish ? "Publishing" : "Pushing") },
       { label: "", separator: true },
-      { label: "Create pull request…", icon: "pull-request", onSelect: () => setForm("pr") },
+      { label: `Create ${host().noun}…`, icon: "pull-request", onSelect: () => setForm("pr") },
       { label: "New branch…", icon: "git-branch", onSelect: () => (setBranchName(""), setForm("create")) },
       { label: "Switch branch…", icon: "git-merge", onSelect: () => (setBranchName(""), setForm("switch")) },
       { label: "", separator: true },
@@ -171,7 +173,7 @@ export function GitPanel(props: { target: Target }) {
               when={action().kind !== "openPr"}
               fallback={
                 <Button size="sm" variant="primary" onClick={() => window.open((action() as { url: string }).url, "_blank", "noopener")}>
-                  Open PR
+                  Open {host().abbreviation}
                 </Button>
               }
             >
@@ -221,7 +223,7 @@ export function GitPanel(props: { target: Target }) {
         <Show when={created()}>
           {(url) => (
             <Banner tone="info" actions={<Button size="sm" variant="ghost" onClick={() => window.open(url(), "_blank", "noopener")}>Open</Button>}>
-              Pull request created.
+              {capitalized(host().noun)} created.
             </Banner>
           )}
         </Show>
@@ -240,9 +242,9 @@ export function GitPanel(props: { target: Target }) {
                     );
                   }}
                 >
-                  <div class="ws-form-title">Create pull request</div>
-                  <TextField placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
-                  <textarea class="field ws-textarea" placeholder="Description" aria-label="Pull request description" rows={4} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
+                  <div class="ws-form-title">Create {host().noun}</div>
+                  <TextField placeholder="Title" aria-label={`${capitalized(host().noun)} title`} value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
+                  <textarea class="field ws-textarea" placeholder="Description" aria-label={`${capitalized(host().noun)} description`} rows={4} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
                   <TextField placeholder="Base branch (optional)" aria-label="Base branch" value={pr().base} onInput={(e) => setPr({ ...pr(), base: e.currentTarget.value })} />
                   <Show when={pr().showRepository}>
                     <TextField placeholder="owner/repo" aria-label="Base repository" value={pr().repository} onInput={(e) => setPr({ ...pr(), repository: e.currentTarget.value })} />

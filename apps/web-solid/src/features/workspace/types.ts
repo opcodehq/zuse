@@ -1,5 +1,7 @@
 // Wire shapes used only by the workspace area, transcribed from crates/protocol (camelCase on the wire).
 
+import type { CodeHostInfo } from "@/core/code-hosts";
+
 export type GitFileState =
   | "unchanged"
   | "added"
@@ -39,6 +41,8 @@ export interface GitWorkspace {
   complete: boolean;
   revision: string;
   createdPullRequestUrl?: string | null;
+  /** The code host of the branch's remote; missing means GitHub. */
+  host?: CodeHostInfo | null;
 }
 
 export interface SourceControlFrame {
@@ -277,6 +281,8 @@ export interface ChangeRequestDetail {
   statusCheckRollup: ChangeRequestCheck[];
   autoMergeRequest?: { mergeMethod: string } | null;
   viewerLogin?: string | null;
+  /** Missing means GitHub. */
+  host?: CodeHostInfo | null;
 }
 
 export type CiState = "noChecks" | "pending" | "passed" | "skipped" | "failed" | "unknown";
@@ -301,6 +307,8 @@ export interface ChangeRequestPage {
   items: ChangeRequestListItem[];
   nextCursor?: string | null;
   totalCount?: number | null;
+  /** Missing means GitHub. */
+  host?: CodeHostInfo | null;
 }
 
 export type ChangeRequestUpdate =

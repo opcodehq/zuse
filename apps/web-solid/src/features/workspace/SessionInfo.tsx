@@ -1,6 +1,7 @@
 // The environment summary card: where the chat runs, what it changed, its pull request, background work and the
 // project's actions. Mirrors crates/ui/src/shell/session_info.rs: 288px card, 28px rows with a 16px icon slot and 12px
 // labels, no dividers but a fading rule between the workspace rows and the session's activity.
+import { requestNumber } from "@/core/code-hosts";
 import { chatRequest } from "@/core/chat";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -90,7 +91,7 @@ export function SessionInfo(props: { onClose: () => void }) {
                 <button type="button" class="ws-summary-row ws-summary-action" onClick={() => go("pullRequest")}>
                   <span class="ws-summary-icon"><PrStateIcon state={summary().state} draft={!!summary().isDraft} /></span>
                   <span class="ws-truncate ws-grow">
-                    #{summary().number} {summary().title}
+                    {requestNumber(summary().url, summary().number)} {summary().title}
                   </span>
                 </button>
               )}

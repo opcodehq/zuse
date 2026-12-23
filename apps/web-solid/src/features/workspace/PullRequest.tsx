@@ -1,5 +1,6 @@
 // Linked pull requests for a conversation, the repository board, and PR details with checks,
 // discussion, files, diffs and status actions. Reads follow crates/ui/src/pull_request_detail.rs; updates are explicit and never resent.
+import { capitalized, GITHUB, linksToChats, requestNoun, requestNumber, type CodeHostInfo } from "@/core/code-hosts";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
@@ -40,6 +41,9 @@ const METHODS: { value: Method; label: string }[] = [
   { value: "merge", label: "Create a merge commit" },
   { value: "rebase", label: "Rebase and merge" },
 ];
+
+/** The ways this repository lets it merge. */
+const methodsOf = (detail: ChangeRequestDetail) => METHODS.filter((m) => (detail.host ?? GITHUB).mergeMethods.includes(m.value));
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
 
@@ -100,7 +104,7 @@ function LinkedPullRequestList(props: { target: Target; onOpen: (url: string) =>
             title={`${pr.title} · ${pr.url} · ${pr.isDraft ? "Draft" : pr.state}`}
             onClick={() => props.onOpen(pr.url)}>
             <PrStateIcon state={pr.state} draft={pr.isDraft} />
-            <span class="ws-linked-pr-number">#{pr.number}</span>
+            <span class="ws-linked-pr-number">{requestNumber(pr.url, pr.number)}</span>
             <span class="ws-linked-pr-title">{pr.title}</span>
             <Show when={linkedPrMetadataFor(pr.url, props.target.deviceId)}>{detail => <DiffStat additions={detail().additions} deletions={detail().deletions} />}</Show>
           </button>
@@ -119,6 +123,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
   const [loading, setLoading] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [host, setHost] = createSignal<CodeHostInfo>(GITHUB);
   let seq = 0;
   const connected = () => state.connection.kind === "connected";
   const cwd = () => (props.target.archived ? props.target.space?.path ?? props.target.cwd : props.target.cwd);
@@ -143,6 +148,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
             setItems([...(append ? items() : []), ...result.items.filter((i) => !seen.has(i.url))]);
             setNext(result.nextCursor ?? null);
             setTotal(result.totalCount ?? null);
+            setHost(result.host ?? GITHUB);
             setError(null);
             setLoaded(true);
           })();
@@ -204,7 +210,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
         <Banner tone="danger" actions={<Button size="sm" variant="ghost" onClick={refresh}>Retry</Button>}>{error()}</Banner>
       </Show>
       <Show when={loaded() && !repository() && !error()}>
-        <Empty icon="pull-request" title="No GitHub repository" detail="This project has no GitHub remote, so it has no pull requests to show." />
+        <Empty icon="pull-request" title="No code host" detail="This project has no remote on GitHub or a code host connected in Settings, so it has no pull requests to show." />
       </Show>
       <Show when={repository()}>
         <div class="ws-pr-list" role="list" aria-label="Pull requests">
@@ -212,7 +218,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
             each={items()}
             fallback={
               <Show when={loaded() && !loading()}>
-                <Empty icon="pull-request" title="No pull requests" detail={filter() === "authored" ? "You have no open pull requests here." : filter() === "reviewing" ? "Nothing is waiting for your review." : "This repository has no open pull requests."} />
+                <Empty icon="pull-request" title={`No ${host().noun}s`} detail={filter() === "authored" ? `You have no open ${host().noun}s here.` : filter() === "reviewing" ? "Nothing is waiting for your review." : `This repository has no open ${host().noun}s.`} />
               </Show>
             }
           >
@@ -228,7 +234,7 @@ function PullRequestList(props: { target: Target; active: boolean; ownUrl: strin
                       </Show>
                     </div>
                     <div class="ws-faint ws-small ws-truncate">
-                      #{item.number} · {item.author.login} · updated {timeAgo(item.updatedAt)}
+                      {host().prefix}{item.number} · {item.author.login} · updated {timeAgo(item.updatedAt)}
                       <Show when={item.ci && item.ci.state !== "unknown" && item.ci.state !== "noChecks"}> · <CiLabel state={item.ci!.state} /></Show>
                     </div>
                   </div>
@@ -349,6 +355,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   // eslint-disable-next-line solid/reactivity
   const [notice, setNotice] = createSignal<string | null>(uncertain.has(props.url) ? "Comment delivery was uncertain. Check the discussion before posting again." : null);
   const [loading, setLoading] = createSignal(false);
+  // Before the first read, the link says enough to name it.
+  const service = (): CodeHostInfo => detail()?.host ?? GITHUB;
+  const noun = () => (detail() ? service().noun : requestNoun(props.url));
   const [tab, setTab] = createSignal<DetailTab>("overview");
   const [diffFocus, setDiffFocus] = createSignal<DiffFocus | null>(null);
   const [updating, setUpdating] = createSignal<string | null>(null);
@@ -363,7 +372,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
   const host = (params: Record<string, unknown>) => ({ ...params, targetDeviceId: props.target.deviceId });
 
   const read = (refresh = true) => {
-    if (!connected()) return setError("Reconnect to read this pull request.");
+    if (!connected()) return setError(`Reconnect to read this ${noun()}.`);
     const id = ++seq;
     setLoading(true);
     rpc
@@ -374,7 +383,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           setDetail(value);
           setError(null);
         },
-        (e) => id === seq && setError(readErrorText(e, "Couldn't read this pull request.", true)),
+        (e) => id === seq && setError(readErrorText(e, `Couldn't read this ${noun()}.`, true)),
       )
       .finally(() => id === seq && setLoading(false));
   };
@@ -442,8 +451,8 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
           read();
         },
         (e) => {
-          if (e instanceof RpcError && e.outcomeUnknown) setNotice("The connection dropped. Refresh the pull request before trying again; the change may have been made.");
-          else setNotice(errorText(e, "GitHub refused the change."));
+          if (e instanceof RpcError && e.outcomeUnknown) setNotice(`The connection dropped. Refresh the ${noun()} before trying again; the change may have been made.`);
+          else setNotice(errorText(e, `${service().name} refused the change.`));
         },
       )
       .finally(() => setUpdating(null));
@@ -526,10 +535,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
     if (open()) {
       items.push(d.isDraft ? { label: "Mark ready for review", icon: "eye", onSelect: () => update({ kind: "markReady" }, "Marking ready") } : { label: "Convert to draft", icon: "git-state-draft", onSelect: () => update({ kind: "markDraft" }, "Converting to draft") });
       if (d.autoMergeRequest) items.push({ label: "Disable auto-merge", icon: "close", onSelect: () => update({ kind: "disableAutoMerge" }, "Disabling auto-merge") });
-      else for (const m of METHODS) items.push({ label: `Auto-merge: ${m.label.toLowerCase()}`, icon: "clock-circle", onSelect: () => update({ kind: "enableAutoMerge", method: m.value }, "Enabling auto-merge") });
-      items.push({ label: "", separator: true }, { label: "Close pull request", icon: "git-state-closed", danger: true, onSelect: () => update({ kind: "close" }, "Closing") });
-    } else if (!merged()) items.push({ label: "Reopen pull request", icon: "git-state-open", onSelect: () => update({ kind: "reopen" }, "Reopening") });
-    items.push({ label: "", separator: true }, { label: "Copy link", icon: "copy", onSelect: () => void copyText(d.url, "Link copied") }, { label: "Open on GitHub", icon: "arrow-up-right", onSelect: () => openExternal(d.url) });
+      else if (service().autoMerge) for (const m of methodsOf(d)) items.push({ label: `Auto-merge: ${m.label.toLowerCase()}`, icon: "clock-circle", onSelect: () => update({ kind: "enableAutoMerge", method: m.value }, "Enabling auto-merge") });
+      items.push({ label: "", separator: true }, { label: `Close ${noun()}`, icon: "git-state-closed", danger: true, onSelect: () => update({ kind: "close" }, "Closing") });
+    } else if (!merged() && service().reopen) items.push({ label: `Reopen ${noun()}`, icon: "git-state-open", onSelect: () => update({ kind: "reopen" }, "Reopening") });
+    if (items.length) items.push({ label: "", separator: true });
+    items.push({ label: "Copy link", icon: "copy", onSelect: () => void copyText(d.url, "Link copied") }, { label: `Open on ${service().name}`, icon: "arrow-up-right", onSelect: () => openExternal(d.url) });
     return items;
   };
 
@@ -537,11 +547,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
     <>
       <div class="ws-panel-header">
         <IconButton icon="alt-arrow-left" label="All pull requests" size="sm" iconSize={14} onClick={() => props.onBack()} />
-        <Show when={detail()} fallback={<h2 class="ws-panel-title ws-truncate">Pull request</h2>}>
+        <Show when={detail()} fallback={<h2 class="ws-panel-title ws-truncate">{capitalized(noun())}</h2>}>
           {(d) => (
             <>
               <PrStateIcon state={d().state} draft={d().isDraft} />
-              <h2 class="ws-panel-title ws-truncate" title={d().title}>#{d().number}</h2>
+              <h2 class="ws-panel-title ws-truncate" title={d().title}>{service().prefix}{d().number}</h2>
             </>
           )}
         </Show>
@@ -552,14 +562,14 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
         <Show when={open() && detail()}>
           {(d) => <MergeControl detail={d()} busy={!!updating()} onMerge={(method) => update({ kind: "merge", method }, "Merging")} onReady={() => update({ kind: "markReady" }, "Marking ready")} />}
         </Show>
-        <Show when={loading()} fallback={<IconButton icon="refresh" label="Refresh pull request" size="sm" iconSize={14} onClick={() => read()} />}>
-          <span class="ws-icon-slot"><Spinner label="Loading pull request" /></span>
+        <Show when={loading()} fallback={<IconButton icon="refresh" label={`Refresh ${noun()}`} size="sm" iconSize={14} onClick={() => read()} />}>
+          <span class="ws-icon-slot"><Spinner label={`Loading ${noun()}`} /></span>
         </Show>
         <Show when={detail()}>
           <Menu
             placement="bottom-end"
             trigger={(p) => (
-              <button {...p} type="button" class="icon-btn" data-size="sm" aria-label="Pull request actions" title="Pull request actions" disabled={!!updating()}>
+              <button {...p} type="button" class="icon-btn" data-size="sm" aria-label={`${capitalized(noun())} actions`} title={`${capitalized(noun())} actions`} disabled={!!updating()}>
                 <Icon name="more-horizontal" size={14} />
               </button>
             )}
@@ -573,12 +583,12 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
       <Show when={notice()}>
         <Banner tone="warning">{notice()}</Banner>
       </Show>
-      <Show when={detail()} fallback={<Show when={!error()}><div class="ws-empty"><Spinner label="Loading pull request" /></div></Show>}>
+      <Show when={detail()} fallback={<Show when={!error()}><div class="ws-empty"><Spinner label={`Loading ${noun()}`} /></div></Show>}>
         {(d) => (
           <div class="ws-pr-detail">
             <div class="ws-subbar">
               <Tabs
-                label="Pull request sections"
+                label={`${capitalized(noun())} sections`}
                 value={tab()}
                 onChange={setTab}
                 items={[
@@ -594,9 +604,9 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <div class="ws-pr-head">
                     <h3 class="ws-pr-title">{d().title}</h3>
                     <div class="ws-pr-meta">
-                      <Avatar login={d().author.login} />
+                      <Avatar login={d().author.login} github={service().kind === "github"} />
                       <span class="ws-pr-author">{d().author.login}</span>
-                      <span class="ws-faint">· #{d().number}</span>
+                      <span class="ws-faint">· {service().prefix}{d().number}</span>
                       <Show when={props.own}>
                         <span class="ws-chip">This branch</span>
                       </Show>
@@ -616,9 +626,11 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     <Property icon="eye" label="Reviews">
                       <span class="ws-truncate">{reviewsText(d())}</span>
                     </Property>
-                    <Property icon="link" label="Chat">
-                      <Show when={chat()}><LinkRow target={props.target} url={props.url} /></Show>
-                    </Property>
+                    <Show when={linksToChats(d().url)}>
+                      <Property icon="link" label="Chat">
+                        <Show when={chat()}><LinkRow target={props.target} url={props.url} /></Show>
+                      </Property>
+                    </Show>
                     <Show when={d().statusCheckRollup.length}>
                       <Property icon="pr-checks" label="Checks">
                         <CheckMark tone={checksTone(d().statusCheckRollup)} />
@@ -642,24 +654,26 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                   <Show when={d().statusCheckRollup.length}>
                     <ChecksSection checks={d().statusCheckRollup} />
                   </Show>
-                  <PullRequestReview
-                    url={props.url}
-                    deviceId={props.target.deviceId}
-                    head={d().headRefOid}
-                    threads={d().reviewThreads}
-                    onPosted={() => read(true)}
-                    onOpenFinding={(f) => {
-                      setDiffFocus({ path: f.path, line: f.startLine, end: f.endLine, side: f.side, key: Date.now() });
-                      setTab("files");
-                    }}
-                  />
+                  <Show when={service().chatLinks}>
+                    <PullRequestReview
+                      url={props.url}
+                      deviceId={props.target.deviceId}
+                      head={d().headRefOid}
+                      threads={d().reviewThreads}
+                      onPosted={() => read(true)}
+                      onOpenFinding={(f) => {
+                        setDiffFocus({ path: f.path, line: f.startLine, end: f.endLine, side: f.side, key: Date.now() });
+                        setTab("files");
+                      }}
+                    />
+                  </Show>
                   <FeedbackSection detail={d()} onAdd={addToChat} />
                 </div>
               </Match>
               <Match when={tab() === "activity"}>
                 <div class="ws-pr-scroll">
                   <For each={activity()} fallback={<Empty icon="chat-round-line" title="No discussion yet" />}>
-                    {(c) => <CommentView comment={c} />}
+                    {(c) => <CommentView comment={c} service={service()} />}
                   </For>
                 </div>
                 <form
@@ -684,7 +698,7 @@ function PullRequestDetail(props: { target: Target; url: string; own: boolean; o
                     }}
                   />
                   <div class="ws-form-row">
-                    <span class="ws-faint ws-small ws-grow">Posts to GitHub as you.</span>
+                    <span class="ws-faint ws-small ws-grow">Posts to {service().name} as you.</span>
                     <Button size="sm" variant="primary" type="submit" disabled={!comment().trim() || posting() || !connected()}>{posting() ? "Posting…" : "Comment"}</Button>
                   </div>
                 </form>
@@ -772,7 +786,7 @@ function MergeControl(props: { detail: ChangeRequestDetail; busy: boolean; onMer
               <Icon name="alt-arrow-down" size={12} />
             </button>
           )}
-          items={METHODS.map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) }))}
+          items={methodsOf(props.detail).map((m) => ({ label: m.label, onSelect: () => props.onMerge(m.value) }))}
         />
       </Show>
     </div>
@@ -878,7 +892,7 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; onAdd: (text: str
         <Show when={open()}>
           <Show when={groups().open.length}>
             <div class="ws-fb-list" role="list" aria-label="Open feedback">
-              <For each={groups().open}>{(item) => <FeedbackRow item={item} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+              <For each={groups().open}>{(item) => <FeedbackRow item={item} service={props.detail.host ?? GITHUB} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
             </div>
           </Show>
           <Show when={groups().closed.length}>
@@ -889,7 +903,7 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; onAdd: (text: str
             </button>
             <Show when={showClosed()}>
               <div class="ws-fb-list" role="list" aria-label="Resolved feedback">
-                <For each={groups().closed}>{(item) => <FeedbackRow item={item} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+                <For each={groups().closed}>{(item) => <FeedbackRow item={item} service={props.detail.host ?? GITHUB} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
               </div>
             </Show>
           </Show>
@@ -899,7 +913,7 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; onAdd: (text: str
   );
 }
 
-function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void }) {
+function FeedbackRow(props: { item: FeedbackItem; service: CodeHostInfo; onAdd: (text: string) => void }) {
   const [expanded, setExpanded] = createSignal(false);
   const closed = () => props.item.resolved || props.item.outdated;
   const prompt = () => fixPrompt(props.item);
@@ -908,7 +922,7 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
     <article class="ws-fb" role="listitem" data-closed={closed() ? "" : undefined} data-expanded={expanded() ? "" : undefined}>
       <div class="ws-fb-row">
         <button type="button" class="ws-fb-toggle" aria-expanded={expanded() ? "true" : "false"} onClick={toggle}>
-          <Show when={closed()} fallback={<Avatar login={props.item.author} />}>
+          <Show when={closed()} fallback={<Avatar login={props.item.author} github={props.service.kind === "github"} />}>
             <Icon name="check" size={14} class="ws-fb-check" label={props.item.resolved ? "Resolved" : "Outdated"} />
           </Show>
           <span class="ws-fb-main">
@@ -931,7 +945,7 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
         <div class="ws-fb-actions">
           <IconButton icon="pr-add-to-chat" label="Add to chat" size="sm" iconSize={14} onClick={() => props.onAdd(prompt())} />
           <Show when={props.item.url}>
-            <IconButton icon="arrow-up-right" label="Open on GitHub" size="sm" iconSize={12} onClick={() => openExternal(props.item.url)} />
+            <IconButton icon="arrow-up-right" label={`Open on ${props.service.name}`} size="sm" iconSize={12} onClick={() => openExternal(props.item.url)} />
           </Show>
         </div>
       </div>
@@ -945,7 +959,7 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
           </Show>
           <MarkdownBody text={cleanBody(props.item.body)} />
           <Show when={props.item.replies}>
-            <div class="ws-faint ws-small">{plural(props.item.replies, "reply", "replies")} on GitHub</div>
+            <div class="ws-faint ws-small">{plural(props.item.replies, "reply", "replies")} on {props.service.name}</div>
           </Show>
           <div class="ws-fb-prompt">
             <div class="ws-fb-prompt-head">
@@ -962,9 +976,9 @@ function FeedbackRow(props: { item: FeedbackItem; onAdd: (text: string) => void 
 }
 
 /** The login's avatar over its initial, which stays when there is no image. */
-export function Avatar(props: { login: string }) {
+export function Avatar(props: { login: string; github?: boolean }) {
   const owner = () => props.login.replace(/\[bot\]$/, "");
-  const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
+  const src = createAvatar(() => (owner() && props.github !== false ? { host: "github.com", login: props.login } : null));
   return (
     <span class="ws-avatar" aria-hidden="true">
       {(owner()[0] ?? "?").toUpperCase()}
@@ -973,7 +987,7 @@ export function Avatar(props: { login: string }) {
   );
 }
 
-function CommentView(props: { comment: ChangeRequestComment }) {
+function CommentView(props: { comment: ChangeRequestComment; service: CodeHostInfo }) {
   const review = () => {
     const s = props.comment.state.toUpperCase();
     return s === "APPROVED" ? "approved" : s === "CHANGES_REQUESTED" ? "requested changes" : s === "COMMENTED" && !props.comment.body.trim() ? "reviewed" : "";
@@ -988,7 +1002,7 @@ function CommentView(props: { comment: ChangeRequestComment }) {
         <span class="ws-faint">{timeAgo(props.comment.submittedAt || props.comment.createdAt)}</span>
         <div class="ws-grow" />
         <Show when={props.comment.url}>
-          <IconButton icon="arrow-up-right" label="Open on GitHub" size="sm" iconSize={12} onClick={() => openExternal(props.comment.url)} />
+          <IconButton icon="arrow-up-right" label={`Open on ${props.service.name}`} size="sm" iconSize={12} onClick={() => openExternal(props.comment.url)} />
         </Show>
       </div>
       <Show when={props.comment.diffHunk}>

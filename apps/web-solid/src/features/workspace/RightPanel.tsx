@@ -1,5 +1,6 @@
 // The right panel: a strip of open surfaces with a `+` menu, like desktop's right pane
 // (crates/ui/src/shell/panel_menu.rs). Open surfaces stay mounted so terminals and editors keep state.
+import { requestNumber } from "@/core/code-hosts";
 import { setView, view, type RightPanel as Panel } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Popover } from "@kobalte/core/popover";
@@ -187,7 +188,7 @@ function PanelAddMenu(props: { choices: Surface[]; target: Target | null }) {
   const [search, setSearch] = createSignal("");
   let input: HTMLInputElement | undefined;
   const rows = () => props.target ? linkedPullRequests(props.target.chatId, props.target.deviceId) : [];
-  const filtered = () => rows().filter(pr => `${pr.title} #${pr.number} ${pr.url}`.toLowerCase().includes(search().trim().toLowerCase()));
+  const filtered = () => rows().filter(pr => `${pr.title} ${requestNumber(pr.url, pr.number)} ${pr.url}`.toLowerCase().includes(search().trim().toLowerCase()));
   const choose = (url: string) => {
     if (!props.target) return;
     openPullRequest(props.target.chatId, url);
@@ -215,7 +216,7 @@ function PanelAddMenu(props: { choices: Surface[]; target: Target | null }) {
             <For each={filtered()} fallback={<div class="ws-menu-note ws-muted">{rows().length ? "No matching pull requests" : "No linked pull requests"}</div>}>
               {pr => <button type="button" role="menuitem" class="ws-add-menu-row ws-pr-picker-row" title={pr.url} onClick={() => choose(pr.url)}
                 onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); choose(pr.url); } }}>
-                <PrStateIcon state={pr.state} draft={pr.isDraft} /><span class="ws-grow ws-truncate">{pr.title}</span><span class="ws-muted">#{pr.number}</span>
+                <PrStateIcon state={pr.state} draft={pr.isDraft} /><span class="ws-grow ws-truncate">{pr.title}</span><span class="ws-muted">{requestNumber(pr.url, pr.number)}</span>
                 <Icon name="check" size={14} style={{ visibility: workspace.pullRequestFocus[props.target?.chatId ?? ""] === pr.url ? "visible" : "hidden" }} />
               </button>}
             </For>
