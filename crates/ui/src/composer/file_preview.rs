@@ -57,6 +57,18 @@ impl Composer {
         else {
             return;
         };
+        if let Some(missing) = att.missing() {
+            let preview = FilePreview {
+                name: att.name.clone(),
+                text: missing.why.sentence(&att.name),
+            };
+            self.file_preview = Some(preview);
+            self.preview = None;
+            self.pdf_preview = None;
+            self.preview_focus_pending = true;
+            cx.notify();
+            return;
+        }
         let attachments::AttachmentContent::File(bytes) = &att.content else {
             return;
         };

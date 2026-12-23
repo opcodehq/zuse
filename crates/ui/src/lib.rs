@@ -242,6 +242,7 @@ pub fn run_app(config: UiConfig) {
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
         bedtime::init(data_dir.clone(), cx);
+        composer::draft_disk::init(&data_dir, cx);
         let needs_installed_fonts = matches!(
             ui_settings.ui_font_family,
             typography::UiFontFamily::Installed(_)
