@@ -87,10 +87,13 @@ after(() => { socket?.close(); });
 async function newChat(firstMessage: string) {
   const context = await rpc.call<{ projects?: { projectId: string }[]; agentCatalog?: { providers?: { id: string; defaultModel?: string; models?: { id: string }[] }[] }; computerCapabilities?: { defaultProvider?: string | null; providers?: { id: string }[] } | null }>("CloudContext", who);
   const agent = context.agentCatalog?.providers?.[0];
-  show("context", { projects: context.projects?.length, agent: agent?.id, model: agent?.defaultModel, models: agent?.models?.map(model => model.id), capabilities: context.computerCapabilities });
+  show("context", { projects: context.projects?.length, agent: agent?.id, model: agent?.defaultModel, provider: context.computerCapabilities?.defaultProvider });
+  const agents = await rpc.call<{ data?: { connections?: { connectionId?: string; agent?: string; state?: string }[] } }>("CloudAgentConnections", who);
+  const paying = agents.data?.connections?.find(row => row.state === "connected");
+  show("agent connection", { agent: paying?.agent, state: paying?.state, found: !!paying?.connectionId });
   const reply = await rpc.call<{ workspace?: Record<string, unknown> & { workspace?: Record<string, unknown> } }>("CloudCreate", {
     ...who, projectId: context.projects![0]!.projectId, providerId: context.computerCapabilities?.defaultProvider ?? context.computerCapabilities!.providers![0]!.id, baseRef: "main",
-    initialMessageDelivery: "server-admitted-v2", agent: agent!.id, model: agent!.defaultModel ?? agent!.models![0]!.id, runtimeMode: "persistent", idempotencyKey: crypto.randomUUID(), firstMessage,
+    initialMessageDelivery: "server-admitted-v2", agentConnectionId: paying?.connectionId ?? null, agent: agent!.id, model: agent!.defaultModel ?? agent!.models![0]!.id, runtimeMode: "persistent", idempotencyKey: crypto.randomUUID(), firstMessage,
   }, { timeoutMs: 60_000 });
   const workspace = (reply.workspace?.workspace ?? reply.workspace)!;
   show("workspace", workspace);
