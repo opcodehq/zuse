@@ -3832,6 +3832,11 @@ for line in sys.stdin:
                 api.message_state(&log).await
             );
         }
+        {
+            use std::io::Write;
+            let rows: Value = sqlx::query_scalar("SELECT jsonb_agg(jsonb_build_object('c',command_id,'s',state,'e',error_code,'st',started_at IS NOT NULL,'a',acted) ORDER BY created_at) FROM zuse_rust_task_command_execution WHERE command_id LIKE 'mailbox-receipt-gap%'").fetch_one(&api.pool).await.unwrap();
+            writeln!(std::fs::OpenOptions::new().create(true).append(true).open("/tmp/endings.log").unwrap(), "{rows}").unwrap();
+        }
         let connection = api.client().await;
         let mut messages = connection
             .client
