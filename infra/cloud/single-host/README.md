@@ -110,6 +110,46 @@ The shared edge is managed with `check edge`, `up edge`, `status edge` and
 `logs edge`. Restarting it interrupts both environments' connections. Docker
 restarts API/worker/Caddy after a host reboot. The host is one shared failure domain.
 
+## Logs
+
+The server containers log to the host journal (`logging.driver: journald` in
+`compose.yaml`), so their lines outlive a deploy. journald enforces the limits
+itself: 1 GB in total and 14 days, for the whole journal, the host's own logs
+included.
+
+Staging and production share `compose.yaml`, and a deploy always uses the
+checkout's copy: once this is on main, the next deploy of either environment
+switches its log driver. Check the host first, then install the limits, then
+deploy staging and look before any production deploy.
+
+Check, once per host:
+
+```bash
+docker info --format '{{.LoggingDriver}}' && docker info | grep -i 'log:'   # journald listed among the log plugins
+ls -d /var/log/journal            # must exist; without it the journal is volatile and lives in RAM
+systemctl is-active rsyslog; grep -rs imjournal /etc/rsyslog.conf /etc/rsyslog.d   # forwarding would copy every line outside the cap
+df -h /var/log                    # SystemKeepFree=2G must be less than what is free
+grep -rls 'json.log\|/var/lib/docker/containers' /root/*.sh /etc/cron* /usr/local/bin 2>/dev/null   # scripts that read json-file logs directly
+```
+
+Install, before the first deploy of this compose file:
+
+```bash
+install -D -m 0644 journald-zuse-logs.conf /etc/systemd/journald.conf.d/zuse-logs.conf
+systemctl restart systemd-journald
+journalctl --disk-usage          # at most 1.0G; journald trims at once when over
+```
+
+After the next deploy of an environment:
+
+```bash
+docker inspect -f '{{.HostConfig.LogConfig.Type}}' zuse-staging-api-1     # journald
+journalctl CONTAINER_NAME=zuse-staging-api-1 -n 3 -o cat -a
+```
+
+`docker logs` keeps working. To go back, deploy a compose file with the
+`json-file` block; the journal keeps what it has until it ages out.
+
 ## Memory and polling
 
 Configured limits:

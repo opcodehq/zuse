@@ -22,7 +22,7 @@ Last updated 2026-12-21 (cloud computer connection survives account blips); the 
    - The Reconnect button appears only for a typed stop.
    - No surface keeps a timer of its own.
 6. **The edge Caddyfile is not deployed by the server deploy.** It is a bind-mounted file on the host. Changing `infra/cloud/single-host/Caddyfile` needs a hand rollout, and `caddy reload` itself drops every websocket (see cause 4).
-7. **API logs are lost on every deploy.** `compose --force-recreate` deletes the container and its json log. Copy `docker logs zuse-<env>-api-1` *before* you deploy if you need the last hours. Fix proposed below (P3).
+7. **API logs were lost on every deploy.** `compose --force-recreate` deletes the container and its json log. The containers now log to the host journal, which keeps them (1 GB, 14 days): `journalctl CONTAINER_NAME=zuse-<env>-api-1`. On a host where `docker inspect -f '{{.HostConfig.LogConfig.Type}}' zuse-<env>-api-1` still prints `json-file`, copy `docker logs` *before* you deploy.
 8. **Verify in the real app.** Follow `AGENTS.md` "Verification means real usage". This class has been "fixed" five times on unit tests and API scripts.
    - Flow 5 (a server deploy causes no visible reconnect) is the gate for any change here.
    - Also run a team chat (a team computer) and a personal chat.
@@ -279,7 +279,7 @@ Status: **W** worked · **P** partial (the class came back another way) · **R**
   - On that code the gateway marks the room `updating` and extends clients' `pending_until` from 30 s to 120 s (`gateway.rs` `pending()`/`expire()`), so they never get 4100 mid-swap.
   - The controller reports `fault: computer` with an `updating` hint, and `ConnectionHealth` keeps it silent for 60 s.
   - Test: a gateway room test that a runtime closing with 1012 keeps pending clients past 30 s.
-- **P3: keep API logs across deploys.** In `infra/cloud/single-host/compose.yaml` set `logging: driver: journald` with `tag: "{{.Name}}"`; `docker logs` still works, and the host journal already keeps ~670 MB. Or have the deploy scripts run `docker logs <old> > /var/log/zuse/api-<env>-<sha>.log` before `--force-recreate`. Without one of these, no investigation like this one can see more than an hour back.
+- **P3: keep API logs across deploys (done with the journald option; verify on staging).** In `infra/cloud/single-host/compose.yaml` set `logging: driver: journald` with `tag: "{{.Name}}"`; `docker logs` still works, and the host journal already keeps ~670 MB. Or have the deploy scripts run `docker logs <old> > /var/log/zuse/api-<env>-<sha>.log` before `--force-recreate`. Without one of these, no investigation like this one can see more than an hour back.
 - **P4: Caddy reload is a deploy.**
   - Either add `stream_close_delay 10m` to each `reverse_proxy` so reloads stop cutting every socket at once (the old config serves existing sockets until they end or the delay passes),
   - or only reload in a quiet window and drive flow 5 afterwards.
