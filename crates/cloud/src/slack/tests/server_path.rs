@@ -114,6 +114,8 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
     link(&slack).await;
     task_tables(&slack).await;
     thread(&slack).await;
+    sqlx::raw_sql("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,1) ON CONFLICT DO NOTHING")
+        .execute(&pool).await.unwrap();
     // A computer that takes commands in its mailbox only.
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='ws-bob'")
         .bind(json!({"agent":"claude-code","rustCommandMailboxEnabled":true,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
@@ -148,9 +150,21 @@ async fn a_thread_on_a_computer_from_before_server_messages_is_told_so() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn slack_waits_for_the_servers_retry_and_never_sends_again() {
-    let (admin, pool, schema, slack, calls) = fixture().await;
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
     launched_chat(&slack).await;
+    // Its computer has published nothing yet.
+    slack.app.store = slack.app.store.clone().with_transcripts(
+        Arc::new(OneObject {
+            key: String::new(),
+            bytes: vec![],
+        }),
+        MasterKey::parse(&{
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+            B64.encode([27; 32])
+        })
+        .unwrap(),
+    );
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
         step(&slack, "Ev_MENTION").await;
