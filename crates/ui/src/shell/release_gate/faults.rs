@@ -62,13 +62,13 @@ impl Gate<'_> {
     /// Wait for a new reply holding `word`, with the turn over.
     fn said(&mut self, word: &str, before: &str, expected: &str) -> Result<(), String> {
         self.wait_clean(expected, Duration::from_secs(180), |gate| {
-            gate.replied(&[word], before)
+            gate.answered(&[word], before)
         })
     }
 
     /// The replies since `before` hold `words` in that order and the turn is
     /// over; `Err` says what shows instead.
-    fn replied(&mut self, words: &[&str], before: &str) -> Result<(), String> {
+    fn answered(&mut self, words: &[&str], before: &str) -> Result<(), String> {
         let screen = self.screen();
         let now = screen.assistant.join("\n");
         let mut new = now.strip_prefix(before).unwrap_or(&now);
@@ -236,7 +236,7 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
         gate.wait_beside_outcome(
             "the message sent while the runtime was down gets its reply and the chat goes idle",
             Duration::from_secs(180),
-            |gate| gate.replied(&["recovered"], &before),
+            |gate| gate.answered(&["recovered"], &before),
         )?;
         let lost = gate.wait_beside_outcome(
             "the interrupted message's record says interrupted on its first attempt, with its notice open and Retry possible",
@@ -369,7 +369,7 @@ pub(super) fn runtime_killed_before_acting(gate: &mut Gate) -> Result<(), String
         gate.wait_clean(
             "the interrupted message is answered by itself, then the one sent while the runtime was down, and the chat goes idle",
             Duration::from_secs(180),
-            |gate| gate.replied(&["slept", "recovered"], &before),
+            |gate| gate.answered(&["slept", "recovered"], &before),
         )?;
         gate.watch(20);
         let (shown_first, shown_second) = (gate.copies(&first), gate.copies(&second));
