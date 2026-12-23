@@ -135,16 +135,10 @@ fn checks(pipeline: &Value, jobs: &[Value], bridges: &[Value]) -> Vec<ChangeRequ
                 &job["web_url"]
             };
             let mut check = check(job["name"].as_str().unwrap_or("Job"), status, link);
+            // It doesn't block, and it didn't pass either.
             if matches!(status, "failed" | "canceled" | "canceling") && job["allow_failure"] == true
             {
                 check.conclusion = "NEUTRAL".into();
-                // It doesn't block, so clients count it as passed: its name
-                // says what happened.
-                check.name.push_str(if status == "failed" {
-                    " (failed, allowed)"
-                } else {
-                    " (canceled, allowed)"
-                });
             }
             // Only a job has a log.
             check.database_id = job["id"].as_u64().filter(|_| !child.is_object());
@@ -538,6 +532,58 @@ impl HostApi for Gitlab {
             .as_str()
             .map(str::to_owned)
             .ok_or(ChangeRequestError::Decode.into())
+    }
+
+    async fn stamp(&self, target: &Target) -> Answer<Value> {
+        let path = request(target);
+        let approvals = format!("{path}/approvals");
+        let (mr, approvals) = futures::try_join!(self.http.get(&path), async {
+            optional(self.http.get(&approvals).await)
+        })?;
+        let pipeline = &mr["head_pipeline"];
+        // A running pipeline's jobs finish without the pipeline changing.
+        let running = matches!(
+            pipeline["status"].as_str(),
+            Some("created" | "pending" | "preparing" | "running" | "waiting_for_resource")
+        );
+        let jobs = match pipeline["id"].as_u64().filter(|_| running) {
+            Some(id) => {
+                let project = pipeline["project_id"]
+                    .as_u64()
+                    .or(mr["project_id"].as_u64())
+                    .unwrap_or_default();
+                let jobs = format!("/projects/{project}/pipelines/{id}/jobs");
+                optional(self.pages(&jobs, 1).await)?.unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        Ok(json!([
+            picked(
+                &mr,
+                &[
+                    "updated_at",
+                    "title",
+                    "state",
+                    "sha",
+                    "target_branch",
+                    "user_notes_count",
+                    "detailed_merge_status",
+                    "merge_status",
+                    "has_conflicts",
+                    "blocking_discussions_resolved",
+                    "merge_when_pipeline_succeeds",
+                    "diff_refs",
+                ],
+            ),
+            picked(pipeline, &["id", "status", "updated_at"]),
+            each(&Value::Array(jobs), &["id", "status"]),
+            approvals.map(|approvals| {
+                json!([
+                    approvals["approved"],
+                    each(&approvals["approved_by"], &["user"]),
+                ])
+            }),
+        ]))
     }
 
     async fn detail(&self, target: &Target) -> Answer<ChangeRequestDetail> {

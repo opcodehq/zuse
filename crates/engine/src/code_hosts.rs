@@ -165,7 +165,7 @@ impl CodeHosts {
         let (kind, url) = address::canonical(url).ok_or(unsupported)?;
         let web = address::web_of(&url).ok_or(unsupported)?;
         let not_connected = Unavailable {
-            name: kind.name(),
+            name: kind.name_at(web.host()),
             error: ChangeRequestError::NotConnected,
         };
         let connection = self
@@ -190,9 +190,9 @@ impl CodeHosts {
         if let Some((connection, repository)) = self.inner.connections.for_remote(&remote).await {
             return Some(Ok((Hosted::new(self, connection), repository)));
         }
-        let (kind, _) = address::recognize(&remote)?;
+        let (kind, site) = address::recognize(&remote)?;
         Some(Err(Unavailable {
-            name: kind.name(),
+            name: kind.name_at(site.host()),
             error: ChangeRequestError::NotConnected,
         }))
     }
@@ -243,7 +243,13 @@ impl CodeHosts {
             .connections
             .known(&remote)
             .map(|connection| connection.info())
-            .or_else(|| address::recognize(&remote).map(|(kind, _)| kind.info()))
+            .or_else(|| {
+                let (kind, site) = address::recognize(&remote)?;
+                Some(CodeHostInfo {
+                    name: kind.name_at(site.host()).into(),
+                    ..kind.info()
+                })
+            })
     }
 
     /// Changes whenever a saved sign-in does. Never contains a credential.

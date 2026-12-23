@@ -1314,6 +1314,10 @@ pub struct ChangeRequestDetail {
     pub is_draft: bool,
     pub review_decision: String,
     pub mergeable: String,
+    /// The host refused to merge for a rule of the repository, not for
+    /// conflicts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub policy_blocked: bool,
     pub additions: u64,
     pub deletions: u64,
     pub comments: Vec<ChangeRequestComment>,

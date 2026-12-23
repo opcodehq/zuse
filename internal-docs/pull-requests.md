@@ -78,16 +78,18 @@ Pull requests work on GitHub, GitLab (gitlab.com and self-hosted), Bitbucket Clo
 
 **Where the code is.** `crates/engine/src/code_hosts.rs` holds the interface, `CodeHost`: find a branch's request, list, read, read threads and the diff, create, comment, update, and read failed job logs. `code_hosts/{gitlab,bitbucket,gitea,azure}.rs` implement it against each REST API, `github.rs` keeps GitHub on the `gh` paths it already used, `http.rs` sends requests, and `hosted.rs` adds the caching and head checks they share. Adding a host means a new module and a `CodeHostKind`.
 
-**Finding the host.** A remote on github.com, gitlab.com, bitbucket.org, codeberg.org or dev.azure.com (and the older visualstudio.com) names its host. Any other server is matched to a connected address, including one served under a path, then to the servers `glab` and `fj` are signed in to. A server found in neither isn't guessed at or contacted.
+**Finding the host.** A remote on github.com, gitlab.com, bitbucket.org, codeberg.org or dev.azure.com (and the older visualstudio.com) names its host. Any other server is matched to a connected address, including one served under a path, then to the servers `glab` and `fj` are signed in to. A server found in neither isn't guessed at or contacted. Forgejo shares Gitea's API and `gitea` kind; its version answer, an `fj` sign-in or its address tells it apart, and it is then called Forgejo.
+
+**Polling.** A watched request is read in full once. After that each poll takes a stamp: the request itself, its approvals or threads, and its checks, in two or three requests. Everything is read again only when the stamp changed, after a write from Zuse, or after ten minutes, because a stamp misses an edited comment. Stamps are at least 15 seconds apart, and on Bitbucket, which allows about a thousand requests an hour, 30 seconds while checks run and two minutes otherwise. All watches of one request share its poll, and a refresh a person asks for always reads everything.
 
 **Signing in.** Settings → Pull requests → Code hosts lists the connections and connects a host with an access token. Sign-ins belong to the computer, as GitHub's does, never to an account or workspace. When a host's own command-line tool is signed in (`glab`, `az`, `fj`), its sign-in is read and used; a token entered in Zuse for the same server comes first. The engine checks a token with the host before saving it and saves nothing if the host refuses it. Tokens are kept in `code-hosts.json` (mode 0600) in the engine's device folder. No RPC response, log line or error contains one, and requests don't follow a redirect to another server.
 
 **Differences between hosts.**
 
-- GitLab: approvals come from the approvals API, and jobs from the merge request's newest pipeline, where a job that starts another pipeline shows that pipeline's result. A failed job that is allowed to fail doesn't block; its name says that it failed. The merge menu follows the project's merge settings.
+- GitLab: approvals come from the approvals API, and jobs from the merge request's newest pipeline, where a job that starts another pipeline shows that pipeline's result. A failed job that is allowed to fail shows as neutral: it doesn't block and isn't counted as passed. The merge menu follows the project's merge settings.
 - Bitbucket: no auto-merge and no reopening a declined request, so neither is offered.
 - Gitea and Forgejo: checks are commit statuses. Glob patterns in a branch's required checks aren't evaluated; the server still enforces them.
-- Azure DevOps: votes are the reviews, and policy evaluations and statuses are the checks.
+- Azure DevOps: votes are the reviews, and policy evaluations and statuses are the checks. People go by their display names, and are matched by account. A merge that a branch policy rejects is reported as blocked by policy, never as a conflict.
 - Everywhere but GitHub: activity isn't delivered to a linked chat, the review from Zuse's GitHub App isn't offered, and accounts show initials instead of pictures. Transcript link chips recognise GitHub links only.
 
 Auto-fix works on every host. The watch reads failing jobs and their logs through the same interface where the host serves logs.

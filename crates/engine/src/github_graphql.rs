@@ -704,6 +704,7 @@ pub fn parse_pr_detail(
         state: pr["state"].as_str().unwrap_or_default().to_owned(),
         is_draft: pr["isDraft"].as_bool().unwrap_or(false),
         review_decision: pr["reviewDecision"].as_str().unwrap_or_default().to_owned(),
+        policy_blocked: false,
         mergeable: pr["mergeable"].as_str().unwrap_or_default().to_owned(),
         additions: pr["additions"].as_u64().unwrap_or(0),
         deletions: pr["deletions"].as_u64().unwrap_or(0),

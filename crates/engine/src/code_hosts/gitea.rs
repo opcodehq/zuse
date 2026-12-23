@@ -334,6 +334,43 @@ impl HostApi for Gitea {
             .ok_or(ChangeRequestError::Decode.into())
     }
 
+    /// Forgejo's version also names the Gitea version it is compatible with.
+    async fn is_forgejo(&self) -> bool {
+        self.http.get("/version").await.is_ok_and(|found| {
+            found["version"]
+                .as_str()
+                .is_some_and(|version| version.contains("gitea-") || version.contains("forgejo"))
+        })
+    }
+
+    async fn stamp(&self, target: &Target) -> Answer<Value> {
+        let pr = self.http.get(&request(target)).await?;
+        let status = format!(
+            "{}/commits/{}/status",
+            repo(&target.repository),
+            encode(pr["head"]["sha"].as_str().unwrap_or_default())
+        );
+        let status = optional(self.http.get(&status).await)?.unwrap_or_default();
+        Ok(json!([
+            picked(
+                &pr,
+                &[
+                    "updated_at",
+                    "title",
+                    "state",
+                    "merged",
+                    "mergeable",
+                    "comments"
+                ]
+            ),
+            [pr["head"]["sha"], pr["base"]["sha"], pr["base"]["ref"]],
+            each(
+                &status["statuses"],
+                &["id", "status", "state", "updated_at"]
+            ),
+        ]))
+    }
+
     async fn detail(&self, target: &Target) -> Answer<ChangeRequestDetail> {
         let path = request(target);
         let pr = self.http.get(&path).await?;
@@ -691,7 +728,7 @@ impl HostApi for Gitea {
             ))
             .await;
         if optional(branch)?.is_none_or(|branch| branch["commit"]["id"] != request.head_sha) {
-            return Err(not_pushed("Gitea"));
+            return Err(not_pushed("this server"));
         }
         let repository = request
             .base_repository

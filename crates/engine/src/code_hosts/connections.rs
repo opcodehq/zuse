@@ -39,6 +39,8 @@ pub(super) struct Connection {
     token: Zeroizing<String>,
     pub(super) account: Option<String>,
     pub(super) source: CodeHostSource,
+    /// A server with Gitea's API that is Forgejo.
+    pub(super) forgejo: bool,
 }
 
 /// The file's form. Never sent anywhere.
@@ -53,6 +55,8 @@ struct Saved {
     token: Zeroizing<String>,
     #[serde(default)]
     account: Option<String>,
+    #[serde(default)]
+    forgejo: bool,
 }
 
 impl Connection {
@@ -99,6 +103,7 @@ impl Connection {
             token: Zeroizing::new(trimmed.to_owned()),
             account: None,
             source: CodeHostSource::Token,
+            forgejo: false,
         })
     }
 
@@ -121,7 +126,19 @@ impl Connection {
     }
 
     pub(super) fn info(&self) -> CodeHostInfo {
-        self.kind.info()
+        CodeHostInfo {
+            name: self.name().into(),
+            ..self.kind.info()
+        }
+    }
+
+    /// The product that answers at this address.
+    pub(super) fn name(&self) -> &'static str {
+        if self.forgejo {
+            "Forgejo"
+        } else {
+            self.kind.name_at(self.site.host())
+        }
     }
 
     pub(super) fn repository(&self, remote: &Remote) -> Option<String> {
@@ -146,10 +163,11 @@ impl Connection {
         CodeHostConnection {
             id: self.id.clone(),
             kind: self.kind,
-            name: self.kind.name().into(),
+            name: self.name().into(),
             address: self.address().into(),
             account: self.account.clone(),
             source: self.source,
+            tool: self.tool().map(|(tool, _)| tool.into()),
             error,
         }
     }
@@ -289,6 +307,7 @@ impl Connections {
                     token: saved.token,
                     account: saved.account,
                     source: CodeHostSource::Token,
+                    forgejo: saved.forgejo,
                 })
             })
             .collect()
@@ -304,6 +323,7 @@ impl Connections {
                 username: c.username.clone(),
                 token: c.token.clone(),
                 account: c.account.clone(),
+                forgejo: c.forgejo,
             })
             .collect();
         let failed = |_| "The sign-in couldn't be saved on this computer.".to_owned();
@@ -481,6 +501,8 @@ impl Connections {
             token,
             account,
             source: CodeHostSource::Cli,
+            // `fj` only signs in to Forgejo.
+            forgejo: kind == CodeHostKind::Gitea,
         });
         logins.insert(id, (Instant::now(), login.clone()));
         login

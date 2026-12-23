@@ -477,7 +477,7 @@ async fn an_address_with_no_such_server_says_so() {
     let rig = Rig::new().await;
     let error = rig.connect(CodeHostKind::Gitea, TOKEN).await.unwrap_err();
     assert!(
-        error.starts_with("No Gitea server answered at 127.0.0.1"),
+        error.starts_with("No Gitea or Forgejo server answered at 127.0.0.1"),
         "{error}"
     );
 }
@@ -552,6 +552,11 @@ esac"#,
         assert_eq!(found.as_ref().map(|(c, _)| c.id.as_str()), id, "{remote}");
         if let Some((connection, found)) = found {
             assert_eq!(found, repository);
+            // `fj` only knows Forgejo servers.
+            assert_eq!(
+                connection.name() == "Forgejo",
+                connection.kind == CodeHostKind::Gitea
+            );
             assert_eq!(connection.source, CodeHostSource::Cli);
         }
     }
@@ -604,6 +609,34 @@ async fn fails_in_words(rig: &Rig, url: &str, path: &str) {
     assert_eq!(error, ChangeRequestError::Authentication);
     let words = host.describe(error);
     assert!(words.contains("refused this sign-in") && !words.contains(TOKEN));
+}
+
+/// Watching a request that doesn't change costs `cheap` requests a time, and
+/// `change` makes the next one read everything.
+async fn polls_cheaply(rig: &Rig, url: &str, cheap: usize, change: impl FnOnce(&Fake)) {
+    let host = rig.host(url).await;
+    let sent = || rig.fake.state.lock().unwrap().seen.len();
+    let first = host.poll(url).await.unwrap();
+    let all = sent();
+    // Another watch of the same request asks for nothing.
+    assert_eq!(host.poll(url).await.unwrap(), first);
+    assert_eq!(sent(), all);
+
+    host.due(url).await;
+    assert_eq!(host.poll(url).await.unwrap(), first);
+    assert_eq!(sent() - all, cheap);
+
+    change(&rig.fake);
+    host.due(url).await;
+    let before = sent();
+    assert_ne!(host.poll(url).await.unwrap(), first);
+    assert!(sent() - before > cheap + 2);
+
+    // A write is read back at once.
+    let before = sent();
+    host.written(url);
+    host.poll(url).await.unwrap();
+    assert!(sent() - before > cheap + 2);
 }
 
 // --- GitLab ---------------------------------------------------------------
@@ -746,7 +779,7 @@ async fn gitlab_reads_a_merge_request() {
         checks,
         [
             ("test", "COMPLETED", "FAILURE"),
-            ("lint (failed, allowed)", "COMPLETED", "NEUTRAL"),
+            ("lint", "COMPLETED", "NEUTRAL"),
             ("build", "COMPLETED", "SUCCESS"),
             ("deploy", "IN_PROGRESS", ""),
         ]
@@ -781,6 +814,18 @@ async fn gitlab_reads_a_merge_request() {
     found.url = url.clone();
     let logs = host.failure_logs(&found).await.unwrap();
     assert!(logs.contains("Check: test\nerror: no cart"), "{logs}");
+}
+
+#[tokio::test]
+async fn an_unchanged_gitlab_request_is_polled_cheaply() {
+    let (rig, url) = gitlab().await;
+    polls_cheaply(&rig, &url, 2, |fake| {
+        let mut request = gitlab_request();
+        request["title"] = "Speed up the cart".into();
+        request["updated_at"] = "2026-12-02T11:00:00.000Z".into();
+        fake.on("GET", &format!("{GL}/merge_requests/7"), request);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1084,6 +1129,19 @@ async fn bitbucket_reads_a_pull_request() {
 }
 
 #[tokio::test]
+async fn an_unchanged_bitbucket_request_is_polled_cheaply() {
+    let rig = bitbucket().await;
+    polls_cheaply(&rig, BB_URL, 2, |fake| {
+        fake.on(
+            "GET",
+            &format!("{BB}/pullrequests/7/statuses"),
+            json!({ "values": [{ "key": "p", "name": "Pipeline", "state": "SUCCESSFUL" }] }),
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn bitbucket_merges_only_what_was_seen() {
     let rig = bitbucket().await;
     let host = rig.host(BB_URL).await;
@@ -1306,6 +1364,77 @@ async fn gitea_reads_a_pull_request() {
 }
 
 #[tokio::test]
+async fn an_unchanged_gitea_request_is_polled_cheaply() {
+    let (rig, url) = gitea().await;
+    polls_cheaply(&rig, &url, 2, |fake| {
+        fake.on(
+            "GET",
+            &format!("{GT}/commits/{HEAD}/status"),
+            json!({ "statuses": [{ "id": 3, "context": "ci/test", "status": "success" }] }),
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_forgejo_server_is_called_forgejo() {
+    let rig = Rig::new().await;
+    rig.fake
+        .on("GET", "/api/v1/user", json!({ "id": 1, "login": "ana" }));
+    rig.connect(CodeHostKind::Gitea, TOKEN).await.unwrap();
+    let rows = rig.hosts.inner.connections.list(&rig.hosts).await;
+    assert_eq!(rows[0].name, "Gitea");
+
+    rig.fake.on(
+        "GET",
+        "/api/v1/version",
+        json!({ "version": "12.0.1+gitea-1.22.0" }),
+    );
+    rig.connect(CodeHostKind::Gitea, TOKEN).await.unwrap();
+    let rows = rig.hosts.inner.connections.list(&rig.hosts).await;
+    assert_eq!((rows.len(), rows[0].name.as_str()), (1, "Forgejo"));
+    let remote = format!("{}/acme/web", rig.fake.url);
+    assert_eq!(rig.hosts.info_for_remote(&remote).unwrap().name, "Forgejo");
+    let host = rig
+        .host(&format!("{}/acme/web/pulls/7", rig.fake.url))
+        .await;
+    assert!(
+        host.describe(ChangeRequestError::Timeout)
+            .starts_with("Forgejo ")
+    );
+    // An address can be enough before anyone signs in.
+    let info = rig.hosts.info_for_remote("git@codeberg.org:acme/web.git");
+    assert_eq!(info.unwrap().name, "Forgejo");
+}
+
+#[tokio::test]
+async fn a_base_repository_is_only_ever_a_repository() {
+    let (rig, _) = gitea().await;
+    let remote = format!("{}/acme/web", rig.fake.url);
+    let (host, repository) = rig.hosts.for_remote(&remote).await.unwrap().unwrap();
+    let sent = || rig.fake.state.lock().unwrap().seen.len();
+    let before = sent();
+    for base in [
+        "../../admin",
+        "acme/web?x=1",
+        "acme/web/../../user",
+        "acme",
+        "",
+    ] {
+        let request = NewPullRequest {
+            base_repository: Some(base),
+            ..new_request(&repository, false)
+        };
+        assert_eq!(
+            host.create(request).await.unwrap_err(),
+            ChangeRequestError::Decode,
+            "{base}"
+        );
+    }
+    assert_eq!(sent(), before);
+}
+
+#[tokio::test]
 async fn gitea_merges_now_or_when_checks_pass() {
     let (rig, url) = gitea().await;
     let host = rig.host(&url).await;
@@ -1403,7 +1532,7 @@ fn azure_request() -> Value {
         "sourceRefName": "refs/heads/ana/checkout", "targetRefName": "refs/heads/main",
         "lastMergeSourceCommit": { "commitId": HEAD }, "lastMergeTargetCommit": { "commitId": BASE },
         "reviewers": [
-            { "id": "b", "uniqueName": "ben@acme.dev", "vote": 10, "isRequired": true },
+            { "id": "b", "displayName": "Ben", "uniqueName": "ben@acme.dev", "vote": 10, "isRequired": true },
             { "id": "c", "uniqueName": "cy@acme.dev", "vote": 0 },
         ],
         "completionOptions": { "deleteSourceBranch": true, "squashMerge": true },
@@ -1428,13 +1557,15 @@ async fn azure() -> (Rig, String) {
         &format!("{pr}/threads"),
         json!({ "value": [
             { "id": 1, "comments": [{ "id": 1, "parentCommentId": 0, "content": "Nice.", "commentType": "text",
-                "author": { "uniqueName": "ben@acme.dev" }, "publishedDate": "2026-12-02T08:00:00Z" }] },
+                "author": { "displayName": "Ben", "uniqueName": "ben@acme.dev" }, "publishedDate": "2026-12-02T08:00:00Z" }] },
             { "id": 2, "comments": [{ "id": 1, "content": "Ben voted 10", "commentType": "system" }] },
             { "id": 3, "status": "active",
               "threadContext": { "filePath": "/src/cart.rs", "rightFileStart": { "line": 2 }, "rightFileEnd": { "line": 2 } },
               "comments": [
                 { "id": 1, "parentCommentId": 0, "content": "Why 5?", "commentType": "text", "author": { "uniqueName": "ben@acme.dev" } },
-                { "id": 2, "parentCommentId": 1, "content": "A guess.", "commentType": "text", "author": { "uniqueName": "ana@acme.dev" } },
+                { "id": 2, "parentCommentId": 1, "content": "A guess.", "commentType": "text", "author": { "displayName": "Ana", "uniqueName": "ana@acme.dev" } },
+                // Someone else with the same name.
+                { "id": 3, "parentCommentId": 1, "content": "Mine too.", "commentType": "text", "author": { "displayName": "Ana", "uniqueName": "ana.b@acme.dev" } },
               ] },
         ] }),
     );
@@ -1522,7 +1653,21 @@ async fn azure_reads_a_pull_request_and_makes_its_diff() {
             threads[0].line,
             threads[0].comments.len()
         ),
-        ("src/cart.rs", Some(2), 2)
+        ("src/cart.rs", Some(2), 3)
+    );
+    // People go by their names, and are told apart by their accounts.
+    let people = |comments: &[ChangeRequestComment]| -> Vec<(String, bool)> {
+        comments
+            .iter()
+            .map(|c| (c.author.login.clone(), c.viewer_did_author))
+            .collect()
+    };
+    assert_eq!(found.author.login, "Ana");
+    assert_eq!(found.viewer_login.as_deref(), Some("Ana"));
+    assert_eq!(people(&found.reviews), [("Ben".into(), false)]);
+    assert_eq!(
+        people(&threads[0].comments)[1..],
+        [("Ana".into(), true), ("Ana".into(), false)]
     );
     assert_eq!((found.additions, found.deletions), (2, 3));
 
@@ -1557,6 +1702,43 @@ async fn azure_reads_a_pull_request_and_makes_its_diff() {
     );
     let logs = host.failure_logs(&found).await.unwrap();
     assert!(logs.contains("Test\nerror: no cart"), "{logs}");
+}
+
+#[tokio::test]
+async fn an_unchanged_azure_request_is_polled_cheaply() {
+    let (rig, url) = azure().await;
+    polls_cheaply(&rig, &url, 3, |fake| {
+        let mut request = azure_request();
+        request["reviewers"][0]["vote"] = (-10).into();
+        fake.on("GET", &format!("{AZ}/pullrequests/7"), request);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_azure_policy_is_not_a_conflict() {
+    let (rig, url) = azure().await;
+    let host = rig.host(&url).await;
+    let pr = format!("{AZ}/pullrequests/7");
+    for (status, mergeable) in [
+        ("conflicts", "CONFLICTING"),
+        ("rejectedByPolicy", "UNKNOWN"),
+        ("failure", "UNKNOWN"),
+    ] {
+        let mut request = azure_request();
+        request["mergeStatus"] = status.into();
+        rig.fake.on("GET", &pr, request.clone());
+        let found = host.fresh_summary(&url).await.unwrap();
+        assert_eq!(found.mergeable, mergeable, "{status}");
+        assert_eq!(found.policy_blocked, status == "rejectedByPolicy");
+        rig.fake.on("PATCH", &pr, request);
+        let update = ChangeRequestUpdate::Merge {
+            method: Method::Squash,
+        };
+        let reason = host.update(&url, update, None).await.unwrap().unwrap();
+        assert_eq!(reason.contains("conflicts"), status == "conflicts");
+        assert_eq!(reason.contains("policy"), status == "rejectedByPolicy");
+    }
 }
 
 #[tokio::test]

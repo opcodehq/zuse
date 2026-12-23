@@ -21,6 +21,7 @@ use super::*;
 pub(super) struct Azure {
     pub(super) http: Http,
     pub(super) site: Site,
+    pub(super) viewer: String,
     pub(super) kept: Kept,
 }
 
@@ -64,14 +65,25 @@ fn versioned(path: &str) -> String {
 
 fn actor(user: &Value) -> ChangeRequestActor {
     ChangeRequestActor {
-        login: user["uniqueName"]
+        // Azure's unique name is an email address, which isn't how people know
+        // each other. Who is who is decided by [`is`], not by this.
+        login: user["displayName"]
             .as_str()
-            .or(user["displayName"].as_str())
+            .filter(|name| !name.is_empty())
+            .or(user["uniqueName"].as_str())
             .unwrap_or_default()
             .into(),
         // Azure's pictures need the sign-in.
         avatar_url: None,
     }
+}
+
+/// Whether `user` is the account `unique` names. Two people can share a name.
+fn is(user: &Value, unique: &str) -> bool {
+    !unique.is_empty()
+        && user["uniqueName"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(unique))
 }
 
 fn state(pr: &Value) -> ChangeRequestState {
@@ -85,11 +97,28 @@ fn state(pr: &Value) -> ChangeRequestState {
 fn mergeability(pr: &Value) -> ChangeRequestMergeability {
     match pr["mergeStatus"].as_str() {
         Some("succeeded") => ChangeRequestMergeability::Mergeable,
-        Some("conflicts" | "failure" | "rejectedByPolicy") => {
-            ChangeRequestMergeability::Conflicting
-        }
+        Some("conflicts") => ChangeRequestMergeability::Conflicting,
+        // A policy that rejects the merge shows as its check or its review,
+        // and `failure` is an attempt that went wrong. Neither is a conflict.
         _ => ChangeRequestMergeability::Unknown,
     }
+}
+
+/// Why Azure left a request open that was to be completed.
+fn left_open(pr: &Value) -> Option<String> {
+    if pr["status"] != "active" {
+        return None;
+    }
+    let said = pr["mergeFailureMessage"]
+        .as_str()
+        .filter(|reason| !reason.trim().is_empty());
+    let reason = match pr["mergeStatus"].as_str()? {
+        "conflicts" => "Resolve this pull request's conflicts first.",
+        "rejectedByPolicy" => said.unwrap_or("A branch policy doesn't allow this merge yet."),
+        "failure" => said.unwrap_or("Azure DevOps couldn't merge this. Try again in a moment."),
+        _ => return None,
+    };
+    Some(reason.to_owned())
 }
 
 fn branch(name: &Value) -> String {
@@ -231,6 +260,7 @@ fn method(options: &Value) -> &'static str {
 fn conversation(
     found: &[Value],
     url: &str,
+    viewer: &str,
 ) -> (Vec<ChangeRequestComment>, Vec<ChangeRequestReviewThread>) {
     let mut comments = Vec::new();
     let mut threads = Vec::new();
@@ -258,6 +288,7 @@ fn conversation(
                         id: format!("{id}-{parent}"),
                     }),
                 author: actor(&comment["author"]),
+                viewer_did_author: is(&comment["author"], viewer),
                 body: string(&comment["content"]),
                 created_at: string(&comment["publishedDate"]),
                 ..Default::default()
@@ -675,10 +706,28 @@ impl Azure {
                 encode(name)
             ))
             .await?;
-        found["value"][0]["id"]
+        let people = found["value"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut exact = people.iter().filter(|person| {
+            [
+                &person["providerDisplayName"],
+                &person["properties"]["Account"]["$value"],
+            ]
+            .into_iter()
+            .any(|known| known.as_str().is_some_and(|k| k.eq_ignore_ascii_case(name)))
+        });
+        let person = match (people, exact.next(), exact.next()) {
+            ([], ..) => return Err(refused(format!("Azure DevOps has no one named {name}."))),
+            ([only], ..) | (_, Some(only), None) => only,
+            _ => {
+                return Err(refused(format!(
+                    "Azure DevOps has several people named {name}. Enter an email address."
+                )));
+            }
+        };
+        person["id"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| refused(format!("Azure DevOps has no one named {name}.")))
+            .ok_or(ChangeRequestError::Decode.into())
     }
 }
 
@@ -699,6 +748,40 @@ impl HostApi for Azure {
         Ok(self.person().await?.1)
     }
 
+    async fn stamp(&self, target: &Target) -> Answer<Value> {
+        let path = request(target);
+        let pr = self.get(&path).await?;
+        let threads = format!("{path}/threads");
+        let (threads, policies) = futures::try_join!(self.get(&threads), async {
+            optional(self.policies(target, &pr).await)
+        })?;
+        Ok(json!([
+            picked(
+                &pr,
+                &[
+                    "title",
+                    "description",
+                    "status",
+                    "isDraft",
+                    "mergeStatus",
+                    "targetRefName",
+                    "autoCompleteSetBy",
+                    "completionOptions",
+                ],
+            ),
+            [
+                &pr["lastMergeSourceCommit"]["commitId"],
+                &pr["lastMergeTargetCommit"]["commitId"],
+            ],
+            each(&pr["reviewers"], &["id", "vote", "isRequired"]),
+            each(&threads["value"], &["id", "status", "lastUpdatedDate"]),
+            each(
+                &Value::Array(policies.unwrap_or_default()),
+                &["evaluationId", "status", "completedDate"],
+            ),
+        ]))
+    }
+
     async fn detail(&self, target: &Target) -> Answer<ChangeRequestDetail> {
         let path = request(target);
         let pr = self.get(&path).await?;
@@ -713,8 +796,19 @@ impl HostApi for Azure {
             ),
         )?;
         let url = super::address::link(CodeHostKind::Azure, &self.site, target);
-        let (comments, threads) =
-            conversation(threads["value"].as_array().map_or(&[], Vec::as_slice), &url);
+        let written = threads["value"].as_array().cloned().unwrap_or_default();
+        let me = std::iter::once(&pr["createdBy"])
+            .chain(pr["reviewers"].as_array().into_iter().flatten())
+            .chain(
+                written
+                    .iter()
+                    .filter_map(|thread| thread["comments"].as_array())
+                    .flatten()
+                    .map(|comment| &comment["author"]),
+            )
+            .find(|user| is(user, &self.viewer))
+            .map(|user| actor(user).login);
+        let (comments, threads) = conversation(&written, &url, &self.viewer);
         let draft = pr["isDraft"] == true;
         let checks: Option<Vec<_>> = policies
             .as_ref()
@@ -728,6 +822,7 @@ impl HostApi for Azure {
                 Some(ChangeRequestComment {
                     id: format!("{}-{state}", string(&reviewer["id"])),
                     author: actor(reviewer),
+                    viewer_did_author: is(reviewer, &self.viewer),
                     state: state.into(),
                     ..Default::default()
                 })
@@ -738,6 +833,9 @@ impl HostApi for Azure {
             None => string(&pr["lastMergeSourceCommit"]["commitId"]),
         };
         Ok(ChangeRequestDetail {
+            viewer_did_author: (!self.viewer.is_empty())
+                .then(|| is(&pr["createdBy"], &self.viewer)),
+            viewer_login: me,
             host: Some(allowed(policies.as_deref().unwrap_or_default())),
             title: string(&pr["title"]),
             body: string(&pr["description"]),
@@ -776,6 +874,7 @@ impl HostApi for Azure {
                 ChangeRequestMergeability::Unknown => "UNKNOWN",
             }
             .into(),
+            policy_blocked: pr["mergeStatus"] == "rejectedByPolicy",
             additions: files.iter().map(|file| file.additions).sum(),
             deletions: files.iter().map(|file| file.deletions).sum(),
             comments,
@@ -858,7 +957,7 @@ impl HostApi for Azure {
             )
             .await?;
         let url = super::address::link(CodeHostKind::Azure, &self.site, target);
-        let (mut comments, _) = conversation(&[thread], &url);
+        let (mut comments, _) = conversation(&[thread], &url, &self.viewer);
         comments.pop().ok_or(ChangeRequestError::Decode.into())
     }
 
@@ -872,15 +971,13 @@ impl HostApi for Azure {
         match update {
             Update::Merge { method } => {
                 let (options, head) = self.completion(target, method, head).await?;
-                self.patch(
-                    target,
-                    json!({
-                        "status": "completed",
-                        "lastMergeSourceCommit": { "commitId": head },
-                        "completionOptions": options,
-                    }),
-                )
-                .await
+                let body = json!({
+                    "status": "completed",
+                    "lastMergeSourceCommit": { "commitId": head },
+                    "completionOptions": options,
+                });
+                let pr = self.send(Method::PATCH, &request(target), body).await?;
+                left_open(&pr).map_or(Ok(()), |reason| Err(refused(reason)))
             }
             Update::EnableAutoMerge { method } => {
                 let (options, _) = self.completion(target, method, head).await?;
@@ -957,7 +1054,7 @@ impl HostApi for Azure {
                 repository: String::new(),
                 head_ref_oid: string(&pr["lastMergeSourceCommit"]["commitId"]),
                 ci: Default::default(),
-                viewer_did_author: None,
+                viewer_did_author: Some(pr["createdBy"]["id"] == viewer.as_str()),
                 viewer_review_requested: Some(
                     pr["reviewers"]
                         .as_array()

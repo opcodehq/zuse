@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use zuse_protocol::change_request_assessment::{check_failed, check_status, valid_head_oid};
+use zuse_protocol::change_request_assessment::{
+    CiState, check_failed, check_status, valid_head_oid,
+};
 use zuse_protocol::{ChangeRequestCheck, ChangeRequestMergeMethod, ChangeRequestState};
 
 use super::address::{self, Target};
@@ -18,9 +20,21 @@ use crate::source_control_refresh::RefreshHub;
 pub(super) trait HostApi: Send + Sync {
     /// The signed-in account's login, or empty for a token that has none.
     async fn viewer(&self) -> std::result::Result<String, Failure>;
+    /// Which of the two servers with Gitea's API this is.
+    async fn is_forgejo(&self) -> bool {
+        false
+    }
     /// Everything the pane shows. `url`, `number`, `host`, the CI rollup and
     /// the viewer are filled in by the caller.
     async fn detail(&self, target: &Target) -> std::result::Result<ChangeRequestDetail, Failure>;
+    /// What changes when the request does: its state, head, reviews, comments
+    /// and checks, in as few requests as the host allows.
+    async fn stamp(&self, target: &Target) -> std::result::Result<Value, Failure>;
+    /// The least time between two stamps, so watching stays far below the
+    /// host's request limit.
+    fn pace(&self, _checks_running: bool) -> Duration {
+        REFRESHED
+    }
     /// A unified diff, of `(head, base)` when given.
     async fn diff(
         &self,
@@ -79,10 +93,22 @@ pub(super) struct Found {
 
 type Read = Result<Value>;
 type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Read)>>>;
+type Poll = Arc<tokio::sync::Mutex<Option<Polled>>>;
+
+/// What the last poll of a request saw.
+struct Polled {
+    checked: Instant,
+    /// When everything was last read.
+    read: Instant,
+    stamp: Value,
+}
 
 const FRESH: Duration = Duration::from_secs(5 * 60);
 const REFRESHED: Duration = Duration::from_secs(15);
 const FAILED: Duration = Duration::from_secs(60);
+/// A stamp can miss a change, such as an edited comment, so a watched request
+/// is still read in full this often.
+const REREAD: Duration = Duration::from_secs(10 * 60);
 const CAPACITY: usize = 256;
 const LOG_LIMIT: usize = 48 * 1024;
 const JOB_LOG_LIMIT: usize = 16 * 1024;
@@ -91,6 +117,8 @@ const JOB_LOG_LIMIT: usize = 16 * 1024;
 pub(super) struct Shared {
     pub(super) refresh: RefreshHub,
     reads: Mutex<HashMap<String, Slot>>,
+    /// By the key of the read each one keeps current.
+    polls: Mutex<HashMap<String, Poll>>,
     pauses: Mutex<HashMap<String, Pause>>,
     /// Diffs of two fixed commits, which never change.
     pub(super) kept: Kept,
@@ -102,6 +130,10 @@ impl Shared {
     /// Reads already running finish into their old slot, which nobody reads.
     pub(super) fn clear(&self) {
         self.lock().clear();
+        self.polls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.pauses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -110,6 +142,21 @@ impl Shared {
 
     fn drop_reads(&self, url: &str) {
         self.lock().retain(|key, _| !key.contains(url));
+    }
+
+    fn poll(&self, key: &str) -> Poll {
+        let mut polls = self.polls.lock().unwrap_or_else(PoisonError::into_inner);
+        if polls.len() >= CAPACITY && !polls.contains_key(key) {
+            polls.retain(|_, poll| Arc::strong_count(poll) > 1);
+        }
+        polls.entry(key.to_owned()).or_default().clone()
+    }
+
+    /// The last good answer, however old. `None` once a write dropped it.
+    async fn last(&self, key: &str) -> Option<Value> {
+        let slot = self.lock().get(key)?.clone();
+        let slot = slot.lock().await;
+        slot.as_ref()?.1.as_ref().ok().cloned()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
@@ -181,6 +228,7 @@ impl Hosted {
             CodeHostKind::Azure => Arc::new(azure::Azure {
                 http,
                 site,
+                viewer,
                 kept: hosts.inner.shared.kept.clone(),
             }),
             // GitHub never has a saved connection.
@@ -223,8 +271,12 @@ impl Hosted {
         detail.url = url.to_owned();
         detail.number = target.number;
         // A host that knows what the repository allows has narrowed this.
-        detail.host.get_or_insert_with(|| self.connection.info());
-        if let Some(viewer) = self.connection.account.as_deref().filter(|v| !v.is_empty()) {
+        let host = detail.host.get_or_insert_with(|| self.connection.info());
+        host.name = self.connection.name().into();
+        // One whose people go by names that aren't unique has done this by id.
+        if detail.viewer_did_author.is_none()
+            && let Some(viewer) = self.connection.account.as_deref().filter(|v| !v.is_empty())
+        {
             let mine = |login: &str| login.eq_ignore_ascii_case(viewer);
             detail.viewer_did_author = Some(mine(&detail.author.login));
             detail.viewer_login = Some(viewer.to_owned());
@@ -249,25 +301,78 @@ impl Hosted {
 
     async fn read_detail(&self, url: &str, refresh: bool) -> Read {
         let (url, target) = self.target(url)?;
-        let key = format!("{}:detail:{url}", self.connection.id);
         self.shared()
-            .read(key, refresh, async {
+            .read(self.detail_key(&url), refresh, async {
                 let detail = self.fetch(&url, &target).await?;
                 serde_json::to_value(detail).map_err(|_| ChangeRequestError::Decode)
             })
             .await
     }
 
+    fn detail_key(&self, url: &str) -> String {
+        format!("{}:detail:{url}", self.connection.id)
+    }
+
+    /// The details for a watch, which asks again and again: everything is read
+    /// only when the request's stamp says that something changed.
+    pub(crate) async fn poll(&self, url: &str) -> Read {
+        let (url, target) = self.target(url)?;
+        let key = self.detail_key(&url);
+        let poll = self.shared().poll(&key);
+        // Watches of one request take turns and share the answer.
+        let mut poll = poll.lock().await;
+        if let Some(polled) = poll.as_ref()
+            && let Some(last) = self.shared().last(&key).await
+        {
+            let running = last["ci"]["state"] == "pending";
+            if polled.checked.elapsed() < self.api.pace(running) {
+                return Ok(last);
+            }
+        }
+        let checked = Instant::now();
+        let stamp = self.api.stamp(&target).await?;
+        if let Some(polled) = poll.as_mut()
+            && polled.stamp == stamp
+            && polled.read.elapsed() < REREAD
+            // Asked again: a write may have dropped it meanwhile.
+            && let Some(last) = self.shared().last(&key).await
+        {
+            polled.checked = checked;
+            return Ok(last);
+        }
+        if poll.is_some() {
+            self.shared().lock().remove(&key);
+        }
+        let read = self.read_detail(&url, true).await?;
+        // The stamp is older than the read, so a change in between shows as a
+        // difference next time.
+        *poll = Some(Polled {
+            checked,
+            read: checked,
+            stamp,
+        });
+        Ok(read)
+    }
+
+    /// As if the last poll was long enough ago for another.
+    #[cfg(test)]
+    pub(super) async fn due(&self, url: &str) {
+        let poll = self.shared().poll(&self.detail_key(url));
+        if let Some(polled) = poll.lock().await.as_mut() {
+            polled.checked -= Duration::from_secs(5 * 60);
+        }
+    }
+
     /// Every cached read of this request is stale once a write was tried: it
     /// may have landed even when the answer was lost.
-    fn written(&self, url: &str) {
+    pub(super) fn written(&self, url: &str) {
         self.shared().drop_reads(url);
         self.hosts.invalidate_watches();
     }
 
     fn refusal(&self, reason: String) -> String {
         if reason.is_empty() {
-            format!("{} refused the change.", self.connection.kind.name())
+            format!("{} refused the change.", self.connection.name())
         } else {
             reason
         }
@@ -342,7 +447,7 @@ impl CodeHost for Hosted {
                 // Resolved for every read, so a new or removed sign-in counts.
                 let host = hosts.hosted_url(&url).await.map_err(|e| e.to_string())?;
                 let value = host
-                    .read_detail(&url, true)
+                    .poll(&url)
                     .await
                     .map_err(|error| host.describe(error))?;
                 let detail: ChangeRequestDetail = serde_json::from_value(value.clone())
@@ -361,7 +466,8 @@ impl CodeHost for Hosted {
                     None,
                     chrono::Utc::now(),
                 )
-                .unwrap_or(Duration::from_secs(600));
+                .unwrap_or(Duration::from_secs(600))
+                .max(host.api.pace(detail.ci.state == CiState::Pending));
                 Ok((value, delay))
             }
         }))
@@ -444,7 +550,9 @@ impl CodeHost for Hosted {
                         repository: repository.to_owned(),
                         number: item.number,
                     });
-                    if let Some(viewer) = &self.connection.account {
+                    if item.viewer_did_author.is_none()
+                        && let Some(viewer) = &self.connection.account
+                    {
                         item.viewer_did_author =
                             Some(item.author.login.eq_ignore_ascii_case(viewer));
                     }
@@ -454,7 +562,7 @@ impl CodeHost for Hosted {
                     next_cursor: listed.more.then(|| (page + 1).to_string()),
                     total_count: listed.total,
                     fetched_at: Some(chrono::Utc::now()),
-                    host: Some(self.connection.kind.info()),
+                    host: Some(self.connection.info()),
                 })
                 .map_err(|_| ChangeRequestError::Decode)
             })
@@ -504,6 +612,10 @@ impl CodeHost for Hosted {
             || request.head_branch.is_empty()
             || request.head_branch.len() > 255
             || request.base.len() > 255
+            // It becomes part of the address that is asked.
+            || request
+                .base_repository
+                .is_some_and(|name| !address::valid_source_repository(name))
             || [
                 request.title,
                 request.body,
@@ -534,9 +646,8 @@ impl CodeHost for Hosted {
     }
 
     async fn review_threads(&self, url: &str) -> Result<Vec<ChangeRequestReviewThread>> {
-        let detail: ChangeRequestDetail =
-            serde_json::from_value(self.read_detail(url, false).await?)
-                .map_err(|_| ChangeRequestError::Decode)?;
+        let detail: ChangeRequestDetail = serde_json::from_value(self.poll(url).await?)
+            .map_err(|_| ChangeRequestError::Decode)?;
         Ok(detail.review_threads.unwrap_or_default())
     }
 
@@ -572,7 +683,7 @@ impl CodeHost for Hosted {
     }
 
     fn describe(&self, error: ChangeRequestError) -> String {
-        let info = self.connection.kind.info();
+        let info = self.connection.info();
         let name = &info.name;
         match error {
             ChangeRequestError::Authentication => match self.connection.tool() {
@@ -615,12 +726,13 @@ pub(super) async fn verified(
     hosts: &CodeHosts,
     connection: Connection,
 ) -> std::result::Result<Connection, String> {
-    let name = connection.kind.name();
+    let name = connection.name();
     let host = Hosted::new(hosts, connection.clone());
     match host.api.viewer().await {
         Ok(account) => {
             let mut connection = connection;
             connection.account = (!account.is_empty()).then_some(account);
+            connection.forgejo = connection.forgejo || host.api.is_forgejo().await;
             Ok(connection)
         }
         Err(
@@ -638,7 +750,9 @@ pub(super) async fn verified(
             Err(host.describe(ChangeRequestError::Timeout))
         }
         Err(_) => Err(format!(
-            "No {name} server answered at {}. Check the address.",
+            "No {} server answered at {}. Check the address.",
+            // Which of the two it would have been isn't known yet.
+            if name == "Gitea" { "Gitea or Forgejo" } else { name },
             connection.address()
         )),
     }
@@ -657,6 +771,20 @@ pub(super) fn time(value: &Value) -> chrono::DateTime<chrono::Utc> {
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.to_utc())
         .unwrap_or_default()
+}
+
+/// These fields of one object, for a stamp.
+pub(super) fn picked(value: &Value, fields: &[&str]) -> Value {
+    fields.iter().map(|field| value[*field].clone()).collect()
+}
+
+/// These fields of every object in a list, for a stamp.
+pub(super) fn each(list: &Value, fields: &[&str]) -> Value {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|value| picked(value, fields))
+        .collect()
 }
 
 /// A part some servers, plans or tokens don't offer. Failures that say nothing

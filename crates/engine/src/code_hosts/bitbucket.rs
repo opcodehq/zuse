@@ -258,6 +258,42 @@ impl HostApi for Bitbucket {
         }
     }
 
+    async fn stamp(&self, target: &Target) -> Answer<Value> {
+        let path = request(target);
+        let statuses = format!("{path}/statuses");
+        let (pr, statuses) = futures::try_join!(self.http.get(&path), async {
+            optional(self.values(&statuses, 1).await)
+        })?;
+        let ends = ["source", "destination"]
+            .map(|end| json!([pr[end]["commit"]["hash"], pr[end]["branch"]["name"]]));
+        Ok(json!([
+            picked(
+                &pr,
+                &[
+                    "updated_on",
+                    "title",
+                    "description",
+                    "state",
+                    "draft",
+                    "comment_count",
+                    "task_count",
+                ],
+            ),
+            ends,
+            each(&pr["participants"], &["state", "participated_on"]),
+            each(
+                &Value::Array(statuses.unwrap_or_default()),
+                &["key", "state", "updated_on"],
+            ),
+        ]))
+    }
+
+    /// Bitbucket allows about a thousand requests an hour, for everything this
+    /// account does there.
+    fn pace(&self, checks_running: bool) -> std::time::Duration {
+        std::time::Duration::from_secs(if checks_running { 30 } else { 120 })
+    }
+
     async fn detail(&self, target: &Target) -> Answer<ChangeRequestDetail> {
         let path = request(target);
         let pr = self.http.get(&path).await?;

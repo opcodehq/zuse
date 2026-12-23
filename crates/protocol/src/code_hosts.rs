@@ -52,6 +52,16 @@ impl CodeHostKind {
         }
     }
 
+    /// What to call the server at `host`: an address can say that it is
+    /// Forgejo, which shares Gitea's API.
+    pub fn name_at(self, host: &str) -> &'static str {
+        if self == Self::Gitea && (host == "codeberg.org" || host.contains("forgejo")) {
+            "Forgejo"
+        } else {
+            self.name()
+        }
+    }
+
     /// Which host a change request link belongs to, from its shape alone:
     /// each host's path is its own. Says nothing about whether this computer
     /// is signed in there.
@@ -146,6 +156,9 @@ pub struct CodeHostConnection {
     pub address: String,
     pub account: Option<String>,
     pub source: CodeHostSource,
+    /// The command-line tool a `Cli` sign-in belongs to, such as `glab`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     /// Why the saved sign-in stopped working.
     pub error: Option<String>,
 }

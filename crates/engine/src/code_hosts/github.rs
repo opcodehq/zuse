@@ -103,6 +103,7 @@ pub(super) async fn connection(github: &GitHubCli) -> Option<CodeHostConnection>
         } else {
             CodeHostSource::Cli
         },
+        tool: (!app).then(|| "gh".into()),
         error: None,
     })
 }
