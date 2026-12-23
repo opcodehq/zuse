@@ -411,7 +411,7 @@ public struct CanonicalWorkspace: Sendable {
   }
   /// The run a message starts, from the chat's resolved agent and folder.
   public func runCommand(_ message: PendingMessage) async throws -> JSONValue {
-    guard let chat = try await row(message.sessionID),
+    guard let chat = try await row(message.sessionID, addedTo: nil),
       let cwd = chat["cwd"].string, chat["config"]["harness"].string != nil
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null
