@@ -96,10 +96,15 @@ public struct ClientError: LocalizedError, Sendable {
   public let code: String?
   /// The HTTP status of an answer that was no success; nil when there was no answer.
   public let status: Int?
-  public init(_ message: String, code: String? = nil, status: Int? = nil) {
+  /// The computer answered the request with this. Anything else may have happened on the way.
+  public let answered: Bool
+  public init(
+    _ message: String, code: String? = nil, status: Int? = nil, answered: Bool = false
+  ) {
     self.message = message
     self.code = code
     self.status = status
+    self.answered = answered
   }
   public var errorDescription: String? { message }
   /// Whether `error` says the computer doesn't serve the method at all (an older Zuse), as

@@ -85,6 +85,11 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
           -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
           CODE_SIGNING_ALLOWED=NO build
+      - name: Test the Mac client's model
+        run: >-
+          xcodebuild -project apps/ios/Zuse.xcodeproj -scheme ZuseMac
+          -destination 'platform=macOS' -derivedDataPath apps/ios/DerivedData
+          -only-testing:ZuseMacModelTests CODE_SIGNING_ALLOWED=NO test
       - name: Build the iPhone and iPad client
         run: >-
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse

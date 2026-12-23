@@ -118,6 +118,26 @@ mac_tests = ui_test_target(project, 'ZuseMacUITests', :osx, '15.0', mac, 'MacUIT
   'PRODUCT_BUNDLE_IDENTIFIER' => 'sh.zuse.native.mac.uitests'
 })
 
+# Tests of the model itself, inside the Mac app.
+model_tests = project.new_target(:unit_test_bundle, 'ZuseMacModelTests', :osx, '15.0')
+model_tests.add_dependency(mac)
+model_group = project.main_group.new_group('ModelTests', 'ModelTests')
+Dir.glob(File.join(ROOT, 'ModelTests', '*.swift')).sort.each do |path|
+  model_tests.source_build_phase.add_file_reference(model_group.new_file(File.basename(path)))
+end
+core_product = project.new(Xcodeproj::Project::Object::XCSwiftPackageProductDependency)
+core_product.product_name = 'ZuseCore'
+core_product.package = core
+model_tests.package_product_dependencies << core_product
+configure(model_tests, {
+  'PRODUCT_BUNDLE_IDENTIFIER' => 'sh.zuse.native.mac.modeltests',
+  'SWIFT_VERSION' => SWIFT_VERSION,
+  'GENERATE_INFOPLIST_FILE' => 'YES',
+  'DEVELOPMENT_TEAM' => TEAM,
+  'TEST_HOST' => '$(BUILT_PRODUCTS_DIR)/Zuse Native.app/Contents/MacOS/Zuse Native',
+  'BUNDLE_LOADER' => '$(TEST_HOST)'
+})
+
 # new_target links Foundation/Cocoa through SDK-versioned paths. Swift links
 # system frameworks automatically, so drop them to keep the project SDK-neutral.
 project.frameworks_group.recursive_children.grep(Xcodeproj::Project::Object::PBXFileReference).each(&:remove_from_project)
@@ -127,11 +147,11 @@ project.frameworks_group.remove_from_project
 # so the second pass hashes them after the targets themselves are stable.
 2.times { project.predictabilize_uuids }
 project.save
-[[ios, ios_tests], [mac, mac_tests]].each do |app, tests|
+[[ios, [ios_tests]], [mac, [mac_tests, model_tests]]].each do |app, tests|
   scheme = Xcodeproj::XCScheme.new
   scheme.add_build_target(app)
   scheme.set_launch_target(app)
-  scheme.add_test_target(tests)
+  tests.each { |target| scheme.add_test_target(target) }
   scheme.save_as(PROJECT_PATH, app.name, true)
 end
 

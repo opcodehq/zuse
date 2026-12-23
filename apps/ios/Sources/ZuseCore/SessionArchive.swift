@@ -21,6 +21,8 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   /// What was asked of a cloud that keeps message records, fixed by the first attempt: every
   /// attempt is the same request, whatever the chat's settings or the server are by then.
   public var request: JSONValue?
+  /// Why the message was refused. A refused message was certainly not sent.
+  public var rejected: String?
 
   public init(
     sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
@@ -246,6 +248,7 @@ public actor ArchiveStore {
       return nil
     }
     record.pending[index].delivery = .uncertain
+    record.pending[index].rejected = nil
     try save(record, sessionID: sessionID)
     return record.pending[index]
   }
@@ -262,11 +265,13 @@ public actor ArchiveStore {
     try save(record, sessionID: sessionID)
     return message
   }
-  /// The cloud refused the message, so it has none of it: another try may ask for something else.
-  public func forgetRequest(_ commandID: String, sessionID: String) throws {
+  /// Nobody took the message, so another try may ask for something else.
+  public func reject(_ commandID: String, sessionID: String, reason: String) throws {
     var record = try load(sessionID)
     guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
     record.pending[index].request = nil
+    record.pending[index].delivery = .queued
+    record.pending[index].rejected = reason
     try save(record, sessionID: sessionID)
   }
   /// This device was offline: the message goes by itself once it isn't.

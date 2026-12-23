@@ -19,7 +19,7 @@ enum RPCReply: Sendable {
           id,
           ClientError(
             error["message"].string ?? error["_tag"].string
-              ?? "The runtime rejected the request.", code: error["_tag"].string))
+              ?? "The runtime rejected the request.", code: error["_tag"].string, answered: true))
       }
     default: return nil
     }

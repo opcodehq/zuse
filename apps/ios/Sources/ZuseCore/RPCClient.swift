@@ -370,7 +370,7 @@ public actor RPCClient {
         {
           throw ClientError("The computer switched workspaces. Reconnecting.")
         }
-        fail(id, error: ClientError(error.string ?? "Request failed"))
+        fail(id, error: ClientError(error.string ?? "Request failed", answered: true))
       } else if let value = fields["ok"] {
         pending.removeValue(forKey: id)
         startingStreams.remove(id)
