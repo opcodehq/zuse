@@ -1202,6 +1202,17 @@ impl SessionsEngine {
             .is_some_and(is_active)
     }
 
+    /// Where the chat's turn stands, in one reading. A caller that must tell
+    /// a running turn from a failed one asks once: two separate questions
+    /// let the turn fail between them and read as neither.
+    pub(crate) fn turn_reading(&self, chat_id: &str) -> TurnReading {
+        match lock(&self.inner.statuses).get(chat_id) {
+            Some(session) if is_active(session) => TurnReading::InFlight,
+            Some(session) if session.status == SessionStatus::Errored => TurnReading::Failed,
+            _ => TurnReading::Settled,
+        }
+    }
+
     /// Whether the chat's live runtime reports background work (subagents,
     /// background shells) still running — parked or not.
     pub fn holds_background_work(&self, chat_id: &str) -> bool {
@@ -4695,6 +4706,17 @@ fn native_command(prompt: &str, harness: HarnessId) -> bool {
         zuse_protocol::invocation::harness_prompt(prompt, harness)
     };
     zuse_protocol::invocation::leading_command(&delivered).is_some()
+}
+
+/// One reading of a chat's turn (see [`SessionsEngine::turn_reading`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnReading {
+    /// Streaming, or parked on a question (see [`is_active`]).
+    InFlight,
+    /// The last turn failed and nothing has started since.
+    Failed,
+    /// No turn, or the last one ended cleanly.
+    Settled,
 }
 
 /// A turn is in flight: streaming, or parked on a question it is still owed an
