@@ -240,11 +240,16 @@ async fn wanting_tx(
     if wanting.is_empty() {
         return Ok(wanting);
     }
-    // A queue a person paused sends nothing when its computer wakes.
+    // A queue a person paused sends nothing when its computer wakes. What was
+    // sealed is past the queue: only a conversation that ended stops it.
     let sessions: Vec<&str> = wanting.iter().map(|m| m.session.as_str()).collect();
-    let stopped: Vec<String> = sqlx::query_scalar("SELECT session_id FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=ANY($2) AND (queue_paused OR state<>'active')")
+    let stopped: Vec<(String, bool)> = sqlx::query_as("SELECT session_id,state<>'active' FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=ANY($2) AND (queue_paused OR state<>'active')")
         .bind(workspace).bind(&sessions).fetch_all(&mut **tx).await?;
-    wanting.retain(|m| !stopped.contains(&m.session));
+    wanting.retain(|m| {
+        !stopped
+            .iter()
+            .any(|(session, ended)| *session == m.session && (*ended || m.queued))
+    });
     Ok(wanting)
 }
 

@@ -170,6 +170,7 @@ impl RuntimeControl {
             return Ok(existing);
         }
         let mut held = self.not_now_tx(tx, row, &request.session_id).await?;
+        let mut asleep = false;
         if held.is_none() && matches!(request.action, wire::Action::Submit { .. }) {
             // A savepoint: a computer that can't take it, or can't wake,
             // leaves nothing behind but the waiting message below.
@@ -187,7 +188,10 @@ impl RuntimeControl {
                 }
                 // Its computer stays asleep: the wake below is the one that
                 // counts, for the message that waits.
-                Ok(None) => attempt.rollback().await?,
+                Ok(None) => {
+                    attempt.rollback().await?;
+                    asleep = true;
+                }
                 Err(refused) if held::holds_a_new_message(refused.code) => {
                     attempt.rollback().await?;
                     held = Some(refused.code);
@@ -232,6 +236,10 @@ impl RuntimeControl {
         }
         if let Some(code) = wake.held() {
             held = Some(code);
+        } else if asleep && held.is_none() {
+            // It waits where the rule does not look (a queue a person
+            // paused), and it was not sent because its computer sleeps.
+            held = Some(wire::QUEUE_COMPUTER_ASLEEP);
         }
         let accepted = Accepted { acceptance, held };
         let Some(code) = held else {
