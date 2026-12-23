@@ -17,7 +17,11 @@ pub(super) enum Reply {
     None(String),
 }
 
-fn reply<T>(result: Result<T, ApiError>, message: &str, receipt: impl Fn(T) -> Option<Receipt>) -> Reply {
+fn reply<T>(
+    result: Result<T, ApiError>,
+    message: &str,
+    receipt: impl Fn(T) -> Option<Receipt>,
+) -> Reply {
     match result {
         Ok(answer) => match receipt(answer) {
             Some(receipt) => Reply::Receipt(receipt),
@@ -45,7 +49,13 @@ pub(super) async fn submit(
     if shape == 0 {
         return reply(
             control
-                .message_submit(&ids.workspace, &ids.access(), &ids.session, submit.clone(), now)
+                .message_submit(
+                    &ids.workspace,
+                    &ids.access(),
+                    &ids.session,
+                    submit.clone(),
+                    now,
+                )
                 .await,
             &id,
             Some,
@@ -83,7 +93,14 @@ pub(super) async fn act(
 ) -> Reply {
     reply(
         control
-            .message_act(&ids.workspace, &ids.access(), &ids.session, message, act, now)
+            .message_act(
+                &ids.workspace,
+                &ids.access(),
+                &ids.session,
+                message,
+                act,
+                now,
+            )
             .await,
         message,
         Some,
@@ -171,7 +188,16 @@ pub(super) async fn read(
         let mut since = since;
         // A read that says `more` and moves nowhere would never end.
         for _ in 0..64 {
-            let page = page(control, ids, &ReadQuery { since, ids: None, limit: None }).await?;
+            let page = page(
+                control,
+                ids,
+                &ReadQuery {
+                    since,
+                    ids: None,
+                    limit: None,
+                },
+            )
+            .await?;
             records.extend(page.records);
             if !page.more {
                 return Ok(records);
@@ -187,7 +213,11 @@ pub(super) async fn read(
         return Err("the read never ends".into());
     }
     for named in wanted.chunks(MAX_READ) {
-        let query = ReadQuery { since, ids: Some(named.join(",")), limit: None };
+        let query = ReadQuery {
+            since,
+            ids: Some(named.join(",")),
+            limit: None,
+        };
         records.extend(page(control, ids, &query).await?.records);
     }
     Ok(records)

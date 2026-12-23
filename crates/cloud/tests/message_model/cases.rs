@@ -1186,7 +1186,10 @@ case!(
         expect(
             world,
             receipt(&reply).is_some(),
-            &format!("the edit of a waiting message to be taken; the answer was {}", said(&reply)),
+            &format!(
+                "the edit of a waiting message to be taken; the answer was {}",
+                said(&reply)
+            ),
         )?;
         world.step(Step::Drain(0)).await?;
         expect(
@@ -1233,7 +1236,10 @@ case!(
         expect(
             world,
             receipt(&reply).is_some(),
-            &format!("the move of a waiting message to be taken; the answer was {}", said(&reply)),
+            &format!(
+                "the move of a waiting message to be taken; the answer was {}",
+                said(&reply)
+            ),
         )?;
         world.step(Step::Drain(0)).await?;
         expect(

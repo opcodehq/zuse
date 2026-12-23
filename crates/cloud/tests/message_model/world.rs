@@ -787,9 +787,9 @@ impl<'a> World<'a> {
                     Packet::Submit { submit, shape, .. } => {
                         server::submit(&control, &ids, submit, *shape, now).await
                     }
-                    Packet::Act {
-                        message, act, ..
-                    } => server::act(&control, &ids, message, act, now).await,
+                    Packet::Act { message, act, .. } => {
+                        server::act(&control, &ids, message, act, now).await
+                    }
                 };
                 let died = !answer && self.fault.lock().unwrap().is_none();
                 *self.fault.lock().unwrap() = before;
@@ -882,8 +882,7 @@ impl<'a> World<'a> {
                 } else {
                     // The process died after its commit: the reply is lost and
                     // a new process has none of the old one's memory.
-                    self.servers[server] =
-                        self.db.server(self.objects.clone(), self.fault.clone());
+                    self.servers[server] = self.db.server(self.objects.clone(), self.fault.clone());
                     self.say(
                         &format!("api-{server}"),
                         format!("crashed after its commit (fault hook fired: {died}); restarted"),
