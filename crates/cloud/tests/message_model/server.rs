@@ -372,6 +372,7 @@ pub(super) async fn report(
         state: report.state,
         turn_id: None,
         error_code: report.code.map(str::to_owned),
+        acted: report.acted,
     };
     control
         .task_command_progress(&ids.workspace, &ids.credential, &progress, now)
