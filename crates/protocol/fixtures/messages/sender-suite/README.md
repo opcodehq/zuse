@@ -17,7 +17,8 @@ The contract is `crates/protocol/src/messages.rs`; the wire examples are in `../
 
 Rules: `on` selects requests (`route` = `submit`, `act`, `read`, `upload`; optional `text` of the message, `verb`, upload `name`);
 `nth` picks which matching requests (1 = first; absent = all); `do` is one of `apply-then-drop`, `drop`, `duplicate`,
-`delay {ms}`, `status {status}`, `bare-404`, `garbage`, `refuse {reason}`, `hold {reason}`.
+`delay {ms}`, `status {status}`, `bare-404`, `garbage`, `refuse {reason}`, `hold {reason}`, `keep-settings {reason}`
+(a submit is taken into the running turn without adopting the settings it names).
 
 Steps:
 
@@ -66,6 +67,16 @@ and ends the lease, and the released desktop's own finish is then refused there.
 sent when no turn runs or the turn changed. A record's `intent` says where the server placed the message, never
 `join-turn`: `queue` while it waits behind a running turn or an earlier message (show an ordinary queue row, no
 notice), `run` when it is simply next or has joined.
+
+## A message for the running turn that names settings the computer does not offer
+
+The turn it joins keeps what it runs with, so a `join-turn` message that joins is taken whatever model or agent it
+names. When the computer does not offer them, the conversation keeps its own settings (`Records.settings` does not
+change), the message's record has no `input.runSelection`, and both its receipt and its record carry
+`"settingsKept": "model-not-offered"` (a refusal reason word; show any other word the same way). A client shows that
+the model was not available and which one was kept; it never swaps the composer's choice silently. When the message
+does not join (no turn runs, the turn changed, it brings attachments) it would run with those settings, so it is
+refused with that reason, as a `run` or `queue` message is.
 
 ## The id in the act path
 
