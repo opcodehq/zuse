@@ -94,7 +94,7 @@ impl RuntimeControl {
                 .and_then(|message| message["retry_cause"].as_str())
                 .map(str::to_owned),
             notice_open: attempt.is_some_and(|attempt| attempt["notice_open"] == true),
-            can_retry: message.is_some()
+            can_retry: message.is_some_and(|message| !retry::self_started(message))
                 && !input.as_goal
                 && matches!(
                     shown.state,

@@ -43,7 +43,10 @@ fn cut_off(cause: Option<&str>) -> bool {
 /// 2. it provably did nothing: its last report says it had not acted, or it
 ///    says nothing about that (a runtime from before `acted`) and it never
 ///    reported running. Running again what acted could do it twice;
-/// 3. it is not past its third automatic retry.
+/// 3. it is not past its third automatic retry;
+/// 4. the server accepted it. A turn its computer started itself
+///    ([`Origin::SelfStarted`]) is that computer's to start again, and nobody
+///    else's: sent from here it would run beside the one the computer starts.
 ///
 /// Otherwise it stays interrupted and shows Retry. [`retry_lost_tx`] applies
 /// this in the transaction that ends the attempt, so an interrupted message
@@ -61,7 +64,14 @@ pub(in crate::runtime) fn due(message: &Value, attempt: &Value) -> bool {
         Some(acted) => !acted,
         None => attempt["started_at"].is_null(),
     };
-    lost && did_nothing && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
+    lost
+        && did_nothing
+        && message["attempt"].as_i64().unwrap_or(1) <= AUTOMATIC
+        && !self_started(message)
+}
+/// The stored message is a turn its computer started itself.
+pub(in crate::runtime) fn self_started(message: &Value) -> bool {
+    message["origin"] == Origin::SelfStarted.as_str()
 }
 
 /// How a waiting message's next attempt is sent.
@@ -173,6 +183,9 @@ impl RuntimeControl {
     ) -> Result<Result<(), ApiError>, ApiError> {
         let id = required(workspace, "workspace_id")?;
         let refused = || Ok(Err(error("cloud_task_message_not_retryable")));
+        if self_started(message) {
+            return refused();
+        }
         let Ok(input) = self.open_queue_input(workspace, session, message) else {
             return refused();
         };
@@ -298,9 +311,17 @@ mod tests {
                                 && code.is_some_and(|code| LOST.contains(&code));
                             let did_nothing =
                                 acted == Some(false) || (acted.is_none() && started.is_none());
+                            let attempted = json!({"state":state,"error_code":code,"acted":acted,"started_at":started});
+                            assert!(
+                                !due(
+                                    &json!({"attempt":attempt,"origin":"self-started"}),
+                                    &attempted
+                                ),
+                                "a turn its computer started itself is never run again from here"
+                            );
                             assert_eq!(
                                 due(
-                                    &json!({"attempt":attempt}),
+                                    &json!({"attempt":attempt,"origin":"automation"}),
                                     &json!({"state":state,"error_code":code,"acted":acted,"started_at":started}),
                                 ),
                                 lost && did_nothing && attempt < 4,

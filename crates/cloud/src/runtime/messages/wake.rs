@@ -39,8 +39,9 @@ const UNAVAILABLE: &str = "cloud_lifecycle_transition_unavailable";
 const NO_PLAN: &str = "cloud_entitlement_required";
 
 /// Which origins may start a sleeping computer. An agent in another
-/// conversation never does; an Intern starts its own worker thread.
-const ORIGINS: [(Origin, bool); 8] = [
+/// conversation never does; an Intern starts its own worker thread. A turn a
+/// computer started itself ran on a computer that was awake.
+const ORIGINS: [(Origin, bool); 9] = [
     (Origin::App, true),
     (Origin::Chat, true),
     (Origin::Launch, true),
@@ -49,6 +50,7 @@ const ORIGINS: [(Origin, bool); 8] = [
     (Origin::Automation, true),
     (Origin::PullRequest, true),
     (Origin::Thread, false),
+    (Origin::SelfStarted, false),
 ];
 
 pub(in crate::runtime) fn may_wake(origin: Origin) -> bool {
@@ -369,13 +371,18 @@ mod tests {
             | Origin::Report
             | Origin::PullRequest
             | Origin::Launch
-            | Origin::Automation => ORIGINS.iter().filter(|(o, _)| *o == origin).count(),
+            | Origin::Automation
+            | Origin::SelfStarted => ORIGINS.iter().filter(|(o, _)| *o == origin).count(),
         };
         for (origin, wakes) in ORIGINS {
             assert_eq!(row(origin), 1, "{origin:?}");
             assert_eq!(may_wake(origin), wakes);
             assert_eq!(stored_may_wake(Some(origin.as_str())), wakes);
-            assert_eq!(wakes, origin != Origin::Thread, "{origin:?}");
+            assert_eq!(
+                wakes,
+                !matches!(origin, Origin::Thread | Origin::SelfStarted),
+                "{origin:?}"
+            );
         }
         assert!(stored_may_wake(None), "from before origins were stored");
         assert!(!stored_may_wake(Some("somebody-new")));

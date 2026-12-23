@@ -3,6 +3,10 @@
 //! answers the sender's own mistakes at once, and keeps everything else, sent
 //! now or held with a reason. A computer that cannot take the message, or
 //! cannot be woken, is never a refusal.
+//!
+//! One exception, checked by [`super::accept_lint`]: a turn a computer
+//! started itself is not accepted, it is recorded when the computer tells of
+//! it ([`super::self_started`]).
 use super::*;
 use zuse_protocol::cloud_task_commands::Input;
 use zuse_protocol::session_commands::SessionCommandPayload as Payload;
@@ -27,6 +31,11 @@ pub enum Origin {
     Launch,
     /// An automation a person set up.
     Automation,
+    /// A turn its computer started itself, for an automation of its project.
+    /// Never accepted here: the computer tells of it
+    /// ([`super::self_started`]). The server neither runs it again nor wakes
+    /// a computer for it.
+    SelfStarted,
 }
 impl Origin {
     pub(in crate::runtime) fn as_str(self) -> &'static str {
@@ -39,6 +48,7 @@ impl Origin {
             Self::PullRequest => "pull-request",
             Self::Launch => "launch",
             Self::Automation => "automation",
+            Self::SelfStarted => "self-started",
         }
     }
 }

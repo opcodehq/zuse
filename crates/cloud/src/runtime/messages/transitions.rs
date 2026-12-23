@@ -134,6 +134,24 @@ pub(in crate::runtime) async fn attempt_tx(
         .bind(sealed.fingerprint).bind(sealed.presentation).bind(sealed.now).execute(conn).await?;
     Ok(())
 }
+/// A turn its computer started itself, as that computer first tells of it:
+/// the message, sealed as `command`, and its attempt, already with the
+/// computer (`generation`, `disk`) and not yet running. Its reports move it on
+/// from there. False, and nothing written, when the conversation has the
+/// message already: telling twice is telling once.
+pub(in crate::runtime) async fn self_started_tx(
+    conn: &mut sqlx::PgConnection,
+    row: &Row<'_>,
+    attempt: &Sealed<'_>,
+    generation: i64,
+    disk: &str,
+) -> Result<bool, ApiError> {
+    let added = sqlx::query("WITH message AS (INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,actor,revision,position,state,claimed_command_id,hold_for_turn_end,ciphertext,origin,created_at,updated_at) SELECT $1,$2,$3,$4,$5,$6,1,0,'claimed',$7,false,$8,$9,$10,$10 WHERE NOT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND session_id=$2 AND (message_id=$4 OR queue_id=$3)) ON CONFLICT DO NOTHING RETURNING 1) INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,runtime_generation,storage_incarnation_id,presentation_ciphertext,delivered_at,created_at,updated_at) SELECT $1,$7,$2,$4,$11,'starting',$12,$13,$14,$10,$10,$10 FROM message ON CONFLICT DO NOTHING")
+        .bind(row.workspace).bind(row.session).bind(row.queue_id).bind(row.message_id).bind(row.actor_id).bind(&row.actor)
+        .bind(attempt.command).bind(&row.ciphertext).bind(row.origin).bind(row.now)
+        .bind(attempt.fingerprint).bind(generation).bind(disk).bind(&attempt.presentation).execute(conn).await?;
+    Ok(added.rows_affected() == 1)
+}
 /// A waiting message removed by a person.
 pub(in crate::runtime) async fn remove_tx(
     conn: &mut sqlx::PgConnection,

@@ -27,6 +27,14 @@ use zuse_protocol::{
     session_commands::SessionCommandPayload,
 };
 static PROCESS: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+/// What a turn this computer started itself is kept under, where a command
+/// the server sealed has its fingerprint: nobody sealed it, and the engine's
+/// mailbox does not know it.
+const SELF_STARTED: &str = "self-started";
+/// How the engine names the turn an automation starts, and its command
+/// (`crates/engine/src/automations/mod.rs`): each ends in the run's id.
+const AUTOMATION_MESSAGE: &str = "automation-message:";
+const AUTOMATION_COMMAND: &str = "automation-command:";
 pub struct Publisher {
     database: PathBuf,
     workspace: String,
@@ -110,6 +118,11 @@ impl Publisher {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS zuse_task_execution_acted(command_id TEXT PRIMARY KEY,acted INTEGER NOT NULL);",
         )?;
+        // Turns this computer started itself that the server has not been
+        // told of yet ([`Self::announce`]).
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS zuse_task_execution_self_started(command_id TEXT PRIMARY KEY);",
+        )?;
         if start == Start::Redeliver {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute("INSERT OR IGNORE INTO zuse_task_execution_adopted SELECT command_id FROM zuse_task_execution_progress p WHERE workspace_id=?1 AND generation<?2 AND disk=?3 AND (state IN ('queued','starting','running','waiting-input') OR EXISTS(SELECT 1 FROM zuse_task_execution_outbox o WHERE o.command_id=p.command_id))",params![out.workspace,out.generation,out.disk])?;
@@ -160,7 +173,7 @@ impl Publisher {
             let mut carried = Vec::new();
             let mut lost = Vec::new();
             for row in stale {
-                if unstarted(&db, core, &row)? {
+                if row.2 != SELF_STARTED && unstarted(&db, core, &row)? {
                     carried.push(row);
                 } else {
                     lost.push(row);
@@ -183,7 +196,8 @@ impl Publisher {
             *out.unconfirmed.lock().unwrap() = carried;
         }
         for (command, session, fingerprint) in &stale {
-            if core.workspace.chat(session)?.is_some() {
+            // A turn started here is the engine's own to settle.
+            if fingerprint != SELF_STARTED && core.workspace.chat(session)?.is_some() {
                 core.chat_runtime
                     .quarantine(session, command, fingerprint)?;
             }
@@ -268,6 +282,7 @@ impl Publisher {
     /// This command must never run here. A no-op on one that already ended.
     fn give_up(&self, (command, session, fingerprint): &(String, String, String)) -> Result<()> {
         if let Some(core) = self.core.upgrade()
+            && fingerprint != SELF_STARTED
             && core.workspace.chat(session)?.is_some()
         {
             core.chat_runtime
@@ -386,14 +401,33 @@ impl Publisher {
         } else {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
-        let Some(command) = command else {
-            // A turn this computer started itself (an Intern, an automation)
-            // was never admitted by the server, so it has nothing to report.
-            // A server command seen under another generation or disk is a
-            // fence violation, not an internal turn.
-            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
-            ensure!(!known, "task_progress_unregistered_execution");
-            return Ok(());
+        let command = match command {
+            Some(command) => command,
+            None => {
+                // A turn this computer started itself was never admitted by
+                // the server. A server command seen under another generation
+                // or disk is a fence violation, not an internal turn.
+                let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
+                ensure!(!known, "task_progress_unregistered_execution");
+                // An Intern's own turn has nothing to report. An automation's
+                // is kept from its first fact on, like a command the server
+                // sealed: the server is told of it before its first report.
+                let Some(run) = fact.message_id.strip_prefix(AUTOMATION_MESSAGE) else {
+                    return Ok(());
+                };
+                let command = format!("{AUTOMATION_COMMAND}{run}");
+                tx.execute("INSERT INTO zuse_task_execution_progress VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'queued',0,NULL)",params![command,self.workspace,fact.chat_id,fact.message_id,SELF_STARTED,self.generation,self.disk,PROCESS.as_str()])?;
+                tx.execute(
+                    "INSERT INTO zuse_task_execution_acted VALUES(?1,0)",
+                    [&command],
+                )?;
+                tx.execute(
+                    "INSERT INTO zuse_task_execution_self_started VALUES(?1)",
+                    [&command],
+                )?;
+                self.append_tx(&tx, &command, ExecutionState::Starting, None, None)?;
+                command
+            }
         };
         let (state, code) = execution_report(fact);
         // What the agent did since the last report belongs in this one: a
@@ -653,6 +687,104 @@ impl Publisher {
             .and_then(|core| core.chat_runtime.latest_working_run_alive_at())
             .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
     }
+    /// What the server is told of the turn this computer started itself as
+    /// `command`: which automation asked what, in which conversation. `None`
+    /// when the conversation no longer says.
+    fn self_started(&self, command: &str) -> Result<Option<Value>> {
+        let (session, message): (String, Option<String>) = self.connect()?.query_row(
+            "SELECT session_id,message_id FROM zuse_task_execution_progress WHERE command_id=?1",
+            [command],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(core) = self.core.upgrade() else {
+            return Ok(None);
+        };
+        let Ok(commands) = core
+            .chat_runtime
+            .reopen(&session)
+            .and_then(|chat| Ok(chat.doc().read_commands()?))
+        else {
+            return Ok(None);
+        };
+        Ok(commands.into_iter().find_map(|entry| {
+            let automation = entry.issued_by.strip_prefix("automation:")?;
+            match &entry.payload {
+                SessionCommandPayload::Run {
+                    message_id,
+                    request,
+                } if Some(message_id) == message.as_ref() => Some(json!({
+                    "commandId":command,"sessionId":session,"messageId":message_id,
+                    "automationId":automation,"text":request.prompt,
+                    "fingerprint":SELF_STARTED,"storageIncarnationId":self.disk,
+                })),
+                _ => None,
+            }
+        }))
+    }
+    /// Before the first report about a turn this computer started itself,
+    /// tell the server of it: it has no record of the turn until then. True
+    /// when the server has its record and reports may follow; false when the
+    /// turn was dropped and there is nothing to report. An error the caller
+    /// retries leaves everything as it was.
+    async fn announce(
+        &self,
+        authority: &Authority,
+        boot: &CloudRuntimeBootstrap,
+        command: &str,
+    ) -> Result<bool> {
+        let pending: bool = self.connect()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM zuse_task_execution_self_started WHERE command_id=?1)",
+            [command],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(true);
+        }
+        let told = match self.self_started(command)? {
+            Some(turn) => authority
+                .post(
+                    &self.workspace,
+                    &["runtime", "commands", "self-started"],
+                    &boot.runtime_credential,
+                    &turn,
+                )
+                .await
+                .map(|_| ()),
+            None => Err(anyhow::anyhow!("self_started_turn_unreadable")),
+        };
+        let kept = match told {
+            Ok(()) => true,
+            Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                return Err(error);
+            }
+            // A server that keeps no such record, or a turn nobody can read:
+            // as before there was one, nothing is reported about it. Its row
+            // stays, ended, so its later facts are known and say nothing.
+            Err(error) => {
+                tracing::warn!(%command, %error, "Turn started here is not reported");
+                false
+            }
+        };
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM zuse_task_execution_self_started WHERE command_id=?1",
+            [command],
+        )?;
+        if !kept {
+            tx.execute(
+                "DELETE FROM zuse_task_execution_outbox WHERE command_id=?1",
+                [command],
+            )?;
+            tx.execute(
+                "UPDATE zuse_task_execution_progress SET state='cancelled' WHERE command_id=?1",
+                [command],
+            )?;
+            self.unacted.lock().unwrap().remove(command);
+        }
+        tx.commit()?;
+        Ok(kept)
+    }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
         let raw:Option<String>=db.query_row("SELECT o.body FROM zuse_task_execution_outbox o JOIN zuse_task_execution_progress p USING(command_id) WHERE p.workspace_id=?1 AND p.generation=?2 AND p.disk=?3 ORDER BY o.ordinal LIMIT 1",params![self.workspace,self.generation,self.disk],|r|r.get(0)).optional()?;
@@ -741,6 +873,15 @@ impl Publisher {
                 boot.workspace_id == self.workspace && boot.runtime_generation == self.generation,
                 "task_progress_runtime_fenced"
             );
+            match self.announce(&authority, &boot, &report.command_id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) if crate::supervisor::retryable(&error) || renewal_fence(&error) => {
+                    tokio::select! {_=cancel.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             let result = authority
                 .post(
                     &self.workspace,
@@ -805,6 +946,9 @@ impl Publisher {
         // Run before a memory sleep with the credential just checked; a
         // fence here still stops the sleep rather than parking unreported.
         while let Some(report) = self.next()? {
+            if !self.announce(authority, boot, &report.command_id).await? {
+                continue;
+            }
             let response = authority
                 .post(
                     &self.workspace,

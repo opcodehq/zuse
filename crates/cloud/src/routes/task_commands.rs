@@ -236,6 +236,25 @@ pub(super) async fn progress(
     Ok(Json(response))
 }
 
+/// A turn the computer started itself; see `self_started_turn`.
+pub(super) async fn self_started(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(turn): Json<crate::runtime::messages::SelfStarted>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        runtime(&state)?
+            .self_started_turn(
+                &id,
+                runtime_bearer(&headers)?,
+                &turn,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+
 pub(super) async fn background_work(
     State(state): State<AppState>,
     headers: HeaderMap,

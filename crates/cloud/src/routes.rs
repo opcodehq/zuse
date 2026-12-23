@@ -872,6 +872,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(task_commands::progress).layer(DefaultBodyLimit::max(16 * 1024)),
             )
             .route(
+                "/v1/cloud/workspaces/{id}/runtime/commands/self-started",
+                post(task_commands::self_started).layer(DefaultBodyLimit::max(512 * 1024)),
+            )
+            .route(
                 "/v1/cloud/workspaces/{id}/runtime/background-work",
                 post(task_commands::background_work).layer(DefaultBodyLimit::max(4096)),
             )
