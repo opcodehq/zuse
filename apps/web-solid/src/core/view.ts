@@ -107,6 +107,11 @@ export const narrowLayout = createRoot(() => {
 });
 
 /** Whether the sidebar shows: the persisted preference on wide screens, the drawer on narrow ones. */
+/** How wide the conversation column grows, from Appearance. */
+export const transcriptWidth = () => {
+  const pref = Number(view.preferences.transcriptWidth);
+  return Number.isFinite(pref) && pref >= 560 && pref <= 1200 ? pref : 736;
+};
 export const sidebarVisible = () => (narrowLayout() ? view.drawerOpen : view.preferences.sidebarOpen);
 export function setSidebarVisible(open: boolean) {
   if (narrowLayout()) setView(draft => { draft["drawerOpen"] = open; });

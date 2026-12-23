@@ -2,6 +2,7 @@
 import type { Chat, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { navigate, openChat, view } from "@/core/view";
+import { candidateModel } from "@/features/run-groups/store";
 import { Entry, type EntryContext } from "@/features/transcript/Entry";
 import "@/features/transcript/transcript.css";
 import { chatProvider } from "@/ui/harness";
@@ -185,7 +186,7 @@ function ArchiveList(props: {
                     <span class="pj-archive-text">
                       <span class="pj-archive-row-title">{chatTitle(chat())}</span>
                       <span class="pj-archive-row-summary">
-                        {props.scoped ? chatSummary(chat()) : `${projectOf(chat())} · ${chatSummary(chat())}`}
+                        {[props.scoped ? null : projectOf(chat()), candidateModel(chat().id), chatSummary(chat())].filter(Boolean).join(" · ")}
                       </span>
                     </span>
                     <span class="pj-archive-when">{activityLabel(chat())}</span>

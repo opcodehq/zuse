@@ -1,24 +1,24 @@
 // The comparison of a run group: each candidate's status, cost, changes and last message, and the choice between them.
 import { state } from "@/core/store";
+import { transcriptWidth } from "@/core/view";
 import { BrandMark } from "@/features/composer/assets";
 import { reasoningLabel } from "@/features/composer/catalog";
 import { money } from "@/features/settings/usage/format";
-import { StatusMark } from "@/features/sidebar/Row";
-import type { Indicator } from "@/features/sidebar/model";
+import { DiffStat } from "@/features/sidebar/Row";
 import { now } from "@/features/sidebar/util";
 import { Markdown } from "@/features/transcript/Markdown";
 import { formatElapsed } from "@/features/transcript/model";
 import { reviewAgainst } from "@/features/workspace/Changes";
-import { DiffStat } from "@/features/workspace/parts";
 import { plural } from "@/features/workspace/util";
 import { chatProvider } from "@/ui/harness";
+import { GlyphSpinner } from "@/ui/loaders";
 import { Button, Dialog } from "@/ui/primitives";
 import { createSignal, For, Show } from "solid-js";
-import { STATUS_LABELS, stopWarning, type RunGroup, type RunGroupMember, type RunGroupStatus } from "./model";
+import { STATUS_LABELS, stopWarning, type RunGroup, type RunGroupMember } from "./model";
 import { candidateName, choose, openCandidate, runGroups } from "./store";
 import "./run-groups.css";
 
-const INDICATOR: Record<RunGroupStatus, Indicator> = { running: "working", needsInput: "awaitingInput", finished: "completed", failed: "errored", stopped: "idle" };
+const cost = (usd: number) => (usd > 0 && usd < 0.01 ? "<$0.01" : money(usd));
 
 export function Compare(props: { group: RunGroup }) {
   // `undefined`: nothing to confirm; null: keeping none.
@@ -26,9 +26,10 @@ export function Compare(props: { group: RunGroup }) {
   const members = () => props.group.members.filter(member => state.chats[member.chatId]);
   const busy = () => runGroups.choosing === props.group.id;
   const keep = (winner: string | null) => (stopWarning(props.group, winner) ? setAsking(winner) : void choose(props.group, winner));
+  const asked = () => props.group.members.find(member => member.chatId === asking());
   return (
     <div class="rg-scroll">
-      <div class="rg-column">
+      <div class="rg-column" style={{ "max-width": `${transcriptWidth()}px` }}>
         <header class="rg-head">
           <p class="rg-prompt" title={props.group.prompt}>{props.group.prompt}</p>
           <Button size="sm" variant="ghost" disabled={busy()} onClick={() => keep(null)}>Keep none</Button>
@@ -42,7 +43,7 @@ export function Compare(props: { group: RunGroup }) {
       <Dialog
         open={asking() !== undefined}
         onOpenChange={open => { if (!open) setAsking(undefined); }}
-        title={asking() ? "Keep this one?" : "Keep none?"}
+        title={asked() ? `Keep ${candidateName(asked()!.config)}?` : "Keep none?"}
         description={stopWarning(props.group, asking() ?? null) ?? "The other chats will be archived."}
         footer={
           <>
@@ -68,7 +69,7 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
   const facts = () => [
     STATUS_LABELS[props.member.status],
     elapsed() >= 1000 ? formatElapsed(elapsed() / 1000) : null,
-    props.member.costUsd == null ? null : money(props.member.costUsd),
+    props.member.costUsd == null ? null : cost(props.member.costUsd),
   ].filter(Boolean).join(" · ");
   const archived = () => !!state.chats[props.member.chatId]?.archived;
   return (
@@ -77,8 +78,8 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
         <BrandMark harness={chatProvider(props.member.config) ?? undefined} size={16} />
         <span class="rg-name">{candidateName(props.member.config)}</span>
         <Show when={props.member.config.reasoning}>{level => <span class="rg-muted">{reasoningLabel(String(level()))}</span>}</Show>
-        <span class="rg-facts">
-          <StatusMark chatId={props.member.chatId} status={INDICATOR[props.member.status]} />
+        <span class="rg-facts" data-status={props.member.status}>
+          <Show when={running()}><GlyphSpinner decorative cell={2} box={14} /></Show>
           {facts()}
         </span>
       </div>
@@ -96,7 +97,6 @@ function Candidate(props: { member: RunGroupMember; base: string; busy: boolean;
           )}
         </Show>
         <span class="rg-actions">
-          <Button size="sm" variant="ghost" onClick={() => openCandidate(props.member.chatId)}>Open chat</Button>
           <Button size="sm" variant="ghost" disabled={!props.member.changes?.files} onClick={() => { openCandidate(props.member.chatId); reviewAgainst(props.member.chatId, props.base); }}>View changes</Button>
           <Button size="sm" disabled={props.busy || archived()} onClick={() => props.onKeep()}>{archived() ? "Archived" : "Keep this one"}</Button>
         </span>

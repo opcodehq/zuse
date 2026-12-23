@@ -1,4 +1,4 @@
-import { groupOf } from "@/features/run-groups/store";
+import { groupOf, restoredModel } from "@/features/run-groups/store";
 import { ActivityRowContent } from "./ActivityRowContent";
 import { registerRowTip, type RowTipInfo } from "./RowHover";
 import { ActivityRowActions } from "./ActivityRowActions";
@@ -203,11 +203,12 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const selected = createMemo(() => {
     if (view.route.kind !== "chat" || !view.selectedChatId) return false;
     const open = state.chats[view.selectedChatId];
-    return (open?.threadId ?? groupOf(view.selectedChatId)?.lead ?? view.selectedChatId) === id();
+    const thread = open?.threadId ?? view.selectedChatId;
+    return (groupOf(thread)?.lead ?? thread) === id();
   });
   const twoLine = () => props.item.twoLine;
   const nested = () => props.item.nested;
-  const name = () => singleLine(titleOf(props.chat)) || "New session";
+  const name = () => [restoredModel(props.chat), singleLine(titleOf(props.chat)) || "New session"].filter(Boolean).join(" · ");
   // Accessible name keeps the quiet state; the visible title truncates on its own.
   const title = () => [name(), fullQuiet()].filter(Boolean).join(" · ");
   const label = () => LABELS[status()];

@@ -54,26 +54,12 @@ function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversatio
   const group = () => groupOf(props.tabs().anchor.id);
   const comparing = () => !!comparedGroup();
   const candidate = (chat: Chat) => group()?.members.some(member => member.chatId === chat.id);
-  // Candidates keep the order of the comparison; side chats follow.
-  const side = () => {
-    const open = group(), chats = props.tabs().side;
-    if (!open) return chats;
-    const rank = new Map(open.members.map((member, at) => [member.chatId, at]));
-    return [...chats].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
-  };
   const select = (chat: Chat) => (candidate(chat) ? openCandidate(chat.id) : openChat(chat.id));
   return (
     <div class="t-tab-strip" role="tablist" aria-label="Conversations" ref={(el) => (strip = el)}>
       <Show when={group()}>
         {open => (
-          <div
-            class="t-tab" role="tab" tabindex={comparing() ? 0 : -1} aria-selected={comparing() ? "true" : "false"} data-active={comparing() ? "true" : undefined}
-            onClick={() => openComparison(open())}
-            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openComparison(open()); } }}
-          >
-            <Icon name="git-compare" size={14} />
-            <span class="t-tab-title">Compare</span>
-          </div>
+          <Tab icon="checklist" title="Compare" active={comparing()} closable={false} onSelect={() => openComparison(open())} />
         )}
       </Show>
       <For each={props.tabs().open}>
@@ -82,17 +68,18 @@ function TabStrip(props: { tabs: () => NonNullable<ReturnType<typeof conversatio
             chat={chat}
             title={candidate(chat) ? candidateName(chat.config) : chat.title?.trim() || `Chat ${ix() + 1}`}
             active={!comparing() && chat.id === props.tabs().selected.id}
-            closable={props.tabs().open.length > 1}
+            closable={!group() && props.tabs().open.length > 1}
             onSelect={() => select(chat)}
           />
         )}
       </For>
-      <For each={side()}>
+      <For each={props.tabs().side}>
         {(chat) => (
-          <Tab chat={chat} title={candidate(chat) ? candidateName(chat.config) : fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => select(chat)} side={!candidate(chat)} />
+          <Tab chat={chat} title={fallbackTitle(chat, "Side chat")} active={chat.id === props.tabs().selected.id} closable={false} onSelect={() => openChat(chat.id)} side />
         )}
       </For>
-      <Show when={!props.tabs().anchor.archived}>
+      {/* A conversation belongs to one checkout, so it waits until a candidate is kept. */}
+      <Show when={!group() && !props.tabs().anchor.archived}>
         <button type="button" class="t-strip-btn" aria-label="New chat in this thread" title="New chat in this thread" onClick={() => void addConversation()}>
           <Icon name="plus" size={14} />
         </button>
@@ -108,7 +95,7 @@ export function ConversationTabs() {
       {(t) => (
         <div class="t-tabs">
           <TabStrip tabs={t} />
-          <History chats={t().hidden} />
+          <Show when={!groupOf(t().anchor.id)}><History chats={t().hidden} /></Show>
         </div>
       )}
     </Show>
@@ -142,8 +129,10 @@ function History(props: { chats: Chat[] }) {
   );
 }
 
-function Tab(props: { chat: Chat; title: string; active: boolean; closable: boolean; side?: boolean; onSelect: () => void }) {
-  const working = () => state.sessions[props.chat.id]?.status === "working";
+function Tab(props: { chat?: Chat; icon?: string; title: string; active: boolean; closable: boolean; side?: boolean; onSelect: () => void }) {
+  const working = () => !!props.chat && state.sessions[props.chat.id]?.status === "working";
+  const close = () => { if (props.chat) closeConversation(props.chat.id); };
+  const mark = () => props.icon ?? agentIcon(chatProvider(props.chat?.config), props.chat?.config?.model, "chat-round-line");
   return (
     <div
       class="t-tab"
@@ -166,15 +155,15 @@ function Tab(props: { chat: Chat; title: string; active: boolean; closable: bool
           const tabs = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
           const at = tabs.indexOf(e.currentTarget);
           const strip = e.currentTarget.parentElement;
-          closeConversation(props.chat.id);
+          close();
           queueMicrotask(() => strip?.querySelectorAll<HTMLElement>('[role="tab"]')[Math.min(at, tabs.length - 2)]?.focus());
         }
       }}
       onAuxClick={(e) => {
-        if (e.button === 1 && props.closable) closeConversation(props.chat.id);
+        if (e.button === 1 && props.closable) close();
       }}
     >
-      <Show when={working()} fallback={<Icon name={agentIcon(chatProvider(props.chat.config), props.chat.config?.model, "chat-round-line")} size={14} style={{ color: agentTint(chatProvider(props.chat.config), props.chat.config?.model) }} />}>
+      <Show when={working()} fallback={<Icon name={mark()} size={14} style={{ color: props.chat && agentTint(chatProvider(props.chat.config), props.chat.config?.model) }} />}>
         <GlyphSpinner label="Working" cell={2} box={14} />
       </Show>
       <span class="t-tab-title">{props.title}</span>
@@ -186,7 +175,7 @@ function Tab(props: { chat: Chat; title: string; active: boolean; closable: bool
           tabindex={-1}
           onClick={(e) => {
             e.stopPropagation();
-            closeConversation(props.chat.id);
+            close();
           }}
         >
           <Icon name="close" size={10} />

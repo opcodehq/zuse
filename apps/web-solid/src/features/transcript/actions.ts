@@ -6,6 +6,7 @@ import type { Chat } from "@/core/protocol";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
+import { groupOf } from "@/features/run-groups/store";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore } from "solid-js";
 
@@ -164,6 +165,8 @@ export function conversationTabs() {
   const selected = view.selectedChatId ? state.chats[view.selectedChatId] : undefined;
   if (!selected) return null;
   const parent = selected.parentChatId ? state.chats[selected.parentChatId] : undefined;
+  const group = groupOf(threadOf(parent ?? selected));
+  if (group) return candidateTabs(group.members.map(member => member.chatId), selected, state.chats[group.lead] ?? selected);
   const anchor = parent && !parent.parentChatId ? parent : selected;
   const root = threadOf(anchor);
   const rows = Object.values(state.chats)
@@ -179,10 +182,26 @@ export function conversationTabs() {
   return { root, open, hidden, side, selected, anchor };
 }
 
+/** An open run group's strip: every candidate in the order it was picked, whichever is in front. */
+function candidateTabs(ids: string[], selected: Chat, anchor: Chat) {
+  const shown = (chat: Chat) => !chat.archived || chat.id === selected.id;
+  const byAge = (a: Chat, b: Chat) => Date.parse(a.createdAt) - Date.parse(b.createdAt);
+  const candidates = ids.flatMap(id => state.chats[id] ?? []).filter(shown);
+  const rest = Object.values(state.chats).filter(shown).sort(byAge);
+  return {
+    root: anchor.id,
+    open: [...candidates, ...rest.filter(chat => chat.threadId && ids.includes(chat.threadId) && !chat.parentChatId)],
+    hidden: [] as Chat[],
+    side: rest.filter(chat => chat.parentChatId && ids.includes(chat.parentChatId)),
+    selected,
+    anchor,
+  };
+}
+
 /** Close a tab; the conversation stays in the thread's history. The last open tab never closes. */
 export function closeConversation(chatId: string) {
   const tabs = conversationTabs();
-  if (!tabs || tabs.open.length <= 1) return;
+  if (!tabs || tabs.open.length <= 1 || groupOf(tabs.anchor.id)) return;
   const ids = tabs.open.map((chat) => chat.id);
   const at = ids.indexOf(chatId);
   if (at < 0) return;
@@ -206,7 +225,7 @@ let creating = false;
 /** The strip's `+`: a new conversation in this thread, sharing its checkout. */
 export async function addConversation() {
   const tabs = conversationTabs();
-  if (!tabs || tabs.anchor.archived || creating) return;
+  if (!tabs || tabs.anchor.archived || creating || groupOf(tabs.anchor.id)) return;
   creating = true;
   try {
     const chat = await rpc.call<Chat>(M.CREATE_THREAD_SESSION, {

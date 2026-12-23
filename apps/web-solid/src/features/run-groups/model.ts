@@ -32,6 +32,9 @@ export interface RunGroup {
 export const openGroupOf = (groups: RunGroup[], chatId: string | null | undefined) =>
   chatId ? groups.find(group => group.state === "open" && group.members.some(member => member.chatId === chatId)) : undefined;
 
+/** The candidate a chat was or is, whatever became of its group. */
+export const memberOf = (groups: RunGroup[], chatId: string) => groups.flatMap(group => group.members).find(member => member.chatId === chatId);
+
 /** One pick for a new chat. The same model on two accounts is two picks. */
 export interface Pick { harness: string; model: string; accountId?: string }
 export const samePick = (a: Pick, b: Pick) => a.harness === b.harness && a.model === b.model && a.accountId === b.accountId;

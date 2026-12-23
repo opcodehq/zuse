@@ -1,6 +1,6 @@
 // What the sidebar shows, derived from the store: row status, grouping, ordering and layout.
 // Mirrors crates/ui (state.rs sidebar_chats, spaces.rs render_active_rows) and crates/protocol view.rs.
-import { groupOf } from "@/features/run-groups/store";
+import { listedUnder } from "@/features/run-groups/store";
 import { cloudActivityEntries, type CloudActivityEntry } from "./cloud-activity";
 import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Chat, Session, Space } from "@/core/protocol";
@@ -16,7 +16,7 @@ import { captainTarget, coordinatorShaped, isInternWorker, matchesFilter, takeSe
 import { attentionView, chatAttentionState, chatSidebarRow } from "./attention";
 import { threadRoot } from "@/core/attention-model";
 import { SHELF_EMPTY, SHELF_LABEL, activitySignals, activeRank, quietShelf, shelfFor, type Shelf } from "@/core/activity-model";
-import { activityCandidates, observeAll, activitySignalsSnapshot } from "./activity";
+import { activityCandidates, observeAll, activitySignalsSnapshot, rowChats } from "./activity";
 import { view as uiView } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 import { cloudAvailable } from "@/features/connection/cloud-availability";
@@ -69,7 +69,7 @@ export function workingThreads(at: number) {
   const roots = new Set<string>();
   for (const chat of Object.values(state.chats)) {
     if (chat.parentChatId || isArchived(chat) || isInternChat(chat.id)) continue;
-    if (liveStatus(state.sessions[chat.id], at) === "working") roots.add(chat.threadId ?? chat.id);
+    if (liveStatus(state.sessions[chat.id], at) === "working") roots.add(listedUnder(chat.id) ?? chat.threadId ?? chat.id);
   }
   return roots.size;
 }
@@ -239,7 +239,7 @@ export interface LayoutInput {
 export function searchCandidates(chats: Record<string, Chat> = state.chats): Chat[] {
   const roots = new Map<string, Chat>();
   for (const chat of Object.values(chats)) {
-    if (chat.parentChatId || chat.id.startsWith("voice-orchestrator-")) continue;
+    if (chat.parentChatId || listedUnder(chat.id) || chat.id.startsWith("voice-orchestrator-")) continue;
     const root = chats[threadRoot(chat.id, chats) ?? chat.id];
     if (root && !root.parentChatId && !roots.has(root.id)) roots.set(root.id, root);
   }
@@ -249,7 +249,7 @@ export function searchCandidates(chats: Record<string, Chat> = state.chats): Cha
 /** A run group is one row: a candidate working or waiting for an answer lights it. */
 function rollUpCandidates(chats: Chat[], status: Map<string, Indicator>, at: number) {
   for (const chat of chats) {
-    const lead = chat.parentChatId && !isArchived(chat) ? groupOf(chat.id)?.lead : undefined;
+    const lead = isArchived(chat) ? undefined : listedUnder(chat.id);
     const own = lead ? indicatorFor(chat, at) : "idle";
     if (lead && (own === "working" || own === "awaitingInput")) status.set(lead, louder(status.get(lead), own));
   }
@@ -264,7 +264,7 @@ export function layout(input: LayoutInput): Layout {
     const root = threadRoot(chat.id, state.chats) ?? chat.id;
     return (state.internsReady || !coordinatorShaped(root)) && !isInternChat(chat.id) && !captainTarget(ownership, root) && !isInternWorker(ownership, root);
   });
-  const topLevel = all.filter((chat) => !chat.parentChatId);
+  const topLevel = all.filter((chat) => !chat.parentChatId && !listedUnder(chat.id));
 
   // A row stands for its whole thread: a sibling conversation working lights the row too.
   const live = topLevel.filter((chat) => !isArchived(chat) && (!chat.spaceId || !!state.spaces[chat.spaceId]));
@@ -492,7 +492,7 @@ export function activityBuckets(at: number, filter: string | null = option("spac
   const listed = candidates.filter((chat) => inProjectFilter(chat, filter));
   // Every candidate is tracked, even ones the project filter hides: a thread that finishes while
   // hidden keeps its Working grace and return order.
-  const signals = sidebarLayout() === "activity" ? activitySignalsSnapshot() : activitySignals(state.chats, state.sessions, at, id => deviceOnline(id, at));
+  const signals = sidebarLayout() === "activity" ? activitySignalsSnapshot() : activitySignals(rowChats(), state.sessions, at, id => deviceOnline(id, at));
   const observed = observeAll(candidates, signals, at, state.workspaceSynced, state.internsReady);
   const pins = [...new Set(pinnedIds())];
   const pinRank = new Map(pins.map((id, index) => [id, index]));
@@ -501,7 +501,7 @@ export function activityBuckets(at: number, filter: string | null = option("spac
   for (const g of groups) g.sessionIds.forEach((sid, order) => { if (!groupOf.has(sid)) groupOf.set(sid, { groupId: g.id, order }); });
   const status = new Map<string, Indicator>();
   for (const chat of Object.values(state.chats)) {
-    if (chat.parentChatId || isArchived(chat)) continue;
+    if (chat.parentChatId || isArchived(chat) || listedUnder(chat.id)) continue;
     const root = chat.threadId ?? chat.id;
     status.set(root, louder(status.get(root), indicatorFor(chat, at)));
   }

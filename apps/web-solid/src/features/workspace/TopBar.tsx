@@ -7,6 +7,7 @@ import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { createMemo, Show } from "solid-js";
+import { comparedGroup } from "@/features/run-groups/store";
 import { quietLabel, reopenChat } from "@/features/sidebar/attention";
 import { SessionInfo } from "./SessionInfo";
 import { selectedTarget, setWorkspace, targetMemoOptions, toggleTerminal, toggleRightPanel, workspace } from "./store";
@@ -32,7 +33,8 @@ export function TopBar(props: { sidebarButton?: boolean; usage?: boolean } = {})
           </span>
         )}
       </Show>
-      <Show when={target()}>
+      {/* These belong to one chat; the comparison shows several and states each one's cost. */}
+      <Show when={!comparedGroup() && target()}>
         <div class="ws-topbar-actions">
           <Show when={props.usage !== false && target()}>{t => <UsageButton
             scope={conversationUsage(t().chatId, t().deviceId)}

@@ -8,6 +8,7 @@ import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view"
 import { openPanel } from "@/features/workspace/store";
 import { pref } from "@/features/settings/prefs";
 import { clearPicks, groupPicks } from "@/features/run-groups/picks";
+import { candidateName } from "@/features/run-groups/store";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
@@ -191,8 +192,11 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
 /** Start a chat per picked model on the same message. The engine gives each a worktree from one commit. */
 async function runGroup(key: string, draft: Draft) {
   const space = draftSpace();
-  const configs = groupPicks()!.map(pickConfig);
-  if (!space || configs.some(config => !config)) return fail(key, "A picked model isn't available. Check your models and send again.");
+  const picks = groupPicks()!;
+  const configs = picks.map(pickConfig);
+  const missing = picks.find((_, at) => !configs[at]);
+  if (missing) return fail(key, `${candidateName({ harness: missing.harness, model: missing.model } as Parameters<typeof candidateName>[0])} isn't available. Check your models and send again.`);
+  if (!space) return fail(key, "Choose a project and send again.");
   const files = takeAttachments(key);
   clearDraft(key);
   clearFailure();

@@ -109,7 +109,7 @@ function Frame() {
   // (typing in the composer marks the snapshot dirty), and a plain function would re-run them each time.
   const sidebarShown = createMemo(() => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout());
   const sidebarWidth = () => clamp(view.preferences.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
-  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "interns") && !!view.rightPanel);
+  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "interns") && !!view.rightPanel && !comparedGroup());
   // The width app-main shares between its cards once the sidebar settles: the window less the sidebar and three gutters.
   const space = () => windowWidth() - (sidebarShown() ? sidebarWidth() : 0) - 3 * GUTTER;
   const rightMax = () => Math.max(RIGHT_MIN, space() - CHAT_MIN);
@@ -254,7 +254,8 @@ function Frame() {
                     {group => <Compare group={group()} />}
                   </Show>
                 </div>
-                <BottomTerminal />
+                {/* Hidden with its chat; unmounting would end the shell. */}
+                <div hidden={!!comparedGroup()} style={{ display: comparedGroup() ? "none" : "contents" }}><BottomTerminal /></div>
               </Match>
             </Switch>
           </Errored>

@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
+import { choose, groupOf } from "@/features/run-groups/store";
 import { openFileInPanel } from "@/features/workspace/files/model";
 import { toast } from "@/ui/primitives";
 
@@ -18,6 +19,9 @@ export function archivableChat() {
 export async function archiveSelectedChat() {
   const chat = archivableChat();
   if (!chat) return;
+  const thread = chat.threadId ?? chat.id;
+  const group = groupOf(thread);
+  if (group?.lead === thread) return choose(group, null);
   try {
     await rpc.call(M.MUTATE, chatRequest(chat.id, { op: "setChatArchived", archived: true }));
     toast("Thread archived");

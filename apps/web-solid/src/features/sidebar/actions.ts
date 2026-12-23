@@ -6,6 +6,7 @@ import { M } from "@/core/methods";
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
+import { choose, groupOf, leaveComparison } from "@/features/run-groups/store";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot } from "solid-js";
 import { projectMembers, unseen } from "./model";
@@ -77,6 +78,9 @@ const archiveVersions = new Map<string, number>();
 export function setArchived(chatId: string, archived: boolean, undoable = true) {
   const chat = state.chats[chatId];
   if (!chat || isArchived(chat) === archived || !connected()) return;
+  // The row of an open run group stands for all of its candidates.
+  const group = archived ? groupOf(chatId) : undefined;
+  if (group?.lead === chatId) return void choose(group, null);
   const before = isArchived(chat);
   const version = (archiveVersions.get(chatId) ?? 0) + 1;
   archiveVersions.set(chatId, version);
@@ -165,7 +169,7 @@ export function openProjectArchive(projectKey: string) {
 }
 
 export function toggleRightPanel(panel: "git") {
-  const open = (view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === panel;
+  const open = !leaveComparison() && (view.route.kind === "chat" || view.route.kind === "interns") && view.rightPanel === panel;
   navigate({ kind: "chat" });
   setView(draft => { draft.rightPanel = open ? null : panel; });
 }

@@ -9,6 +9,7 @@ import { RpcError, type Subscription } from "@/core/rpc";
 import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { setView, view, type RightPanel } from "@/core/view";
+import { leaveComparison } from "@/features/run-groups/store";
 import { createEffect, createMemo, createRoot, createStore, flush, reconcile, snapshot as snapshotStore, untrack } from "solid-js";
 import type { ChangeRequestDetail, CheckoutChangeRequestStatus, CheckoutDiff, GitWorkspace, OwnedPullRequest, PreviewSnapshot, SourceControlFrame, } from "./types";
 
@@ -222,6 +223,7 @@ export function openPullRequest(chatId: string, url: string) {
 export function openPanel(panel: Exclude<RightPanel, null>) {
   // A link can select another thread and open its surface in the same event.
   flush();
+  leaveComparison();
   if (panel === "terminal") {
     setWorkspace(draft => { draft.bottomTerminalOpen = true; });
     return;
@@ -248,6 +250,7 @@ export function closePanelTab(panel: Exclude<RightPanel, null>) {
 }
 
 export function toggleRightPanel() {
+  if (leaveComparison() && view.rightPanel) return;
   if (view.rightPanel) setView(draft => { draft["rightPanel"] = null; });
   else openPanel(workspace.tabs.includes(workspace.lastPanel) ? workspace.lastPanel : workspace.tabs[0] ?? "files");
 }
@@ -482,5 +485,6 @@ export function setGitSnapshot(chatId: string, snapshot: GitWorkspace) {
 }
 
 export function toggleTerminal() {
+  if (leaveComparison() && workspace.bottomTerminalOpen) return;
   setWorkspace(draft => { draft.bottomTerminalOpen = !draft.bottomTerminalOpen; });
 }

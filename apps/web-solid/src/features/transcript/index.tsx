@@ -3,7 +3,7 @@
 import { registerShortcut } from "@/core/keys";
 import type { SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
-import { openChat, view } from "@/core/view";
+import { openChat, view, transcriptWidth } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { DitherRing } from "@/ui/loaders";
@@ -339,10 +339,6 @@ function ChatTranscript(props: { chatId: string }) {
   const empty = () => state.transcript?.ready && messages().length === 0;
   const intern = () => view.route.kind === "interns";
   const awaiting = createMemo(() => intern() && pendingInput());
-  const width_ = () => {
-    const pref = Number(view.preferences.transcriptWidth);
-    return Number.isFinite(pref) && pref >= 560 && pref <= 1200 ? pref : 736;
-  };
 
   return (
     <div class="t-chat">
@@ -354,7 +350,7 @@ function ChatTranscript(props: { chatId: string }) {
           role="region"
           aria-label="Conversation"
           aria-busy={(!state.transcript?.ready) ? "true" : "false"}
-          style={{ "--t-column": `${width_()}px` }}
+          style={{ "--t-column": `${transcriptWidth()}px` }}
           data-narrow={width() > 0 && width() < RAIL_MIN_WIDTH ? "true" : undefined}
           onScroll={onScroll}
           onScrollEnd={onScrollEnd}

@@ -1,14 +1,15 @@
 // Small pure helpers shared by the extras surfaces. Derived from store data; never stored.
 import type { Chat } from "@/core/protocol";
 import { state } from "@/core/store";
+import { listedUnder } from "@/features/run-groups/store";
 import { harnessIcon as sharedHarnessIcon } from "@/ui/harness";
 export { errorText,timeAgo } from "@/core/util";
 
 
 const ORCHESTRATOR_PREFIX = "voice-orchestrator-";
 
-/** Sidebar-visible sessions: no side chats and no hidden voice orchestrators. */
-export const isTopLevel = (chat: Chat) => !chat.parentChatId && !chat.id.startsWith(ORCHESTRATOR_PREFIX);
+/** Sidebar-visible sessions: no side chats, no candidates behind their run group's row, no hidden voice orchestrators. */
+export const isTopLevel = (chat: Chat) => !chat.parentChatId && !listedUnder(chat.id) && !chat.id.startsWith(ORCHESTRATOR_PREFIX);
 
 export const activityAt = (chat: Chat) => Date.parse(chat.lastMessageAt ?? chat.createdAt) || 0;
 
