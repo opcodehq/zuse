@@ -1014,8 +1014,19 @@ fn notice_wording(record: &MessageRecord) -> Wording {
         .outcome_code
         .as_ref()
         .and_then(|code| serde_json::from_value(json!(code)).ok());
+    // "Didn't go through" is only for a message that never ran: a turn that
+    // started and then failed is a failed turn, named by its code.
+    let ran = record.state == MessageState::Failed && record.started_at.is_some();
     class.and_then(FailureClass::wording).unwrap_or(
         match (record.state == MessageState::Interrupted, record.can_retry) {
+            (false, true) if ran => Wording {
+                title: "The turn failed",
+                next: "It started and then stopped. Retry to run it again.",
+            },
+            (false, false) if ran => Wording {
+                title: "The turn failed",
+                next: "It started and then stopped. Send it as a new message.",
+            },
             (true, false) => Wording {
                 title: "Couldn't confirm this message",
                 next: "It may have run. Check its reply.",
