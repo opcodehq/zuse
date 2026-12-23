@@ -97,6 +97,8 @@
 .x-row-code .x-hit { color: var(--text-strong); }
 .x-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .x-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x-row-titled { display: flex; align-items: center; }
+.x-row-titled > .x-badge { flex: none; }
 .x-row-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--text-muted); }
 .x-row-meta { flex: none; font-size: var(--text-sm); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .x-status { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }

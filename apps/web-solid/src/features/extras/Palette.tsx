@@ -123,9 +123,9 @@ function searchError(error: unknown, what: "file" | "content") {
   return "Search failed";
 }
 
-/** `message_search::long_enough`: a letter or two match nearly everything, but two characters are a word in some scripts. */
+/** `message_search::long_enough`, which the engine applies as well: here it only saves the request. */
 function longEnough(query: string) {
-  const start = (query.match(/[\p{L}\p{N}]/gu) ?? []).slice(0, 3);
+  const start = (query.match(/[\p{Alphabetic}\p{N}]/gu) ?? []).slice(0, 3);
   return start.length === 3 || (start.length === 2 && start.every((c) => c > "\x7f"));
 }
 
@@ -177,6 +177,10 @@ export function Palette() {
     contentGeneration++;
     messagesGeneration++;
   });
+
+  // The hosted app has no computer, and cloud chats are not indexed.
+  const messagesSearched = !hostedBrowser();
+  const searchLabel = `Search threads,${messagesSearched ? " messages," : ""} commands and files`;
 
   const trimmed = () => query().trim().toLowerCase();
   const isDark = () => resolvedTheme() === "dark";
@@ -419,8 +423,7 @@ export function Palette() {
   async function searchMessages() {
     const text = query().trim();
     const generation = ++messagesGeneration;
-    // The hosted app has no computer, and cloud chats are not indexed.
-    if (hostedBrowser() || !longEnough(text)) {
+    if (!messagesSearched || !longEnough(text)) {
       setMessages(draft => { Object.assign(draft, idle()); });
       return;
     }
@@ -543,8 +546,8 @@ export function Palette() {
             aria-controls="x-palette-list"
             aria-autocomplete="list"
             aria-activedescendant={activeRow() ? rowId(activeRow()!) : undefined}
-            aria-label="Search threads, messages, commands and files"
-            placeholder="Search threads, messages, commands and files…"
+            aria-label={searchLabel}
+            placeholder={`${searchLabel}…`}
             spellcheck="false"
             autocomplete="off"
             value={query()}
@@ -578,7 +581,7 @@ export function Palette() {
           <div ref={list} id="x-palette-list" class="x-palette-list" role="listbox" aria-label="Results">
             <Show
               when={sections().length}
-              fallback={<EmptyState title="No results" hint="Try a command, chat title, message, project, or device." />}
+              fallback={<EmptyState title="No results" hint={`Try a command, chat title,${messagesSearched ? " message," : ""} project, or device.`} />}
             >
               <For keyed={false} each={sections()}>
                 {(section, sectionIndex) => (
@@ -672,8 +675,8 @@ function MessageRow(props: { hit: MessageHit }) {
         <>
           <Icon name="chat-round-line" size={16} class="x-row-icon" />
           <span class="x-row-main">
-            <span class="x-row-title">
-              {chatTitle(c())}
+            <span class="x-row-titled">
+              <span class="x-row-title">{chatTitle(c())}</span>
               <Show when={c().archived}><span class="x-badge">Archived</span></Show>
             </span>
             <span class="x-row-sub"><Highlight text={props.hit.snippet} ranges={byteRangesToChars(props.hit.snippet, props.hit.ranges)} /></span>

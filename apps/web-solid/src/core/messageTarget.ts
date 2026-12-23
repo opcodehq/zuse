@@ -1,5 +1,6 @@
 // The message a search result asked for: set with the chat it opens, taken by that chat's transcript once loaded.
-import { createSignal } from "solid-js";
+import { createEffect, createRoot, createSignal } from "solid-js";
+import { view } from "./view";
 
 export interface MessageTarget {
   chatId: string;
@@ -11,3 +12,13 @@ export interface MessageTarget {
 
 const [messageTarget, setMessageTarget] = createSignal<MessageTarget | null>(null);
 export { messageTarget, setMessageTarget };
+
+// Leaving the chat before its transcript took the target forgets it: opening the chat later is not a search.
+createRoot(() =>
+  createEffect(
+    () => view.selectedChatId,
+    (chatId) => {
+      if (messageTarget() && messageTarget()!.chatId !== chatId) setMessageTarget(null);
+    },
+  ),
+);

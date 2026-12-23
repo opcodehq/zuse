@@ -3,7 +3,7 @@
 // Usage: node e2e/capture-chat-search.mjs   (ZUSE_SHOTS=/dir picks the folder, ZUSE_ASSETS reuses a build)
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentPath } from "./composer-fixture.mjs";
@@ -64,9 +64,10 @@ const chats = [
     turns: [["Add a rate limiter to the sign-in form, five tries a minute.", "Added. The sixth try within a minute shows when the next one is allowed."]],
   },
   { id: "search-docs", title: "Upload guide for new hires", turns: [["Write a short page on how uploads work.", "The page covers chunks, resuming and where finished files go."]] },
+  { id: "search-gallery", title: "Photo gallery loads slowly", turns: [["Show the photo while its upload is still running.", "The gallery shows the local copy until the upload is done."]] },
   {
     id: "search-old",
-    title: "Queue worker rewrite",
+    title: "Queue worker rewrite after the connection pool ran dry twice in one week",
     archived: true,
     turns: [["Why did the queue worker fall over last spring?", "Every worker retried at the same moment. The thundering herd emptied the connection pool, and nothing recovered until the workers were restarted by hand."]],
   },
@@ -180,6 +181,11 @@ try {
   await type("upload");
   await found("Large upload");
   await capture("message-results");
+  await page.key("2", "Digit2", 50, 2);
+  await page.waitFor(`document.querySelectorAll("#x-palette-list [aria-label=Messages] [role=option]").length > 5`);
+  await E(`(() => { const list = document.querySelector("#x-palette-list"); list.scrollTop = list.scrollHeight; return true })()`);
+  await capture("threads-tab-more-messages");
+  await page.key("1", "Digit1", 49, 2);
 
   await type('"rate limiter"');
   await found("rate limiter");
@@ -202,20 +208,38 @@ try {
   await open();
   await type("thundering herd");
   await found("Archived");
+  const badge = await E(`(() => { const row = document.querySelector("#x-palette-list .x-badge").closest(".x-row"); return row.querySelector(".x-badge").getBoundingClientRect().right <= row.querySelector(".x-row-meta").getBoundingClientRect().left })()`);
+  assert.ok(badge, "a long title leaves the archived label in view");
   await capture("archived-chat");
+  const theme = await E(`document.documentElement.dataset.theme`);
+  const scheme = (value) => page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+  await scheme(theme === "dark" ? "light" : "dark");
   await choose("thundering herd");
   await landed("search-old", "thundering herd");
-  await capture("archived-chat-opened");
+  await capture("archived-chat-opened-other-theme");
+  await scheme(theme);
 
   await open();
   await type("zeppelin schedule");
   await found("No results");
   await capture("no-results");
 
-  await E(`document.documentElement.dataset.theme`).then((now) => page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: now === "dark" ? "light" : "dark" }] }));
+  await scheme(theme === "dark" ? "light" : "dark");
   await type("backoff");
   await found("exponential backoff");
   await capture("message-results-other-theme");
+
+  // A result left for another chat before it opened does not come back when its chat is opened later.
+  await scheme(theme);
+  const select = (title) => `[...document.querySelectorAll("*")].findLast((e) => e.children.length === 0 && !e.closest("#x-palette-list") && e.textContent === ${JSON.stringify(title)}).click()`;
+  await found("exponential backoff");
+  await E(`(() => { [...document.querySelectorAll("#x-palette-list [role=option]")].find((e) => e.innerText.includes("Webhook")).click(); ${select("Invoice rounding")}; return true })()`);
+  await page.waitFor(`window.__zuse.view.selectedChatId === "search-billing"`);
+  await sleep(500);
+  await E(`(() => { ${select("Webhook signature check")}; return true })()`);
+  await page.waitFor(`window.__zuse.view.selectedChatId === "search-webhook" && document.body.innerText.includes("verifySignature")`);
+  await sleep(500);
+  assert.equal(await E(`!!document.querySelector(".t-find")`), false, "an abandoned result does not open find later");
 
   // Deleting a chat takes its messages out of search.
   await mutate("setChatArchived", { chatId: "search-billing", archived: true });
@@ -225,6 +249,26 @@ try {
     await sleep(100);
   }
   assert.deepEqual(page.errors, []);
+
+  // The next start with no index file: the palette says it is indexing, then finds everything again.
+  const kept = join(scratch, "kept");
+  cpSync(join(engine.root, "profile"), kept, { recursive: true });
+  const index = readdirSync(kept, { recursive: true }).filter((file) => /chat-search\.sqlite3(-wal|-shm)?$/.test(file));
+  assert.ok(index.length, "the index is kept in the profile");
+  for (const file of index) rmSync(join(kept, file));
+  await page.close();
+  await engine.close();
+  page = await openBrowser("about:blank");
+  engine = await startEngine({ assets, env: { HOME: join(scratch, "home") }, prepare: (profile) => cpSync(kept, profile, { recursive: true }) });
+  await page.goto(engine.url);
+  await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
+  await open();
+  await type("backoff");
+  await found("Indexing…");
+  await sleep(100);
+  await page.screenshot(join(shots, `${String(++shot).padStart(2, "0")}-indexing.png`));
+  await found("exponential backoff");
+  assert.ok(!(await E(list)).includes("Indexing…"));
   console.log("ok", shots);
 } finally {
   await page?.close();

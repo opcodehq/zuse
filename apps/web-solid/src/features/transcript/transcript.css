@@ -454,6 +454,7 @@
 }
 .t-find-field { width: 176px; min-width: 0; height: 28px; display: flex; align-items: center; padding: 0 8px; border-radius: 8px; background: var(--wash); }
 .t-find-input { width: 100%; min-width: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; font-size: var(--text-sm); }
+.t-find-input:focus-visible { outline: none; }
 .t-find-input::placeholder { color: var(--text-faint); }
 .t-find-field:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
 .t-find-count { flex: none; min-width: 56px; padding: 0 6px; font-size: var(--text-xs); text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
