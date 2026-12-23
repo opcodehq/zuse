@@ -339,7 +339,7 @@ impl Client {
                 let sent = self.sent(&text("label").unwrap());
                 let (to, id) = (sent.to.clone(), sent.id.clone());
                 let verb = text("verb").unwrap();
-                if verb == "cancel" && self.outbox().cancel(&to, &id) {
+                if verb == "cancel" && self.outbox().cancel(&to, &id, false) {
                     return;
                 }
                 let mut act = json!({ "verb": verb });

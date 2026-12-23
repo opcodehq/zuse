@@ -117,6 +117,10 @@ struct Saved {
     /// whether it has the message.
     #[serde(default)]
     attempted: bool,
+    /// The person removed it: once the server confirms the cancel the row
+    /// goes, and its text returns to no draft.
+    #[serde(default)]
+    discard: bool,
 }
 impl Saved {
     fn id(&self) -> &str {
@@ -439,6 +443,7 @@ impl Submit {
             placed: Vec::new(),
             body: None,
             attempted: false,
+            discard: false,
         };
         // The same id may have been saved meanwhile: that row stands.
         if let Some(row) = self.row(&saved.row.conversation, &id) {
@@ -455,8 +460,9 @@ impl Submit {
 
     /// The person cancels message `id`. `false`: this outbox does not hold
     /// it, so the cancel is for the server. `true`: the row says what
-    /// becomes of it.
-    pub(crate) fn cancel(&self, to: &Conversation, id: &str) -> bool {
+    /// becomes of it: `cancelled`, for a draft to take its text back, or with
+    /// `discard` (the person removed it) gone for good.
+    pub(crate) fn cancel(&self, to: &Conversation, id: &str, discard: bool) -> bool {
         self.lane(to, |lane| {
             let mut found = false;
             lane.held.send_if_modified(|held| {
@@ -468,6 +474,7 @@ impl Submit {
                     return false;
                 }
                 saved.row.cancelling = true;
+                saved.discard = discard;
                 if let Err(error) = self.0.disk.save(saved) {
                     tracing::error!(message = %id, %error, "a cancel could not be saved");
                 }
@@ -708,6 +715,15 @@ impl Worker {
         });
     }
     fn settle(&self, id: &str, state: RowState) {
+        let discarded = |saved: &Saved| saved.id() == id && saved.discard;
+        if state == RowState::Cancelled && self.held.borrow().rows.iter().any(discarded) {
+            // Removed by the person: nothing of it is kept, here or there.
+            self.disk.remove(id);
+            self.held.send_modify(|held| {
+                held.rows.retain(|saved| saved.id() != id);
+            });
+            return;
+        }
         self.change(id, |saved| {
             saved.row.state = state;
             saved.row.cancelling = false;

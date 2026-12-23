@@ -486,7 +486,7 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     let mut send = message("m1");
     send.files = vec![device.file("a.txt", b"a")];
     submit.send(send).await.unwrap();
-    assert!(submit.cancel(&to, "m1"));
+    assert!(submit.cancel(&to, "m1", false));
     let rows = until(&submit, "s1", |rows| state(rows, "m1") == Some(RowState::Cancelled)).await;
     assert!(Path::new(&rows[0].files[0].path).exists());
     assert!(server.acts.lock().unwrap().is_empty() && server.sent().is_empty());
@@ -498,7 +498,7 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     while server.sent().is_empty() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(submit.cancel(&to, "m2"));
+    assert!(submit.cancel(&to, "m2", false));
     until(&submit, "s1", |rows| state(rows, "m2") == Some(RowState::Cancelled)).await;
     assert_eq!(*server.acts.lock().unwrap(), ["m2"]);
     assert!(server.accepted().is_empty());
@@ -511,11 +511,11 @@ async fn a_cancel_asks_the_server_once_the_message_may_have_left() {
     while server.sent().len() < 2 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(submit.cancel(&to, "m3"));
+    assert!(submit.cancel(&to, "m3", false));
     until(&submit, "s1", |rows| rows.is_empty()).await;
     assert_eq!(server.accepted(), ["m3"]);
     // A message this device no longer holds is not the outbox's to cancel.
-    assert!(!submit.cancel(&to, "m3"));
+    assert!(!submit.cancel(&to, "m3", false));
 }
 
 /// Whoever watches a conversation gets its records and settings, read again
@@ -565,4 +565,51 @@ fn records_merge_by_id_and_keep_only_the_newest_finished() {
     // An older view of the settings never replaces a newer one.
     held.take(read(vec![], 90));
     assert_eq!(held.settings.unwrap().revision, 102);
+}
+
+/// Remove is a cancel that keeps nothing: once the server confirms it the
+/// row and its files are gone, and no draft gets the text. A cancel to edit
+/// keeps the row for the draft (above).
+#[tokio::test]
+async fn a_removed_message_is_gone_once_the_server_confirms_the_cancel() {
+    let to = conversation("s1");
+    let server = Fake::new(vec![Next::Hang]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    let mut send = message("m1");
+    send.files = vec![device.file("a.txt", b"a")];
+    submit.send(send).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(submit.cancel(&to, "m1", true));
+    until(&submit, "s1", |rows| rows.is_empty()).await;
+    assert_eq!(*server.acts.lock().unwrap(), ["m1"]);
+    assert!(server.accepted().is_empty());
+    assert!(!device.dir.path().join("outbox").join(digest("m1")).exists());
+    // And after a restart there is still nothing to turn into a draft.
+    kill(submit).await;
+    assert!(rows(&device.start(server), "s1").await.is_empty());
+}
+
+/// I11: what an earlier run left is sent as soon as the engine runs, with
+/// nobody watching the conversation and no view open.
+#[tokio::test]
+async fn saved_messages_are_sent_with_nobody_watching() {
+    let server = Fake::new(vec![Next::Hang]);
+    let device = Device::new();
+    let submit = device.start(server.clone());
+    submit.send(message("m1")).await.unwrap();
+    while server.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    kill(submit).await;
+    let _running = device.start(server.clone());
+    let arrived = tokio::time::timeout(Duration::from_secs(20), async {
+        while server.accepted().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    arrived.await.expect("sent without a watcher");
+    assert_eq!(server.accepted(), ["m1"]);
 }

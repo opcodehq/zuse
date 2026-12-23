@@ -236,6 +236,31 @@ impl Route {
         id: &str,
         act: Act,
     ) -> Result<Acted, RpcError> {
+        self.act_as(executor, chat, id, act, false).await
+    }
+    /// Remove message `id`: a cancel that keeps nothing. One this device
+    /// still holds is gone once the server confirms it, and its text returns
+    /// to no draft.
+    pub(crate) async fn remove(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        chat: &str,
+        id: &str,
+    ) -> Result<Acted, RpcError> {
+        let act = Act {
+            verb: Verb::Cancel,
+            revision: None,
+        };
+        self.act_as(executor, chat, id, act, true).await
+    }
+    async fn act_as(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        chat: &str,
+        id: &str,
+        act: Act,
+        discard: bool,
+    ) -> Result<Acted, RpcError> {
         let Self::Cloud(target) = self else {
             return Err(RpcError::BadParams("This message can't be changed.".into()));
         };
@@ -246,6 +271,7 @@ impl Route {
             "sessionId": chat,
             "messageId": id,
             "act": act,
+            "discard": discard,
         });
         let mut tries = 1;
         let reply = loop {
@@ -340,9 +366,12 @@ impl Route {
             Self::Engine(engine) => return engine.client().call(method, params).await,
             Self::Cloud(target) => target,
         };
+        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
         let (verb, done) = match method {
+            // The person removed it: it is cancelled and discarded.
             methods::REMOVE_QUEUED_MESSAGE if params["leaseId"].is_null() => {
-                (Verb::Cancel, "removed")
+                self.remove(executor, &text("chatId"), &text("id")).await?;
+                return Ok(json!({ "removed": true }));
             }
             methods::MOVE_QUEUED_MESSAGE => (
                 Verb::Move {
@@ -359,7 +388,6 @@ impl Route {
                 return target.command(method, params).await;
             }
         };
-        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
         let act = Act {
             verb,
             revision: params["revision"].as_i64(),

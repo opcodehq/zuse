@@ -1071,6 +1071,11 @@ impl EngineRpc {
     }
     pub(crate) fn with_submit(mut self, submit: crate::submit::Shared) -> Self {
         self.submit = Some(submit);
+        // What an earlier run left is sent from the moment anything is
+        // connected to this engine, whichever view is open (or none).
+        if crate::cloud::beta_enabled() && tokio::runtime::Handle::try_current().is_ok() {
+            let _ = self.outbox();
+        }
         // What an earlier run left unsent goes now, not at the next send.
         if tokio::runtime::Handle::try_current().is_ok() {
             let _ = self.outbox();
@@ -1124,13 +1129,16 @@ impl EngineRpc {
             workspace_id: params["workspaceId"].as_str().unwrap_or_default().to_owned(),
         };
         // Cancelling a message this device still holds is the outbox's.
+        // `discard`: the person removed it, so it returns to no draft.
         if method == methods::ACT_ON_MESSAGE
             && params["act"]["verb"] == "cancel"
             && let (Ok(to), Some(id)) = (
                 crate::cloud::messages::conversation(&params),
                 params["messageId"].as_str(),
             )
-            && self.outbox()?.cancel(&to, id)
+            && self
+                .outbox()?
+                .cancel(&to, id, params["discard"] == true)
         {
             return RpcReply::value(&serde_json::json!({ "outbox": true }));
         }

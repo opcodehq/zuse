@@ -521,3 +521,38 @@ fn a_sleeping_cloud_task_sends_with_the_access_mode_just_picked(cx: &mut gpui::T
     chat.send("And then", false, cx);
     assert_eq!(sandbox(&chat.handed_over(cx).1), SandboxLevel::WorkspaceWrite);
 }
+
+/// Remove on a queued message that is still on its way is a cancel that
+/// keeps nothing: the engine is told to discard it, and when its row goes
+/// the text is in no draft.
+#[gpui::test]
+fn a_removed_queued_message_never_returns_to_the_draft(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.send("Not this after all", true, cx);
+    let (request, message) = chat.handed_over(cx);
+    chat.saved(&request, cx);
+    let id = message.submit.message_id.clone();
+    let route = chat.composer.read_with(cx, |c, cx| c.route(cx).unwrap());
+    let executor = cx.executor();
+    let removed = cx.background_spawn({
+        let id = id.clone();
+        async move {
+            let params = json!({"chatId":"session","id":id});
+            route
+                .queue_verb(&executor, methods::REMOVE_QUEUED_MESSAGE, params)
+                .await
+        }
+    });
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], id.as_str());
+    assert_eq!(act["params"]["act"], json!({"verb":"cancel"}));
+    assert_eq!(act["params"]["discard"], true);
+    chat.answer(&act, json!({"outbox":true}), cx);
+    assert_eq!(cx.executor().block_test(removed).unwrap()["removed"], true);
+    // The server confirmed the cancel: the engine's row is simply gone.
+    chat.rows.clear();
+    chat.say(cx);
+    assert_eq!(chat.draft(cx), "");
+    assert_eq!(chat.failure(cx), None);
+    assert!(std::iter::from_fn(|| chat.next(cx)).all(|asked| asked["method"] != methods::OUTBOX_ACK));
+}
