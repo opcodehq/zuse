@@ -510,7 +510,7 @@ impl CheckoutChangeRequests {
                             change_request: None,
                             updated_at: chrono::DateTime::UNIX_EPOCH,
                         });
-                failed.error = Some(error.to_string());
+                failed.error = Some(self.inner.lookup.describe(source, error).await);
                 state.last_success = Some(failed.clone());
                 (Some(failed), state.next_refresh)
             }
@@ -602,6 +602,11 @@ fn cache_key(checkout_id: &str, source: &CheckoutSourceContext) -> ChangeRequest
                 remote.owner.to_ascii_lowercase(),
                 remote.repository.to_ascii_lowercase()
             )
+        })
+        // Projects nested in groups, on hosts other than GitHub.
+        .or_else(|| {
+            let remote = source.branch.remote_url.as_deref()?;
+            Some(crate::code_hosts::remote_key(remote))
         })
         .unwrap_or_default();
     ChangeRequestCacheKey {

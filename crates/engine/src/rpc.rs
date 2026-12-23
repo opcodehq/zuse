@@ -104,7 +104,9 @@ use crate::project_actions::ProjectActionsStore;
 use crate::registry::HarnessRegistry;
 use crate::repos::{Repos, session_home_dir};
 use crate::sessions::SessionsEngine;
+use crate::code_hosts::CodeHost;
 use crate::source_control::{ChangeRequestError, GitHubCli};
+use zuse_protocol::code_hosts::CodeHostKind;
 use crate::terminals::Terminals;
 use crate::uploads::Uploads;
 use crate::workspace_host::WorkspaceHost;
@@ -818,6 +820,7 @@ pub struct EngineRpc {
     previews: Option<zuse_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
+    code_hosts: crate::code_hosts::CodeHosts,
     source_control_refresh: crate::source_control_refresh::RefreshHub,
     pr_watches: Option<crate::pr_watch::PrWatches>,
     diff_sync: CheckoutDiffSync,
@@ -866,6 +869,7 @@ impl EngineRpc {
             capabilities: zuse_protocol::capabilities::current(),
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
+        let code_hosts = crate::code_hosts::CodeHosts::shared(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
         let code_reviews = crate::code_reviews::CodeReviews::shared(repos.data_dir());
         Self {
@@ -907,6 +911,7 @@ impl EngineRpc {
             previews: None,
             change_requests,
             github,
+            code_hosts,
             source_control_refresh: Default::default(),
             pr_watches: None,
             diff_sync,
@@ -1148,6 +1153,39 @@ impl EngineRpc {
     ) -> Self {
         self.github = self.github.with_launcher(launcher);
         self
+    }
+
+    /// The host a change request link belongs to.
+    async fn code_host(&self, url: &str) -> Result<Arc<dyn CodeHost>, RpcError> {
+        self.code_hosts
+            .for_url(&self.github, url)
+            .await
+            .map_err(unavailable_rpc_error)
+    }
+
+    /// A checkout's remote on another host that names `repository`.
+    async fn matching_board_repository(
+        &self,
+        resolver: &crate::source_control::ChangeRequestResolver,
+        cwd: &std::path::Path,
+        repository: &str,
+    ) -> Option<String> {
+        if repository.split('/').count() < 3 {
+            return None;
+        }
+        for remote in resolver.remotes_for_checkout(cwd).await {
+            if let Some(found) = self.code_hosts.board_repository(&remote).await
+                && found.eq_ignore_ascii_case(repository)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn code_hosts_changed(&self) {
+        self.change_requests.invalidate();
+        self.source_control_refresh.invalidate("worktree:");
     }
 
     fn auth(&self) -> Result<&Auth, RpcError> {
@@ -1890,9 +1928,26 @@ fn change_request_rpc_error(error: ChangeRequestError) -> RpcError {
         ChangeRequestError::Decode => capability_errors::PULL_REQUESTS_DECODE,
         ChangeRequestError::RepositoryUnavailable
         | ChangeRequestError::UnsupportedRepository
+        | ChangeRequestError::NotConnected
         | ChangeRequestError::CommandFailed => capability_errors::PULL_REQUESTS_COMMAND_FAILED,
     };
     RpcError::Capability(code.into())
+}
+
+/// GitHub's failures keep their codes, which clients put in words. Every other
+/// host names itself and what to do.
+fn host_rpc_error(host: &dyn CodeHost, error: ChangeRequestError) -> RpcError {
+    match host.kind() {
+        CodeHostKind::Github => change_request_rpc_error(error),
+        _ => RpcError::Failed(host.describe(error)),
+    }
+}
+
+fn unavailable_rpc_error(unavailable: crate::code_hosts::Unavailable) -> RpcError {
+    match unavailable.error {
+        ChangeRequestError::NotConnected => RpcError::Failed(unavailable.to_string()),
+        error => change_request_rpc_error(error),
+    }
 }
 
 /// Reply deadline for a relay-forwarded unary call. The relay is WebSocket
@@ -5846,6 +5901,19 @@ impl EngineRpc {
                 let cwd = cwd.as_path();
                 let resolver = crate::source_control::ChangeRequestResolver::new()
                     .with_github(self.github.clone());
+                let other = match &p.repository {
+                    Some(repository) => {
+                        self.matching_board_repository(&resolver, cwd, repository)
+                            .await
+                    }
+                    None => match resolver.remote_for_checkout(cwd).await {
+                        Some(remote) => self.code_hosts.board_repository(&remote).await,
+                        None => None,
+                    },
+                };
+                if other.is_some() {
+                    return RpcReply::value(&other);
+                }
                 let repository = match p.repository {
                     Some(repository) => {
                         resolver
@@ -5871,7 +5939,17 @@ impl EngineRpc {
                     cached: bool,
                 }
                 let p: P = parse_params(params)?;
-                if !crate::source_control::valid_pr_repository(&p.repository) {
+                let (host, repository): (Arc<dyn CodeHost>, String) =
+                    match self.code_hosts.for_repository(&p.repository).await {
+                        Some(found) => {
+                            let (host, repository) = found.map_err(unavailable_rpc_error)?;
+                            (Arc::new(host), repository)
+                        }
+                        None => (Arc::new(self.github.clone()), p.repository.clone()),
+                    };
+                if host.kind() == CodeHostKind::Github
+                    && !crate::source_control::valid_pr_repository(&repository)
+                {
                     return Err(RpcError::BadParams("repository must be owner/repo".into()));
                 }
                 if p.after
@@ -5880,17 +5958,16 @@ impl EngineRpc {
                 {
                     return Err(RpcError::BadParams("invalid page cursor".into()));
                 }
-                let page = self
-                    .github
+                let page = host
                     .list_page(
-                        &p.repository,
+                        &repository,
                         p.filter,
                         p.after.as_deref(),
                         p.refresh,
                         p.cached,
                     )
                     .await
-                    .map_err(change_request_rpc_error)?;
+                    .map_err(|e| host_rpc_error(&*host, e))?;
                 RpcReply::value(&page)
             }
             methods::GET_GITHUB_APP_STATUS => {
@@ -5937,6 +6014,30 @@ impl EngineRpc {
                 self.github.invalidate_watches();
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::GET_CODE_HOSTS => {
+                RpcReply::value(&self.code_hosts.connections(&self.github).await)
+            }
+            methods::CONNECT_CODE_HOST => {
+                let request: zuse_protocol::code_hosts::ConnectCodeHost = parse_params(params)?;
+                self.code_hosts
+                    .connect(request)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                self.code_hosts_changed();
+                RpcReply::value(&self.code_hosts.connections(&self.github).await)
+            }
+            methods::DISCONNECT_CODE_HOST => {
+                #[derive(Deserialize)]
+                struct P {
+                    id: String,
+                }
+                let p: P = parse_params(params)?;
+                self.code_hosts
+                    .disconnect(&p.id)
+                    .map_err(RpcError::Failed)?;
+                self.code_hosts_changed();
+                RpcReply::value(&self.code_hosts.connections(&self.github).await)
+            }
             methods::POST_CHANGE_REQUEST_COMMENT => {
                 #[derive(Deserialize)]
                 struct P {
@@ -5949,11 +6050,11 @@ impl EngineRpc {
                         "Comment must contain 1–60000 bytes".into(),
                     ));
                 }
-                let comment = self
-                    .github
-                    .post_comment(&p.url, &p.body)
+                let host = self.code_host(&p.url).await?;
+                let comment = host
+                    .comment(&p.url, &p.body)
                     .await
-                    .map_err(change_request_rpc_error)?;
+                    .map_err(|e| host_rpc_error(&*host, e))?;
                 RpcReply::value(&comment)
             }
             methods::UPDATE_CHANGE_REQUEST | methods::UPDATE_CHANGE_REQUEST_AT_HEAD => {
@@ -5970,11 +6071,11 @@ impl EngineRpc {
                         "Refresh the pull request before merging.".into(),
                     ));
                 }
-                let refusal = self
-                    .github
-                    .update_pull_request_at_head(&p.url, p.update, p.head_ref_oid.as_deref())
+                let host = self.code_host(&p.url).await?;
+                let refusal = host
+                    .update(&p.url, p.update, p.head_ref_oid.as_deref())
                     .await
-                    .map_err(change_request_rpc_error)?;
+                    .map_err(|e| host_rpc_error(&*host, e))?;
                 RpcReply::value(&serde_json::json!({ "refusal": refusal }))
             }
             methods::OBSERVE_PR_WATCH => {
@@ -6040,11 +6141,11 @@ impl EngineRpc {
                 }
                 let p: P = parse_params(params)?;
                 self.change_requests.invalidate();
-                let rx = self
-                    .github
-                    .watch_detail(&p.url)
+                let host = self.code_host(&p.url).await?;
+                let rx = host
+                    .watch(&p.url)
                     .await
-                    .map_err(change_request_rpc_error)?;
+                    .map_err(|e| host_rpc_error(&*host, e))?;
                 Ok(RpcReply::Stream(watch_stream(rx)))
             }
             methods::GET_CHANGE_REQUEST | methods::GET_CHANGE_REQUEST_DIFF => {
@@ -6069,30 +6170,21 @@ impl EngineRpc {
                 let summary = p.summary && method == methods::GET_CHANGE_REQUEST;
                 if p.refresh && !summary {
                     self.github.invalidate_watches();
+                    self.code_hosts.invalidate_watches();
                 }
-                let value = if method == methods::GET_CHANGE_REQUEST_DIFF && p.commit_oid.is_some()
-                {
-                    self.github
-                        .commit_diff_request(&p.url, p.commit_oid.as_deref().unwrap(), p.refresh)
-                        .await
-                        .map_err(change_request_rpc_error)?
-                } else if summary {
-                    self.github
-                        .summary_request(&p.url, p.refresh)
-                        .await
-                        .map_err(change_request_rpc_error)?
-                } else {
-                    self.github
-                        .detail_request(
-                            &p.url,
-                            method == methods::GET_CHANGE_REQUEST_DIFF,
-                            p.refresh,
-                            p.head_ref_oid.as_deref(),
-                            p.base_ref_oid.as_deref(),
-                        )
-                        .await
-                        .map_err(change_request_rpc_error)?
-                };
+                let host = self.code_host(&p.url).await?;
+                let (head, base) = (p.head_ref_oid.as_deref(), p.base_ref_oid.as_deref());
+                let value = match (method, &p.commit_oid) {
+                    (methods::GET_CHANGE_REQUEST_DIFF, Some(oid)) => {
+                        host.commit_diff(&p.url, oid, p.refresh).await
+                    }
+                    (methods::GET_CHANGE_REQUEST_DIFF, None) => {
+                        host.diff(&p.url, p.refresh, head, base).await
+                    }
+                    _ if summary => host.summary(&p.url, p.refresh).await,
+                    _ => host.detail(&p.url, p.refresh, head, base).await,
+                }
+                .map_err(|e| host_rpc_error(&*host, e))?;
                 RpcReply::value(&value)
             }
             // One-shot scoped capture for the Changes pane: `branch` diffs the

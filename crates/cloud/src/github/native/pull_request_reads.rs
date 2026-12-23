@@ -329,6 +329,7 @@ fn page(mut search: Value, repo: &str) -> Result<ChangeRequestPage, ApiError> {
             .map(str::to_owned),
         total_count: search["issueCount"].as_u64(),
         fetched_at: Some(chrono::Utc::now()),
+        host: None,
     })
 }
 

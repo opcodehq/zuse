@@ -69,6 +69,7 @@ pub mod chat_runtime;
 pub use chat_runtime::{ChatRuntime, ParkedExecution};
 pub mod chat_commands;
 mod chat_persistence;
+mod code_hosts;
 mod code_reviews;
 pub mod desktop_import;
 pub mod desktop_shutdown;
@@ -477,15 +478,19 @@ impl EngineCore {
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
         let github_launcher = source_control::GitHubCommandLauncher::default();
+        let code_hosts = code_hosts::CodeHosts::shared(data_dir);
+        code_hosts.set_launcher(github_launcher.clone());
         let change_requests = CheckoutChangeRequests::new(
             repos.clone(),
             &device_id,
             Arc::new(
-                source_control::ChangeRequestResolver::new().with_github(
-                    source_control::GitHubCli::new()
-                        .with_store(&data_dir)
-                        .with_launcher(github_launcher.clone()),
-                ),
+                source_control::ChangeRequestResolver::new()
+                    .with_github(
+                        source_control::GitHubCli::new()
+                            .with_store(&data_dir)
+                            .with_launcher(github_launcher.clone()),
+                    )
+                    .with_code_hosts(code_hosts.clone()),
             ),
         );
         let workspace_files =
@@ -808,6 +813,7 @@ impl EngineCore {
         let usage = usage::Usage::local(profile.store_root().join("journals"));
         let pr_watches =
             pr_watch::PrWatches::open(profile.store_root(), workspace.clone(), doc_host.clone())?;
+        pr_watches.set_code_hosts(code_hosts);
         pr_watches.start();
         pr_watches.follow_sessions(sessions.watch_sessions());
         boot.mark("access_pr_watches");

@@ -13,7 +13,7 @@ struct State {
 #[derive(Clone, Default)]
 pub struct GitHubCommandLauncher(Arc<State>);
 impl GitHubCommandLauncher {
-    pub(super) fn is_required(&self) -> bool {
+    pub(crate) fn is_required(&self) -> bool {
         self.0.required.load(Ordering::Acquire)
     }
     pub fn require(&self) {

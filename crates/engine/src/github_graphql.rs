@@ -718,6 +718,7 @@ pub fn parse_pr_detail(
         mentionable: Vec::new(),
         stack: Vec::new(),
         stack_partial: false,
+        host: None,
     };
 
     Ok((detail, updated_at, closed_at))

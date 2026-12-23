@@ -253,6 +253,10 @@ pub const GET_GITHUB_APP_STATUS: &str = "GetGithubAppStatus";
 pub const START_GITHUB_APP_SIGN_IN: &str = "StartGithubAppSignIn";
 pub const CANCEL_GITHUB_APP_SIGN_IN: &str = "CancelGithubAppSignIn";
 pub const SIGN_OUT_GITHUB_APP: &str = "SignOutGithubApp";
+/// Code hosts this computer is signed in to, GitHub included.
+pub const GET_CODE_HOSTS: &str = "GetCodeHosts";
+pub const CONNECT_CODE_HOST: &str = "ConnectCodeHost";
+pub const DISCONNECT_CODE_HOST: &str = "DisconnectCodeHost";
 pub const POST_CHANGE_REQUEST_COMMENT: &str = "PostChangeRequestComment";
 /// Merge, toggle auto-merge, or change a pull request's status, on the
 /// device whose `gh` acts for the user. `{url, update}` →

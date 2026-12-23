@@ -134,6 +134,7 @@ impl ChangeRequestStore {
                 next_cursor,
                 total_count: total_count.and_then(|count| u64::try_from(count).ok()),
                 fetched_at: Utc.timestamp_millis_opt(fetched_at).single(),
+                host: None,
             })
         })
     }

@@ -33,6 +33,10 @@ pub struct GitWorkspace {
     pub revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_pull_request_url: Option<String>,
+    /// Where the branch's remote is hosted. Absent for GitHub and for remotes
+    /// this computer doesn't recognize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::code_hosts::CodeHostInfo>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(

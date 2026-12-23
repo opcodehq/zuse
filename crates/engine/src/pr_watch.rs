@@ -3,8 +3,9 @@
 //! the conversation that owns the PR branch back to address them.
 use crate::{
     DocHost, EngineError, WorkspaceHost,
-    source_control::{GitHubCli, validated_pull_request_url},
+    source_control::GitHubCli,
 };
+use crate::code_hosts::{CodeHost, validated_url};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -66,7 +67,7 @@ impl Record {
             && detail
                 .head_repository
                 .as_ref()
-                .is_some_and(|r| crate::source_control::valid_pr_repository(&r.name_with_owner));
+                .is_some_and(|r| crate::code_hosts::valid_source_repository(&r.name_with_owner));
         let key = failure_key(detail);
         if key.is_some() && self.last_failure != key {
             self.status.failure_sequence = self.status.failure_sequence.saturating_add(1);
@@ -467,6 +468,64 @@ impl CiProvider for GitHubCli {
     }
 }
 
+/// Every other code host. Checkout checks use the same local Git as GitHub's.
+struct HostedCi {
+    hosts: crate::code_hosts::CodeHosts,
+    github: GitHubCli,
+}
+
+impl HostedCi {
+    async fn host(&self, url: &str) -> Result<crate::code_hosts::Hosted, EngineError> {
+        self.hosts.hosted_url(url).await.map_err(other)
+    }
+}
+
+#[async_trait::async_trait]
+impl CiProvider for HostedCi {
+    async fn snapshot(&self, url: &str) -> Result<ChangeRequestDetail, EngineError> {
+        let host = self.host(url).await?;
+        serde_json::from_value(
+            host.summary(url, true)
+                .await
+                .map_err(|e| other(host.describe(e)))?,
+        )
+        .map_err(other)
+    }
+    async fn fresh_snapshot(&self, url: &str) -> Result<ChangeRequestDetail, EngineError> {
+        let host = self.host(url).await?;
+        host.fresh_summary(url)
+            .await
+            .map_err(|e| other(host.describe(e)))
+    }
+    async fn checkout_matches(
+        &self,
+        cwd: &Path,
+        branch: &str,
+        sha: &str,
+        repository: &str,
+    ) -> bool {
+        let Some(remote) = self.github.ci_checkout_remote(cwd, branch, sha).await else {
+            return false;
+        };
+        matches!(self.hosts.for_remote(&remote).await, Some(Ok((_, path))) if path.eq_ignore_ascii_case(repository))
+    }
+    async fn failure_logs(&self, detail: &ChangeRequestDetail) -> Result<String, EngineError> {
+        let host = self.host(&detail.url).await?;
+        host.failure_logs(detail)
+            .await
+            .map_err(|e| other(host.describe(e)))
+    }
+    async fn review_threads(
+        &self,
+        url: &str,
+    ) -> Result<Vec<ChangeRequestReviewThread>, EngineError> {
+        let host = self.host(url).await?;
+        host.review_threads(url)
+            .await
+            .map_err(|e| other(host.describe(e)))
+    }
+}
+
 struct Inner {
     store: Mutex<Store>,
     updates: watch::Sender<Vec<PrWatchStatus>>,
@@ -474,6 +533,7 @@ struct Inner {
     host: DocHost,
     github: Arc<dyn CiProvider>,
     github_client: Option<GitHubCli>,
+    code_hosts: std::sync::OnceLock<crate::code_hosts::CodeHosts>,
     shutdown: CancellationToken,
     /// Whether a chat's pull request is linked to it in the cloud, which
     /// then delivers its checks and conflicts by webhook: no polling here.
@@ -501,6 +561,7 @@ impl PrWatches {
                 host,
                 github: Arc::new(github.clone()),
                 github_client: Some(github),
+                code_hosts: std::sync::OnceLock::new(),
                 shutdown: CancellationToken::new(),
                 linked: std::sync::OnceLock::new(),
             }),
@@ -509,6 +570,25 @@ impl PrWatches {
 
     pub(crate) fn github(&self) -> Option<GitHubCli> {
         self.inner.github_client.clone()
+    }
+
+    pub(crate) fn set_code_hosts(&self, hosts: crate::code_hosts::CodeHosts) {
+        let _ = self.inner.code_hosts.set(hosts);
+    }
+
+    /// What reads the pull request at `url`.
+    fn provider(&self, url: &str) -> Arc<dyn CiProvider> {
+        match (&self.inner.github_client, self.inner.code_hosts.get()) {
+            (Some(github), Some(hosts))
+                if crate::source_control::validated_pull_request_url(url).is_err() =>
+            {
+                Arc::new(HostedCi {
+                    hosts: hosts.clone(),
+                    github: github.clone(),
+                })
+            }
+            _ => self.inner.github.clone(),
+        }
     }
 
     pub(crate) fn set_linked(&self, linked: Linked) {
@@ -744,7 +824,7 @@ impl PrWatches {
         url: &str,
         opened: bool,
     ) -> Result<PrWatchStatus, EngineError> {
-        let url = validated_pull_request_url(url).map_err(other)?;
+        let url = validated_url(url).map_err(other)?;
         let granted = match self.defaults().auto_fix {
             PrAutoFixScope::Off => false,
             PrAutoFixScope::Opened => opened,
@@ -831,7 +911,7 @@ impl PrWatches {
     }
 
     pub fn observe(&self, request: PrWatchRequest) -> Result<PrWatchStatus, EngineError> {
-        let url = validated_pull_request_url(&request.url).map_err(other)?;
+        let url = validated_url(&request.url).map_err(other)?;
         let mut store = self.store();
         if let Some(record) = store
             .records
@@ -1031,7 +1111,8 @@ impl PrWatches {
             })?;
             return Ok(record.status.ci);
         }
-        let detail = self.inner.github.snapshot(&record.status.url).await?;
+        let host = self.provider(&record.status.url);
+        let detail = host.snapshot(&record.status.url).await?;
         if detail.url != record.status.url {
             self.change(record, |r| {
                 r.status.enabled = false;
@@ -1065,12 +1146,7 @@ impl PrWatches {
             if feedback.actionable() || !feedback.containers.is_empty() {
                 // Inline comments are a separate read, made only once a
                 // reviewer posted a review not yet followed up on.
-                let threads = self
-                    .inner
-                    .github
-                    .review_threads(&record.status.url)
-                    .await
-                    .ok();
+                let threads = host.review_threads(&record.status.url).await.ok();
                 feedback = pending_feedback(&detail, threads.as_deref(), &current);
                 if threads.is_none() {
                     feedback.containers.clear();
@@ -1111,9 +1187,7 @@ impl PrWatches {
         if !self.inner.host.ci_repair_idle(&current.status.chat_id)? {
             return Ok(detail.ci.state);
         }
-        if !self
-            .inner
-            .github
+        if !host
             .checkout_matches(
                 &current.cwd,
                 &current.status.branch,
@@ -1130,10 +1204,10 @@ impl PrWatches {
             return Ok(detail.ci.state);
         }
         let logs = match &ci {
-            Some(_) => Some(self.inner.github.failure_logs(&detail).await?),
+            Some(_) => Some(host.failure_logs(&detail).await?),
             None => None,
         };
-        let fresh = self.inner.github.fresh_snapshot(&record.status.url).await?;
+        let fresh = host.fresh_snapshot(&record.status.url).await?;
         // Only act on what is still true at the observed head.
         if fresh.head_ref_oid != detail.head_ref_oid
             || (ci.is_some() && failure_key(&fresh) != ci)
@@ -1141,9 +1215,7 @@ impl PrWatches {
         {
             return Ok(fresh.ci.state);
         }
-        if !self
-            .inner
-            .github
+        if !host
             .checkout_matches(
                 &current.cwd,
                 &current.status.branch,
@@ -1395,13 +1467,19 @@ pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) 
 fn runs_pr_create(command: &str) -> bool {
     command
         .split(['&', ';', '|', '\n'])
-        .any(|part| part.trim_start().starts_with("gh pr create") || part.contains(" gh pr create"))
+        .any(|part| {
+            ["gh pr create", "glab mr create", "tea pr create", "tea pulls create"]
+                .iter()
+                .any(|create| {
+                    part.trim_start().starts_with(create) || part.contains(&format!(" {create}"))
+                })
+        })
 }
 
 fn pull_request_url(text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')'))
         .map(|word| word.trim_end_matches(['.', ',', ';', ':', '`']))
-        .find_map(|word| validated_pull_request_url(word).ok())
+        .find_map(|word| validated_url(word).ok())
 }
 
 #[cfg(test)]

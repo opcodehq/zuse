@@ -25,6 +25,7 @@ pub mod cloud_orchestration;
 pub mod cloud_phones;
 pub mod cloud_previews;
 pub mod cloud_task_commands;
+pub mod code_hosts;
 pub mod code_review;
 pub mod control;
 pub mod creation_source;

@@ -159,6 +159,9 @@ pub enum ChangeRequestError {
     Decode,
     #[error("GitHub request failed")]
     CommandFailed,
+    /// Another host, which nobody has signed in to on this computer.
+    #[error("This code host isn't connected. Connect it in Settings → Pull requests.")]
+    NotConnected,
 }
 
 /// Provider boundary shared by the checkout badge and future source-control views.
@@ -193,6 +196,11 @@ pub trait CheckoutChangeRequestLookup: Send + Sync {
         &self,
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError>;
+
+    /// A failed lookup in words, naming the host that failed.
+    async fn describe(&self, _source: &CheckoutSourceContext, error: ChangeRequestError) -> String {
+        error.to_string()
+    }
 }
 
 /// Host-side resolver. All subprocesses run on the device that owns `cwd`.
@@ -200,6 +208,8 @@ pub trait CheckoutChangeRequestLookup: Send + Sync {
 pub struct ChangeRequestResolver {
     inspector: GitCheckoutInspector,
     github: GitHubCli,
+    /// `None` reads GitHub only.
+    code_hosts: Option<crate::code_hosts::CodeHosts>,
 }
 
 impl ChangeRequestResolver {
@@ -208,7 +218,23 @@ impl ChangeRequestResolver {
         Self {
             inspector: GitCheckoutInspector::new(runner.clone()),
             github: GitHubCli::with_runner(runner),
+            code_hosts: None,
         }
+    }
+
+    pub(crate) fn with_code_hosts(mut self, hosts: crate::code_hosts::CodeHosts) -> Self {
+        self.code_hosts = Some(hosts);
+        self
+    }
+
+    /// The host serving a checkout's remote, when it isn't GitHub.
+    async fn other_host(
+        &self,
+        source: &CheckoutSourceContext,
+    ) -> Option<Result<crate::code_hosts::Hosted, crate::code_hosts::Unavailable>> {
+        let remote = source.branch.remote_url.as_deref()?;
+        let found = self.code_hosts.as_ref()?.for_remote(remote).await?;
+        Some(found.map(|(host, _)| host))
     }
 
     /// Resolve just the selected checkout's identity. Local only: no provider
@@ -216,16 +242,34 @@ impl ChangeRequestResolver {
     /// remote's as written, which may predate a repository rename; the board
     /// adopts GitHub's canonical name once its first page loads.
     pub async fn repository_for_checkout(&self, cwd: &Path) -> Option<String> {
-        let remote_url = match self.inspect_checkout(cwd).await {
-            Ok(source) => source.branch.remote_url?,
+        let remote_url = self.remote_for_checkout(cwd).await?;
+        self.github_slug(&remote_url).await
+    }
+
+    pub(crate) async fn remote_for_checkout(&self, cwd: &Path) -> Option<String> {
+        match self.inspect_checkout(cwd).await {
+            Ok(source) => source.branch.remote_url,
             // An unborn or detached checkout still has a useful origin.
             Err(_) => {
                 self.inspector
                     .git_optional(cwd, &["remote", "get-url", "origin"])
-                    .await?
+                    .await
             }
-        };
-        self.github_slug(&remote_url).await
+        }
+    }
+
+    /// Every fetch URL of a checkout, read with local Git only.
+    pub(crate) async fn remotes_for_checkout(&self, cwd: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let remotes = self.inspector.git_optional(cwd, &["remote"]).await;
+        for name in remotes.iter().flat_map(|names| names.lines()) {
+            let urls = self
+                .inspector
+                .git_optional(cwd, &["remote", "get-url", "--all", "--", name])
+                .await;
+            found.extend(urls.iter().flat_map(|urls| urls.lines()).map(str::to_owned));
+        }
+        found
     }
 
     /// Match a PR's repository against every fetch remote. A fork's origin
@@ -336,6 +380,10 @@ impl ChangeRequestResolver {
         &self,
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
+        if let Some(host) = self.other_host(source).await {
+            use crate::code_hosts::CodeHost;
+            return host.map_err(|e| e.error)?.find_for_branch(source).await;
+        }
         if source.branch.host.is_none()
             || source.branch.owner.is_none()
             || source.branch.repository.is_none()
@@ -358,7 +406,19 @@ impl CheckoutChangeRequestLookup for ChangeRequestResolver {
         true
     }
     async fn credential_scope(&self) -> String {
-        self.github.credential_scope().await
+        let github = self.github.credential_scope().await;
+        match self.code_hosts.as_ref().map(|hosts| hosts.scope()) {
+            Some(hosts) if !hosts.is_empty() => format!("{github}:{hosts}"),
+            _ => github,
+        }
+    }
+    async fn describe(&self, source: &CheckoutSourceContext, error: ChangeRequestError) -> String {
+        use crate::code_hosts::CodeHost;
+        match self.other_host(source).await {
+            Some(Ok(host)) => host.describe(error),
+            Some(Err(unavailable)) => unavailable.to_string(),
+            None => error.to_string(),
+        }
     }
     async fn persistence_scope(&self) -> Option<String> {
         self.github.store_account().await
@@ -1531,7 +1591,7 @@ impl GitHubCli {
     /// network). Re-read every 30 seconds so `gh auth switch` takes effect.
     /// `None` when it can't be told — including a token in the environment,
     /// which may belong to another account — and then nothing is stored.
-    async fn store_account(&self) -> Option<String> {
+    pub(crate) async fn store_account(&self) -> Option<String> {
         if self
             .managed_launcher
             .as_ref()

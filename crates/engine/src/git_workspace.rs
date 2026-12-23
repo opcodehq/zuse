@@ -207,6 +207,7 @@ pub(crate) async fn snapshot(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    let host = host(repos, &identity.root, upstream.as_deref()).await;
     Ok(GitWorkspace {
         chat_id: chat.into(),
         checkout_id: identity.id,
@@ -220,7 +221,35 @@ pub(crate) async fn snapshot(
         complete,
         revision: crate::repos::hex(&hash.finalize()),
         created_pull_request_url: None,
+        host,
     })
+}
+
+/// Where the branch's remote is hosted, for the words its actions use.
+async fn host(
+    repos: &Repos,
+    root: &Path,
+    upstream: Option<&str>,
+) -> Option<zuse_protocol::code_hosts::CodeHostInfo> {
+    let remotes = text(root, &["config", "--get-regexp", r"^remote\..*\.url$"])
+        .await
+        .ok()?;
+    let remotes: Vec<_> = remotes
+        .lines()
+        .filter_map(|line| line.strip_prefix("remote.")?.split_once(".url "))
+        .collect();
+    let (_, url) = remotes
+        .iter()
+        .find(|(name, _)| {
+            upstream.is_some_and(|branch| {
+                branch
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+        .or_else(|| remotes.iter().find(|(name, _)| *name == "origin"))
+        .or_else(|| remotes.first())?;
+    crate::code_hosts::CodeHosts::shared(repos.data_dir()).info_for_remote(url)
 }
 pub(crate) async fn apply(
     repos: &Repos,

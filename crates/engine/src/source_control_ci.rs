@@ -14,12 +14,30 @@ impl GitHubCli {
         sha: &str,
         repository: &str,
     ) -> bool {
+        self.ci_checkout_remote(cwd, branch, sha)
+            .await
+            .as_deref()
+            .and_then(parse_git_remote)
+            .is_some_and(|remote| {
+                remote.host == "github.com"
+                    && format!("{}/{}", remote.owner, remote.repository)
+                        .eq_ignore_ascii_case(repository)
+            })
+    }
+
+    /// The one remote a clean checkout at this exact commit pushes to.
+    pub(crate) async fn ci_checkout_remote(
+        &self,
+        cwd: &Path,
+        branch: &str,
+        sha: &str,
+    ) -> Option<String> {
         let git = GitCheckoutInspector::new(self.runner.clone());
         if git.git(cwd, &["branch", "--show-current"]).await.as_deref() != Some(branch)
             || git.git(cwd, &["rev-parse", "HEAD"]).await.as_deref() != Some(sha)
             || git.git(cwd, &["status", "--porcelain"]).await.as_deref() != Some("")
         {
-            return false;
+            return None;
         }
         let push_key = format!("branch.{branch}.pushRemote");
         let remote_key = format!("branch.{branch}.remote");
@@ -36,22 +54,11 @@ impl GitHubCli {
                     .unwrap_or_else(|| "origin".into()),
             },
         };
-        let Some(urls) = git
-            .git(cwd, &["remote", "get-url", "--push", "--all", &remote])
-            .await
-        else {
-            return false;
-        };
         // A normal push can publish to multiple push URLs. Admit one exact
-        // GitHub source repository only, including fork PRs.
-        if urls.lines().count() != 1 {
-            return false;
-        }
-        parse_git_remote(&urls).is_some_and(|remote| {
-            remote.host == "github.com"
-                && format!("{}/{}", remote.owner, remote.repository)
-                    .eq_ignore_ascii_case(repository)
-        })
+        // source repository only, including fork PRs.
+        git.git(cwd, &["remote", "get-url", "--push", "--all", &remote])
+            .await
+            .filter(|urls| urls.lines().count() == 1)
     }
 
     /// Failed logs are untrusted context. Never execute URLs or interpolate shell text.

@@ -1247,6 +1247,9 @@ pub struct ChangeRequestPage {
     /// engines that predate the copy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<DateTime<Utc>>,
+    /// Absent for GitHub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::code_hosts::CodeHostInfo>,
 }
 
 /// How a pull request's commits land on its base.
@@ -1342,6 +1345,9 @@ pub struct ChangeRequestDetail {
     /// default branch. Its base is then not shown as the trunk.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stack_partial: bool,
+    /// The host's own words and the actions it offers. Absent for GitHub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::code_hosts::CodeHostInfo>,
 }
 
 /// A pull request in a stack: each one's base is the head of the next.

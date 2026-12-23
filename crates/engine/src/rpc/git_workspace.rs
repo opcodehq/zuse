@@ -262,20 +262,35 @@ impl EngineRpc {
                                     .into(),
                             ));
                         }
-                        let repository = resolver
-                            .repository_for_checkout(&actual.root)
-                            .await
-                            .ok_or_else(|| {
-                                RpcError::Failed(
-                                    "This checkout has no supported GitHub remote.".into(),
-                                )
-                            })?;
+                        let other = match source.branch.remote_url.as_deref() {
+                            Some(remote) => this.code_hosts.for_remote(remote).await,
+                            None => None,
+                        };
+                        let (host, repository): (Arc<dyn CodeHost>, String) = match other {
+                            Some(found) => {
+                                let (host, repository) =
+                                    found.map_err(|e| RpcError::Failed(e.to_string()))?;
+                                (Arc::new(host), repository)
+                            }
+                            None => {
+                                let repository = resolver
+                                    .repository_for_checkout(&actual.root)
+                                    .await
+                                    .ok_or_else(|| {
+                                        RpcError::Failed(
+                                            "This checkout has no supported remote.".into(),
+                                        )
+                                    })?;
+                                (Arc::new(this.github.clone()), repository)
+                            }
+                        };
                         let base_repo = base_repository.as_deref().filter(|s| !s.trim().is_empty());
                         let head_sha = current.head_sha.as_deref().unwrap();
                         // Prefer Zuse Cloud's GitHub App endpoint for verified same-repo PRs
                         // (after resolving fork parents and verifying the published remote SHA),
                         // falling back seamlessly to direct GitHub HTTP / `gh`.
-                        let cloud_url = if let Some(links) = &this.pull_request_links
+                        let cloud_url = if host.kind() == CodeHostKind::Github
+                            && let Some(links) = &this.pull_request_links
                             && let Some((canonical_repo, resolved_base)) = this
                                 .github
                                 .preflight_same_repo_pull_request(
@@ -307,9 +322,8 @@ impl EngineRpc {
                         };
                         let url = match cloud_url {
                             Some(url) => url,
-                            None => this
-                                .github
-                                .create_pull_request(crate::source_control::NewPullRequest {
+                            None => host
+                                .create(crate::source_control::NewPullRequest {
                                     head_repository: &repository,
                                     head_branch: &source.branch.head_branch,
                                     head_sha,
@@ -320,7 +334,8 @@ impl EngineRpc {
                                     draft: *draft,
                                 })
                                 .await
-                                .map_err(change_request_rpc_error)?,
+                                .map_err(|e| host_rpc_error(&*host, e))?
+                                .map_err(RpcError::Failed)?,
                         };
                         Some(url)
                     } else {
@@ -333,6 +348,7 @@ impl EngineRpc {
                         .await;
                         this.source_control_refresh.invalidate("worktree:");
                         this.github.invalidate_watches();
+                        this.code_hosts.invalidate_watches();
                         this.change_requests.invalidate();
                         this.diff_sync.sync_all();
                         result.map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -352,6 +368,7 @@ impl EngineRpc {
                 updated.created_pull_request_url = created;
                 this.change_requests.invalidate();
                 this.github.invalidate_watches();
+                this.code_hosts.invalidate_watches();
                 this.workspace
                     .reconcile_git_branch(&chat, &updated.checkout_id, &updated.branch)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
