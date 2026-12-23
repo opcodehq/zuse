@@ -804,7 +804,7 @@ impl Composer {
     }
 
     /// The newest message, when it ended badly and nobody acted on it.
-    fn cloud_notice(&self) -> Option<&MessageRecord> {
+    fn cloud_notices(&self) -> Vec<&MessageRecord> {
         let sending = &self.cloud.sending;
         sending
             .records
@@ -816,48 +816,58 @@ impl Composer {
                     .settled
                     .contains(&(record.message_id.clone(), record.attempt))
             })
+            .into_iter()
+            .collect()
     }
     #[cfg(all(test, feature = "release-gate"))]
     pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
-        self.cloud_notice()
+        self.cloud_notices()
+            .first()
             .map(|record| notice_wording(record).title)
     }
     /// A message that failed, or that its computer lost part way, once
     /// nothing will retry it by itself: why, with Retry and Dismiss. It
     /// never blocks another message.
-    pub(in crate::composer) fn cloud_outcome_row(
+    pub(in crate::composer) fn cloud_outcome_rows(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<TrayPill> {
-        let record = self.cloud_notice()?;
+    ) -> Vec<TrayPill> {
         if self.cloud.sending.acting
             || self.run_live(cx)
             || super::super::tray::latest_transcript_error(&self.state.read(cx).transcript)
                 .is_some()
         {
-            return None;
+            return Vec::new();
         }
-        let Wording { title, next } = notice_wording(record);
-        let code = record.outcome_code.as_deref().unwrap_or("interrupted");
-        let tail = zuse_message_trace::reference::suffix(code, &record.message_id);
-        let said = format!("{title}. {next}{tail}");
-        let pill = TrayPill::new("cloud-message-outcome", title)
-            .subtitle(format!("{next}{tail}"))
-            .tone(TrayTone::Warning)
-            .glyph(crate::icons::ALERT_CIRCLE);
-        let button = |id: &'static str, label: &'static str, verb: Verb| {
-            tray_text_action(id, label, None, theme)
-                .debug_selector(move || id.into())
-                .on_click(cx.listener(move |this, _, _, cx| this.act_on_outcome(verb.clone(), cx)))
-        };
-        let pill = if record.can_retry {
-            pill.action(button("retry-cloud-message", "Retry", Verb::Retry))
-        } else {
-            pill
-        };
-        let pill = pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss));
-        Some(pill.action(copy_action("copy-cloud-message-outcome", said, theme)))
+        let rows = self.cloud_notices().into_iter().map(|record| {
+            let id = &record.message_id;
+            let Wording { title, next } = notice_wording(record);
+            let code = record.outcome_code.as_deref().unwrap_or("interrupted");
+            let tail = zuse_message_trace::reference::suffix(code, id);
+            let said = format!("{title}. {next}{tail}");
+            let pill = TrayPill::new(format!("cloud-message-outcome-{id}"), title)
+                .subtitle(format!("{next}{tail}"))
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::ALERT_CIRCLE);
+            let button = |name: &'static str, label: &'static str, verb: Verb| {
+                let message = id.clone();
+                tray_text_action(format!("{name}-{id}"), label, None, theme)
+                    .debug_selector(move || name.into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act_on_outcome(&message, verb.clone(), cx)
+                    }))
+            };
+            let pill = if record.can_retry {
+                pill.action(button("retry-cloud-message", "Retry", Verb::Retry))
+            } else {
+                pill
+            };
+            let pill = pill.action(button("dismiss-cloud-message", "Dismiss", Verb::Dismiss));
+            let copy = format!("copy-cloud-message-outcome-{id}");
+            pill.action(copy_action(copy, "copy-cloud-message-outcome", said, theme))
+        });
+        rows.collect()
     }
     /// Why the server holds the chat's messages, when it is no everyday wait.
     pub(in crate::composer) fn cloud_held_row(&self, theme: &Theme) -> Option<TrayPill> {
@@ -875,7 +885,12 @@ impl Composer {
             TrayPill::new("cloud-message-held", title)
                 .subtitle(format!("{next}{tail}"))
                 .glyph(crate::icons::CLOUD)
-                .action(copy_action("copy-cloud-message-held", said, theme)),
+                .action(copy_action(
+                    "copy-cloud-message-held",
+                    "copy-cloud-message-held",
+                    said,
+                    theme,
+                )),
         )
     }
     /// A sent message that waits because the app is signed in to another
@@ -916,10 +931,17 @@ impl Composer {
                 .glyph(crate::icons::CLOUD),
         )
     }
-    /// Retry or dismiss the message the row is about. Retry runs the same
-    /// message again: never another one.
-    pub(in crate::composer) fn act_on_outcome(&mut self, verb: Verb, cx: &mut Context<Self>) {
-        let (Some(record), Some(route)) = (self.cloud_notice().cloned(), self.route(cx)) else {
+    /// Retry or dismiss the message `id`, whose row was clicked. Retry runs
+    /// the same message again: never another one.
+    pub(in crate::composer) fn act_on_outcome(
+        &mut self,
+        id: &str,
+        verb: Verb,
+        cx: &mut Context<Self>,
+    ) {
+        let notices = self.cloud_notices();
+        let record = notices.into_iter().find(|record| record.message_id == id);
+        let (Some(record), Some(route)) = (record.cloned(), self.route(cx)) else {
             return;
         };
         if std::mem::replace(&mut self.cloud.sending.acting, true) {
@@ -959,9 +981,14 @@ impl Composer {
 }
 
 /// Copies what a row says, with its code and reference, for support.
-fn copy_action(id: &'static str, said: String, theme: &Theme) -> impl IntoElement {
+fn copy_action(
+    id: impl Into<gpui::SharedString>,
+    name: &'static str,
+    said: String,
+    theme: &Theme,
+) -> impl IntoElement {
     tray_text_action(id, "Copy", None, theme)
-        .debug_selector(move || id.into())
+        .debug_selector(move || name.into())
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(said.clone()));
         })

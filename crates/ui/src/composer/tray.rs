@@ -1087,7 +1087,11 @@ impl Composer {
         } else if let Some(notice) = self.cloud_model_notice_row(&theme, cx) {
             rows.push(TrayRow::Pill(notice));
         }
-        rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
+        rows.extend(
+            self.cloud_outcome_rows(&theme, cx)
+                .into_iter()
+                .map(TrayRow::Pill),
+        );
         rows.extend(self.cloud_held_row(&theme).map(TrayRow::Pill));
         rows.extend(self.cloud_uploading_row().map(TrayRow::Pill));
         rows.extend(self.cloud_waiting_row().map(TrayRow::Pill));

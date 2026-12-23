@@ -103,8 +103,8 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.records = vec![failed("m1", 1)];
     chat.say(cx);
     chat.composer.update(cx, |c, cx| {
-        assert_eq!(c.cloud_notice().unwrap().message_id, "m1");
-        c.act_on_outcome(Verb::Retry, cx);
+        assert_eq!(c.cloud_notices()[0].message_id, "m1");
+        c.act_on_outcome("m1", Verb::Retry, cx);
     });
     let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
     assert_eq!(act["params"]["messageId"], "m1");
@@ -114,7 +114,7 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.answer(&act, json!({ "receipt": receipt }), cx);
     chat.composer.update(cx, |c, _| {
         assert!(
-            c.cloud_notice().is_none(),
+            c.cloud_notices().is_empty(),
             "an older read can't bring it back"
         );
     });
@@ -123,7 +123,51 @@ fn retry_is_the_same_message(cx: &mut gpui::TestAppContext) {
     chat.records = vec![failed("m1", 2)];
     chat.say(cx);
     chat.composer
-        .update(cx, |c, _| assert_eq!(c.cloud_notice().unwrap().attempt, 2));
+        .update(cx, |c, _| assert_eq!(c.cloud_notices()[0].attempt, 2));
+}
+
+/// A message its computer lost keeps its row with Retry when a newer message
+/// came after it: Retry there runs that message, not the newest.
+#[gpui::test]
+fn an_interrupted_message_keeps_its_retry_behind_a_newer_message(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let lost = json!({"messageId":"m1","sessionId":"session","state":"interrupted","attempt":1,
+        "revision":1,"acceptedAt":1,"noticeOpen":true,"canRetry":true,
+        "outcomeCode":"runtime_lost","input":{"text":"Run the tests"}});
+    let done = json!({"messageId":"m2","sessionId":"session","state":"finished","attempt":1,
+        "revision":2,"acceptedAt":2,"input":{"text":"And then this"}});
+    chat.records = vec![lost, done];
+    chat.say(cx);
+    chat.composer.update(cx, |c, cx| {
+        let open: Vec<&str> = c
+            .cloud_notices()
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        assert_eq!(open, ["m1"]);
+        c.act_on_outcome("m1", Verb::Retry, cx);
+    });
+    let act = chat.asked(methods::ACT_ON_MESSAGE, cx);
+    assert_eq!(act["params"]["messageId"], "m1");
+    assert_eq!(act["params"]["act"], json!({"verb":"retry"}));
+}
+
+/// Two messages that ended badly each have their own row.
+#[gpui::test]
+fn every_message_that_ended_badly_has_its_own_row(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    let mut second = failed("m2", 1);
+    second["acceptedAt"] = json!(2);
+    chat.records = vec![second, failed("m1", 1)];
+    chat.say(cx);
+    chat.composer.update(cx, |c, _| {
+        let open: Vec<&str> = c
+            .cloud_notices()
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
+        assert_eq!(open, ["m1", "m2"], "oldest first");
+    });
 }
 
 /// A message sent before the chat was last closed is in it again, and one
