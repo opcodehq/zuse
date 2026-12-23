@@ -29,6 +29,10 @@ import sh.zuse.core.*
  * `fake-messages` server; needs `-PdeploymentProfile=staging`, `ZUSE_FAKE_MESSAGES` (the binary)
  * and, until the contract is in this tree, `ZUSE_CONTRACT` (its fixtures/messages directory).
  *
+ * A phone's files are on the chat's computer from the moment they are attached, so the app has no
+ * upload to the server: a scenario's upload is this driver's step in front of the outbox (once per
+ * file, tried again until it is taken, begun again after a kill), and the message then names the file.
+ *
  * Each scenario runs as written and, where it asks for it, once more per step with the app killed
  * and started again after that step. From a step that sends until the next step that isn't a send,
  * a kill or a restart, no message leaves the phone: "sent quickly" and "killed after Send" then
@@ -54,19 +58,13 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                 (listOf(-1) + kills).map { arrayOf<Any>(name, it) }
             }
         }
-
-        /**
-         * A phone's files go to the chat's computer when they are attached, long before Send, and a
-         * message only names their paths there: the app has no upload to the server to drive.
-         */
-        private val uploads = setOf("file-uploaded-once", "kill-mid-upload", "upload-fails-then-works")
     }
 
     /** Between the app and the fake: what the network does to a phone. */
     private class Network(private val target: Int) {
         /** Every request fails before it leaves. */
         @Volatile var offline = false
-        /** Messages and acts fail before they leave; everything else gets through. */
+        /** Messages, acts and uploads fail before they leave; everything else gets through. */
         @Volatile var holding = false
         private val listener = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 28700)) }
 
@@ -90,7 +88,8 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                 request.write(byte)
             }
             val head = request.toString(Charsets.ISO_8859_1)
-            if (holding && head.startsWith("POST ") && "/messages" in head.substringBefore("\r\n")) return
+            val line = head.substringBefore("\r\n")
+            if (holding && ((line.startsWith("POST ") && "/messages" in line) || " /uploads/" in line)) return
             val length = Regex("(?i)content-length: *(\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
             repeat(length) { request.write(input.read().also { if (it < 0) return }) }
             Socket("127.0.0.1", target).use { server ->
@@ -101,6 +100,32 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         }
 
         fun close() = listener.close()
+    }
+
+    /** The files of a message on their way up, before it can be sent. */
+    private class Upload(val step: JsonElement) {
+        @Volatile var done = false
+        @Volatile var abandoned = false
+
+        init {
+            thread(isDaemon = true) {
+                for (file in step.array("files")) {
+                    while (!abandoned) {
+                        val taken =
+                            runCatching {
+                                val connection = URL("http://127.0.0.1:28700/uploads/${file.text("name")}").openConnection() as HttpURLConnection
+                                connection.requestMethod = "PUT"
+                                connection.doOutput = true
+                                connection.outputStream.use { it.write(ByteArray(file.long("bytes")!!.toInt())) }
+                                connection.responseCode == 200 && WireJson.parseToJsonElement(connection.inputStream.readBytes().decodeToString()).text("assetId") != null
+                            }
+                        if (taken.getOrDefault(false)) break
+                        Thread.sleep(20)
+                    }
+                }
+                done = !abandoned
+            }
+        }
     }
 
     private class Sent(val id: String, val workspace: String, val session: String, val text: String, val files: List<JsonElement>)
@@ -115,10 +140,10 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
     private val sent = LinkedHashMap<String, Sent>()
     /** The chat on screen, which a restart opens again. */
     private var open: Pair<String, String>? = null
+    private var upload: Upload? = null
 
     @Before
     fun start() {
-        Assume.assumeFalse("phones upload files to the computer at attach time, not to the server at Send", name in uploads)
         val binary = checkNotNull(System.getenv("ZUSE_FAKE_MESSAGES")) { "Set ZUSE_FAKE_MESSAGES to the fake-messages binary" }
         fake = ProcessBuilder(binary, "--port", "0").redirectErrorStream(true).start()
         port = fake.inputStream.bufferedReader().readLine().substringAfterLast(":").trim().toInt()
@@ -189,11 +214,19 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         }
     }
 
+    /** The app gets on with its work; a message whose files are up is sent. */
+    private fun turn() {
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+        val ready = upload?.takeIf { it.done } ?: return
+        upload = null
+        send(ready.step, uploaded = true)
+    }
+
     private fun until(what: String, seconds: Int = 10, condition: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         var turn = 0
         while (System.nanoTime() < end) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            turn()
             if (condition()) return
             if (turn++ % 8 == 0) neverBoth()
             Thread.sleep(4)
@@ -216,20 +249,27 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             open = null
             show(workspace, session)
         }
+        // What was on its way up when the app died starts again.
+        upload?.let { upload = Upload(it.step) }
     }
 
     /** The app dies where it is, with no word of goodbye; what it saved is all the next one has. */
     private fun kill() {
         app.outbox.stop()
         model.viewModelScope.cancel()
+        upload?.abandoned = true
     }
 
-    private fun send(step: JsonElement) {
+    private fun send(step: JsonElement, uploaded: Boolean = false) {
         val workspace = step.text("workspace") ?: "ws-1"
         val session = step.text("session") ?: "session-1"
         val text = step.text("text")!!
-        network.holding = true
+        if (!uploaded) network.holding = true
         show(workspace, session)
+        if (!uploaded && step.array("files").isNotEmpty()) {
+            upload = Upload(step)
+            return
+        }
         until("is ready to send") { !model.sending }
         assertEquals("the composer is empty before ${step.text("label")} is typed", "", model.draft)
         // A file is where a phone's files are by the time of Send: on the chat's computer.
@@ -239,7 +279,10 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         model.send()
         var id: String? = null
         until("saves ${step.text("label")} before anything is sent") {
-            id = background { app.vault.readMetadata(key(workspace, session)) }.outbox.firstOrNull { it.text == text && it.body.isNotEmpty() }?.messageId
+            id =
+                background { app.vault.readMetadata(key(workspace, session)) }.outbox.firstOrNull { it.text == text && it.body.isNotEmpty() }?.messageId
+                    // Answered already, when nothing held it back.
+                    ?: log().array("requests").firstOrNull { it.text("route") == "submit" && "\"text\":\"$text\"" in it.text("body").orEmpty() }?.text("messageId")
             id != null
         }
         sent[step.text("label")!!] = Sent(id!!, workspace, session, text, files)
@@ -252,8 +295,8 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             "cancel" -> {
                 show(message.workspace, message.session)
                 if (row(message) != null) {
-                    // Still on its way: the outbox's own cancel.
-                    model.removeSending(message.id)
+                    // Still on its way: the outbox's own cancel, to have it back.
+                    model.rewriteSending(message.id)
                     until("saves the cancel") { row(message)?.cancelling != false }
                 } else {
                     // The server's by now: taken back from the queue, as a person does.
@@ -285,7 +328,7 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
             "offline" -> network.offline = true
             "online" -> network.offline = false
             "open-workspace" -> show(step.text("workspace")!!, "session-1")
-            "settle" -> until("settles") { sent.values.none { message -> row(message).let { it != null && it.refusal == null } } }
+            "settle" -> until("settles") { upload == null && sent.values.none { message -> row(message).let { it != null && it.refusal == null } } }
             "wait-requests" -> until("sees ${step.long("count")} on ${step.text("route")}") { requests(step.text("route")!!) >= step.long("count")!! }
             "advance" -> {
                 val message = sent.getValue(step.text("label")!!)
@@ -328,6 +371,10 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
                 }
             if (!right) wrong += "$label is not $wanted: row=$row draft=${held.draft} files=${held.attachments.size} server=${state(message.id)} composer=${model.draft} shown=$shown"
         }
+        for ((file, count) in (expect.field("uploads") as? JsonObject).orEmpty())
+            if (log.field("uploads").long(file) != count.jsonPrimitive.long) wrong += "$file was uploaded ${log.field("uploads").long(file)} times, not $count"
+        for ((file, count) in (expect.field("uploadsAtMost") as? JsonObject).orEmpty())
+            if ((log.field("uploads").long(file) ?: 0) > count.jsonPrimitive.long) wrong += "$file was uploaded ${log.field("uploads").long(file)} times, more than $count"
         for ((route, count) in (expect.field("requestsExactly") as? JsonObject).orEmpty())
             if (requests(route) != count.jsonPrimitive.int) wrong += "${requests(route)} requests on $route, not $count"
         for ((route, count) in (expect.field("requestsAtLeast") as? JsonObject).orEmpty())
@@ -351,13 +398,12 @@ class SenderSuiteTests(private val name: String, private val killAfter: Int) {
         launch()
         steps.forEach(::run)
         network.holding = false
-        // `uploads` is not looked at: a phone's files are never uploaded to the server.
         val expect = read.field("expect")
         var last = listOf("not checked")
         val end = System.nanoTime() + 10_000_000_000L
         while (last.isNotEmpty() && System.nanoTime() < end) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
-            last = wrong(expect)
+            turn()
+            last = if (sent.keys.containsAll(expect.field("client").jsonObject.keys)) wrong(expect) else listOf("not everything was sent yet")
             Thread.sleep(10)
         }
         neverBoth()
