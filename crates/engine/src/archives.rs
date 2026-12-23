@@ -54,6 +54,9 @@ pub struct ArchiveOutcome {
     pub checkpoint: Option<String>,
     pub changed_paths: Vec<String>,
     pub notice: Option<String>,
+    /// How the project's teardown action went, when one ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teardown: Option<zuse_protocol::WorktreeTeardown>,
 }
 impl ArchiveOutcome {
     pub(crate) fn retained(notice: &str) -> Self {
@@ -62,6 +65,7 @@ impl ArchiveOutcome {
             checkpoint: None,
             changed_paths: vec![],
             notice: Some(notice.into()),
+            teardown: None,
         }
     }
     fn checkpoint(record: &CheckoutArchive, notice: Option<String>) -> Self {
@@ -70,6 +74,7 @@ impl ArchiveOutcome {
             checkpoint: Some(record.checkpoint.clone()),
             changed_paths: record.changed_paths.clone(),
             notice,
+            teardown: None,
         }
     }
 }
@@ -476,6 +481,16 @@ impl Archives {
         tokio::task::spawn_blocking(move || durable_json(&path, &marker))
             .await
             .map_err(|err| error(err.to_string()))?
+    }
+    /// Every worktree Zuse created that still has its files, with its project.
+    pub(crate) fn present_worktrees(&self) -> Vec<(PathBuf, PathBuf)> {
+        let entries = std::fs::read_dir(&self.managed).into_iter().flatten();
+        entries
+            .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
+            .filter_map(|bytes| serde_json::from_slice::<ManagedCheckout>(&bytes).ok())
+            .filter(|managed| managed.checkout.is_dir())
+            .map(|managed| (managed.repo, managed.checkout))
+            .collect()
     }
     pub(crate) async fn managed_checkout(
         &self,
@@ -1288,6 +1303,92 @@ mod tests {
         assert!(f.repo.join("tracked.txt").exists());
         assert!(core.workspace.chat("main").unwrap().is_none());
         core.sessions.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failing_teardown_is_reported_and_does_not_stop_the_archive() {
+        use serde_json::json;
+        use zuse_rpc::{RpcReply, RpcService, methods};
+        let f = Fixture::new().await;
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&f.data).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.workspace
+            .create_space(
+                "project",
+                &core.device_id,
+                &f.repo.to_string_lossy(),
+                None,
+                true,
+            )
+            .unwrap();
+        let rpc = core.rpc_service();
+        let call = async |method: &str, params: serde_json::Value| {
+            let RpcReply::Value(value) = rpc.handle(method, params).await.unwrap() else {
+                panic!("expected one reply")
+            };
+            value
+        };
+        call(
+            methods::UPSERT_PROJECT_ACTION,
+            json!({"spaceId":"project","action":{
+                "name":"Stop services",
+                "command":"printf %s \"$ZUSE_PORT\" > \"$ZUSE_PROJECT_ROOT/teardown-port\"; sh -c 'exit 4'",
+                "icon":"configure","runOnWorktreeCreate":false,"runOnWorktreeRemove":true}}),
+        )
+        .await;
+        for id in ["first", "second"] {
+            call(methods::MUTATE, json!({"op":"createChat","chatId":id,"spaceId":"project","cwd":f.checkout,"config":{"harness":"mock","sandbox":"workspace-write"}})).await;
+        }
+        core.project_actions
+            .ensure_worktree(&f.repo, &f.checkout)
+            .await
+            .unwrap();
+        let before = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
+        let port = before["ports"][0].as_u64().unwrap();
+
+        // Another thread still uses the worktree: nothing is torn down.
+        let kept = call(
+            methods::MUTATE,
+            json!({"op":"setChatArchived","chatId":"second","archived":true}),
+        )
+        .await;
+        assert_eq!(kept["archive"]["storageReclaimed"], false);
+        assert!(kept["archive"]["teardown"].is_null());
+        assert!(!f.repo.join("teardown-port").exists());
+
+        let archived = call(
+            methods::MUTATE,
+            json!({"op":"setChatArchived","chatId":"first","archived":true}),
+        )
+        .await;
+        assert_eq!(archived["archive"]["storageReclaimed"], true);
+        let teardown = &archived["archive"]["teardown"];
+        assert!(teardown["error"].as_str().unwrap().contains("status 4"));
+        assert!(!f.checkout.exists());
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join("teardown-port")).unwrap(),
+            port.to_string()
+        );
+        let terminals = call(methods::LIST_TERMINALS, json!({"chatId":"first"})).await;
+        assert_eq!(terminals[0]["id"], teardown["terminalId"]);
+        assert_eq!(terminals[0]["title"], "Stop services (teardown)");
+        let after = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
+        assert_eq!(after["ports"], json!([]));
+        assert_eq!(after["teardown"]["error"], teardown["error"]);
+
+        call(
+            methods::MUTATE,
+            json!({"op":"setChatArchived","chatId":"first","archived":false}),
+        )
+        .await;
+        let restored = call(methods::GET_WORKTREE_ENVIRONMENT, json!({"chatId":"first"})).await;
+        assert_eq!(restored["ports"], before["ports"]);
     }
 
     #[tokio::test]

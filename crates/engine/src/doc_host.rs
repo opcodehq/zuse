@@ -7414,7 +7414,26 @@ impl DocHost {
             branch = %worktree.branch,
             "worktree materialized for run"
         );
+        self.prepare_worktree_environment(spec, &worktree).await;
         Ok((worktree.path.clone(), Some(worktree)))
+    }
+
+    /// Before its setup action and its agent start, so both see the worktree's
+    /// ports. A worktree without them is still usable.
+    async fn prepare_worktree_environment(
+        &self,
+        spec: &zuse_protocol::WorktreeSpec,
+        worktree: &zuse_protocol::Worktree,
+    ) {
+        let Some((project_actions, _)) = self.inner.project_action_runtime.get() else {
+            return;
+        };
+        if let Err(error) = project_actions
+            .prepare_worktree(Path::new(&spec.repo_path), Path::new(&worktree.path))
+            .await
+        {
+            tracing::warn!(path = %worktree.path, %error, "worktree environment not prepared");
+        }
     }
 
     fn complete_worktree_setup_handoff(
@@ -7474,6 +7493,9 @@ impl DocHost {
                 "Project path does not match worktree repository".into(),
             ));
         }
+        let environment = project_actions
+            .environments()
+            .get(Path::new(&worktree.path))?;
         // The store keys configuration by the original Space path, which may
         // be a symlink. Keep canonical paths for validation and execution only.
         let setup_action = project_actions
@@ -7484,6 +7506,7 @@ impl DocHost {
                     &action,
                     &project_root,
                     std::path::Path::new(&worktree.path),
+                    environment.as_ref(),
                     120,
                     32,
                 )
@@ -7491,7 +7514,9 @@ impl DocHost {
             .transpose()?;
         Ok(ProjectActionSetupHandoff {
             setup_action,
-            setup_error: None,
+            setup_error: environment
+                .is_none()
+                .then(|| "This worktree could not reserve its own ports".into()),
         })
     }
 

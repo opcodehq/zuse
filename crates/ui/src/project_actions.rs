@@ -54,12 +54,24 @@ pub struct ProjectActionEditor {
     pub command: Entity<ComposerInput>,
     pub icon: ProjectActionIcon,
     pub run_on_worktree_create: bool,
+    pub run_on_worktree_remove: bool,
     pub error: Option<String>,
     pub saving: bool,
     pub focus_pending: bool,
     pub confirm_delete: bool,
     pub _name_events: Subscription,
     pub _command_events: Subscription,
+}
+
+/// The project's worktree settings while they are edited.
+pub struct ProjectEnvironmentEditor {
+    pub key: ProjectActionsKey,
+    pub ports: Entity<ComposerInput>,
+    /// One path per line.
+    pub files: Entity<ComposerInput>,
+    pub error: Option<String>,
+    pub saving: bool,
+    pub focus_pending: bool,
 }
 
 pub struct ProjectActionsController {
@@ -70,6 +82,8 @@ pub struct ProjectActionsController {
     pub menu: popover::Popup<()>,
     pub menu_scroll: gpui::ScrollHandle,
     pub editor: Option<ProjectActionEditor>,
+    /// Stays behind `editor` when a setup or teardown action is edited from it.
+    pub environment: Option<ProjectEnvironmentEditor>,
     pub request_task: Option<Task<()>>,
     pub mutation_task: Option<Task<()>>,
 }
@@ -84,6 +98,7 @@ impl Default for ProjectActionsController {
             menu: popover::Popup::default(),
             menu_scroll: gpui::ScrollHandle::new(),
             editor: None,
+            environment: None,
             request_task: None,
             mutation_task: None,
         }
@@ -100,6 +115,7 @@ impl ProjectActionsController {
         self.menu = popover::Popup::default();
         self.menu_scroll = gpui::ScrollHandle::new();
         self.editor = None;
+        self.environment = None;
         self.request_task = None;
         self.invalidate_mutation();
         true
@@ -147,6 +163,7 @@ impl ProjectActionsController {
                     actions: Vec::new(),
                     importable_actions: Vec::new(),
                     project_file_issue: None,
+                    environment: None,
                 })
             }
             ProjectActionsStatus::Unsupported => None,
@@ -215,7 +232,11 @@ pub fn preferred_action<'a>(
 ) -> Option<&'a ProjectAction> {
     preferred_id
         .and_then(|id| actions.iter().find(|action| action.id == id))
-        .or_else(|| actions.iter().find(|action| !action.run_on_worktree_create))
+        .or_else(|| {
+            actions
+                .iter()
+                .find(|action| !action.run_on_worktree_create && !action.run_on_worktree_remove)
+        })
         .or_else(|| actions.first())
 }
 
@@ -245,6 +266,7 @@ pub fn draft_from_action(action: &ProjectAction) -> ProjectActionDraft {
         command: action.command.clone(),
         icon: action.icon,
         run_on_worktree_create: action.run_on_worktree_create,
+        run_on_worktree_remove: action.run_on_worktree_remove,
     }
 }
 

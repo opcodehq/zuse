@@ -2,7 +2,12 @@
 import { Icon } from "@/ui/Icon";
 import { Button, Dialog } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { ACTION_ICONS, actionGlyph, actionsContext, actionsStatus, canRun, closeEditor, deleteEditorAction, editor, openEditor, retryActions, runAction, saveEditor, snapshotOf, updateEditor, } from "./actions";
+import { ACTION_ICONS, actionGlyph, actionsContext, actionsStatus, canRun, closeEditor, closeEnvironment, deleteEditorAction, editor, environmentEditor, openEditor, openEnvironment, retryActions, runAction, saveEditor, saveEnvironment, snapshotOf, updateEditor, updateEnvironment, } from "./actions";
+import type { ProjectAction } from "./types";
+
+/** The action's name, saying when it runs by itself. */
+const actionLabel = (action: ProjectAction) =>
+  action.runOnWorktreeCreate ? `${action.name} (setup)` : action.runOnWorktreeRemove ? `${action.name} (teardown)` : action.name;
 
 /**
  * The selected chat's project actions: a header with the count, a row per action (click runs it,
@@ -75,7 +80,7 @@ export function ProjectActions(props: {
                     }}
                   >
                     <Icon name={actionGlyph(action.icon)} size={16} class="pj-glyph" />
-                    <span class="pj-action-name">{action.runOnWorktreeCreate ? `${action.name} (setup)` : action.name}</span>
+                    <span class="pj-action-name">{actionLabel(action)}</span>
                   </button>
                   <button
                     type="button"
@@ -104,11 +109,120 @@ export function ProjectActions(props: {
             <button type="button" class="pj-action-link" onClick={() => openEditor()}>
               Add action
             </button>
+            <Show when={snapshot()?.environment}>
+              <button type="button" class="pj-action-link" onClick={() => openEnvironment()}>
+                Worktree environment
+              </button>
+            </Show>
           </Show>
         </Show>
       </section>
+      <EnvironmentEditor />
       <ActionEditor />
     </Show>
+  );
+}
+
+/** What each new worktree of the project gets: ports, copied files, and the setup and teardown actions. */
+function EnvironmentEditor() {
+  const current = () => environmentEditor();
+  const snapshot = () => snapshotOf(actionsStatus(actionsContext()));
+  const settings = () => snapshot()?.environment;
+  const automatic = () => [
+    { label: "Setup", action: snapshot()?.actions.find((a) => a.runOnWorktreeCreate), draft: { icon: "configure", runOnWorktreeCreate: true } as const },
+    { label: "Teardown", action: snapshot()?.actions.find((a) => a.runOnWorktreeRemove), draft: { icon: "configure", runOnWorktreeRemove: true } as const },
+  ];
+  return (
+    <Dialog
+      open={!!current() && !editor()}
+      onOpenChange={(open) => !open && !editor() && !current()?.saving && closeEnvironment()}
+      title="Worktree environment"
+      description="Used for each new worktree of this project."
+    >
+      <Show when={current()}>
+        {(draft) => (
+          <form
+            class="pj-editor"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveEnvironment();
+            }}
+          >
+            <label class="pj-field-label" for="pj-env-ports">
+              Ports per worktree
+            </label>
+            <input
+              id="pj-env-ports"
+              class="pj-field"
+              inputmode="numeric"
+              value={draft().portCount}
+              disabled={draft().saving}
+              onInput={(e) => updateEnvironment({ portCount: e.currentTarget.value, error: null })}
+            />
+            <label class="pj-field-label" for="pj-env-files">
+              Files to copy
+            </label>
+            <textarea
+              id="pj-env-files"
+              class="pj-field pj-field-command"
+              value={draft().copyFiles}
+              placeholder={".env\n.env.local"}
+              spellcheck="false"
+              disabled={draft().saving}
+              onInput={(e) => updateEnvironment({ copyFiles: e.currentTarget.value, error: null })}
+            />
+            <div class="pj-field-hint">One path per line, from the project folder. Only files Git ignores are copied.</div>
+            <For each={automatic()}>
+              {(row) => (
+                <>
+                  <span class="pj-field-label">{row.label}</span>
+                  <button
+                    type="button"
+                    class="pj-field pj-field-action"
+                    aria-label={row.action ? `Edit ${row.label.toLowerCase()} action` : `Add ${row.label.toLowerCase()} action`}
+                    title={row.action?.command}
+                    disabled={draft().saving}
+                    onClick={() => openEditor(row.action, row.draft)}
+                  >
+                    <Show when={row.action} fallback={<span class="pj-field-empty">Add action</span>}>
+                      {(action) => (
+                        <>
+                          <Icon name={actionGlyph(action().icon)} size={16} class="pj-glyph" />
+                          <span>{action().name}</span>
+                          <code>{action().command.split("\n")[0]}</code>
+                        </>
+                      )}
+                    </Show>
+                  </button>
+                </>
+              )}
+            </For>
+            <Show when={draft().error}>
+              <div class="pj-editor-error" role="alert">
+                {draft().error}
+              </div>
+            </Show>
+            <div class="pj-editor-footer">
+              <div>
+                <Show when={settings()?.saved && settings()?.inProjectFile}>
+                  <Button variant="ghost" disabled={draft().saving} onClick={() => void saveEnvironment(true)}>
+                    Use zuse.json
+                  </Button>
+                </Show>
+              </div>
+              <div>
+                <Button variant="ghost" onClick={() => closeEnvironment()}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={draft().saving}>
+                  {draft().saving ? "Saving…" : "Save"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
+      </Show>
+    </Dialog>
   );
 }
 
@@ -186,7 +300,7 @@ export function ActionEditor() {
                 role="checkbox"
                 class="pj-check"
                 aria-checked={(draft().runOnWorktreeCreate) ? "true" : "false"}
-                onClick={() => updateEditor({ runOnWorktreeCreate: !draft().runOnWorktreeCreate })}
+                onClick={() => updateEditor({ runOnWorktreeCreate: !draft().runOnWorktreeCreate, runOnWorktreeRemove: false })}
               >
                 <span class="pj-check-box">
                   <Show when={draft().runOnWorktreeCreate}>
@@ -195,6 +309,23 @@ export function ActionEditor() {
                 </span>
                 Run automatically on worktree creation
               </button>
+              {/* An older host would drop the choice without a word. */}
+              <Show when={snapshotOf(actionsStatus(actionsContext()))?.environment}>
+                <button
+                  type="button"
+                  role="checkbox"
+                  class="pj-check pj-check-next"
+                  aria-checked={(draft().runOnWorktreeRemove) ? "true" : "false"}
+                  onClick={() => updateEditor({ runOnWorktreeRemove: !draft().runOnWorktreeRemove, runOnWorktreeCreate: false })}
+                >
+                  <span class="pj-check-box">
+                    <Show when={draft().runOnWorktreeRemove}>
+                      <Icon name="check" size={12} />
+                    </Show>
+                  </span>
+                  Run automatically on worktree removal
+                </button>
+              </Show>
               <Show when={draft().error}>
                 <div class="pj-editor-error" role="alert">
                   {draft().error}

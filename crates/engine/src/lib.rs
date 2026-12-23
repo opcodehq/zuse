@@ -123,6 +123,7 @@ pub mod plugins;
 pub mod pr_watch;
 pub mod profile;
 pub mod project_actions;
+pub mod worktree_environment;
 pub mod project_creation;
 pub mod pull_request_links;
 pub mod registry;
@@ -491,7 +492,7 @@ impl EngineCore {
         let workspace_files =
             WorkspaceFiles::new(repos.clone(), workspace.clone(), device_id.clone());
         let terminals = Terminals::new();
-        let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        let project_actions = ProjectActionsStore::open(profile.store_root(), data_dir)?;
         boot.mark("repos_change_requests");
         let automations = automations::Automations::open(
             profile.store_root(),
@@ -507,6 +508,9 @@ impl EngineCore {
             project_creation::ProjectCreationService::open(profile.store_root(), device_id.clone())
                 .map_err(EngineError::Other)?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        project_actions
+            .clone()
+            .reserve_for_existing_worktrees(archives::Archives::new(repos.data_dir()));
         doc_host.set_project_creation(project_creation.clone());
         boot.mark("automations_project_stores");
         let previews = zuse_preview::PreviewService::new(

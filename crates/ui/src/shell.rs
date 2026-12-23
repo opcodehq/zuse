@@ -337,6 +337,11 @@ fn conversation_width(viewport: f32, sidebar: f32, right: f32) -> f32 {
     (viewport - sidebar - right).max(0.0)
 }
 
+/// The teardown an archive or delete reply reports, when one ran.
+fn worktree_teardown(reply: &serde_json::Value) -> Option<zuse_protocol::WorktreeTeardown> {
+    serde_json::from_value(reply["teardown"].clone()).ok()
+}
+
 /// The chat's working directory as the host device spells it — the folder the
 /// harness runs in (a worktree chat's worktree). Projectless `~` chats have
 /// none. Deliberately not `source_context.repo_root`: that is canonicalized
@@ -2533,6 +2538,8 @@ pub(super) struct ChatArea {
     session_info_overlay: bool,
     /// The card's sections the user toggled away from their default (by key).
     session_info_folded: std::collections::HashSet<&'static str>,
+    /// The open card's worktree ports, variables and copied files.
+    worktree_environment: Option<session_info::LoadedWorktreeEnvironment>,
     /// The cloud card's Performance submenu, keyboard highlight and hover
     /// intent.
     cloud_menu: popover::Submenus,
@@ -3303,6 +3310,7 @@ impl ChatArea {
             session_info_shown: false,
             session_info_overlay: false,
             session_info_folded: Default::default(),
+            worktree_environment: None,
             cloud_menu: Default::default(),
             background_stops: Default::default(),
             summary_pr: Default::default(),
@@ -8838,6 +8846,16 @@ impl Shell {
                         cx.notify();
                         next
                     });
+                    if let Some(teardown) = result.as_ref().ok().and_then(|reply| worktree_teardown(&reply["archive"])) {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.show_teardown_error(&teardown, cx);
+                            if shell.front_source(cx).client(cx) == state {
+                                shell.with_chat(cx, |chat, cx| {
+                                    chat.attach_worktree_teardown(chat_id.clone(), &teardown, cx)
+                                });
+                            }
+                        });
+                    }
                     if let Err(error) = result {
                         let _ = this.update(cx, |shell, cx| {
                             if !state.read(cx).engine().is_some_and(|current| current.same_connection(&engine)) {
@@ -9028,7 +9046,12 @@ impl Shell {
                     return;
                 }
                 match result {
-                    Ok(_) => this.finish_delete_chat(&state, chat_id, cx),
+                    Ok(reply) => {
+                        if let Some(teardown) = worktree_teardown(&reply) {
+                            this.show_teardown_error(&teardown, cx);
+                        }
+                        this.finish_delete_chat(&state, chat_id, cx)
+                    }
                     Err(error) => {
                         this.show_notice(crate::toast::ToastKind::Error, format!("{error}"), cx)
                     }
@@ -9038,6 +9061,22 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Say that a worktree's teardown action failed; its chat is archived or
+    /// deleted all the same.
+    fn show_teardown_error(
+        &mut self,
+        teardown: &zuse_protocol::WorktreeTeardown,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = &teardown.error {
+            self.show_notice(
+                crate::toast::ToastKind::Error,
+                format!("{} (teardown) failed: {error}", teardown.action_name),
+                cx,
+            );
+        }
     }
 
     fn finish_delete_chat(

@@ -13,8 +13,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zuse_protocol::{
     ProjectAction, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot,
+    ProjectEnvironment, ProjectEnvironmentSettings, WorktreeEnvironment, WorktreeTeardown,
 };
 
+use crate::terminals::CommandEnd;
+use crate::worktree_environment::{self, WorktreeEnvironments};
 use crate::{EngineError, Terminals};
 
 pub const MAX_PROJECT_ACTIONS: usize = 50;
@@ -26,6 +29,8 @@ const STORE_FILE: &str = "project-actions.json";
 const STORE_VERSION: u32 = 1;
 const PROJECT_FILE: &str = "zuse.json";
 const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024;
+/// Enough to stop containers; short enough that an archive does not seem stuck.
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(120);
 const SETUP_HANDOFF_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone)]
@@ -54,6 +59,26 @@ struct StoredProjectActions {
     project_root: String,
     #[serde(default)]
     actions: Vec<ProjectAction>,
+    /// Used instead of the `worktree` section of `zuse.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<ProjectEnvironment>,
+}
+
+impl StoredProjectActions {
+    fn new(project_root: &Path) -> Self {
+        Self {
+            project_root: root_string(project_root),
+            actions: Vec::new(),
+            environment: None,
+        }
+    }
+
+    fn is_for(&self, project_root: &Path) -> bool {
+        let stored = Path::new(&self.project_root);
+        stored == project_root
+            || std::fs::canonicalize(stored)
+                .is_ok_and(|stored| std::fs::canonicalize(project_root).is_ok_and(|p| p == stored))
+    }
 }
 
 struct ProjectActionsStoreInner {
@@ -63,6 +88,7 @@ struct ProjectActionsStoreInner {
     /// Worktree preparation phase per in-flight Run command, until its setup
     /// handoff completes. Same non-durable contract as the handoffs.
     worktree_progress: Mutex<HashMap<String, (String, zuse_protocol::WorktreeProgress)>>,
+    environments: WorktreeEnvironments,
 }
 
 /// Account-scoped storage for executable project Actions.
@@ -72,7 +98,8 @@ pub struct ProjectActionsStore {
 }
 
 impl ProjectActionsStore {
-    pub fn open(profile_store_root: &Path) -> Result<Self, EngineError> {
+    /// `device_root` holds what all profiles on this computer share.
+    pub fn open(profile_store_root: &Path, device_root: &Path) -> Result<Self, EngineError> {
         std::fs::create_dir_all(profile_store_root)?;
         let path = profile_store_root.join(STORE_FILE);
         let state = match std::fs::read(&path) {
@@ -104,6 +131,7 @@ impl ProjectActionsStore {
                 state: Mutex::new(state),
                 setup_handoffs: Mutex::new(HashMap::new()),
                 worktree_progress: Mutex::new(HashMap::new()),
+                environments: WorktreeEnvironments::open(device_root),
             }),
         })
     }
@@ -126,8 +154,142 @@ impl ProjectActionsStore {
         space_id: &str,
         project_root: &Path,
     ) -> Result<ProjectActionsSnapshot, EngineError> {
-        let actions = self.actions(space_id, project_root)?;
-        Ok(snapshot_from_actions(space_id, project_root, actions))
+        let project = {
+            let state = lock(&self.inner.state);
+            match state.projects.get(space_id) {
+                Some(project) => {
+                    ensure_project_root(project, project_root)?;
+                    project.clone()
+                }
+                None => StoredProjectActions::new(project_root),
+            }
+        };
+        Ok(snapshot_of(space_id, project_root, project))
+    }
+
+    /// Save the project's worktree settings, or `None` to follow `zuse.json`.
+    pub fn set_environment(
+        &self,
+        space_id: &str,
+        project_root: &Path,
+        environment: Option<ProjectEnvironment>,
+    ) -> Result<ProjectActionsSnapshot, EngineError> {
+        let environment = environment
+            .map(worktree_environment::validate)
+            .transpose()?;
+        let project = {
+            let mut state = lock(&self.inner.state);
+            let mut next = state.clone();
+            let project = next
+                .projects
+                .entry(space_id.to_string())
+                .or_insert_with(|| StoredProjectActions::new(project_root));
+            ensure_project_root(project, project_root)?;
+            project.environment = environment;
+            let project = project.clone();
+            persist(&self.inner.path, &next)?;
+            *state = next;
+            project
+        };
+        Ok(snapshot_of(space_id, project_root, project))
+    }
+
+    fn project_at(&self, project_root: &Path) -> Option<StoredProjectActions> {
+        lock(&self.inner.state)
+            .projects
+            .values()
+            .find(|project| project.is_for(project_root))
+            .cloned()
+    }
+
+    fn environment_for(&self, project_root: &Path) -> ProjectEnvironment {
+        let saved = self
+            .project_at(project_root)
+            .and_then(|project| project.environment);
+        saved
+            .or_else(|| read_project_file(project_root).environment)
+            .unwrap_or_else(worktree_environment::default_environment)
+    }
+
+    /// Reserve ports for a new worktree and copy the project's files into it.
+    /// Runs before its setup action and its first agent.
+    pub async fn prepare_worktree(
+        &self,
+        project_root: &Path,
+        worktree: &Path,
+    ) -> Result<WorktreeEnvironment, EngineError> {
+        self.on_environments(project_root, worktree, |environments, project, worktree, settings| {
+            environments.prepare(project, worktree, settings)
+        })
+        .await
+    }
+
+    /// Reserve ports for a worktree whose files are already in place: one that
+    /// was restored, or created before worktrees had ports.
+    pub async fn ensure_worktree(
+        &self,
+        project_root: &Path,
+        worktree: &Path,
+    ) -> Result<WorktreeEnvironment, EngineError> {
+        self.on_environments(project_root, worktree, |environments, project, worktree, settings| {
+            environments.ensure(project, worktree, settings)
+        })
+        .await
+    }
+
+    /// Worktrees created before they had ports get theirs once, in the
+    /// background so start-up does not wait for it.
+    pub(crate) fn reserve_for_existing_worktrees(self, archives: crate::archives::Archives) {
+        tokio::task::spawn_blocking(move || {
+            for (project, worktree) in archives.present_worktrees() {
+                if matches!(self.inner.environments.get(&worktree), Ok(Some(_))) {
+                    continue;
+                }
+                let settings = self.environment_for(&project);
+                if let Err(error) =
+                    self.inner
+                        .environments
+                        .ensure(&project, &worktree, &settings)
+                {
+                    tracing::warn!(worktree = %worktree.display(), %error, "worktree has no ports");
+                }
+            }
+        });
+    }
+
+    async fn on_environments(
+        &self,
+        project_root: &Path,
+        worktree: &Path,
+        work: impl FnOnce(
+            &WorktreeEnvironments,
+            &Path,
+            &Path,
+            &ProjectEnvironment,
+        ) -> Result<WorktreeEnvironment, EngineError>
+        + Send
+        + 'static,
+    ) -> Result<WorktreeEnvironment, EngineError> {
+        let store = self.clone();
+        let (project_root, worktree) = (project_root.to_path_buf(), worktree.to_path_buf());
+        tokio::task::spawn_blocking(move || {
+            let settings = store.environment_for(&project_root);
+            work(&store.inner.environments, &project_root, &worktree, &settings)
+        })
+        .await
+        .map_err(|error| EngineError::Other(error.to_string()))?
+    }
+
+    pub fn environments(&self) -> &WorktreeEnvironments {
+        &self.inner.environments
+    }
+
+    /// The action that runs before one of the project's worktrees is removed.
+    pub fn teardown_action(&self, project_root: &Path) -> Option<ProjectAction> {
+        self.project_at(project_root)?
+            .actions
+            .into_iter()
+            .find(|action| action.run_on_worktree_remove)
     }
 
     pub fn upsert(
@@ -138,17 +300,13 @@ impl ProjectActionsStore {
         draft: ProjectActionDraft,
     ) -> Result<ProjectActionsSnapshot, EngineError> {
         let draft = normalize_draft(draft)?;
-        let root = root_string(project_root);
-        let actions = {
+        let project = {
             let mut state = lock(&self.inner.state);
             let mut next = state.clone();
             let project = next
                 .projects
                 .entry(space_id.to_string())
-                .or_insert_with(|| StoredProjectActions {
-                    project_root: root.clone(),
-                    actions: Vec::new(),
-                });
+                .or_insert_with(|| StoredProjectActions::new(project_root));
             ensure_project_root(project, project_root)?;
 
             let index = match action_id {
@@ -172,6 +330,11 @@ impl ProjectActionsStore {
                     action.run_on_worktree_create = false;
                 }
             }
+            if draft.run_on_worktree_remove {
+                for action in &mut project.actions {
+                    action.run_on_worktree_remove = false;
+                }
+            }
 
             let id = action_id
                 .map(str::to_string)
@@ -182,18 +345,19 @@ impl ProjectActionsStore {
                 command: draft.command,
                 icon: draft.icon,
                 run_on_worktree_create: draft.run_on_worktree_create,
+                run_on_worktree_remove: draft.run_on_worktree_remove,
             };
             if index == project.actions.len() {
                 project.actions.push(action);
             } else {
                 project.actions[index] = action;
             }
-            let actions = project.actions.clone();
+            let project = project.clone();
             persist(&self.inner.path, &next)?;
             *state = next;
-            actions
+            project
         };
-        Ok(snapshot_from_actions(space_id, project_root, actions))
+        Ok(snapshot_of(space_id, project_root, project))
     }
 
     pub fn delete(
@@ -202,7 +366,7 @@ impl ProjectActionsStore {
         project_root: &Path,
         action_id: &str,
     ) -> Result<ProjectActionsSnapshot, EngineError> {
-        let actions = {
+        let project = {
             let mut state = lock(&self.inner.state);
             let mut next = state.clone();
             let project = next
@@ -215,12 +379,12 @@ impl ProjectActionsStore {
             if project.actions.len() == before {
                 return Err(EngineError::Other("Project action not found".into()));
             }
-            let actions = project.actions.clone();
+            let project = project.clone();
             persist(&self.inner.path, &next)?;
             *state = next;
-            actions
+            project
         };
-        Ok(snapshot_from_actions(space_id, project_root, actions))
+        Ok(snapshot_of(space_id, project_root, project))
     }
 
     pub fn action(
@@ -339,7 +503,11 @@ pub fn preferred_action<'a>(
 ) -> Option<&'a ProjectAction> {
     preferred_id
         .and_then(|id| actions.iter().find(|action| action.id == id))
-        .or_else(|| actions.iter().find(|action| !action.run_on_worktree_create))
+        .or_else(|| {
+            actions
+                .iter()
+                .find(|action| !action.run_on_worktree_create && !action.run_on_worktree_remove)
+        })
         .or_else(|| actions.first())
 }
 
@@ -353,19 +521,22 @@ pub fn launch_project_action(
     cols: u16,
     rows: u16,
 ) -> Result<ProjectActionRun, EngineError> {
-    launch_project_action_with_environment(terminals, action, project_root, cwd, cols, rows, false)
+    launch_project_action_with_environment(terminals, action, project_root, cwd, cols, rows, None)
 }
 
 /// Launch the setup Action for a newly created worktree. Setup always exposes
-/// both reserved paths, even if a future repository backend returns aliases.
+/// both reserved paths, even if a future repository backend returns aliases,
+/// and starts by saying which ports and files the worktree got.
 pub fn launch_project_setup_action(
     terminals: &Terminals,
     action: &ProjectAction,
     project_root: &Path,
     worktree: &Path,
+    environment: Option<&WorktreeEnvironment>,
     cols: u16,
     rows: u16,
 ) -> Result<ProjectActionRun, EngineError> {
+    let intro = environment.and_then(worktree_environment::summary);
     launch_project_action_with_environment(
         terminals,
         action,
@@ -373,7 +544,7 @@ pub fn launch_project_setup_action(
         worktree,
         cols,
         rows,
-        true,
+        Some(intro.as_deref().unwrap_or_default()),
     )
 }
 
@@ -384,11 +555,11 @@ fn launch_project_action_with_environment(
     cwd: &Path,
     cols: u16,
     rows: u16,
-    always_include_worktree: bool,
+    setup_intro: Option<&str>,
 ) -> Result<ProjectActionRun, EngineError> {
     let mut environment =
         HashMap::from([("ZUSE_PROJECT_ROOT".to_string(), root_string(project_root))]);
-    if always_include_worktree || cwd != project_root {
+    if setup_intro.is_some() || cwd != project_root {
         environment.insert("ZUSE_WORKTREE_PATH".to_string(), root_string(cwd));
     }
     let session = terminals.open_with_command(
@@ -397,12 +568,76 @@ fn launch_project_action_with_environment(
         rows,
         &environment,
         &action.command,
+        setup_intro.filter(|intro| !intro.is_empty()),
     )?;
     Ok(ProjectActionRun {
         action_id: action.id.clone(),
         action_name: action.name.clone(),
         terminal: session,
     })
+}
+
+/// Run a project's teardown action to its end in the worktree being removed.
+/// Never fails the caller: what went wrong is part of the result.
+pub(crate) async fn run_project_teardown(
+    terminals: &Terminals,
+    action: &ProjectAction,
+    project_root: &Path,
+    worktree: &Path,
+    owner: &str,
+) -> WorktreeTeardown {
+    run_teardown_within(
+        terminals,
+        action,
+        project_root,
+        worktree,
+        owner,
+        TEARDOWN_TIMEOUT,
+    )
+    .await
+}
+
+async fn run_teardown_within(
+    terminals: &Terminals,
+    action: &ProjectAction,
+    project_root: &Path,
+    worktree: &Path,
+    owner: &str,
+    timeout: Duration,
+) -> WorktreeTeardown {
+    let environment = HashMap::from([
+        ("ZUSE_PROJECT_ROOT".to_string(), root_string(project_root)),
+        ("ZUSE_WORKTREE_PATH".to_string(), root_string(worktree)),
+    ]);
+    let result = terminals
+        .run_to_end(
+            owner,
+            &format!("{} (teardown)", action.name),
+            &root_string(worktree),
+            &environment,
+            &action.command,
+            timeout,
+        )
+        .await;
+    let (terminal_id, error) = match result {
+        Ok((terminal, CommandEnd::Exited(0))) => (Some(terminal.id), None),
+        Ok((terminal, CommandEnd::Exited(code))) => {
+            (Some(terminal.id), Some(format!("it exited with status {code}")))
+        }
+        Ok((terminal, CommandEnd::TimedOut)) => (
+            Some(terminal.id),
+            Some(format!("it was stopped after {} seconds", timeout.as_secs())),
+        ),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    if let Some(error) = &error {
+        tracing::warn!(worktree = %worktree.display(), %error, "teardown action failed");
+    }
+    WorktreeTeardown {
+        action_name: action.name.clone(),
+        error,
+        terminal_id,
+    }
 }
 
 fn empty_file() -> ProjectActionsFile {
@@ -452,11 +687,17 @@ fn normalize_draft(draft: ProjectActionDraft) -> Result<ProjectActionDraft, Engi
             "Action command must not exceed {MAX_PROJECT_ACTION_COMMAND_BYTES} bytes"
         )));
     }
+    if draft.run_on_worktree_create && draft.run_on_worktree_remove {
+        return Err(EngineError::Other(
+            "An action runs when a worktree is created or removed, not both".into(),
+        ));
+    }
     Ok(ProjectActionDraft {
         name,
         command,
         icon: draft.icon,
         run_on_worktree_create: draft.run_on_worktree_create,
+        run_on_worktree_remove: draft.run_on_worktree_remove,
     })
 }
 
@@ -538,7 +779,19 @@ fn persist(path: &Path, file: &ProjectActionsFile) -> Result<(), EngineError> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectFile {
+    #[serde(default)]
     actions: Vec<ProjectFileAction>,
+    #[serde(default)]
+    worktree: Option<ProjectFileWorktree>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectFileWorktree {
+    #[serde(default)]
+    ports: Option<u16>,
+    #[serde(default)]
+    copy_files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -549,14 +802,33 @@ struct ProjectFileAction {
     icon: ProjectActionIcon,
     #[serde(default)]
     run_on_worktree_create: bool,
+    #[serde(default)]
+    run_on_worktree_remove: bool,
 }
 
-fn snapshot_from_actions(
+/// What `zuse.json` offers. An invalid file offers nothing but the reason.
+#[derive(Default)]
+struct ProjectFileContents {
+    actions: Vec<ProjectActionDraft>,
+    environment: Option<ProjectEnvironment>,
+    issue: Option<String>,
+}
+
+fn snapshot_of(
     space_id: &str,
     project_root: &Path,
-    actions: Vec<ProjectAction>,
+    project: StoredProjectActions,
 ) -> ProjectActionsSnapshot {
-    let (mut importable_actions, project_file_issue) = read_project_file(project_root);
+    let StoredProjectActions {
+        actions,
+        environment: saved,
+        ..
+    } = project;
+    let ProjectFileContents {
+        actions: mut importable_actions,
+        environment: from_file,
+        issue: project_file_issue,
+    } = read_project_file(project_root);
     importable_actions.retain(|candidate| {
         !actions.iter().any(|saved| {
             saved.command == candidate.command
@@ -568,14 +840,21 @@ fn snapshot_from_actions(
         actions,
         importable_actions,
         project_file_issue,
+        environment: Some(ProjectEnvironmentSettings {
+            saved: saved.is_some(),
+            in_project_file: from_file.is_some(),
+            environment: saved
+                .or(from_file)
+                .unwrap_or_else(worktree_environment::default_environment),
+        }),
     }
 }
 
-fn read_project_file(project_root: &Path) -> (Vec<ProjectActionDraft>, Option<String>) {
+fn read_project_file(project_root: &Path) -> ProjectFileContents {
     let path = project_root.join(PROJECT_FILE);
     let file = match open_project_file(&path) {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ProjectFileContents::default(),
         Err(err) => return project_file_issue(format!("could not read file: {err}")),
     };
     let bytes = match read_project_file_bytes(file) {
@@ -598,13 +877,29 @@ fn read_project_file(project_root: &Path) -> (Vec<ProjectActionDraft>, Option<St
             command: action.command,
             icon: action.icon,
             run_on_worktree_create: action.run_on_worktree_create,
+            run_on_worktree_remove: action.run_on_worktree_remove,
         };
         match normalize_draft(draft) {
             Ok(draft) => actions.push(draft),
             Err(err) => return project_file_issue(err.to_string()),
         }
     }
-    (actions, None)
+    let environment = file.worktree.map(|worktree| {
+        worktree_environment::validate(ProjectEnvironment {
+            port_count: worktree
+                .ports
+                .unwrap_or(worktree_environment::DEFAULT_PORT_COUNT),
+            copy_files: worktree.copy_files,
+        })
+    });
+    match environment.transpose() {
+        Ok(environment) => ProjectFileContents {
+            actions,
+            environment,
+            issue: None,
+        },
+        Err(err) => project_file_issue(err.to_string()),
+    }
 }
 
 fn open_project_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -669,6 +964,13 @@ fn read_project_file_bytes(reader: impl Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn project_file_issue(message: String) -> (Vec<ProjectActionDraft>, Option<String>) {
-    (Vec::new(), Some(format!("Invalid zuse.json: {message}")))
+fn project_file_issue(message: String) -> ProjectFileContents {
+    ProjectFileContents {
+        issue: Some(format!("Invalid zuse.json: {message}")),
+        ..ProjectFileContents::default()
+    }
 }
+
+#[cfg(test)]
+#[path = "project_actions/tests.rs"]
+mod tests;

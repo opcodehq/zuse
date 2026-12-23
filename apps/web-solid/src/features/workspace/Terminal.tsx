@@ -106,10 +106,11 @@ function restore(target: Target) {
       for (const session of Array.isArray(sessions) ? sessions : []) {
         if (current.tabs.some(tab => tab.terminalId === session.id)) continue;
         const key = nextKey++;
-        current.tabs.push({ key, terminalId: session.id, title: shellTitle(session.shell), opening: false, exited: null, error: null });
+        current.tabs.push({ key, terminalId: session.id, title: session.title ?? shellTitle(session.shell), opening: false, exited: null, error: null });
         current.active = key;
       }
-      if (!current.tabs.length) {
+      // An archived chat has no folder to open a shell in.
+      if (!current.tabs.length && !target.archived) {
         const key = nextKey++;
         current.tabs.push({ key, terminalId: null, title: "Terminal 1", opening: false, exited: null, error: null });
         current.active = key;
@@ -252,7 +253,7 @@ export function Terminal(props: { target: Target; active: boolean; onHide?: () =
       </Show>
       <Show when={!data()?.error && data()?.restored && !data()?.tabs.length}>
         <Empty icon="terminal" title="No terminals open">
-          <Button size="sm" icon="plus" disabled={!connected()} onClick={() => newTab(chatId)}>New terminal</Button>
+          <Button size="sm" icon="plus" disabled={!connected() || props.target.archived} onClick={() => newTab(chatId)}>New terminal</Button>
         </Empty>
       </Show>
       <Show when={!data()?.restored && !data()?.error}>

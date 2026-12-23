@@ -13,6 +13,7 @@ import { DiffStat, PrStateIcon } from "./parts";
 import { diffStatFor, openPanel, openPullRequest, ownedPullRequests, selectedTarget, targetMemoOptions, workspace } from "./store";
 import { BranchPicker } from "./BranchPicker";
 import type { BackgroundTask } from "./types";
+import { WorktreeEnvironmentRows } from "./WorktreeEnvironmentRows";
 
 // The project's run actions, as desktop's card ends with them; loaded with the first open card.
 const ProjectActions = lazy(() => import("@/features/projects/ProjectActions").then((m) => ({ default: m.ProjectActions })));
@@ -108,6 +109,9 @@ export function SessionInfo(props: { onClose: () => void }) {
                 </button>
               )}
             </For>
+            <Show when={worktree()}>
+              <WorktreeEnvironmentRows target={t()} onOutput={() => go("terminal")} />
+            </Show>
             {/* What runs for it, under a rule apart from the workspace it runs in. */}
             <Show when={background().length}>
               <div class="ws-fade-rule" />

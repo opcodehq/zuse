@@ -138,6 +138,7 @@ impl PiHarness {
         if let Some(dir) = &self.agent_dir {
             cmd.env("PI_CODING_AGENT_DIR", dir);
         }
+        cmd.envs(crate::checkout_env::for_directory(cwd));
         cmd.args(["--mode", "rpc", "--no-themes"])
             .args(args)
             .current_dir(cwd)

@@ -13,21 +13,26 @@ next: /composer
 lastVerified: "2026-11-27"
 ---
 
-[Project actions](/projects/scripts) are saved on each Zuse host, not in the repository. To give everyone who works in a repository the same starting commands, commit a `zuse.json` file at the root of the project folder. Zuse reads it and offers its entries for import; nothing in the file runs until someone reviews and saves it as an action.
+[Project actions](/projects/scripts) are saved on each Zuse host, not in the repository. To give everyone who works in a repository the same starting commands, commit a `zuse.json` file at the root of the project folder. Zuse reads it and offers its actions for import; no command in the file runs until someone reviews and saves it as an action. The file can also say how many ports each worktree gets and which local files to copy into it.
 
 ```json
 {
   "actions": [
     { "name": "Setup", "command": "bun install --frozen-lockfile", "icon": "configure", "runOnWorktreeCreate": true },
     { "name": "Dev", "command": "bun run dev", "icon": "play" },
-    { "name": "Test", "command": "bun test", "icon": "test" }
-  ]
+    { "name": "Test", "command": "bun test", "icon": "test" },
+    { "name": "Stop services", "command": "docker compose down", "icon": "configure", "runOnWorktreeRemove": true }
+  ],
+  "worktree": {
+    "ports": 10,
+    "copyFiles": [".env", ".env.local"]
+  }
 }
 ```
 
 ## Fields
 
-The file has one top-level field, `actions`, an array of up to 50 entries. Each entry has:
+Both top-level fields are optional. `actions` is an array of up to 50 entries. Each entry has:
 
 | Field | Required | Value |
 | --- | --- | --- |
@@ -35,8 +40,18 @@ The file has one top-level field, `actions`, an array of up to 50 entries. Each 
 | `command` | Yes | Command to run, up to 16 KiB |
 | `icon` | Yes | One of `play`, `test`, `lint`, `configure`, `build`, `debug` |
 | `runOnWorktreeCreate` | No | `true` to offer the action as the project's worktree setup command. Defaults to `false` |
+| `runOnWorktreeRemove` | No | `true` to offer the action as the project's worktree teardown command. Defaults to `false`. An action cannot be both |
 
-Unknown fields are rejected, and the whole file must be valid JSON no larger than 256 KiB. Zuse reads `zuse.json` from the project folder, not from individual worktrees.
+`worktree` describes what each new worktree gets:
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `ports` | No | Ports to reserve for each worktree, from 0 to 50. Defaults to 10 |
+| `copyFiles` | No | Up to 50 ignored files to copy from the project folder, as paths relative to it |
+
+The `worktree` settings apply without an import, because they run no command. If someone saves **Worktree environment** settings on a computer, those replace the file's settings there until they choose **Use zuse.json**. See [Project actions](/projects/scripts#give-each-worktree-its-own-ports) for the variables and copy rules.
+
+Unknown fields are rejected, so everyone needs a Zuse version that knows the fields you use. Versions before worktree environments reject `worktree` and `runOnWorktreeRemove`. The whole file must be valid JSON no larger than 256 KiB. Zuse reads `zuse.json` from the project folder, not from individual worktrees.
 
 ## Import actions
 

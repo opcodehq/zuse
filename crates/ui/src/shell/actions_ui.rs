@@ -4,11 +4,12 @@ use zuse_i18n::messages as msg;
 
 use zuse_protocol::{
     ProjectAction, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot,
+    ProjectEnvironment, WorktreeTeardown,
 };
 
 use crate::project_actions::{
-    ACTION_ICONS, ProjectActionEditor, ProjectActionsKey, ProjectActionsStatus, action_icon,
-    draft_from_action,
+    ACTION_ICONS, ProjectActionEditor, ProjectActionsKey, ProjectActionsStatus,
+    ProjectEnvironmentEditor, action_icon, draft_from_action,
 };
 
 #[derive(Clone)]
@@ -66,6 +67,38 @@ impl ChatSurface {
             panel.update(cx, |panel, cx| panel.select_tab_by_key(tab, cx));
         }
         cx.notify();
+    }
+
+    /// Keep a finished teardown's output with its archived chat.
+    pub(super) fn attach_worktree_teardown(
+        &mut self,
+        chat_id: String,
+        teardown: &WorktreeTeardown,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(terminal_id) = teardown.terminal_id.clone() else {
+            return;
+        };
+        let target = {
+            let state = self.source().read(cx);
+            let Some(chat) = state.chats.iter().find(|chat| chat.id == chat_id) else {
+                return;
+            };
+            (state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
+                .then(|| chat.device_id.clone())
+        };
+        let title = format!("{} (teardown)", teardown.action_name);
+        let session = zuse_protocol::TerminalSession {
+            id: terminal_id,
+            cwd: String::new(),
+            shell: String::new(),
+            title: Some(title.clone()),
+        };
+        let panel = self.terminal_panel(cx);
+        panel.update(cx, |panel, cx| {
+            let tab = panel.reserve_tab_for_chat(chat_id.clone(), title, cx);
+            panel.attach_reserved_session(&chat_id, tab, session, target, cx);
+        });
     }
 
     fn project_action_context(&self, cx: &App) -> Option<ProjectActionContext> {
@@ -170,6 +203,7 @@ impl ChatSurface {
                     command: String::new(),
                     icon: ProjectActionIcon::Play,
                     run_on_worktree_create: false,
+                    run_on_worktree_remove: false,
                 });
         let name = cx.new(|cx| ComposerInput::new("Action name", cx));
         name.update(cx, |input, cx| input.set_text(draft.name, cx));
@@ -190,6 +224,7 @@ impl ChatSurface {
             command,
             icon: draft.icon,
             run_on_worktree_create: draft.run_on_worktree_create,
+            run_on_worktree_remove: draft.run_on_worktree_remove,
             error: None,
             saving: false,
             focus_pending: true,
@@ -248,6 +283,7 @@ impl ChatSurface {
             command,
             icon: editor.icon,
             run_on_worktree_create: editor.run_on_worktree_create,
+            run_on_worktree_remove: editor.run_on_worktree_remove,
         };
         let action_id = editor.action_id.clone();
         editor.saving = true;
@@ -540,6 +576,14 @@ impl ChatSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.chat.project_actions.editor.is_none() {
+            return self.render_project_environment_overlay(viewport, window, cx);
+        }
+        let teardown_supported = self
+            .chat
+            .project_actions
+            .active_snapshot()
+            .is_some_and(|snapshot| snapshot.environment.is_some());
         let editor = self.chat.project_actions.editor.as_mut()?;
         if std::mem::take(&mut editor.focus_pending) {
             window.focus(&editor.name.focus_handle(cx), cx);
@@ -585,6 +629,7 @@ impl ChatSurface {
         let command = editor.command.clone();
         let selected_icon = editor.icon;
         let setup = editor.run_on_worktree_create;
+        let teardown = editor.run_on_worktree_remove;
         let editing = editor.action_id.is_some();
         let saving = editor.saving;
         let error = editor.error.clone();
@@ -650,38 +695,40 @@ impl ChatSurface {
         card = card
             .child(icon_row)
             .child(
-                div()
-                    .id("action-setup-toggle")
-                    .mt(px(14.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.0))
-                    .cursor_pointer()
+                action_toggle(
+                    &theme,
+                    "action-setup-toggle",
+                    setup,
+                    "Run automatically on worktree creation",
+                )
+                .mt(px(14.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(editor) = this.chat.project_actions.editor.as_mut() {
+                        editor.run_on_worktree_create = !editor.run_on_worktree_create;
+                        editor.run_on_worktree_remove = false;
+                    }
+                    cx.notify();
+                })),
+            )
+            // An older host would drop the choice without a word.
+            .when(teardown_supported, |card| {
+                card.child(
+                    action_toggle(
+                        &theme,
+                        "action-teardown-toggle",
+                        teardown,
+                        "Run automatically on worktree removal",
+                    )
+                    .mt(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(editor) = this.chat.project_actions.editor.as_mut() {
-                            editor.run_on_worktree_create = !editor.run_on_worktree_create;
+                            editor.run_on_worktree_remove = !editor.run_on_worktree_remove;
+                            editor.run_on_worktree_create = false;
                         }
                         cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .size(px(16.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(if setup { theme.text } else { theme.border })
-                            .bg(if setup {
-                                theme.text
-                            } else {
-                                crate::theme::ink(0.03)
-                            })
-                            .when(setup, |el| {
-                                el.child(
-                                    icon(icons::CHECK).size(px(12.0)).text_color(theme.on_solid),
-                                )
-                            }),
-                    )
-                    .child(SharedString::from("Run automatically on worktree creation")),
-            )
+                    })),
+                )
+            })
             .when_some(error, |card, error| {
                 card.child(
                     div()
@@ -749,6 +796,319 @@ impl ChatSurface {
             card.into_any_element(),
         ))
     }
+
+    pub(super) fn open_project_environment(&mut self, cx: &mut Context<Self>) {
+        let actions = &self.chat.project_actions;
+        let (Some(key), Some(settings)) = (
+            actions.active.clone(),
+            actions
+                .active_snapshot()
+                .and_then(|snapshot| snapshot.environment.clone()),
+        ) else {
+            return;
+        };
+        let ports = cx.new(|cx| ComposerInput::new("0", cx));
+        ports.update(cx, |input, cx| {
+            input.set_text(settings.environment.port_count.to_string(), cx)
+        });
+        let files = cx.new(|cx| ComposerInput::new(".env", cx));
+        files.update(cx, |input, cx| {
+            input.set_text(settings.environment.copy_files.join("\n"), cx)
+        });
+        self.chat.project_actions.environment = Some(ProjectEnvironmentEditor {
+            key,
+            ports,
+            files,
+            error: None,
+            saving: false,
+            focus_pending: true,
+        });
+        cx.notify();
+    }
+
+    /// Save the dialog, or go back to what `zuse.json` says.
+    fn save_project_environment(&mut self, use_project_file: bool, cx: &mut Context<Self>) {
+        let Some(context) = self.project_action_context(cx) else {
+            return;
+        };
+        let engine = self.source().read(cx).engine().cloned();
+        let Some(editor) = self.chat.project_actions.environment.as_mut() else {
+            return;
+        };
+        if editor.saving {
+            return;
+        }
+        let ports = editor.ports.read(cx).text().trim().parse::<u16>().ok();
+        let problem = if context.key != editor.key {
+            Some("The selected project changed")
+        } else if engine.is_none() {
+            Some("Engine not connected")
+        } else if !use_project_file && ports.is_none_or(|count| count > 50) {
+            Some("Ports must be a number from 0 to 50")
+        } else {
+            None
+        };
+        let (None, Some(engine)) = (problem, engine) else {
+            editor.error = problem.map(str::to_string);
+            cx.notify();
+            return;
+        };
+        let environment = (!use_project_file).then(|| ProjectEnvironment {
+            port_count: ports.unwrap_or_default(),
+            copy_files: editor
+                .files
+                .read(cx)
+                .text()
+                .lines()
+                .map(|path| path.trim().to_string())
+                .filter(|path| !path.is_empty())
+                .collect(),
+        });
+        editor.saving = true;
+        editor.error = None;
+        let params = project_action_params(
+            serde_json::json!({
+                "spaceId": context.key.space_id,
+                "environment": environment,
+            }),
+            &context.target_device_id,
+        );
+        let key = context.key.clone();
+        let mutation_generation = self.chat.project_actions.begin_mutation();
+        self.chat.project_actions.mutation_task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<ProjectActionsSnapshot>(methods::SET_PROJECT_ENVIRONMENT, params)
+                .await;
+            this.update(cx, |shell, cx| {
+                let actions = &mut shell.chat.project_actions;
+                if !actions.is_current_mutation(&key, mutation_generation) {
+                    return;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        actions
+                            .cache
+                            .insert(key.clone(), ProjectActionsStatus::Ready(snapshot));
+                        actions.environment = None;
+                    }
+                    // Nothing was saved, and the actions still work: a refused
+                    // path does not make the host unavailable.
+                    Err(error) => {
+                        if let Some(editor) = actions.environment.as_mut() {
+                            editor.saving = false;
+                            editor.error = Some(error.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// What each new worktree of the project gets: ports, copied files, and
+    /// the setup and teardown actions.
+    fn render_project_environment_overlay(
+        &mut self,
+        viewport: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let snapshot = self.chat.project_actions.active_snapshot().cloned();
+        let editor = self.chat.project_actions.environment.as_mut()?;
+        if std::mem::take(&mut editor.focus_pending) {
+            window.focus(&editor.ports.focus_handle(cx), cx);
+        }
+        let theme = Theme::of(cx).clone();
+        let ports = editor.ports.clone();
+        let files = editor.files.clone();
+        let saving = editor.saving;
+        let error = editor.error.clone();
+        let from_file = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.environment.as_ref())
+            .is_some_and(|settings| settings.saved && settings.in_project_file);
+        let actions = snapshot.map(|snapshot| snapshot.actions).unwrap_or_default();
+        let setup = actions
+            .iter()
+            .find(|action| action.run_on_worktree_create)
+            .cloned();
+        let teardown = actions
+            .iter()
+            .find(|action| action.run_on_worktree_remove)
+            .cloned();
+        let mut card = popover::dialog_card(&theme)
+            .w(px(440.0))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.chat.project_actions.environment = None;
+                    cx.notify();
+                }
+            }))
+            .child(popover::dialog_title(&theme, "Worktree environment"))
+            .child(div().mt(px(6.0)).child(popover::dialog_body(
+                &theme,
+                "Used for each new worktree of this project.",
+            )))
+            .child(action_field_label(&theme, "Ports per worktree"))
+            .child(popover::dialog_field(ports.into_any_element()))
+            .child(action_field_label(&theme, "Files to copy"))
+            .child(
+                popover::dialog_field(
+                    div()
+                        .h(px(88.0))
+                        .overflow_hidden()
+                        .child(files)
+                        .into_any_element(),
+                )
+                .font_family(theme.font_mono.clone()),
+            )
+            .child(
+                div()
+                    .mt(px(5.0))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(
+                        "One path per line, from the project folder. Only files Git ignores are copied.",
+                    ),
+            );
+        for (label, action, removal) in [("Setup", setup, false), ("Teardown", teardown, true)] {
+            let row = match &action {
+                Some(action) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(
+                        icon(action_icon(action.icon))
+                            .size(px(16.0))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(div().flex_none().child(action.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.font_mono.clone())
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(action.command.lines().next().unwrap_or_default().to_string()),
+                    ),
+                None => div()
+                    .text_color(theme.text_muted)
+                    .child(tr(cx, msg::native::add_action)),
+            };
+            card = card.child(action_field_label(&theme, label)).child(
+                div()
+                    .id(SharedString::from(format!("environment-{label}")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let draft = ProjectActionDraft {
+                            name: String::new(),
+                            command: String::new(),
+                            icon: ProjectActionIcon::Configure,
+                            run_on_worktree_create: !removal,
+                            run_on_worktree_remove: removal,
+                        };
+                        this.open_project_action_editor(action.clone(), Some(draft), cx)
+                    }))
+                    .child(popover::dialog_field(row.into_any_element())),
+            );
+        }
+        let card = card
+            .when_some(error, |card, error| {
+                card.child(
+                    div()
+                        .mt(px(10.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.danger)
+                        .child(SharedString::from(error)),
+                )
+            })
+            .child(
+                popover::dialog_footer(&theme)
+                    .justify_between()
+                    .child(div().when(from_file && !saving, |el| {
+                        el.child(
+                            popover::btn_ghost(&theme, "Use zuse.json", "environment-from-file")
+                                .id("environment-from-file")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_project_environment(true, cx)
+                                })),
+                        )
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                popover::btn_ghost(
+                                    &theme,
+                                    &tr(cx, msg::common::cancel),
+                                    "environment-cancel",
+                                )
+                                .id("environment-cancel")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.chat.project_actions.environment = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                popover::btn_primary(
+                                    &theme,
+                                    if saving { "Saving…" } else { "Save" },
+                                )
+                                .id("environment-save")
+                                .when(!saving, |button| {
+                                    button.on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_project_environment(false, cx)
+                                    }))
+                                }),
+                            ),
+                    ),
+            );
+        Some(popover::modal(
+            "project-environment",
+            viewport,
+            card.into_any_element(),
+        ))
+    }
+}
+
+/// A checkbox row of the action dialog.
+fn action_toggle(
+    theme: &Theme,
+    id: &'static str,
+    on: bool,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(9.0))
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(16.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if on { theme.text } else { theme.border })
+                .bg(if on {
+                    theme.text
+                } else {
+                    crate::theme::ink(0.03)
+                })
+                .when(on, |el| {
+                    el.child(icon(icons::CHECK).size(px(12.0)).text_color(theme.on_solid))
+                }),
+        )
+        .child(SharedString::from(label))
 }
 
 fn project_action_params(

@@ -49,12 +49,17 @@ struct Restorable {
 
 struct LiveTerminal {
     owner: Option<String>,
+    /// Ran one command to its end: its output stays listed for the owner after
+    /// it exits, and a restart never reopens it as a shell.
+    one_shot: bool,
     description: TerminalSession,
     cwd: std::path::PathBuf,
     // Keep the private action script alive until the shell exits or the tab is closed.
     initial_script: Option<tempfile::NamedTempFile>,
     #[cfg(all(test, windows))]
     process_id: u32,
+    #[cfg(unix)]
+    shell_pid: Option<u32>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -152,6 +157,31 @@ impl Default for Terminals {
     }
 }
 
+/// What [`Terminals::open_session`] starts beyond a plain shell in a folder.
+#[derive(Default)]
+struct Launch<'a> {
+    shell: Option<&'a str>,
+    environment: Option<&'a HashMap<String, String>>,
+    command: Option<&'a str>,
+    /// Shown above the shell's own output.
+    intro: Option<&'a str>,
+    /// Set for a terminal that ends with its command.
+    one_shot: Option<OneShot<'a>>,
+    id: Option<String>,
+}
+
+struct OneShot<'a> {
+    owner: &'a str,
+    title: &'a str,
+}
+
+/// How a command run by [`Terminals::run_to_end`] finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandEnd {
+    Exited(i32),
+    TimedOut,
+}
+
 fn clamp_size(cols: u16, rows: u16) -> PtySize {
     PtySize {
         cols: cols.clamp(2, 500),
@@ -244,7 +274,7 @@ impl Terminals {
             .filter_map(|session| {
                 let session = lock(session);
                 let owner = session.owner.clone()?;
-                (!session.exited).then(|| Restorable {
+                (!session.exited && !session.one_shot).then(|| Restorable {
                     id: session.description.id.clone(),
                     owner,
                     cwd: session.description.cwd.clone(),
@@ -305,10 +335,10 @@ impl Terminals {
                 &entry.cwd,
                 80,
                 24,
-                None,
-                &HashMap::new(),
-                None,
-                Some(entry.id),
+                Launch {
+                    id: Some(entry.id),
+                    ..Launch::default()
+                },
             ) else {
                 continue;
             };
@@ -338,7 +368,7 @@ impl Terminals {
             .values()
             .filter_map(|session| {
                 let session = lock(session);
-                (session.owner.as_deref() == Some(owner) && !session.exited)
+                (session.owner.as_deref() == Some(owner) && (!session.exited || session.one_shot))
                     .then(|| session.description.clone())
             })
             .collect::<Vec<_>>();
@@ -377,7 +407,16 @@ impl Terminals {
         shell: Option<&str>,
         environment: &HashMap<String, String>,
     ) -> Result<TerminalSession, EngineError> {
-        self.open_session(cwd, cols, rows, shell, environment, None, None)
+        self.open_session(
+            cwd,
+            cols,
+            rows,
+            Launch {
+                shell,
+                environment: Some(environment),
+                ..Launch::default()
+            },
+        )
     }
 
     /// Run an exact command in a fresh interactive login shell. On Unix, only a
@@ -389,22 +428,119 @@ impl Terminals {
         rows: u16,
         environment: &HashMap<String, String>,
         command: &str,
+        intro: Option<&str>,
     ) -> Result<TerminalSession, EngineError> {
-        self.open_session(cwd, cols, rows, None, environment, Some(command), None)
+        self.open_session(
+            cwd,
+            cols,
+            rows,
+            Launch {
+                environment: Some(environment),
+                command: Some(command),
+                intro,
+                ..Launch::default()
+            },
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
+    /// Run `command` in a terminal that ends with it, and wait. The output
+    /// stays listed for `owner` like any exited terminal's, detached from
+    /// `cwd` so removing that folder does not close it.
+    pub(crate) async fn run_to_end(
+        &self,
+        owner: &str,
+        title: &str,
+        cwd: &str,
+        environment: &HashMap<String, String>,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<(TerminalSession, CommandEnd), EngineError> {
+        let session = self.open_session(
+            cwd,
+            120,
+            32,
+            Launch {
+                environment: Some(environment),
+                command: Some(command),
+                one_shot: Some(OneShot { owner, title }),
+                ..Launch::default()
+            },
+        )?;
+        let mut events = self.subscribe(&session.id, None)?;
+        let ended = async {
+            while let Some(event) = events.recv().await {
+                if let TerminalEvent::Exit { exit_code, .. } = event {
+                    return exit_code;
+                }
+            }
+            -1
+        };
+        tokio::pin!(ended);
+        let end = match tokio::time::timeout(timeout, &mut ended).await {
+            Ok(code) => CommandEnd::Exited(code),
+            Err(_) => {
+                self.stop_now(&session.id, timeout);
+                // Leave time for the stopped shell's exit to be recorded.
+                let _ = tokio::time::timeout(Duration::from_secs(5), &mut ended).await;
+                CommandEnd::TimedOut
+            }
+        };
+        if let Ok(live) = self.session(&session.id) {
+            lock(&live).cwd = std::path::PathBuf::new();
+        }
+        Ok((session, end))
+    }
+
+    /// Say why in the terminal, then kill its shell and whatever it is running.
+    fn stop_now(&self, terminal_id: &str, after: Duration) {
+        let Ok(live) = self.session(terminal_id) else {
+            return;
+        };
+        let mut live = lock(&live);
+        let seq = live.next_seq();
+        live.emit(TerminalEvent::Data {
+            seq,
+            data: BASE64.encode(format!(
+                "\r\n\x1b[2mStopped after {} seconds\x1b[0m\r\n",
+                after.as_secs()
+            )),
+        });
+        // A foreground command is its own process group and may ignore the
+        // hangup an ordinary close sends.
+        #[cfg(unix)]
+        if let Some(group) = live
+            .master
+            .as_ref()
+            .and_then(|master| master.process_group_leader())
+            .filter(|group| *group > 1)
+        {
+            // SAFETY: only signals the group in this terminal's foreground.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        #[cfg(unix)]
+        if let Some(shell) = live.shell_pid {
+            // SAFETY: the shell is unreaped until this session records its exit.
+            unsafe { libc::kill(shell as i32, libc::SIGKILL) };
+        }
+        let _ = live.killer.kill();
+    }
+
     fn open_session(
         &self,
         cwd: &str,
         cols: u16,
         rows: u16,
-        shell: Option<&str>,
-        environment: &HashMap<String, String>,
-        command: Option<&str>,
-        id: Option<String>,
+        launch: Launch<'_>,
     ) -> Result<TerminalSession, EngineError> {
+        let Launch {
+            shell,
+            environment,
+            command,
+            intro,
+            one_shot,
+            id,
+        } = launch;
+        self.forget_oldest_output();
         if lock(&self.inner.sessions).len() >= MAX_TERMINALS {
             return Err(EngineError::Other(format!(
                 "Too many open terminals (maximum {MAX_TERMINALS})"
@@ -416,6 +552,12 @@ impl Terminals {
             ));
         }
 
+        // A worktree's own variables, then the caller's.
+        let mut variables = zuse_providers::checkout_env::for_directory(cwd);
+        variables.extend(environment.into_iter().flatten().map(|(name, value)| {
+            (name.clone(), value.clone())
+        }));
+
         let shell = shell.map(str::to_string).unwrap_or_else(selected_shell);
         let shell_name = std::path::Path::new(&shell)
             .file_name()
@@ -423,12 +565,23 @@ impl Terminals {
             .unwrap_or_else(|| shell.clone());
 
         #[cfg(windows)]
-        let (initial_script, bootstrap) = (None, command.map(|command| format!("{command}\r")));
+        let (initial_script, bootstrap) = (
+            None,
+            command.map(|command| {
+                let exit = if one_shot.is_some() { "exit\r" } else { "" };
+                format!("{command}\r{exit}")
+            }),
+        );
         #[cfg(not(windows))]
         let (initial_script, bootstrap) = if let Some(command) = command {
-            let (suffix, source) = match shell_name.as_str() {
-                "fish" => (".fish", "source \"$ZUSE_ACTION_SCRIPT\"\r"),
-                _ => (".sh", ". \"$ZUSE_ACTION_SCRIPT\"\r"),
+            let (suffix, source) = match (shell_name.as_str(), one_shot.is_some()) {
+                ("fish", false) => (".fish", "source \"$ZUSE_ACTION_SCRIPT\"\r"),
+                ("fish", true) => (
+                    ".fish",
+                    "source \"$ZUSE_ACTION_SCRIPT\"; exit $status\r",
+                ),
+                (_, false) => (".sh", ". \"$ZUSE_ACTION_SCRIPT\"\r"),
+                (_, true) => (".sh", ". \"$ZUSE_ACTION_SCRIPT\"; exit $?\r"),
             };
             let mut script = tempfile::Builder::new()
                 .prefix("zuse-action-")
@@ -443,7 +596,7 @@ impl Terminals {
 
         #[cfg(windows)]
         let (master, mut child) =
-            windows::open(&shell, cwd, clamp_size(cols, rows), environment)
+            windows::open(&shell, cwd, clamp_size(cols, rows), &variables)
                 .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?;
         #[cfg(not(windows))]
         let (master, mut child) = {
@@ -462,7 +615,7 @@ impl Terminals {
             for (name, value) in lock(&self.inner.host_environment).iter() {
                 cmd.env(name, value.as_str());
             }
-            for (name, value) in environment {
+            for (name, value) in &variables {
                 cmd.env(name, value);
             }
             if let Some(script) = initial_script.as_ref() {
@@ -475,6 +628,8 @@ impl Terminals {
             drop(pair.slave);
             (pair.master, child)
         };
+        #[cfg(unix)]
+        let shell_pid = child.process_id();
         let killer = child.clone_killer();
         let reader = master
             .try_clone_reader()
@@ -484,14 +639,19 @@ impl Terminals {
             .map_err(|e| EngineError::Other(format!("pty writer: {e}")))?;
 
         let id = id.unwrap_or_else(new_id);
+        let description = TerminalSession {
+            id: id.clone(),
+            cwd: cwd.into(),
+            shell: shell_name,
+            title: one_shot.as_ref().map(|run| run.title.to_string()),
+        };
         let session = Arc::new(Mutex::new(LiveTerminal {
             cwd: std::path::PathBuf::from(cwd),
-            owner: None,
-            description: TerminalSession {
-                id: id.clone(),
-                cwd: cwd.into(),
-                shell: shell_name.clone(),
-            },
+            owner: one_shot.as_ref().map(|run| run.owner.to_string()),
+            one_shot: one_shot.is_some(),
+            #[cfg(unix)]
+            shell_pid,
+            description: description.clone(),
             initial_script,
             #[cfg(all(test, windows))]
             process_id: child.process_id().expect("ConPTY child has a process id"),
@@ -509,6 +669,14 @@ impl Terminals {
             last_active_at: std::time::Instant::now(),
             exited: false,
         }));
+        if let Some(intro) = intro {
+            let mut live = lock(&session);
+            let seq = live.next_seq();
+            live.emit(TerminalEvent::Data {
+                seq,
+                data: BASE64.encode(intro),
+            });
+        }
         lock(&self.inner.sessions).insert(id.clone(), session.clone());
 
         // Raw PTY bytes: blocking reader thread → batcher task (12ms windows).
@@ -558,11 +726,27 @@ impl Terminals {
             return Err(err);
         }
 
-        Ok(TerminalSession {
-            id,
-            cwd: cwd.to_string(),
-            shell: shell_name,
-        })
+        Ok(description)
+    }
+
+    /// Output kept after a command ended must not use up the room for live
+    /// terminals: when that runs out, the oldest goes first.
+    fn forget_oldest_output(&self) {
+        let mut sessions = lock(&self.inner.sessions);
+        if sessions.len() < MAX_TERMINALS {
+            return;
+        }
+        let oldest = sessions
+            .iter()
+            .filter_map(|(id, session)| {
+                let session = lock(session);
+                (session.one_shot && session.exited).then(|| (session.last_active_at, id.clone()))
+            })
+            .min()
+            .map(|(_, id)| id);
+        if let Some(id) = oldest {
+            sessions.remove(&id);
+        }
     }
 
     fn session(&self, terminal_id: &str) -> Result<Arc<Mutex<LiveTerminal>>, EngineError> {

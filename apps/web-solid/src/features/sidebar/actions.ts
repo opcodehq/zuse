@@ -9,6 +9,8 @@ import { navigate, openChat, setView, view } from "@/core/view";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot } from "solid-js";
 import { projectMembers, unseen } from "./model";
+import { reportTeardown, showWorktreeSetup } from "@/features/projects/actions";
+import type { WorktreeSetup, WorktreeTeardown } from "@/features/projects/types";
 import { isArchived, overlayArchived, overlayTitle } from "./overlay";
 import { rememberSidebarUndo } from "./undo";
 import { preferencesToken } from "./pins";
@@ -82,11 +84,11 @@ export function setArchived(chatId: string, archived: boolean, undoable = true) 
   archiveVersions.set(chatId, version);
   const token = preferencesToken();
   overlayArchived(chatId, archived);
-  const pending = rpc.call(M.MUTATE, chatRequest(chatId, { op: "setChatArchived", archived }));
+  const pending = rpc.call<{ archive?: { teardown?: WorktreeTeardown | null } } | null>(M.MUTATE, chatRequest(chatId, { op: "setChatArchived", archived }));
   if (undoable) rememberSidebarUndo(archived ? "Thread archived" : "Thread restored", () => {
     void pending.then(() => { if (token === preferencesToken() && archiveVersions.get(chatId) === version && isArchived(state.chats[chatId] ?? chat) === archived) setArchived(chatId, before, false); }, () => {});
   }, () => token === preferencesToken());
-  pending.catch((error: unknown) => {
+  pending.then((reply) => reportTeardown(chatId, chat.deviceId, reply?.archive?.teardown), (error: unknown) => {
     if (token !== preferencesToken() || archiveVersions.get(chatId) !== version) return;
     overlayArchived(chatId, undefined);
     reportError(archived ? "Couldn't archive" : "Couldn't unarchive", error);
@@ -115,12 +117,13 @@ export async function forkChat(chatId: string) {
   const source = state.chats[chatId];
   if (!source || forking || !connected()) return;
   forking = true;
+  let setup: WorktreeSetup = {};
   try {
     const space = source.spaceId ? state.spaces[source.spaceId] : undefined;
     let placement: Record<string, unknown> = { kind: "thread" };
     if (space?.gitDetected && space.deviceId === source.deviceId) {
       type Worktree = { path: string; branch: string; checkoutId?: string | null };
-      const created = await rpc.call<Worktree & { worktree?: Worktree }>(M.CREATE_WORKTREE, {
+      const created = await rpc.call<Worktree & WorktreeSetup & { worktree?: Worktree }>(M.CREATE_WORKTREE, {
         repoPath: space.path,
         branch: source.branch?.trim() || "HEAD",
         spaceId: space.id,
@@ -128,6 +131,7 @@ export async function forkChat(chatId: string) {
       });
       // Older hosts wrap the worktree in an outcome.
       const worktree = created.worktree ?? created;
+      setup = created;
       placement = { kind: "thread", cwd: worktree.path, branch: worktree.branch, checkoutId: worktree.checkoutId ?? null };
     }
     const fork = await rpc.call<Chat>(M.FORK_SIDE_CHAT, {
@@ -136,7 +140,10 @@ export async function forkChat(chatId: string) {
       placement,
       targetDeviceId: source.deviceId,
     });
-    if (fork?.id) openChat(fork.id);
+    if (fork?.id) {
+      openChat(fork.id);
+      showWorktreeSetup(fork.id, source.deviceId, setup);
+    }
   } catch (error) {
     reportError("Couldn't fork", error);
   } finally {

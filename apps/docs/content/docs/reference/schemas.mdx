@@ -23,7 +23,7 @@ The current Zuse app is configured through its Settings UI. It does not read the
 | `ui-settings.json` | Zuse data directory | App preferences and keyboard shortcuts. Written by the app; change it through Settings |
 | `worktree-settings.json` | Zuse data directory | Where this computer creates new worktrees |
 | `project-actions.json` | Zuse data directory | Saved project actions for each project on this computer |
-| `zuse.json` | Project folder | Actions you can import into a project explicitly |
+| `zuse.json` | Project folder | Actions you can import into a project explicitly, and the ports and local files each new worktree gets |
 | `.zuse/setup.json` | Repository | The environment recipe for the repository's cloud computers, when present |
 
 The data directory is `~/.zuse-native` on macOS and Linux and `%LOCALAPPDATA%\Zuse` on Windows, unless `ZUSE_DATA_DIR` sets another one.

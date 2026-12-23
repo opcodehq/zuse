@@ -700,6 +700,7 @@ impl Server {
         crate::compose_child_path(&mut cmd, exe);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
+            cmd.envs(crate::checkout_env::for_directory(cwd));
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())

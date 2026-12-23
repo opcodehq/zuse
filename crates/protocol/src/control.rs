@@ -109,6 +109,8 @@ pub const METHODS: &[&str] = &[
     "UpsertProjectAction",
     "DeleteProjectAction",
     "RunProjectAction",
+    "SetProjectEnvironment",
+    "GetWorktreeEnvironment",
     "GetUsageResume",
     "SetUsageResume",
     "ResumeUsageLimit",

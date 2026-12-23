@@ -150,6 +150,8 @@ export interface TerminalSession {
   id: string;
   cwd: string;
   shell: string;
+  /** Set for a terminal the host started for a setup or teardown action. */
+  title?: string;
 }
 
 export type TerminalEvent =

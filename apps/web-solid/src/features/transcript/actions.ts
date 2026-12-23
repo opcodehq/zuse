@@ -6,6 +6,8 @@ import type { Chat } from "@/core/protocol";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
+import { showWorktreeSetup } from "@/features/projects/actions";
+import type { WorktreeSetup } from "@/features/projects/types";
 import { toast } from "@/ui/primitives";
 import { createEffect, createRoot, createStore } from "solid-js";
 
@@ -101,12 +103,13 @@ export async function forkChat(chatId: string, target: ForkTarget) {
   const source = state.chats[chatId];
   if (!source || forking) return;
   forking = true;
+  let setup: WorktreeSetup = {};
   try {
     let placement: Record<string, unknown> = { kind: target };
     const space = target === "thread" && source.spaceId ? state.spaces[source.spaceId] : undefined;
     if (space?.gitDetected && space.deviceId === source.deviceId) {
       // The outcome flattens the worktree's fields (`CreateWorktreeOutcome`).
-      let worktree: { path: string; branch: string; checkoutId?: string | null };
+      let worktree: WorktreeSetup & { path: string; branch: string; checkoutId?: string | null };
       try {
         worktree = await rpc.call(M.CREATE_WORKTREE, {
           repoPath: space.path,
@@ -117,6 +120,7 @@ export async function forkChat(chatId: string, target: ForkTarget) {
       } catch (error) {
         return failure("Creating a worktree for the fork", error);
       }
+      setup = worktree;
       placement = { kind: "thread", cwd: worktree.path, branch: worktree.branch, checkoutId: worktree.checkoutId ?? null };
     }
     const chat = await rpc.call<Chat>(M.FORK_SIDE_CHAT, {
@@ -125,7 +129,10 @@ export async function forkChat(chatId: string, target: ForkTarget) {
       placement,
       targetDeviceId: source.deviceId,
     });
-    if (chat?.id) openChat(chat.id);
+    if (chat?.id) {
+      openChat(chat.id);
+      showWorktreeSetup(chat.id, source.deviceId, setup);
+    }
   } catch (error) {
     failure("Fork", error);
   } finally {

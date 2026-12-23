@@ -4,10 +4,11 @@ import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { openPanel } from "@/features/workspace/store";
+import { toast } from "@/ui/primitives";
 import { setView, view } from "@/core/view";
 import { createEffect, createRoot, createStore } from "solid-js";
 import { errorText, target, unknownMethod } from "./hosts";
-import type { ProjectAction, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot } from "./types";
+import type { ProjectAction, ProjectEnvironment, ProjectActionDraft, ProjectActionIcon, ProjectActionRun, ProjectActionsSnapshot, WorktreeSetup, WorktreeTeardown } from "./types";
 
 export const ACTION_ICONS: { icon: ProjectActionIcon; label: string }[] = [
   { icon: "play", label: "Play" },
@@ -94,6 +95,12 @@ function setEditor(value: Editor | null) {
   setEditorState(draft => { draft["value"] = value; });
 }
 
+const [environmentState, setEnvironmentState] = createStore<{ value: EnvironmentEditor | null }>({ value: null });
+export const environmentEditor = () => environmentState.value;
+export function closeEnvironment() {
+  setEnvironmentState(draft => { draft["value"] = null; });
+}
+
 // Load when the selected project changes, and again on every reconnect.
 createRoot(() => {
   createEffect(() => actionsContext(), (context) => {
@@ -102,6 +109,7 @@ createRoot(() => {
     if (changed) {
       mutationGeneration++;
       setEditor(null);
+      closeEnvironment();
     }
     if (context && (changed || !cache[context.key])) void loadActions(context);
   });
@@ -121,6 +129,7 @@ export interface Editor {
   command: string;
   icon: ProjectActionIcon;
   runOnWorktreeCreate: boolean;
+  runOnWorktreeRemove: boolean;
   error: string | null;
   saving: boolean;
   confirmDelete: boolean;
@@ -130,10 +139,10 @@ export function updateEditor(patch: Partial<Editor>) {
   if (editorState.value) setEditorState(draft => { Object.assign(draft["value"]!, { ...patch }); });
 }
 
-export function openEditor(action?: ProjectAction, draft?: ProjectActionDraft) {
+export function openEditor(action?: ProjectAction, draft?: Partial<ProjectActionDraft>) {
   const context = actionsContext();
   if (!context) return;
-  const source = action ?? draft;
+  const source: Partial<ProjectActionDraft> | undefined = action ?? draft;
   setEditor({
     key: context.key,
     actionId: action?.id ?? null,
@@ -141,6 +150,7 @@ export function openEditor(action?: ProjectAction, draft?: ProjectActionDraft) {
     command: source?.command ?? "",
     icon: source?.icon ?? "play",
     runOnWorktreeCreate: source?.runOnWorktreeCreate ?? false,
+    runOnWorktreeRemove: source?.runOnWorktreeRemove ?? false,
     error: null,
     saving: false,
     confirmDelete: false,
@@ -181,7 +191,7 @@ export async function saveEditor() {
   updateEditor({ saving: true, error: null });
   const shown = snapshotOf(cache[context.key]);
   if (shown) setCache(draft => { Object.assign(draft, { [context.key]: { state: "saving", snapshot: shown } }); });
-  const action: ProjectActionDraft = { name, command, icon: draft.icon, runOnWorktreeCreate: draft.runOnWorktreeCreate };
+  const action: ProjectActionDraft = { name, command, icon: draft.icon, runOnWorktreeCreate: draft.runOnWorktreeCreate, runOnWorktreeRemove: draft.runOnWorktreeRemove };
   try {
     const snapshot = await rpc.call<ProjectActionsSnapshot>(
       M.UPSERT_PROJECT_ACTION,
@@ -225,6 +235,68 @@ export async function deleteEditorAction() {
   }
 }
 
+// ── Worktree environment ─────────────────────────────────────────────────
+
+export interface EnvironmentEditor {
+  key: string;
+  portCount: string;
+  copyFiles: string;
+  error: string | null;
+  saving: boolean;
+}
+
+export function updateEnvironment(patch: Partial<EnvironmentEditor>) {
+  if (environmentState.value) setEnvironmentState(draft => { Object.assign(draft["value"]!, { ...patch }); });
+}
+
+export function openEnvironment() {
+  const context = actionsContext();
+  const settings = context && snapshotOf(cache[context.key])?.environment;
+  if (!context || !settings) return;
+  setEnvironmentState(draft => {
+    draft["value"] = {
+      key: context.key,
+      portCount: String(settings.environment.portCount),
+      copyFiles: settings.environment.copyFiles.join("\n"),
+      error: null,
+      saving: false,
+    };
+  });
+}
+
+/** The settings the dialog's text describes, or what is wrong with it. The host checks the paths. */
+export function readEnvironment(portCount: string, copyFiles: string): ProjectEnvironment | string {
+  const ports = portCount.trim();
+  if (!/^\d+$/.test(ports) || Number(ports) > 50) return "Ports must be a number from 0 to 50";
+  return { portCount: Number(ports), copyFiles: copyFiles.split("\n").map((path) => path.trim()).filter(Boolean) };
+}
+
+/** Save the dialog, or go back to what zuse.json says. */
+export async function saveEnvironment(useProjectFile = false) {
+  const draft = environmentState.value;
+  const context = actionsContext();
+  if (!draft || draft.saving || !context || context.key !== draft.key) return;
+  const environment = useProjectFile ? null : readEnvironment(draft.portCount, draft.copyFiles);
+  if (typeof environment === "string") {
+    updateEnvironment({ error: environment });
+    return;
+  }
+  const generation = ++mutationGeneration;
+  updateEnvironment({ saving: true, error: null });
+  try {
+    const snapshot = await rpc.call<ProjectActionsSnapshot>(
+      M.SET_PROJECT_ENVIRONMENT,
+      target(context.deviceId, { spaceId: context.spaceId, environment }),
+    );
+    if (generation !== mutationGeneration) return;
+    setCache(draft => { Object.assign(draft, { [context.key]: { state: "ready", snapshot } }); });
+    closeEnvironment();
+  } catch (error) {
+    // Nothing was saved, so the actions stay usable: a refused path is not an unavailable host.
+    if (generation === mutationGeneration) updateEnvironment({ saving: false, error: mutationError(error) });
+  }
+}
+
 // ── Running ──────────────────────────────────────────────────────────────
 
 /** A terminal an action started; the workspace terminal panel attaches it (it is also listed by ListTerminals). */
@@ -244,6 +316,27 @@ export const actionTerminals = () => terminals.list;
 /** The panel took ownership of this terminal. */
 export function claimActionTerminal(terminalId: string) {
   setTerminals(draft => { draft["list"] = ((list) => list.filter((t) => t.terminalId !== terminalId))(draft["list"]); });
+}
+
+function addTerminal(terminal: Omit<ActionTerminal, "startedAt">) {
+  setTerminals(draft => { draft["list"] = [...draft["list"], { ...terminal, startedAt: Date.now() }]; });
+}
+
+/** Show how the setup action of a chat's new worktree is doing: its output, or why it did not start. */
+export function showWorktreeSetup(chatId: string, deviceId: string, setup: WorktreeSetup) {
+  const run = setup.setupAction;
+  if (run) {
+    addTerminal({ chatId, deviceId, terminalId: run.terminal.id, title: run.terminal.title ?? `${run.actionName} (setup)` });
+    if (view.selectedChatId === chatId) openPanel("terminal");
+  }
+  if (setup.setupError) toast(`Worktree setup failed: ${setup.setupError}`, "danger");
+}
+
+/** Keep a finished teardown's output with its chat, and say so when it failed. */
+export function reportTeardown(chatId: string, deviceId: string, teardown: WorktreeTeardown | null | undefined) {
+  if (!teardown) return;
+  if (teardown.terminalId) addTerminal({ chatId, deviceId, terminalId: teardown.terminalId, title: `${teardown.actionName} (teardown)` });
+  if (teardown.error) toast(`${teardown.actionName} (teardown) failed: ${teardown.error}`, "danger");
 }
 
 const LAST_ACTIONS = "projectActionBySpace";
@@ -270,7 +363,7 @@ function forgetLastAction(spaceId: string, actionId: string) {
 /** The action a single Run control would start: the last one used, else the first non-setup action. */
 export function preferredAction(actions: readonly ProjectAction[], spaceId: string): ProjectAction | undefined {
   const last = lastActionId(spaceId);
-  return (last ? actions.find((a) => a.id === last) : undefined) ?? actions.find((a) => !a.runOnWorktreeCreate) ?? actions[0];
+  return (last ? actions.find((a) => a.id === last) : undefined) ?? actions.find((a) => !a.runOnWorktreeCreate && !a.runOnWorktreeRemove) ?? actions[0];
 }
 
 export async function runAction(action: ProjectAction): Promise<ProjectActionRun | null> {
@@ -281,12 +374,7 @@ export async function runAction(action: ProjectAction): Promise<ProjectActionRun
       M.RUN_PROJECT_ACTION,
       target(context.deviceId, { spaceId: context.spaceId, chatId: context.chatId, actionId: action.id, cols: 80, rows: 24 }),
     );
-    setTerminals(draft => {
-      draft["list"] = ((list) => [
-        ...list,
-        { chatId: context.chatId, deviceId: context.deviceId, terminalId: run.terminal.id, title: run.actionName, startedAt: Date.now() },
-      ])(draft["list"]);
-    });
+    addTerminal({ chatId: context.chatId, deviceId: context.deviceId, terminalId: run.terminal.id, title: run.actionName });
     rememberLastAction(context.spaceId, action.id);
     if (view.selectedChatId === context.chatId) openPanel("terminal");
     return run;

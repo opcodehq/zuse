@@ -5,6 +5,7 @@
 ### Added
 
 - Claude Fable 5.2, Sonnet 5.6 and Sonnet 5.5.
+- Each worktree gets its own ports, so two chats can run the same dev server at once. Commands, terminals and agents read them from `ZUSE_PORT`. A project can also copy files such as `.env` into new worktrees and run a teardown action before a worktree is removed. Set these up in Actions → Worktree environment or in `zuse.json`.
 
 ### Changed
 

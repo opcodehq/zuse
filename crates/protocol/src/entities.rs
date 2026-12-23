@@ -1702,6 +1702,9 @@ pub struct ProjectAction {
     pub command: String,
     pub icon: ProjectActionIcon,
     pub run_on_worktree_create: bool,
+    /// The project's teardown: runs before a worktree's files are removed.
+    #[serde(default)]
+    pub run_on_worktree_remove: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1712,6 +1715,73 @@ pub struct ProjectActionDraft {
     pub icon: ProjectActionIcon,
     #[serde(default)]
     pub run_on_worktree_create: bool,
+    #[serde(default)]
+    pub run_on_worktree_remove: bool,
+}
+
+/// What a new worktree of a project gets besides its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEnvironment {
+    /// How many ports each new worktree reserves.
+    pub port_count: u16,
+    /// Paths, relative to the project, copied from its main checkout.
+    pub copy_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEnvironmentSettings {
+    /// What applies: the saved settings, else `zuse.json`, else the defaults.
+    pub environment: ProjectEnvironment,
+    /// Saved on this computer, and so used instead of `zuse.json`.
+    pub saved: bool,
+    /// `zuse.json` has a `worktree` section.
+    pub in_project_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentVariable {
+    pub name: String,
+    pub value: String,
+}
+
+/// One file the project copies into its new worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeFileCopy {
+    pub path: String,
+    /// Why it was not copied; absent when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// How a worktree's teardown action ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeTeardown {
+    pub action_name: String,
+    /// Why it failed; absent when it finished with status 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Its output, while the owning computer still holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+}
+
+/// A worktree's own ports, variables and copied files (`GetWorktreeEnvironment`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeEnvironment {
+    pub name: String,
+    pub path: String,
+    /// Reserved while the worktree exists; empty after it is removed.
+    pub ports: Vec<u16>,
+    pub variables: Vec<EnvironmentVariable>,
+    pub files: Vec<WorktreeFileCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown: Option<WorktreeTeardown>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1721,6 +1791,9 @@ pub struct ProjectActionsSnapshot {
     pub actions: Vec<ProjectAction>,
     pub importable_actions: Vec<ProjectActionDraft>,
     pub project_file_issue: Option<String>,
+    /// Absent from hosts that predate worktree environments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<ProjectEnvironmentSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1752,6 +1825,9 @@ pub struct TerminalSession {
     pub cwd: String,
     /// Shell basename (`zsh`, `bash`, …) for the tab label.
     pub shell: String,
+    /// The tab label for a terminal the host started for an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// One `SubscribeTerminal` stream item. `seq` is a per-terminal monotonic counter

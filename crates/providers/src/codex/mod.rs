@@ -998,6 +998,7 @@ impl CodexHarness {
         crate::compose_child_path(&mut cmd, &exe);
         if !request.cwd.is_empty() {
             cmd.current_dir(&request.cwd);
+            cmd.envs(crate::checkout_env::for_directory(&request.cwd));
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

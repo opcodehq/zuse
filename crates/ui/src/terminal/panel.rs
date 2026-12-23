@@ -803,7 +803,7 @@ impl TerminalPanel {
                                 continue;
                             }
                             let key =
-                                panel.reserve_tab_for_chat(chat.clone(), session.shell.clone(), cx);
+                                panel.reserve_tab_for_chat(chat.clone(), session.title.clone().unwrap_or_else(|| session.shell.clone()), cx);
                             panel.attach_reserved_session(&chat, key, session, target.clone(), cx);
                         }
                         while panel
@@ -1051,7 +1051,7 @@ impl TerminalPanel {
                             }) {
                                 continue;
                             }
-                            let key = panel.reserve_tab_for_chat(chat.clone(), session.shell.clone(), cx);
+                            let key = panel.reserve_tab_for_chat(chat.clone(), session.title.clone().unwrap_or_else(|| session.shell.clone()), cx);
                             panel.attach_reserved_session(&chat, key, session, target.clone(), cx);
                         }
                         if panel.chats.get(&chat).is_none_or(|tabs| tabs.tabs.is_empty()) {

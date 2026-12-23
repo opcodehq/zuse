@@ -34,6 +34,7 @@ Every session in a chat uses the same checkout and branch, including sessions th
 - terminals and development servers
 - Changes, commits, pushes, and pull-request actions
 - [project actions](/projects/scripts) you run from the chat
+- a block of [ports](/projects/scripts#give-each-worktree-its-own-ports) for its development servers
 
 The project folder stays on its existing branch with its existing uncommitted changes. A command run in the worktree does not change the project folder's branch or working files.
 
@@ -60,7 +61,8 @@ When you send the first message of a chat in **Worktree** mode, Zuse:
 1. Resolves the base. With no explicit branch picked, Zuse uses the remote's default branch (preferring `origin`), independently of the branch checked out in your project folder. The composer shows **Fetching latest …** while it fetches that branch from its remote.
 2. Picks the starting commit. The default base starts at the freshly fetched remote commit. When you explicitly select a local branch, a branch behind its remote starts from the remote commit, while a branch only ahead keeps your local commits. If they have diverged, the remote wins for the remote's default branch and your local commits win for any other branch.
 3. Creates the worktree and its branch (**Creating worktree from …**).
-4. Runs the project's setup action, if one is set to run on worktree creation. Its output opens in a terminal tab named `<action name> (setup)`.
+4. Reserves the worktree's ports and copies the project's [listed local files](/projects/scripts#copy-local-files-into-new-worktrees), such as `.env`.
+5. Runs the project's setup action, if one is set to run on worktree creation. Its output opens in a terminal tab named `<action name> (setup)`.
 
 If a remote-backed base cannot be fetched, including when the branch has been deleted or authentication fails, creation stops with an error. Check remote access or choose another base, then retry. Zuse does not create a worktree from stale refs after a failed fetch. A repository with no remote, or an explicitly selected local-only branch, tag, or commit, can still start from that local ref.
 
@@ -88,9 +90,10 @@ git log -1 --oneline
 Archiving a chat keeps its conversation and its branch. For a worktree that Zuse created and that no other active chat uses, Zuse also reclaims the checkout:
 
 1. Zuse stops the chat's agents and closes terminals running in the checkout, then waits for them to exit. If a terminal does not exit within about five seconds, the checkout is kept.
-2. Zuse saves a checkpoint of the working files: tracked changes and deletions, plus untracked files that are not ignored. The checkpoint uses a private Git reference; it does not move your branch or change your index.
-3. Chat attachments in `.context` and ignored files such as `.env` are copied into private archive storage. Dependency and build directories (`node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `.cache`, `.turbo`, `.venv`, `venv`, `__pycache__`, `coverage`, `.gradle`) are not saved.
-4. Zuse removes the checkout with `git worktree remove`. The branch stays.
+2. Zuse runs the project's [teardown action](/projects/scripts#clean-up-before-a-worktree-is-removed), if it has one. A failure is reported and does not stop the archive.
+3. Zuse saves a checkpoint of the working files: tracked changes and deletions, plus untracked files that are not ignored. The checkpoint uses a private Git reference; it does not move your branch or change your index.
+4. Chat attachments in `.context` and ignored files such as `.env` are copied into private archive storage. Dependency and build directories (`node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `.cache`, `.turbo`, `.venv`, `venv`, `__pycache__`, `coverage`, `.gradle`) are not saved.
+5. Zuse removes the checkout with `git worktree remove` and frees its ports. The branch stays.
 
 Project folders, worktrees you created outside Zuse, and checkouts another active chat still uses stay on disk. You can still read an archived chat's saved changes, files, and history; Git actions are disabled until you unarchive it.
 
@@ -99,6 +102,8 @@ Archiving is not the same as publishing work. Push any branch or commits you wan
 ### What happens on restore
 
 Unarchiving recreates the checkout at its saved path and returns the saved files as unstaged changes, together with the saved `.context` and ignored files. Reinstall dependencies or run your setup action again afterward, because dependency and build directories were not saved.
+
+The worktree gets its earlier ports back if they are still free, and other ports if not.
 
 If the saved branch has moved on or is checked out elsewhere, Zuse restores your files in a detached checkout at the saved commit and tells you so; it does not rewind the branch. If another folder now occupies the saved path, the restore is refused.
 

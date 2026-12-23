@@ -618,6 +618,8 @@ pub const METHODS: &[Method] = &[
     m(DELETE_WORKTREE)
         .device()
         .filesystem()
+        // A teardown action may run first.
+        .deadline(5 * 60)
         .activity()
         .feature("worktree deleted"),
     m(CHECK_CHAT_DIRECTORY).device().read(),
@@ -640,6 +642,10 @@ pub const METHODS: &[Method] = &[
         .filesystem()
         .activity()
         .feature("project action run"),
+    m(SET_PROJECT_ENVIRONMENT)
+        .device()
+        .feature("project environment saved"),
+    m(GET_WORKTREE_ENVIRONMENT).device().read(),
     // Terminals live on the chat's host device.
     m(LIST_TERMINALS).device().read(),
     m(OPEN_TERMINAL)

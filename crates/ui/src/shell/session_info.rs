@@ -57,6 +57,44 @@ pub(super) fn action_row(theme: &Theme, id: impl Into<SharedString>) -> gpui::St
         .hover(move |style| style.bg(wash))
 }
 
+/// The open card's worktree environment, for one chat in one state.
+pub(super) struct LoadedWorktreeEnvironment {
+    chat: (String, bool),
+    environment: Option<zuse_protocol::WorktreeEnvironment>,
+    _task: Task<()>,
+}
+
+fn port_range(ports: &[u16]) -> String {
+    match (ports.first(), ports.last()) {
+        (Some(first), Some(last)) if first != last => format!("{first}–{last}"),
+        (Some(first), _) => first.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The variables as rows, ports first; the numbered ports share one row.
+fn environment_rows(environment: &zuse_protocol::WorktreeEnvironment) -> Vec<(String, String)> {
+    let (ports, rest): (Vec<_>, Vec<_>) = environment
+        .variables
+        .iter()
+        .partition(|variable| variable.name.starts_with("ZUSE_PORT"));
+    let mut rows: Vec<(String, String)> = ports
+        .into_iter()
+        .filter(|variable| variable.name == "ZUSE_PORT")
+        .chain(rest)
+        .map(|variable| (variable.name.clone(), variable.value.clone()))
+        .collect();
+    let extra = environment.ports.get(1..).unwrap_or_default();
+    if !extra.is_empty() {
+        let name = match extra.len() {
+            1 => "ZUSE_PORT_1".to_string(),
+            count => format!("ZUSE_PORT_1–{count}"),
+        };
+        rows.insert(1.min(rows.len()), (name, port_range(extra)));
+    }
+    rows
+}
+
 /// The background processes still running, oldest first.
 fn running_background(
     tasks: Vec<zuse_protocol::BackgroundTask>,
@@ -562,6 +600,8 @@ impl ChatSurface {
         let shown = has_selection && self.session_info_visible();
         let target = if shown { 1.0 } else { 0.0 };
         if shown != self.chat.session_info_shown {
+            // Each opening reads the worktree's ports and files again.
+            self.chat.worktree_environment = None;
             let from = self.eval_tween(self.chat.session_info_tween, 1.0 - target);
             self.chat.session_info_tween = Some(WidthTween::new(from, target));
             self.chat.session_info_shown = shown;
@@ -657,6 +697,7 @@ impl ChatSurface {
 
         // ── Where it runs: the device (a remote one shows whether it is
         // reachable; its tooltip names the project folder) and the branch.
+        let project_path = project.as_ref().map(|(_, path)| path.clone());
         let device_row = info_row(
             &theme,
             row_glyph(if local { icons::LAPTOP } else { icons::MONITOR }, &theme),
@@ -744,6 +785,14 @@ impl ChatSurface {
             cx,
         ));
 
+        // ── What the worktree has of its own: ports, variables, copied files.
+        let worktree = git && checkout_path.as_ref() != project_path.as_ref();
+        let environment_rows = if worktree {
+            self.render_session_info_environment(&chat, (!local).then(|| chat.device_id.clone()), &theme, cx)
+        } else {
+            Vec::new()
+        };
+
         // ── What runs for it: background processes, then the chat's
         // subagents, running ones first.
         let mut activity = self.render_session_info_background(&chat.id, background, &theme, cx);
@@ -776,6 +825,7 @@ impl ChatSurface {
             .children(branch_row)
             .children(changes_row)
             .children(pull_request_rows)
+            .children(environment_rows)
             // The session's activity sits under a rule, apart from the
             // workspace it runs in.
             .when(!activity.is_empty(), |body| {
@@ -1074,6 +1124,207 @@ impl ChatSurface {
         )
         .into_any_element();
         (row, open)
+    }
+
+    /// Read the chat's worktree environment from its host, once per opening.
+    fn ensure_worktree_environment(
+        &mut self,
+        chat: &zuse_protocol::Chat,
+        target_device_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted = (chat.id.clone(), chat.archived);
+        if self
+            .chat
+            .worktree_environment
+            .as_ref()
+            .is_some_and(|loaded| loaded.chat == wanted)
+        {
+            return;
+        }
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
+            return;
+        };
+        let mut params = serde_json::json!({ "chatId": chat.id });
+        if let Some(target) = target_device_id {
+            params["targetDeviceId"] = target.into();
+        }
+        let chat = wanted.clone();
+        let task = cx.spawn(async move |this, cx| {
+            // A host on an older version has none to show.
+            let environment = engine
+                .client()
+                .call_as::<Option<zuse_protocol::WorktreeEnvironment>>(
+                    methods::GET_WORKTREE_ENVIRONMENT,
+                    params,
+                )
+                .await
+                .ok()
+                .flatten();
+            this.update(cx, |this, cx| {
+                if let Some(loaded) = this
+                    .chat
+                    .worktree_environment
+                    .as_mut()
+                    .filter(|loaded| loaded.chat == chat)
+                {
+                    loaded.environment = environment;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.chat.worktree_environment = Some(LoadedWorktreeEnvironment {
+            chat: wanted,
+            environment: None,
+            _task: task,
+        });
+    }
+
+    /// The Environment section, folded by default: the worktree's ports and
+    /// variables, each with a copy control, its copied files, and how its
+    /// teardown went once it is removed.
+    fn render_session_info_environment(
+        &mut self,
+        chat: &zuse_protocol::Chat,
+        target_device_id: Option<String>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.ensure_worktree_environment(chat, target_device_id, cx);
+        let Some(environment) = self
+            .chat
+            .worktree_environment
+            .as_ref()
+            .and_then(|loaded| loaded.environment.clone())
+            .filter(|own| {
+                !own.variables.is_empty() || !own.files.is_empty() || own.teardown.is_some()
+            })
+        else {
+            return Vec::new();
+        };
+        let failed = environment
+            .teardown
+            .as_ref()
+            .is_some_and(|teardown| teardown.error.is_some());
+        let meta = if failed {
+            Some("Teardown failed".into())
+        } else {
+            (!environment.ports.is_empty())
+                .then(|| SharedString::from(format!("Ports {}", port_range(&environment.ports))))
+        };
+        let (header, open) = self.session_info_section(
+            "environment",
+            false,
+            row_glyph(icons::TERMINAL, theme),
+            "Environment",
+            meta,
+            theme,
+            cx,
+        );
+        let mut rows = vec![header];
+        if !open {
+            return rows;
+        }
+        for (name, value) in environment_rows(&environment) {
+            let copy = value.clone();
+            let group = SharedString::from(format!("session-info-variable-{name}"));
+            rows.push(
+                sub_row(theme)
+                    .id(group.clone())
+                    .group(group.clone())
+                    .min_h(px(36.0))
+                    .gap(px(4.0))
+                    .text_color(theme.text)
+                    .tip(value.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(theme.font_mono.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child(name.clone()),
+                            )
+                            .child(div().truncate().child(value)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("session-info-copy-{name}")))
+                            .size(px(20.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(crate::theme::ink(0.08)))
+                            .tip(format!("Copy {name}"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            }))
+                            .child(
+                                icon(icons::COPY)
+                                    .size(px(14.0))
+                                    .text_color(theme.text_muted),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut notes: Vec<String> = environment
+            .files
+            .iter()
+            .map(|file| match &file.skipped {
+                Some(reason) => format!("Skipped {}: {reason}", file.path),
+                None => format!("Copied {}", file.path),
+            })
+            .collect();
+        if let Some(teardown) = &environment.teardown {
+            notes.push(match &teardown.error {
+                Some(error) => format!("{} (teardown) failed: {error}", teardown.action_name),
+                None => format!("{} (teardown) finished", teardown.action_name),
+            });
+        }
+        rows.extend(notes.into_iter().map(|note| {
+            sub_row(theme)
+                .py(px(3.0))
+                .child(div().min_w_0().child(SharedString::from(note)))
+                .into_any_element()
+        }));
+        if !environment.variables.is_empty() {
+            let all = environment
+                .variables
+                .iter()
+                .map(|variable| format!("{}={}", variable.name, variable.value))
+                .collect::<Vec<_>>()
+                .join("\n");
+            rows.push(
+                sub_row(theme)
+                    .min_h(px(22.0))
+                    .justify_end()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted.opacity(0.8))
+                    .child(
+                        div()
+                            .id("session-info-copy-variables")
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.text))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
+                            }))
+                            .child("Copy all"),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     /// The Background work section, folded by default: the processes still
@@ -1445,6 +1696,8 @@ impl ChatSurface {
             let edit = action.clone();
             let label: SharedString = if action.run_on_worktree_create {
                 format!("{} (setup)", action.name).into()
+            } else if action.run_on_worktree_remove {
+                format!("{} (teardown)", action.name).into()
             } else {
                 action.name.clone().into()
             };
@@ -1538,6 +1791,20 @@ impl ChatSurface {
                 .child(tr(cx, msg::native::add_action))
                 .into_any_element(),
         );
+        if snapshot.environment.is_some() {
+            rows.push(
+                sub_row(theme)
+                    .id("session-info-worktree-environment")
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_session_info_overlay(cx);
+                        this.open_project_environment(cx)
+                    }))
+                    .child("Worktree environment")
+                    .into_any_element(),
+            );
+        }
         rows
     }
 }

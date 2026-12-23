@@ -224,9 +224,10 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
                 "spaceId": "space-worktree-run",
                 "action": ProjectActionDraft {
                     name: "Setup".into(),
-                    command: "printf '%s' \"$ZUSE_PROJECT_ROOT\" > setup-project-root; printf '%s' \"$ZUSE_WORKTREE_PATH\" > setup-worktree-path; printf setup > setup-marker".into(),
+                    command: "printf '%s' \"$ZUSE_PROJECT_ROOT\" > setup-project-root; printf '%s' \"$ZUSE_WORKTREE_PATH\" > setup-worktree-path; printf '%s' \"$ZUSE_PORT\" > setup-port; printf setup > setup-marker".into(),
                     icon: ProjectActionIcon::Configure,
                     run_on_worktree_create: true,
+                    run_on_worktree_remove: false,
                 }
             }),
         )
@@ -294,6 +295,17 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         assert_eq!(
             std::fs::read_to_string(first.join("setup-worktree-path")).unwrap(),
             first_cwd
+        );
+        let environment = core
+            .project_actions
+            .environments()
+            .get(&first)
+            .unwrap()
+            .expect("the worktree has its own environment");
+        assert_eq!(environment.ports.len(), 10);
+        assert_eq!(
+            std::fs::read_to_string(first.join("setup-port")).unwrap(),
+            environment.ports[0].to_string()
         );
         // Reusing this checkout must not execute setup a second time.
         std::fs::remove_file(first.join("setup-marker")).unwrap();

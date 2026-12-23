@@ -230,6 +230,8 @@ pub const LIST_PROJECT_ACTIONS: &str = "ListProjectActions";
 pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
 pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
 pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
+pub const SET_PROJECT_ENVIRONMENT: &str = "SetProjectEnvironment";
+pub const GET_WORKTREE_ENVIRONMENT: &str = "GetWorktreeEnvironment";
 // Terminals (ControlRpc, relay-forwardable; SubscribeTerminal streams).
 pub const LIST_TERMINALS: &str = "ListTerminals";
 pub const OPEN_TERMINAL: &str = "OpenTerminal";

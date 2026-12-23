@@ -75,6 +75,7 @@ impl Host {
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, exe);
         environment(&mut cmd);
+        cmd.envs(crate::checkout_env::for_directory(cwd));
         cmd.args(args(mode))
             .current_dir(cwd)
             .stdin(Stdio::piped())

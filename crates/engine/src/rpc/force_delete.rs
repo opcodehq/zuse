@@ -1,12 +1,31 @@
 use super::*;
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
+use zuse_protocol::WorktreeTeardown;
 
 impl EngineRpc {
-    pub(super) async fn force_delete_chat(&self, chat_id: &str) -> Result<(), RpcError> {
+    /// Returns how the project's teardown action went, when one ran.
+    pub(super) async fn force_delete_chat(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<WorktreeTeardown>, RpcError> {
         // Once admitted, finish even if the renderer disconnects.
         let this = self.clone();
         let chat_id = chat_id.to_owned();
-        tokio::spawn(async move { this.force_delete_chat_inner(&chat_id).await })
+        tokio::spawn(async move {
+            let teardown = this
+                .teardown_before_removal(&chat_id, Removal::Delete)
+                .await;
+            let worktree = this.workspace.chat(&chat_id).ok().flatten();
+            this.force_delete_chat_inner(&chat_id).await?;
+            // A folder that stayed belongs to another chat or to the user.
+            if let Some(cwd) = worktree.and_then(|chat| chat.cwd)
+                && !Path::new(&cwd).exists()
+            {
+                this.release_worktree(cwd.into(), Removal::Delete, None)
+                    .await;
+            }
+            Ok(teardown)
+        })
             .await
             .map_err(|error| RpcError::Failed(format!("Delete interrupted: {error}")))?
     }
@@ -23,24 +42,7 @@ impl EngineRpc {
                 "Delete must run on the session’s owning computer.".into(),
             ));
         }
-        let mut family = HashSet::from([chat.id.clone()]);
-        loop {
-            let before = family.len();
-            for row in &chats {
-                if row.device_id == chat.device_id
-                    && (row
-                        .parent_chat_id
-                        .as_ref()
-                        .is_some_and(|id| family.contains(id))
-                        || row.thread_id.as_ref().is_some_and(|id| family.contains(id)))
-                {
-                    family.insert(row.id.clone());
-                }
-            }
-            if before == family.len() {
-                break;
-            }
-        }
+        let family = chat_family(&chats, chat);
         for id in &family {
             self.sessions.end_for_archive(id).await.map_err(failed)?;
         }

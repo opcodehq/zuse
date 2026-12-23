@@ -377,6 +377,7 @@ pub(super) async fn start(
     let profile = harness.profile.clone();
     let command_host = harness.command_host.clone();
     let root_id = root.clone();
+    let checkout_variables = zuse_providers::checkout_env::for_directory(&cwd);
     let mode_source = mode.clone();
     let extension_mode = mode.clone();
     let extensions = harness.extensions.scope(
@@ -402,6 +403,7 @@ pub(super) async fn start(
                 );
             }
         }
+        environment.extend(checkout_variables);
         processes.env = Some(environment);
         let native = Arc::new(
             NativeTools::open(NativeOptions {

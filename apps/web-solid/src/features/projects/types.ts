@@ -93,6 +93,7 @@ export interface ProjectAction {
   command: string;
   icon: ProjectActionIcon;
   runOnWorktreeCreate: boolean;
+  runOnWorktreeRemove?: boolean;
 }
 
 export interface ProjectActionDraft {
@@ -100,6 +101,20 @@ export interface ProjectActionDraft {
   command: string;
   icon: ProjectActionIcon;
   runOnWorktreeCreate: boolean;
+  runOnWorktreeRemove?: boolean;
+}
+
+/** What a new worktree of the project gets besides its files. */
+export interface ProjectEnvironment {
+  portCount: number;
+  copyFiles: string[];
+}
+
+export interface ProjectEnvironmentSettings {
+  environment: ProjectEnvironment;
+  /** Saved on this computer, and so used instead of zuse.json. */
+  saved: boolean;
+  inProjectFile: boolean;
 }
 
 export interface ProjectActionsSnapshot {
@@ -107,18 +122,44 @@ export interface ProjectActionsSnapshot {
   actions: ProjectAction[];
   importableActions: ProjectActionDraft[];
   projectFileIssue: string | null;
+  /** Absent from hosts that predate worktree environments. */
+  environment?: ProjectEnvironmentSettings;
 }
 
 export interface TerminalSession {
   id: string;
   cwd: string;
   shell: string;
+  title?: string;
 }
 
 export interface ProjectActionRun {
   actionId: string;
   actionName: string;
   terminal: TerminalSession;
+}
+
+/** What CreateWorktree reports about the project's setup action. */
+export interface WorktreeSetup {
+  setupAction?: ProjectActionRun | null;
+  setupError?: string | null;
+}
+
+/** How a worktree's teardown action ended. */
+export interface WorktreeTeardown {
+  actionName: string;
+  error?: string;
+  terminalId?: string;
+}
+
+export interface WorktreeEnvironment {
+  name: string;
+  path: string;
+  /** Empty once the worktree is removed. */
+  ports: number[];
+  variables: { name: string; value: string }[];
+  files: { path: string; skipped?: string }[];
+  teardown?: WorktreeTeardown;
 }
 
 export interface FileArchiveStatus {

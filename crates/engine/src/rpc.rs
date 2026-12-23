@@ -76,6 +76,8 @@ mod visuals;
 mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
+mod worktree_environment;
+use worktree_environment::{Removal, chat_family};
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -5762,8 +5764,8 @@ impl EngineRpc {
                     self.confirm_cloud_workspace(workspace_id).await?;
                 }
                 if let MutateParams::ForceDeleteChat { chat_id } = &p {
-                    self.force_delete_chat(chat_id).await?;
-                    return RpcReply::value(&serde_json::json!({"ok":true}));
+                    let teardown = self.force_delete_chat(chat_id).await?;
+                    return RpcReply::value(&serde_json::json!({"ok":true,"teardown":teardown}));
                 }
                 let sidebar_pins = matches!(
                     &p,
@@ -7059,6 +7061,29 @@ impl EngineRpc {
                     setup_action: None,
                     setup_error: None,
                 };
+                let environment = if created {
+                    let prepared = self
+                        .project_actions
+                        .prepare_worktree(
+                            std::path::Path::new(&p.repo_path),
+                            std::path::Path::new(&outcome.worktree.path),
+                        )
+                        .await;
+                    match prepared {
+                        Ok(environment) => Some(environment),
+                        Err(err) => {
+                            tracing::warn!(
+                                worktree = %outcome.worktree.path,
+                                error = %err,
+                                "worktree environment not prepared"
+                            );
+                            outcome.setup_error = Some(err.to_string());
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 if let Some((space, project_root)) = setup_space.filter(|_| created) {
                     match self
                         .project_actions
@@ -7072,6 +7097,7 @@ impl EngineRpc {
                                 &action,
                                 &project_root,
                                 &worktree_root,
+                                environment.as_ref(),
                                 80,
                                 24,
                             ) {
@@ -7102,6 +7128,24 @@ impl EngineRpc {
             }
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
+                let worktree = std::path::PathBuf::from(&p.worktree_path);
+                let action = self
+                    .project_actions
+                    .teardown_action(std::path::Path::new(&p.repo_path))
+                    .filter(|_| worktree.exists());
+                let teardown = match action {
+                    Some(action) => Some(
+                        crate::project_actions::run_project_teardown(
+                            &self.terminals,
+                            &action,
+                            std::path::Path::new(&p.repo_path),
+                            &worktree,
+                            "",
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
                 self.repos
                     .delete_worktree(
                         std::path::Path::new(&p.repo_path),
@@ -7109,7 +7153,8 @@ impl EngineRpc {
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
+                self.release_worktree(worktree, Removal::Delete, None).await;
+                RpcReply::value(&serde_json::json!({ "ok": true, "teardown": teardown }))
             }
             methods::CHECK_CHAT_DIRECTORY => {
                 let p: ChatParams = parse_params(params)?;
@@ -7172,6 +7217,7 @@ impl EngineRpc {
                             .restore(&mut record)
                             .await
                             .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        self.ensure_chat_environment(&p.chat_id).await;
                     } else {
                         let space = chat
                             .space_id
@@ -7187,6 +7233,11 @@ impl EngineRpc {
                                     .restore_worktree(repo, cwd, chat.branch.as_deref())
                                     .await
                                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                                if let Err(error) =
+                                    self.project_actions.prepare_worktree(repo, cwd).await
+                                {
+                                    tracing::warn!(%error, "worktree environment not prepared");
+                                }
                                 true
                             } else {
                                 false
@@ -7246,6 +7297,8 @@ impl EngineRpc {
                 .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&snapshot)
             }
+            methods::SET_PROJECT_ENVIRONMENT => self.set_project_environment(params).await,
+            methods::GET_WORKTREE_ENVIRONMENT => self.get_worktree_environment(params).await,
             methods::RUN_PROJECT_ACTION => {
                 let p: RunProjectActionParams = parse_params(params)?;
                 let space = self.local_project_action_space(&p.space_id)?;
@@ -8273,7 +8326,26 @@ impl EngineRpc {
             .map(|chat| chat.thread_id().to_owned())
             .unwrap_or_else(|| chat_id.to_owned());
         tokio::spawn(async move {
-            let result = this.archive_chat_inner(&chat, archived).await;
+            let teardown = if archived {
+                this.teardown_before_removal(&chat, Removal::Archive).await
+            } else {
+                None
+            };
+            let mut result = this.archive_chat_inner(&chat, archived).await;
+            match &mut result {
+                Ok(outcome) if archived => {
+                    if outcome.storage_reclaimed
+                        && let Ok(Some(row)) = this.workspace.chat(&chat)
+                        && let Some(cwd) = row.cwd
+                    {
+                        this.release_worktree(cwd.into(), Removal::Archive, teardown.clone())
+                            .await;
+                    }
+                    outcome.teardown = teardown;
+                }
+                Ok(_) => this.ensure_chat_environment(&chat).await,
+                Err(_) => {}
+            }
             // Retained main/shared folders have no checkpoint phase write, but
             // their viewers must still refresh read-only state after the flag changes.
             if result.is_ok() {
@@ -8365,27 +8437,7 @@ impl EngineRpc {
             return Ok(outcome);
         }
         let chats = self.workspace.read_chats().map_err(failed)?;
-        let mut family = std::collections::HashSet::from([chat_id.to_owned()]);
-        loop {
-            let before = family.len();
-            for child in &chats {
-                if child.device_id == chat.device_id
-                    && (child
-                        .parent_chat_id
-                        .as_ref()
-                        .is_some_and(|parent| family.contains(parent))
-                        || child
-                            .thread_id
-                            .as_ref()
-                            .is_some_and(|thread| family.contains(thread)))
-                {
-                    family.insert(child.id.clone());
-                }
-            }
-            if family.len() == before {
-                break;
-            }
-        }
+        let family = chat_family(&chats, &chat);
         for id in &family {
             self.sessions.end_for_archive(id).await.map_err(failed)?;
         }
@@ -8419,6 +8471,7 @@ impl EngineRpc {
                     checkpoint: Some(record.checkpoint),
                     changed_paths: record.changed_paths,
                     notice: None,
+                    teardown: None,
                 });
             }
         }

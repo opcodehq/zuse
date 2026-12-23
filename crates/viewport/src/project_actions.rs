@@ -35,6 +35,7 @@ struct Editor {
     command: Entity<input::TextInput>,
     icon: ProjectActionIcon,
     setup: bool,
+    teardown: bool,
     confirm_delete: bool,
 }
 #[derive(Default)]
@@ -147,6 +148,7 @@ impl WorkspaceView {
             command: String::new(),
             icon: ProjectActionIcon::Play,
             run_on_worktree_create: false,
+            run_on_worktree_remove: false,
         });
         let name = cx.new(|cx| input::TextInput::new("Action name", window, cx));
         let command = cx.new(|cx| input::TextInput::multiline("Shell command", window, cx));
@@ -160,6 +162,7 @@ impl WorkspaceView {
             command,
             icon: draft.icon,
             setup: draft.run_on_worktree_create,
+            teardown: draft.run_on_worktree_remove,
             confirm_delete: false,
         });
         self.project_actions.error = None;
@@ -210,7 +213,8 @@ impl WorkspaceView {
                     name,
                     command,
                     icon: editor.icon,
-                    run_on_worktree_create: editor.setup
+                    run_on_worktree_create: editor.setup,
+                    run_on_worktree_remove: editor.teardown && !editor.setup
                 });
                 methods::UPSERT_PROJECT_ACTION
             }
@@ -475,6 +479,8 @@ impl WorkspaceView {
                                                                     icon: edit.icon,
                                                                     run_on_worktree_create: edit
                                                                         .run_on_worktree_create,
+                                                                    run_on_worktree_remove: edit
+                                                                        .run_on_worktree_remove,
                                                                 }),
                                                                 Some(edit.id.clone()),
                                                                 window,

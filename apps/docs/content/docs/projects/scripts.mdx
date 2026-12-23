@@ -13,7 +13,7 @@ next: /projects/repository-settings
 lastVerified: "2026-11-27"
 ---
 
-Project actions are saved commands for a project: start the dev server, run the tests, lint, build. You run them from a chat, and each run opens in its own terminal tab in that chat's checkout. One action can also prepare every new worktree.
+Project actions are saved commands for a project: start the dev server, run the tests, lint, build. You run them from a chat, and each run opens in its own terminal tab in that chat's checkout. One action can also prepare every new worktree, and another can clean up before a worktree is removed.
 
 ## Where actions live
 
@@ -27,7 +27,7 @@ Actions run on the computer that owns the chat's project. When you manage a proj
 2. Open the environment summary from the list button in the chat's titlebar (**Toggle environment summary**) and expand **Actions**.
 3. Choose **Add action**.
 4. Fill in **Name**, **Command**, and **Icon** (Play, Test, Lint, Configure, Build, or Debug).
-5. Turn on **Run automatically on worktree creation** if this is the project's setup command.
+5. Turn on **Run automatically on worktree creation** if this is the project's setup command, or **Run automatically on worktree removal** if it is the teardown command.
 6. Choose **Save action**.
 
 The section header shows how many actions the project has. In the browser app, the same list appears as **Project actions**, with **Run**, **Edit**, and **Add action**.
@@ -52,6 +52,12 @@ Every run receives:
 | --- | --- |
 | `ZUSE_PROJECT_ROOT` | The project folder |
 | `ZUSE_WORKTREE_PATH` | The checkout the action runs in. Set when that checkout is not the project folder, and always for the setup action |
+| `ZUSE_WORKTREE_NAME` | The worktree's folder name, such as `calm-otter` |
+| `ZUSE_PORT` | The first port reserved for this worktree |
+| `ZUSE_PORT_1`, `ZUSE_PORT_2`, … | The ports after it, one variable for each |
+| `ZUSE_PORT_COUNT` | How many ports are reserved |
+
+The last four are set in worktrees Zuse created, not in the project folder. The same variables are set in terminals you open in a worktree and in the agent's own processes, so a command works the same wherever it runs. `ZUSE_PORT` variables are left out when a project reserves no ports.
 
 Use these instead of assuming a fixed folder layout, especially when you have a [custom worktree location](/projects/worktrees#where-worktrees-live).
 
@@ -77,7 +83,40 @@ Setup runs in a terminal, so treat it as a repeatable bootstrap rather than a on
 
 When preparation needs several steps or platform checks, point the action at a script in the repository, such as `./scripts/setup-worktree.sh`. It can be tested outside Zuse and reviewed with the rest of the codebase.
 
-Ignored local files, such as `.env`, are not copied into new worktrees. If a worktree needs them, have your setup script create or copy them, for example from `$ZUSE_PROJECT_ROOT`.
+The setup terminal starts with the worktree's ports and a line for each file that was copied or skipped.
+
+## Give each worktree its own ports
+
+Each new worktree reserves 10 ports that no other Zuse worktree on the computer uses, so two chats can run the same development server at the same time. A worktree keeps its ports until it is archived or deleted, including after Zuse restarts. Point your commands at the variables:
+
+```bash
+bun run dev --port "${ZUSE_PORT:-3000}"
+```
+
+Ports come from 20000 to 29999. Zuse skips a port that something is already listening on when it reserves them. It does not stop other programs from using a reserved port later.
+
+To change how many ports a project reserves, expand **Actions** in the environment summary and choose **Worktree environment**. Use a number from 0 to 50. The change applies to new worktrees.
+
+To see a worktree's ports and variables, expand **Environment** in the same summary. Each value has a copy button.
+
+## Copy local files into new worktrees
+
+A new worktree has only the files Git tracks. To bring ignored files such as `.env` along, list them under **Files to copy** in **Worktree environment**, one path per line. Zuse copies them from the project folder before setup runs.
+
+- Paths are relative to the project folder and name single files, not folders or patterns.
+- A file is copied only if Git ignores it in the worktree, so a copy cannot be committed by accident.
+- A link that leads outside the project folder is skipped, and so is a file the worktree already has.
+- Up to 50 files, 5 MB each and 20 MB in total.
+
+A skipped file does not stop the worktree. The reason is shown above the setup output and under **Environment**.
+
+## Clean up before a worktree is removed
+
+One action per project can have **Run automatically on worktree removal** turned on. Use it to stop containers or drop a database that belongs to the worktree. Zuse runs it in the worktree when you archive or delete the chat, before the files are removed. It has the same variables as setup.
+
+Teardown has two minutes to finish, then Zuse stops it. If it fails or is stopped, Zuse shows a notice and still archives or deletes the chat. The output of an archived chat's teardown stays in its terminal panel, in a tab named `<action name> (teardown)`, for about 30 minutes.
+
+Make it safe to run twice: if an archive cannot finish and you try again, teardown runs again. It does not run while another active chat uses the same worktree.
 
 ## Diagnose a failed setup
 
