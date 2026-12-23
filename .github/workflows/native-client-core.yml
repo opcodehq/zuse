@@ -113,6 +113,19 @@ jobs:
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-android-all-15-12650502-i7
+      # Asked for here, with patience, so that a refusal is a failed download and not twenty failed
+      # tests (run 51432406607: "Failed to fetch maven artifact" in every view model test).
+      - name: The test runtime, unless the cache had it
+        run: |
+          version=15-robolectric-12650502-i7
+          dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$version"
+          mkdir -p "$dir"
+          for kind in pom jar; do
+            file="android-all-instrumented-$version.$kind"
+            [ -s "$dir/$file" ] || curl --fail --silent --show-error --location \
+              --retry 8 --retry-all-errors --retry-delay 45 --output "$dir/$file" \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$file"
+          done
       - name: Android core, view model and sender suite tests, and the app itself
         working-directory: apps/android
         shell: bash
