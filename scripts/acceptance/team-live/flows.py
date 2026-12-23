@@ -57,6 +57,7 @@ FLOWS = {
     19: "flow_19_model_stops_responding",
     20: "flow_20_image_on_text_only_model",
     21: "flow_21_connection_drops_mid_turn",
+    22: "flow_22_runtime_killed_as_chat_starts",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.
@@ -65,14 +66,11 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 130, "9": 130, "15-disk": 170, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
+SECONDS = {"8": 130, "9": 130, "15-disk": 45, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
-KNOWN_FAILURES = {
-    f"15{DISK_SLEEP}": ("the sleeping Intern opens with its question card still waiting",
-                "internal-docs/reliability/cloud-intern-parity.md, ZAP-52"),
-}
+KNOWN_FAILURES: dict[str, tuple[str, str]] = {}
 PASSED = "DESKTOP RELEASE GATE PASSED"
 SKIPPED = "DESKTOP RELEASE GATE SKIPPED"
 KNOWN = "DESKTOP RELEASE GATE KNOWN FAILURE"
@@ -347,6 +345,9 @@ def gate_environment(target):
         "PATH": f"{harness}:{os.environ['PATH']}",
         "NO_PROXY": "127.0.0.1", "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
         "DO_NOT_TRACK": "1",
+        # A failed flow keeps what it stood on, at the moment it fails.
+        "ZUSE_GATE_EVIDENCE_DIR": str(STATE / "evidence"),
+        "ZUSE_GATE_EVIDENCE_HOOK": str(HERE / "evidence.py"),
         # As cargo runs a test.
         "CARGO_MANIFEST_DIR": str(UI),
     }
@@ -366,6 +367,19 @@ def keep_runtime_logs(done):
                 pass
         if finished:
             return
+
+
+# What a runtime logs when, starting, it stops the agents in the slice its
+# host keeps them in. A stack's computers share one host: there, that is one
+# computer stopping every other computer's agents (2026-12-23: flows 6, 13
+# and 15 lost an Intern's question, or the reply to its answer, to this).
+SWEPT = "stopped agent work a previous runtime left running"
+
+
+def swept():
+    """The computers of this stack that stopped agents outside themselves."""
+    return {log.stem for log in (STATE / "runtime-logs").glob("*.log")
+            if SWEPT in log.read_text(errors="replace")}
 
 
 def test_of(flow):
@@ -441,9 +455,16 @@ def run_here(flows, args, timings):
                 print(target.read_text())
                 return None
             env = gate_environment(target)
+            known = swept()
             for flow in group:
                 result, seconds, log = run_flow(binary, flow, env, args.attempts)
                 rows.append((flow, test_of(flow), result, seconds, detail(result, log)))
+                # Whatever the flow saw, some other flow's agent was stopped.
+                if crossed := swept() - known:
+                    known |= crossed
+                    rows[-1] = (flow, test_of(flow), "failed", seconds,
+                                f"a computer started here stopped the other computers' agents: {SWEPT!r} in "
+                                f"runtime-logs/{sorted(crossed)[0]}.log")
         finally:
             if args.keep and group[-1] == flows[-1]:
                 print(f"The stack is still running (launcher pid {stack.pid}); state in {STATE}")

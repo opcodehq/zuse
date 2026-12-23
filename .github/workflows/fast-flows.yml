@@ -104,6 +104,7 @@ jobs:
           path: |
             .context/fast-flows/**/*.log
             .context/fast-flows/**/launch.out
+            .context/fast-flows/**/evidence/*.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Record source fingerprints for the build cache

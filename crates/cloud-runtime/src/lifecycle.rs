@@ -57,6 +57,68 @@ pub fn reopen_conversations(
     }
     Ok(opened)
 }
+/// The computer lost the rows of a conversation it already serves: it was
+/// killed before they reached its disk.
+pub fn history_missing(core: &EngineCore, boot: &CloudRuntimeBootstrap) -> Result<bool> {
+    Ok(core.workspace.chat(&boot.chat_id)?.is_none()
+        || core.workspace.chat(&boot.initial_session_id)?.is_none())
+}
+/// Put a lost conversation back under its own ids, so the computer starts and
+/// the chat goes on. A transcript that survived shows again; an empty one says
+/// what happened, without claiming a loss: its first message may still wait on
+/// the server. Refusing to start instead left the computer down for good
+/// (KILL-13).
+pub async fn restore_lost_history(
+    core: &EngineCore,
+    boot: &CloudRuntimeBootstrap,
+    checkout: &std::path::Path,
+    config: serde_json::Value,
+) -> Result<()> {
+    use zuse_protocol::methods;
+    use zuse_rpc::RpcService as _;
+    tracing::error!(
+        workspace = %boot.workspace_id,
+        chat = %boot.chat_id,
+        "runtime_retained_history_missing: the chat was not on disk; restoring it"
+    );
+    let service = core.rpc_service();
+    if core.workspace.chat(&boot.chat_id)?.is_none() {
+        service
+            .handle(
+                methods::MUTATE,
+                serde_json::json!({"op":"createChat","chatId":boot.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":config}),
+            )
+            .await?;
+    }
+    if core.workspace.chat(&boot.initial_session_id)?.is_none() {
+        service
+            .handle(
+                methods::CREATE_THREAD_SESSION,
+                serde_json::json!({"chatId":boot.initial_session_id,"threadId":boot.chat_id}),
+            )
+            .await?;
+    }
+    let handle = core.chat_runtime.reopen(&boot.initial_session_id)?;
+    if handle.doc().read_entries()?.is_empty() {
+        let id = format!("{}-history-lost", boot.initial_session_id);
+        handle.doc().push_message(&zuse_doc::SessionMessageEntry {
+            parts: vec![zuse_doc::MessagePart::Error {
+                id: format!("{id}-note"),
+                message: "This computer stopped before it saved this chat. Anything already said here may be missing; a message still on its way arrives as usual. The computer's files are kept.".into(),
+            }],
+            id,
+            role: zuse_doc::MessageRole::Assistant,
+            created_at: crate::now_ms(),
+            device_id: core.device_id.clone(),
+            status: Some(zuse_doc::MessageStatus::Aborted),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        core.chat_runtime.flush(&handle)?;
+    }
+    core.workspace.flush_checked()?;
+    Ok(())
+}
 pub struct Shutdown {
     directive: Directive,
     handles: Vec<Arc<ChatDocHandle>>,
@@ -72,6 +134,12 @@ pub fn hold(
             && directive.phase == "quiescing",
         "runtime_lifecycle_directive_invalid"
     );
+    // Recreating, updating and archiving all continue on a new generation,
+    // which no turn may cross. Its question ends here, while this generation
+    // can still report it, and never on the next one.
+    if directive.full_shutdown || directive.action == Action::Archive {
+        core.chat_runtime.end_questions_for_replacement()?;
+    }
     core.chat_runtime.pause_all();
     let mut handles = Vec::new();
     for id in family(core, boot)? {
