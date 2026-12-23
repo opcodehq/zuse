@@ -134,3 +134,26 @@ async fn a_refusal_carries_the_reference_of_its_row() {
     assert_eq!(rows[0].detail["cause"], error.code);
     f.close().await;
 }
+
+/// A turn the computer started itself is accepted like any message: its
+/// timeline begins with that, once, however often the computer tells.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_turn_the_computer_started_itself_is_on_the_timeline_as_accepted() {
+    let f = idle().await;
+    let message = "automation-message:timeline";
+    let turn: crate::runtime::messages::SelfStarted = serde_json::from_value(json!({
+        "commandId":"automation-command:timeline","sessionId":"automation-chat","messageId":message,
+        "automationId":"automation-1","text":"Sweep the inbox","fingerprint":"self-started",
+        "storageIncarnationId":DISK}))
+    .unwrap();
+    for at in [1, 2] {
+        f.control
+            .self_started_turn(WS, "runtime-fixture", &turn, f.now + at)
+            .await
+            .unwrap();
+    }
+    let rows = timeline(&f, message).await;
+    assert_eq!(events(&rows), [("accepted", None)]);
+    f.close().await;
+}
