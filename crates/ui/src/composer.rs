@@ -11007,20 +11007,20 @@ impl Composer {
         // held, and what it needs from the computer (the chat's confirmed
         // access, its references support) is checked again when it goes.
         let offline = state.computer_offline();
+        // A cloud computer's, connected or not (asleep, still starting).
+        let cloud = state.cloud_target(cx).is_some();
         Target::Engine {
             new: chat.is_none(),
             archived: state.selected_chat_row().is_some_and(|chat| chat.archived),
             // A cloud Intern's send goes to the server carrying its run
             // selection (model, reasoning, access) from the picks shown; it
             // never waits on its computer confirming the chat's saved choices.
-            access_unconfirmed: !offline
-                && engine.and_then(|engine| engine.cloud_target()).is_none()
-                && self.permission_blocked(cx),
+            access_unconfirmed: !offline && !cloud && self.permission_blocked(cx),
             references: offline || self.reference_delivery_supported(cx),
             connected: engine.is_some() && !offline,
             queues: queues(capabilities::MESSAGE_QUEUE_V1),
             queues_files: queues(capabilities::MESSAGE_QUEUE_ATTACHMENTS_V1),
-            cloud: engine.is_some_and(|engine| engine.cloud_target().is_some()),
+            cloud,
         }
     }
 
