@@ -52,6 +52,7 @@ export interface Refusal {
   reason: string;
   code: string;
   reference?: string;
+  missing?: string[];
   hint?: string;
 }
 export interface Records {

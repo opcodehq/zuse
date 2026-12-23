@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CODES } from "./codes";
 import { actOf, applyPick, codeWords, contentOf, heldKind, heldLabel, notice, onItsWay, queuedRecords, readReceipt, readRecords, readRefusal, referenceOf, refusalWords, submitOf, type Verb } from "./contract";
@@ -73,9 +73,7 @@ test("a pick changes only what was picked", () => {
 });
 
 test("a message's reference is the one the server and the computer compute", async () => {
-  // crates/message-trace/fixtures/references.json, also read from there once that crate is in this tree.
-  const vectors = [["m-1", "MHGV8WPB"], ["turn:workspace_52ded5c0a5b14eae8e68ac1033280f7f", "D9Y341TC"], ["0193e2a4-7b1c-7d3e-9f00-5a6b7c8d9e0f", "S1WYFADV"], ["", "WERC8GMR"], ["héllo ✓", "ASBWVVWA"]];
-  const shared = new URL("../../../../../../crates/message-trace/fixtures/references.json", import.meta.url);
-  if (existsSync(shared)) for (const { messageId, ref } of JSON.parse(readFileSync(shared, "utf8")) as { messageId: string; ref: string }[]) vectors.push([messageId, ref]);
-  for (const [messageId, ref] of vectors) assert.equal(await referenceOf(messageId!), ref);
+  const vectors = JSON.parse(readFileSync(new URL("../../../../../../crates/message-trace/fixtures/references.json", import.meta.url), "utf8")) as { messageId: string; ref: string }[];
+  assert.ok(vectors.length > 0);
+  for (const { messageId, ref } of vectors) assert.equal(await referenceOf(messageId), ref);
 });
