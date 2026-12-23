@@ -118,7 +118,14 @@ class CloudMessageTests {
             words += refusal.words
         }
         // Each reason has its own sentence; one this app doesn't know has the general one.
-        assertEquals(fixture("refusals").size, words.size)
+        // (A key may name its case after a `/`: the reason is the part before it.)
+        assertEquals(fixture("refusals").keys.map { it.substringBefore('/') }.toSet().size, words.size)
+        // Where the code says more than the reason, the person reads the code's sentence.
+        val old = fixture("refusals").getValue("conversation-unavailable/too-old-to-bring-back").field("body")
+        assertTrue(
+            OutboxRow("m", "w", "s", "{}", "Hi", refusal = OutboxRow.Refusal(old.text("reason")!!, old.text("code")!!)).detail
+                .startsWith("This computer is too old to bring back. Create a new computer to continue. (cloud_computer_recreate_required)")
+        )
         assertTrue("The cloud refused this message" in words)
     }
 
@@ -188,7 +195,9 @@ class CloudMessageTests {
         assertFalse(bare.onItsWay)
         assertEquals("", bare.text)
         assertNull(MessageRecord.parse(json("""{"state":"accepted"}""")))
-        assertEquals(MessageRecord.Wait.Turn, held("solar-flare").wait)
+        // A held reason or an origin nobody here knows is a record like any other.
+        assertTrue(held("solar-flare").onItsWay)
+        assertEquals("moon-base", record("origin" to "moon-base".json()).origin)
         val empty = CloudRecords.parse(json("{}"))
         assertTrue(empty.records.isEmpty() && !empty.more)
         assertNull(empty.revision)
@@ -201,9 +210,9 @@ class CloudMessageTests {
 
     @Test
     fun `what a message waits for decides where it shows`() {
-        assertTrue(held("computer-asleep").onItsWay && held("computer-updating").onItsWay)
-        assertEquals(MessageRecord.Wait.Turn, held("turn-running").wait)
-        assertEquals(MessageRecord.Wait.Person, held("plan-or-credits-needed").wait)
+        // Where the server placed it, never what holds it: about to run shows as on its way, queued doesn't.
+        assertTrue(held("computer-asleep").onItsWay && held("turn-running").onItsWay)
+        assertFalse(record("state" to "held".json(), "heldReason" to "computer-asleep".json(), "intent" to "queue".json()).onItsWay)
         assertNotNull(held("plan-or-credits-needed").waitText)
         assertNull(held("turn-running").waitText)
         assertTrue(record("state" to "accepted".json()).onItsWay)

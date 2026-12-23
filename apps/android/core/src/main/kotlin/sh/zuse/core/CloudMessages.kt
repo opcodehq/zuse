@@ -153,7 +153,11 @@ object CloudMessages {
     /** A refusal is a 4xx that says `reason` and `code`. Nothing else is one. */
     fun refusal(status: Int, body: String): Refusal? {
         val value = parsed(body)?.takeIf { status in 400..499 } ?: return null
-        return Refusal(value.text("reason") ?: return null, value.text("code") ?: return null)
+        return Refusal(
+            value.text("reason") ?: return null,
+            value.text("code") ?: return null,
+            value.array("missing").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+        )
     }
 }
 
@@ -201,40 +205,9 @@ data class MessageRecord(
         }
     }
 
-    /** What an accepted message waits for. None of it is ever a refusal. */
-    enum class Wait {
-        /** Its computer: nothing to show but the thinking indicator. */
-        Computer,
-        /** The turn before it. */
-        Turn,
-        Person,
-    }
-
-    val wait: Wait?
-        get() =
-            when (state) {
-                State.Accepted -> Wait.Computer
-                State.Held ->
-                    when (heldReason) {
-                        "computer-asleep",
-                        "computer-waking",
-                        "computer-updating",
-                        "agent-updating",
-                        "computer-restarting",
-                        "computer-recreating",
-                        "computer-starting",
-                        "moving-to-another-computer" -> Wait.Computer
-                        "computer-needs-attention",
-                        "plan-or-credits-needed",
-                        "sender-access-changed" -> Wait.Person
-                        else -> Wait.Turn
-                    }
-                else -> null
-            }
-
-    /** Sent, and on its way into the transcript. */
+    /** Sent, and on its way into the transcript: about to run, whatever it still waits for, or running. */
     val onItsWay: Boolean
-        get() = wait == Wait.Computer || state == State.Delivered || state == State.Started
+        get() = state == State.Accepted || (state == State.Held && !queued) || state == State.Delivered || state == State.Started
 
     /** What to say when it waits for a person. */
     val waitText: String?
@@ -285,6 +258,8 @@ data class MessageRecord(
                 attachments =
                     input.array("computerFiles").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.map { obj("path" to it.json(), "name" to it.substringAfterLast('/').json()) } +
                         input.array("attachments").map { obj("asset" to it, "name" to it.text("originalName").orEmpty().json()) },
+                origin = value.text("origin"),
+                queued = value.text("intent") == "queue",
             )
         }
     }
@@ -316,6 +291,8 @@ data class CloudRecords(
     /** There is more: read again from [revision]. */
     val more: Boolean,
     val settings: CloudSettings?,
+    /** The conversation's queue is paused, which every read says anew. */
+    val paused: Boolean = false,
 ) {
     companion object {
         fun parse(page: JsonElement): CloudRecords =
@@ -324,6 +301,7 @@ data class CloudRecords(
                 page.long("revision"),
                 page.flag("more"),
                 CloudSettings.parse(page.field("settings")),
+                page.field("paused") is JsonObject,
             )
     }
 }
@@ -334,6 +312,7 @@ data class CloudConversation(
     val settings: CloudSettings? = null,
     /** Where the next read carries on from. */
     val revision: Long? = null,
+    val paused: Boolean = false,
 ) {
     /** This, brought up to date by a later read. A finished message nobody has to deal with goes. */
     fun merged(page: CloudRecords): CloudConversation {
@@ -344,17 +323,19 @@ data class CloudConversation(
             all.filter { it.noticeOpen || it.state !in listOf(MessageRecord.State.Finished, MessageRecord.State.Cancelled) },
             page.settings?.takeIf { it.revision >= (settings?.revision ?: -1) } ?: settings,
             page.revision ?: revision,
+            // A read that names no revision said nothing at all.
+            if (page.revision == null) paused else page.paused,
         )
     }
 
     fun has(messageId: String): Boolean = records.any { it.messageId == messageId }
 
-    /** The messages waiting for the turn before them, or for a person. */
+    /** The messages the server placed in the queue. One about to run has no row, whatever it waits for. */
     val queue: MessageQueue
         get() {
             val waiting =
                 records
-                    .filter { it.state == MessageRecord.State.Held && it.wait != MessageRecord.Wait.Computer }
+                    .filter { it.state == MessageRecord.State.Held && it.queued }
                     .sortedWith(compareBy({ it.position ?: Long.MAX_VALUE }, { it.acceptedAt }))
             return MessageQueue(
                 waiting.map {
@@ -363,13 +344,14 @@ data class CloudConversation(
                         it.messageId,
                         it.text,
                         it.files,
-                        it.heldReason == "being-edited",
+                        // A released app rewriting it holds nobody here back: an act on it wins.
+                        false,
                         it.revision,
                         it.waitText?.let { _ -> it.detail },
                         it.attachments,
                     )
                 },
-                waiting.any { it.heldReason == "paused-by-person" },
+                paused,
             )
         }
 

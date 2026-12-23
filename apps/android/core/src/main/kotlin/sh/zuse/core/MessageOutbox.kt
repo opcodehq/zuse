@@ -40,7 +40,7 @@ data class OutboxRow(
     val detail: String
         get() =
             if (refusal?.reason == SENT) "Reference: ${CloudMessages.reference(messageId)}"
-            else MessageCodes.text(refusal?.let { if (it.reason in MessageCodes.texts) it.reason else it.code } ?: "no-answer", messageId)
+            else MessageCodes.text(refusal?.let { if (it.code !in MessageCodes.texts && it.reason in MessageCodes.texts) it.reason else it.code } ?: "no-answer", messageId)
 
     companion object {
         /** Not a refusal of the server's: the person took it back after it had started, and it stands. */
@@ -173,6 +173,7 @@ class MessageOutbox(
     private suspend fun giveBack(conversation: String, row: OutboxRow, refusal: CloudMessages.Refusal?) {
         var given = false
         var discarded = false
+        var back = row.attachments
         val saved =
             store.update(conversation) { held ->
                 val kept = held.outbox.firstOrNull { it.messageId == row.messageId && it.refusal == null }
@@ -182,6 +183,9 @@ class MessageOutbox(
                 discarded = refusal == null && kept.cancelling && kept.discard
                 if (discarded) return@update held.copy(outbox = held.outbox - kept)
                 val typed = held.draft.trim()
+                // A file the server says it no longer has is gone for good: it is not sent again.
+                val gone = refusal?.missing.orEmpty()
+                back = row.attachments.filterNot { (it as? JsonObject)?.get("asset")?.text("assetId") in gone }
                 held.copy(
                     outbox =
                         held.outbox.mapNotNull { old ->
@@ -193,12 +197,12 @@ class MessageOutbox(
                         },
                     draft = if (typed.isEmpty()) row.text else if (row.text.isEmpty()) held.draft else row.text + "\n\n" + held.draft,
                     draftRevision = held.draftRevision + 1,
-                    attachments = row.attachments + held.attachments.filterNot { it in row.attachments },
+                    attachments = back + held.attachments.filterNot { it in back },
                 )
             }
         if (!given) return
         log("outbox ${row.messageId} ${if (discarded) "removed" else "given back"} code=${refusal?.code ?: "cancelled"}")
-        changes.tryEmit(if (discarded) OutboxEvent.Changed(conversation, saved) else OutboxEvent.GivenBack(conversation, saved, row))
+        changes.tryEmit(if (discarded) OutboxEvent.Changed(conversation, saved) else OutboxEvent.GivenBack(conversation, saved, row.copy(attachments = back)))
     }
 
     private fun kick(conversation: String) {

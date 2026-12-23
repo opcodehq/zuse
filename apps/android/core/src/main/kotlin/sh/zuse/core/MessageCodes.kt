@@ -36,6 +36,7 @@ object MessageCodes {
             "stalled" to "The agent stopped responding.",
             "harness_crash" to "The agent stopped unexpectedly.",
             "launch_asset_released" to "The files of this message are no longer stored. Send it again with its files.",
+            "cloud_computer_recreate_required" to "This computer is too old to bring back. Create a new computer to continue.",
             "upload-failed" to "A file could not be uploaded.",
             "upload-expired" to "The upload took too long and has to start again.",
             "no-answer" to "The server has not answered yet. Still sending.",
