@@ -56,9 +56,9 @@ impl Detail {
 
 fn word(value: &str) -> bool {
     (1..=128).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'@' | b'-'))
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'@' | b'-')
+        })
 }
 
 /// One event to store. `at_ms` is the caller's clock.
@@ -74,7 +74,14 @@ pub struct Record<'a> {
 
 impl<'a> Record<'a> {
     pub fn new(event: Event, ids: Ids<'a>, at_ms: i64) -> Self {
-        Self { ids, at_ms, event, code: None, duration_ms: None, detail: Detail::new() }
+        Self {
+            ids,
+            at_ms,
+            event,
+            code: None,
+            duration_ms: None,
+            detail: Detail::new(),
+        }
     }
 
     pub fn code(mut self, code: &'a str) -> Self {
@@ -156,7 +163,12 @@ pub async fn record<'e>(executor: impl PgExecutor<'e>, record: &Record<'_>) -> R
 /// missing on a rolled-back schema, a check refuses the row) the caller's
 /// transaction goes on untouched. Returns whether the row was stored.
 pub async fn record_in(transaction: &mut PgConnection, event: &Record<'_>) -> bool {
-    crate::line::emit(event.event, event.ids, event.code, event.duration_ms.and_then(|ms| u64::try_from(ms).ok()));
+    crate::line::emit(
+        event.event,
+        event.ids,
+        event.code,
+        event.duration_ms.and_then(|ms| u64::try_from(ms).ok()),
+    );
     let stored = async {
         let mut savepoint = transaction.begin().await.map_err(Error::Database)?;
         match record(&mut *savepoint, event).await {
@@ -171,13 +183,24 @@ pub async fn record_in(transaction: &mut PgConnection, event: &Record<'_>) -> bo
     match stored {
         Ok(()) => true,
         Err(Error::Invalid(what)) => {
-            tracing::warn!(event = event.event.as_str(), what, "message event not recordable");
+            tracing::warn!(
+                event = event.event.as_str(),
+                what,
+                "message event not recordable"
+            );
             false
         }
         Err(Error::Database(error)) => {
             // The kind of failure only: never the statement or its values.
-            let sqlstate = error.as_database_error().and_then(|error| error.code()).map(|code| code.into_owned());
-            tracing::warn!(event = event.event.as_str(), sqlstate = sqlstate.as_deref().unwrap_or("none"), "message event not stored");
+            let sqlstate = error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .map(|code| code.into_owned());
+            tracing::warn!(
+                event = event.event.as_str(),
+                sqlstate = sqlstate.as_deref().unwrap_or("none"),
+                "message event not stored"
+            );
             false
         }
     }
@@ -206,18 +229,34 @@ pub struct Stored {
 /// Which events to read.
 #[derive(Clone, Copy, Debug)]
 pub enum By<'a> {
-    Message { workspace: &'a str, message: &'a str },
+    Message {
+        workspace: &'a str,
+        message: &'a str,
+    },
     /// What a person read off their screen, as typed.
     Reference(&'a str),
-    Conversation { workspace: &'a str, session: &'a str, from_ms: i64, to_ms: i64 },
-    Workspace { workspace: &'a str, from_ms: i64, to_ms: i64 },
+    Conversation {
+        workspace: &'a str,
+        session: &'a str,
+        from_ms: i64,
+        to_ms: i64,
+    },
+    Workspace {
+        workspace: &'a str,
+        from_ms: i64,
+        to_ms: i64,
+    },
 }
 
 const COLUMNS: &str = "id,workspace_id,session_id,message_id,ref,at,source,event,code,attempt,command_id,duration_ms,detail";
 
 /// Events in the order they were stored, at most `limit` (capped at 5,000).
 /// A reference that is not one reads nothing.
-pub async fn timeline<'e>(executor: impl PgExecutor<'e>, by: By<'_>, limit: i64) -> Result<Vec<Stored>, sqlx::Error> {
+pub async fn timeline<'e>(
+    executor: impl PgExecutor<'e>,
+    by: By<'_>,
+    limit: i64,
+) -> Result<Vec<Stored>, sqlx::Error> {
     let limit = limit.clamp(1, 5_000);
     let rows = match by {
         By::Message { workspace, message } => {
@@ -321,7 +360,9 @@ pub fn classify(event: &str, age_ms: i64, limits: &Limits) -> Option<Kind> {
         return None;
     }
     let (kind, limit) = match event {
-        Event::Delivered | Event::Redelivered | Event::Claimed | Event::RuntimeRestarted => (Kind::NotStarted, limits.unstarted_ms),
+        Event::Delivered | Event::Redelivered | Event::Claimed | Event::RuntimeRestarted => {
+            (Kind::NotStarted, limits.unstarted_ms)
+        }
         Event::Started | Event::Acted => (Kind::RunningTooLong, limits.running_ms),
         _ => (Kind::NotDelivered, limits.undelivered_ms),
     };
@@ -346,7 +387,12 @@ pub struct Stuck {
 /// Messages whose newest event is not a resting place and is too old.
 /// Events the app reports about itself (`submit_sent`, uploads) are not a
 /// message's state and are skipped. Oldest first, at most `limit`.
-pub async fn stuck<'e>(executor: impl PgExecutor<'e>, now_ms: i64, limits: &Limits, limit: i64) -> Result<Vec<Stuck>, sqlx::Error> {
+pub async fn stuck<'e>(
+    executor: impl PgExecutor<'e>,
+    now_ms: i64,
+    limits: &Limits,
+    limit: i64,
+) -> Result<Vec<Stuck>, sqlx::Error> {
     let resting: Vec<&str> = Event::ALL
         .iter()
         .filter(|event| event.rests() && **event != Event::WakeExhausted)
@@ -388,12 +434,19 @@ pub async fn stuck<'e>(executor: impl PgExecutor<'e>, now_ms: i64, limits: &Limi
 /// message (kind, subject `workspace/ref`), and every other open `message:`
 /// alert resolved. Returns how many are open. Read with
 /// `scripts/trace.py alerts`.
-pub async fn alert(connection: &mut PgConnection, stuck: &[Stuck], now_ms: i64) -> Result<usize, sqlx::Error> {
+pub async fn alert(
+    connection: &mut PgConnection,
+    stuck: &[Stuck],
+    now_ms: i64,
+) -> Result<usize, sqlx::Error> {
     let mut subjects = Vec::with_capacity(stuck.len());
     for item in stuck {
         let subject = format!("{}/{}", item.workspace_id, item.reference);
         let minutes = (now_ms - item.since_ms) / 60_000;
-        let summary = format!("message {} has been at {} for {minutes} min", item.reference, item.event);
+        let summary = format!(
+            "message {} has been at {} for {minutes} min",
+            item.reference, item.event
+        );
         let details = serde_json::json!({"workspaceId": item.workspace_id, "sessionId": item.session_id, "messageId": item.message_id,
             "ref": item.reference, "event": item.event, "code": item.code, "sinceMs": item.since_ms});
         tracing::warn!(kind = item.kind.as_str(), workspace = %item.workspace_id, session = %item.session_id, message_id = %item.message_id,
@@ -414,7 +467,11 @@ pub async fn alert(connection: &mut PgConnection, stuck: &[Stuck], now_ms: i64) 
 
 /// Remove up to `batch` rows older than the retention. Call until it
 /// returns 0; each call is one short statement.
-pub async fn prune<'e>(executor: impl PgExecutor<'e>, now_ms: i64, batch: i64) -> Result<u64, sqlx::Error> {
+pub async fn prune<'e>(
+    executor: impl PgExecutor<'e>,
+    now_ms: i64,
+    batch: i64,
+) -> Result<u64, sqlx::Error> {
     sqlx::query("DELETE FROM zuse_rust_message_events WHERE id IN (SELECT id FROM zuse_rust_message_events WHERE at < $1 ORDER BY at LIMIT $2)")
         .bind(now_ms - RETENTION_MS)
         .bind(batch.clamp(1, 10_000))

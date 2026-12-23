@@ -246,6 +246,8 @@ class Reads(unittest.TestCase):
         self.assertEqual((len(found["api"]), found["worker"]), (1, []))
         self.assertNotIn("production", sent["script"])
         self.assertEqual(sent["script"].count("docker logs -t"), len(trace.CONTAINERS))
+        # The host journal, which outlives a deploy, is read first when the container logs there.
+        self.assertEqual(sent["script"].count("journalctl CONTAINER_NAME=$n --since '2026-12-23 11:00:00 UTC'"), len(trace.CONTAINERS))
         for word in ("docker rm", "docker exec", "docker restart", ">", "sudo"):
             self.assertNotIn(word, sent["script"].replace("2>&1", ""))
 

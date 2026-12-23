@@ -58,7 +58,7 @@ pub fn bundle(about: &About<'_>, files: &[LogFile<'_>], since: &str, now: &str) 
     // Newest lines win when the bundle is too large.
     let mut size = 0;
     let mut start = body.len();
-    while start > 0 && size + body[start - 1].len() + 1 <= MAX_BYTES {
+    while start > 0 && size + body[start - 1].len() < MAX_BYTES {
         start -= 1;
         size += body[start].len() + 1;
     }
@@ -73,7 +73,11 @@ pub fn bundle(about: &About<'_>, files: &[LogFile<'_>], since: &str, now: &str) 
         out.push_str(&format!("workspace: {}\n", redact(workspace)));
     }
     for message in about.messages {
-        out.push_str(&format!("message: {} reference: {}\n", redact(message), ref_of(message)));
+        out.push_str(&format!(
+            "message: {} reference: {}\n",
+            redact(message),
+            ref_of(message)
+        ));
     }
     out.push_str("Secrets, message text and file names were removed on this device.\n");
     if dropped > 0 {
@@ -94,8 +98,17 @@ fn timestamp(line: &str) -> Option<&str> {
     let stamp = line.get(..19)?;
     let bytes = stamp.as_bytes();
     let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
-    (digits(0..4) && bytes[4] == b'-' && digits(5..7) && bytes[7] == b'-' && digits(8..10) && bytes[10] == b'T'
-        && digits(11..13) && bytes[13] == b':' && digits(14..16) && bytes[16] == b':' && digits(17..19))
+    (digits(0..4)
+        && bytes[4] == b'-'
+        && digits(5..7)
+        && bytes[7] == b'-'
+        && digits(8..10)
+        && bytes[10] == b'T'
+        && digits(11..13)
+        && bytes[13] == b':'
+        && digits(14..16)
+        && bytes[16] == b':'
+        && digits(17..19))
     .then_some(stamp)
 }
 
@@ -109,14 +122,28 @@ mod tests {
 2026-12-23T11:05:02.000000Z  INFO zuse: draft kept prompt=\"my private words\" size=16\n";
 
     fn about<'a>() -> About<'a> {
-        About { app: "desktop", version: "0.29.4", os: "macOS 26.1", workspaces: &["workspace_1"], messages: &["m-1"] }
+        About {
+            app: "desktop",
+            version: "0.29.4",
+            os: "macOS 26.1",
+            workspaces: &["workspace_1"],
+            messages: &["m-1"],
+        }
     }
 
     #[test]
     fn recent_lines_only_with_the_backtrace_and_without_secrets() {
         let text = format!("{OLD}{LOG}");
-        let files = [LogFile { name: "zuse-headed.log", text: &text }];
-        let made = bundle(&about(), &files, "2026-12-23T11:00:00", "2026-12-23T11:06:00Z");
+        let files = [LogFile {
+            name: "zuse-headed.log",
+            text: &text,
+        }];
+        let made = bundle(
+            &about(),
+            &files,
+            "2026-12-23T11:00:00",
+            "2026-12-23T11:06:00Z",
+        );
         assert!(made.contains("cloud_task_steer_selection_changed"));
         assert!(made.contains("zuse_engine::submit::send"));
         assert!(made.contains(&format!("message: m-1 reference: {}", ref_of("m-1"))));
@@ -130,9 +157,22 @@ mod tests {
     fn the_newest_lines_win_when_it_is_too_large() {
         let mut text = String::new();
         for second in 0..6000 {
-            text.push_str(&format!("2026-12-23T11:{:02}:{:02}.000000Z  INFO zuse: line number={second} {}\n", second / 60 % 60, second % 60, "x".repeat(80)));
+            text.push_str(&format!(
+                "2026-12-23T11:{:02}:{:02}.000000Z  INFO zuse: line number={second} {}\n",
+                second / 60 % 60,
+                second % 60,
+                "x".repeat(80)
+            ));
         }
-        let made = bundle(&about(), &[LogFile { name: "a.log", text: &text }], "2026-12-23T00:00:00", "now");
+        let made = bundle(
+            &about(),
+            &[LogFile {
+                name: "a.log",
+                text: &text,
+            }],
+            "2026-12-23T00:00:00",
+            "now",
+        );
         assert!(made.len() <= MAX_BYTES + 1024);
         assert!(made.contains("number=5999 "));
         assert!(!made.contains("number=0 "));
@@ -141,14 +181,33 @@ mod tests {
 
     #[test]
     fn an_empty_period_says_so() {
-        let made = bundle(&about(), &[LogFile { name: "a.log", text: OLD }], "2026-12-23T11:00:00", "now");
+        let made = bundle(
+            &about(),
+            &[LogFile {
+                name: "a.log",
+                text: OLD,
+            }],
+            "2026-12-23T11:00:00",
+            "now",
+        );
         assert!(made.contains("(no log lines in this period)"));
     }
 
     #[test]
     fn a_long_line_is_cut_on_a_character_boundary() {
-        let text = format!("2026-12-23T11:05:00.000000Z  INFO zuse: {}\n", "é ".repeat(3000));
-        let made = bundle(&about(), &[LogFile { name: "a.log", text: &text }], "2026-12-23T11:00:00", "now");
+        let text = format!(
+            "2026-12-23T11:05:00.000000Z  INFO zuse: {}\n",
+            "é ".repeat(3000)
+        );
+        let made = bundle(
+            &about(),
+            &[LogFile {
+                name: "a.log",
+                text: &text,
+            }],
+            "2026-12-23T11:00:00",
+            "now",
+        );
         assert!(made.lines().all(|line| line.chars().count() <= MAX_LINE));
     }
 }

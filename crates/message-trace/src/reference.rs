@@ -61,7 +61,10 @@ mod tests {
     #[test]
     fn typed_references_read_back() {
         let reference = ref_of("m-1");
-        assert_eq!(parse(&format!("  {} ", reference.to_lowercase())), Some(reference));
+        assert_eq!(
+            parse(&format!("  {} ", reference.to_lowercase())),
+            Some(reference)
+        );
         assert_eq!(parse("oIl00000"), Some("01100000".to_owned()));
         assert_eq!(parse("short"), None);
         assert_eq!(parse("UUUUUUUU"), None);

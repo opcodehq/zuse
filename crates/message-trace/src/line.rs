@@ -22,7 +22,13 @@ pub struct Ids<'a> {
 
 impl<'a> Ids<'a> {
     pub fn new(workspace: &'a str, session: &'a str, message: &'a str) -> Self {
-        Self { workspace, session, message, attempt: None, command: None }
+        Self {
+            workspace,
+            session,
+            message,
+            attempt: None,
+            command: None,
+        }
     }
 
     pub fn attempt(mut self, attempt: i32) -> Self {
@@ -38,8 +44,20 @@ impl<'a> Ids<'a> {
 
 /// The reserved field names. A line may carry others; these mean one thing.
 pub const FIELDS: &[&str] = &[
-    "ts", "level", "component", "event", "workspace", "session", "message_id", "ref", "attempt",
-    "command", "request", "code", "duration_ms", "msg",
+    "ts",
+    "level",
+    "component",
+    "event",
+    "workspace",
+    "session",
+    "message_id",
+    "ref",
+    "attempt",
+    "command",
+    "request",
+    "code",
+    "duration_ms",
+    "msg",
 ];
 
 /// One line of the fixed shape, for parts that write their own log file
@@ -69,11 +87,21 @@ pub struct Line<'a> {
 impl<'a> Line<'a> {
     /// `ts` is RFC 3339 in UTC. A code that is not shaped like one is
     /// dropped: error text must not ride in the code field.
-    pub fn new(ts: &'a str, component: &'a str, event: Event, ids: Ids<'a>, code: Option<&'a str>) -> Self {
+    pub fn new(
+        ts: &'a str,
+        component: &'a str,
+        event: Event,
+        ids: Ids<'a>,
+        code: Option<&'a str>,
+    ) -> Self {
         let code = code.filter(|code| code::valid(code));
         Self {
             ts,
-            level: if code.is_some() && !event.rests() || failure(event) { "WARN" } else { "INFO" },
+            level: if code.is_some() && !event.rests() || failure(event) {
+                "WARN"
+            } else {
+                "INFO"
+            },
             component,
             event: event.as_str(),
             workspace: ids.workspace,
@@ -95,7 +123,12 @@ impl<'a> Line<'a> {
 fn failure(event: Event) -> bool {
     matches!(
         event,
-        Event::Refused | Event::WakeFailed | Event::WakeExhausted | Event::Interrupted | Event::Failed | Event::UploadFailed
+        Event::Refused
+            | Event::WakeFailed
+            | Event::WakeExhausted
+            | Event::Interrupted
+            | Event::Failed
+            | Event::UploadFailed
     )
 }
 
@@ -122,8 +155,16 @@ mod tests {
 
     #[test]
     fn a_line_has_the_reserved_names_and_nothing_else() {
-        let ids = Ids::new("workspace_1", "s-1", "m-1").attempt(2).command("c-1");
-        let mut line = Line::new("2026-12-23T11:00:00Z", "runtime", Event::Failed, ids, Some("stalled"));
+        let ids = Ids::new("workspace_1", "s-1", "m-1")
+            .attempt(2)
+            .command("c-1");
+        let mut line = Line::new(
+            "2026-12-23T11:00:00Z",
+            "runtime",
+            Event::Failed,
+            ids,
+            Some("stalled"),
+        );
         line.duration_ms = Some(1200);
         let value: serde_json::Value = serde_json::from_str(&line.to_json()).unwrap();
         let object = value.as_object().unwrap();
@@ -133,13 +174,22 @@ mod tests {
         assert_eq!(value["event"], "failed");
         assert_eq!(value["ref"], ref_of("m-1"));
         assert_eq!(value["level"], "WARN");
-        assert_eq!((value["attempt"].as_i64(), value["duration_ms"].as_i64()), (Some(2), Some(1200)));
+        assert_eq!(
+            (value["attempt"].as_i64(), value["duration_ms"].as_i64()),
+            (Some(2), Some(1200))
+        );
     }
 
     #[test]
     fn error_text_cannot_ride_in_the_code_field() {
         let ids = Ids::new("workspace_1", "s-1", "m-1");
-        let line = Line::new("2026-12-23T11:00:00Z", "api", Event::Refused, ids, Some("GET https://x/?token=abc failed"));
+        let line = Line::new(
+            "2026-12-23T11:00:00Z",
+            "api",
+            Event::Refused,
+            ids,
+            Some("GET https://x/?token=abc failed"),
+        );
         assert_eq!(line.code, None);
         assert!(!line.to_json().contains("token"));
     }
@@ -147,7 +197,13 @@ mod tests {
     #[test]
     fn waiting_with_a_reason_is_not_a_warning() {
         let ids = Ids::new("workspace_1", "s-1", "m-1");
-        assert_eq!(Line::new("t", "api", Event::Held, ids, Some("computer-asleep")).level, "INFO");
-        assert_eq!(Line::new("t", "api", Event::WakeExhausted, ids, None).level, "WARN");
+        assert_eq!(
+            Line::new("t", "api", Event::Held, ids, Some("computer-asleep")).level,
+            "INFO"
+        );
+        assert_eq!(
+            Line::new("t", "api", Event::WakeExhausted, ids, None).level,
+            "WARN"
+        );
     }
 }

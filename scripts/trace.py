@@ -18,7 +18,8 @@ Read-only everywhere. Standard library only.
   scripts/trace.py alerts --env staging
 
 Server access comes from the environment, never from this file:
-  ZUSE_TRACE_HOST       ssh target, e.g. root@host        (or --host)
+  ZUSE_TRACE_HOST       ssh target, e.g. root@host; `local` when run on the
+                        server itself                     (or --host)
   ZUSE_TRACE_SSH_KEY    private key file                  (or --ssh-key)
   ZUSE_TRACE_SQL_HELPER read-only SQL runner on the host  (or --sql-helper;
                         staging default /root/sq.sh, production has no default)
@@ -291,10 +292,14 @@ class Server:
         self.env, self.host, self.key, self.helper = env, host, key, helper
 
     def run(self, script, stdin=None, timeout=120):
-        command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
-        if self.key:
-            command += ["-i", self.key]
-        done = subprocess.run(command + [self.host, script], input=stdin, capture_output=True, text=True,
+        if self.host == "local":
+            command = ["sh", "-c", script]
+        else:
+            command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+            if self.key:
+                command += ["-i", self.key]
+            command += [self.host, script]
+        done = subprocess.run(command, input=stdin, capture_output=True, text=True,
                               errors="replace", timeout=timeout)
         return done.returncode, done.stdout, done.stderr
 
@@ -308,9 +313,16 @@ class Server:
             keep = "grep -aE " + shlex.quote(rf"(^|[^A-Za-z])({wanted})([^A-Za-z]|$)")
         else:
             keep = "cat"
+        # A container that logs to the host journal keeps its lines across
+        # deploys there; one that does not only has `docker logs`, which
+        # starts at its last deploy.
+        day = "%Y-%m-%d %H:%M:%S UTC"
         script = "".join(
-            f"echo '@@container {name}'; docker logs -t --since {shlex.quote(stamp(since))} --until {shlex.quote(stamp(until))} "
-            f"zuse-{self.env}-{name}-1 2>&1 | {keep} | tail -n {int(cap)}; "
+            f"n=zuse-{self.env}-{name}-1; echo '@@container {name}'; "
+            "{ if journalctl CONTAINER_NAME=$n -n 1 -q --no-pager 2>/dev/null | grep -q .; then "
+            f"journalctl CONTAINER_NAME=$n --since {shlex.quote(since.strftime(day))} --until {shlex.quote(until.strftime(day))} -o cat -a -q --no-pager 2>/dev/null; "
+            f"else docker logs -t --since {shlex.quote(stamp(since))} --until {shlex.quote(stamp(until))} $n 2>&1; fi; }} "
+            f"| {keep} | tail -n {int(cap)}; "
             for name in CONTAINERS)
         code, out, err = self.run(script)
         if code not in (0, 1) and not out:

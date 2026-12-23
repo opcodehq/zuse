@@ -14,27 +14,55 @@ const CONTENT_KEY: &str = r"(?:text|prompt|content|body|input|message_text|draft
 const VALUE: &str = r#""(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;&}\]]+"#;
 
 static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    let rule = |pattern: &str, with: &'static str| (Regex::new(pattern).expect("redaction rule"), with);
+    let rule =
+        |pattern: &str, with: &'static str| (Regex::new(pattern).expect("redaction rule"), with);
     vec![
         // Whole connection strings and URL credentials.
-        rule(r"(?i)\b((?:postgres(?:ql)?|mysql|redis|amqps?|mongodb(?:\+srv)?)://)\S+", "${1}<redacted>"),
+        rule(
+            r"(?i)\b((?:postgres(?:ql)?|mysql|redis|amqps?|mongodb(?:\+srv)?)://)\S+",
+            "${1}<redacted>",
+        ),
         rule(r"(?i)\b(https?://)[^/\s:@]+:[^/\s@]+@", "${1}<redacted>@"),
         // A URL keeps its origin and path; the query (signatures, tokens) goes.
-        rule(r#"(?i)\b(https?://[^\s?#"'<>]+)[?#][^\s"'<>]*"#, "${1}?[redacted]"),
-        rule(r"(?i)\b(Bearer|Basic|DPoP)\s+[A-Za-z0-9._~+/=-]{8,}", "${1} <redacted>"),
-        rule(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?", "<redacted-jwt>"),
+        rule(
+            r#"(?i)\b(https?://[^\s?#"'<>]+)[?#][^\s"'<>]*"#,
+            "${1}?[redacted]",
+        ),
+        rule(
+            r"(?i)\b(Bearer|Basic|DPoP)\s+[A-Za-z0-9._~+/=-]{8,}",
+            "${1} <redacted>",
+        ),
+        rule(
+            r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?",
+            "<redacted-jwt>",
+        ),
         rule(
             r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[a-z]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bwhsec_[A-Za-z0-9]{16,}|\b[a-z]{2,8}_(?:live|test|secret)_[A-Za-z0-9]{16,}",
             "<redacted-key>",
         ),
-        rule(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", "<redacted-private-key>"),
-        rule(&format!(r#"(?i)(["']?\b{SECRET_KEY}["']?\s*[=:]\s*)(?:{VALUE})"#), "${1}<redacted>"),
-        rule(&format!(r#"(?i)(["']?\b{CONTENT_KEY}["']?\s*[=:]\s*)(?:{VALUE})"#), "${1}<redacted-content>"),
-        rule(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b", "<email>"),
+        rule(
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+            "<redacted-private-key>",
+        ),
+        rule(
+            &format!(r#"(?i)(["']?\b{SECRET_KEY}["']?\s*[=:]\s*)(?:{VALUE})"#),
+            "${1}<redacted>",
+        ),
+        rule(
+            &format!(r#"(?i)(["']?\b{CONTENT_KEY}["']?\s*[=:]\s*)(?:{VALUE})"#),
+            "${1}<redacted-content>",
+        ),
+        rule(
+            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
+            "<email>",
+        ),
     ]
 });
 static LONG_OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:(?P<key>[A-Za-z0-9_.-]+)\s*[=:]\s*"?)?(?P<value>\b[A-Za-z0-9+/_-]{40,}={0,2})"#).expect("opaque rule")
+    Regex::new(
+        r#"(?:(?P<key>[A-Za-z0-9_.-]+)\s*[=:]\s*"?)?(?P<value>\b[A-Za-z0-9+/_-]{40,}={0,2})"#,
+    )
+    .expect("opaque rule")
 });
 /// Names whose long values are digests or ids, not secrets.
 static PLAIN_KEY: LazyLock<Regex> = LazyLock::new(|| {
@@ -47,7 +75,9 @@ fn opaque(found: &Captures<'_>) -> String {
     let whole = found.get(0).map_or("", |m| m.as_str());
     let key = found.name("key").map_or("", |m| m.as_str());
     let value = found.name("value").map_or("", |m| m.as_str());
-    let word = value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    let word = value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
     if PLAIN_KEY.is_match(key) && word || value.len() <= 128 && ID_SHAPED.is_match(value) {
         return whole.to_owned();
     }
@@ -81,7 +111,11 @@ mod tests {
         for case in removed {
             let cleaned = redact(case["line"].as_str().unwrap());
             for piece in case["forbidden"].as_array().unwrap() {
-                assert!(!cleaned.contains(piece.as_str().unwrap()), "{}: {cleaned}", case["name"]);
+                assert!(
+                    !cleaned.contains(piece.as_str().unwrap()),
+                    "{}: {cleaned}",
+                    case["name"]
+                );
             }
         }
     }

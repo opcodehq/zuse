@@ -90,7 +90,10 @@ events! {
 
 impl Event {
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|event| event.as_str() == name)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|event| event.as_str() == name)
     }
 }
 
@@ -111,10 +114,17 @@ mod tests {
         assert_eq!(names.len(), Event::ALL.len());
         for event in Event::ALL {
             let name = event.as_str();
-            assert!(name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'), "{name}");
+            assert!(
+                name.bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                "{name}"
+            );
             assert_eq!(Event::parse(name), Some(*event));
             assert_eq!(serde_json::to_value(event).unwrap(), name);
-            assert_eq!(serde_json::from_value::<Event>(name.into()).unwrap(), *event);
+            assert_eq!(
+                serde_json::from_value::<Event>(name.into()).unwrap(),
+                *event
+            );
         }
         assert_eq!(Event::parse("teleported"), None);
     }
@@ -127,17 +137,38 @@ mod tests {
             serde_json::from_str(include_str!("../fixtures/events.json")).unwrap();
         let now: Vec<_> = Event::ALL.iter().map(|event| event.as_str()).collect();
         for name in &shipped {
-            assert!(now.contains(&name.as_str()), "event {name} was renamed or removed");
+            assert!(
+                now.contains(&name.as_str()),
+                "event {name} was renamed or removed"
+            );
         }
-        assert_eq!(shipped.len(), now.len(), "add the new event to fixtures/events.json");
+        assert_eq!(
+            shipped.len(),
+            now.len(),
+            "add the new event to fixtures/events.json"
+        );
     }
 
     #[test]
     fn a_message_never_rests_mid_flight() {
-        for event in [Event::Accepted, Event::WakeAsked, Event::Delivered, Event::Claimed, Event::Started, Event::Retried] {
+        for event in [
+            Event::Accepted,
+            Event::WakeAsked,
+            Event::Delivered,
+            Event::Claimed,
+            Event::Started,
+            Event::Retried,
+        ] {
             assert!(!event.rests(), "{event}");
         }
-        for event in [Event::Held, Event::Finished, Event::Failed, Event::Interrupted, Event::WaitingInput, Event::Refused] {
+        for event in [
+            Event::Held,
+            Event::Finished,
+            Event::Failed,
+            Event::Interrupted,
+            Event::WaitingInput,
+            Event::Refused,
+        ] {
             assert!(event.rests(), "{event}");
         }
     }

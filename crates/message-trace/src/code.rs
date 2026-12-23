@@ -47,57 +47,202 @@ pub struct Code {
 }
 
 const fn code(code: &'static str, class: Class, retryable: bool, text: &'static str) -> Code {
-    Code { code, class, retryable, text }
+    Code {
+        code,
+        class,
+        retryable,
+        text,
+    }
 }
 
 use Class::{Bug, Computer, Person, Plan, Transient, Waiting};
 
 pub const CODES: &[Code] = &[
     // Why a message waits.
-    code("computer-asleep", Waiting, true, "Waiting for the computer to wake."),
+    code(
+        "computer-asleep",
+        Waiting,
+        true,
+        "Waiting for the computer to wake.",
+    ),
     code("computer-waking", Waiting, true, "The computer is waking."),
-    code("computer-starting", Waiting, true, "The computer is starting."),
-    code("computer-updating", Waiting, true, "The computer is updating."),
+    code(
+        "computer-starting",
+        Waiting,
+        true,
+        "The computer is starting.",
+    ),
+    code(
+        "computer-updating",
+        Waiting,
+        true,
+        "The computer is updating.",
+    ),
     code("agent-updating", Waiting, true, "The agent is updating."),
-    code("computer-restarting", Waiting, true, "The computer is restarting."),
-    code("computer-recreating", Waiting, true, "The computer is being rebuilt."),
-    code("turn-running", Waiting, true, "Waiting for the current turn to end."),
-    code("earlier-message", Waiting, true, "Waiting for an earlier message."),
+    code(
+        "computer-restarting",
+        Waiting,
+        true,
+        "The computer is restarting.",
+    ),
+    code(
+        "computer-recreating",
+        Waiting,
+        true,
+        "The computer is being rebuilt.",
+    ),
+    code(
+        "turn-running",
+        Waiting,
+        true,
+        "Waiting for the current turn to end.",
+    ),
+    code(
+        "earlier-message",
+        Waiting,
+        true,
+        "Waiting for an earlier message.",
+    ),
     code("paused-by-person", Person, false, "The queue is paused."),
-    code("being-edited", Person, false, "The message is being edited."),
-    code("moving-to-another-computer", Waiting, true, "The chat is moving to another computer."),
-    code("computer-needs-attention", Computer, false, "The computer could not start and needs attention."),
-    code("plan-or-credits-needed", Plan, false, "A plan or more credits are needed to run this."),
-    code("sender-access-changed", Person, false, "Your access to this workspace changed."),
+    code(
+        "being-edited",
+        Person,
+        false,
+        "The message is being edited.",
+    ),
+    code(
+        "moving-to-another-computer",
+        Waiting,
+        true,
+        "The chat is moving to another computer.",
+    ),
+    code(
+        "computer-needs-attention",
+        Computer,
+        false,
+        "The computer could not start and needs attention.",
+    ),
+    code(
+        "plan-or-credits-needed",
+        Plan,
+        false,
+        "A plan or more credits are needed to run this.",
+    ),
+    code(
+        "sender-access-changed",
+        Person,
+        false,
+        "Your access to this workspace changed.",
+    ),
     // Why a message was refused.
-    code("invalid", Bug, false, "The message could not be read by the server."),
-    code("not-allowed", Person, false, "You are not allowed to send to this chat."),
-    code("conversation-unavailable", Person, false, "This chat is no longer available."),
-    code("model-not-offered", Person, false, "The chosen model is not available on this computer."),
-    code("agent-not-connected", Person, false, "The agent is not connected. Connect it and send again."),
-    code("file-missing", Person, false, "An attached file is no longer available. Attach it again."),
-    code("message-changed", Person, false, "The message changed elsewhere. Check it and try again."),
+    code(
+        "invalid",
+        Bug,
+        false,
+        "The message could not be read by the server.",
+    ),
+    code(
+        "not-allowed",
+        Person,
+        false,
+        "You are not allowed to send to this chat.",
+    ),
+    code(
+        "conversation-unavailable",
+        Person,
+        false,
+        "This chat is no longer available.",
+    ),
+    code(
+        "model-not-offered",
+        Person,
+        false,
+        "The chosen model is not available on this computer.",
+    ),
+    code(
+        "agent-not-connected",
+        Person,
+        false,
+        "The agent is not connected. Connect it and send again.",
+    ),
+    code(
+        "file-missing",
+        Person,
+        false,
+        "An attached file is no longer available. Attach it again.",
+    ),
+    code(
+        "message-changed",
+        Person,
+        false,
+        "The message changed elsewhere. Check it and try again.",
+    ),
     // Why a turn ended early.
-    code("runtime-process-lost", Computer, true, "The computer stopped while working on this."),
-    code("runtime-execution-replaced", Computer, true, "The computer restarted while working on this."),
-    code("runtime_lost", Computer, true, "The computer was lost while working on this."),
+    code(
+        "runtime-process-lost",
+        Computer,
+        true,
+        "The computer stopped while working on this.",
+    ),
+    code(
+        "runtime-execution-replaced",
+        Computer,
+        true,
+        "The computer restarted while working on this.",
+    ),
+    code(
+        "runtime_lost",
+        Computer,
+        true,
+        "The computer was lost while working on this.",
+    ),
     code("stalled", Computer, true, "The agent stopped responding."),
-    code("harness_crash", Computer, true, "The agent stopped unexpectedly."),
-    code("launch_asset_released", Person, false, "The files of this message are no longer stored. Send it again with its files."),
+    code(
+        "harness_crash",
+        Computer,
+        true,
+        "The agent stopped unexpectedly.",
+    ),
+    code(
+        "launch_asset_released",
+        Person,
+        false,
+        "The files of this message are no longer stored. Send it again with its files.",
+    ),
     // What the app itself can say.
-    code("upload-failed", Transient, true, "A file could not be uploaded."),
-    code("upload-expired", Transient, true, "The upload took too long and has to start again."),
-    code("no-answer", Transient, true, "The server has not answered yet. Still sending."),
-    code("signed-out", Person, false, "You are signed out. Sign in to send this."),
+    code(
+        "upload-failed",
+        Transient,
+        true,
+        "A file could not be uploaded.",
+    ),
+    code(
+        "upload-expired",
+        Transient,
+        true,
+        "The upload took too long and has to start again.",
+    ),
+    code(
+        "no-answer",
+        Transient,
+        true,
+        "The server has not answered yet. Still sending.",
+    ),
+    code(
+        "signed-out",
+        Person,
+        false,
+        "You are signed out. Sign in to send this.",
+    ),
 ];
 
 /// Whether `code` is shaped like a code at all. Anything else (a sentence,
 /// an error's text) must not be stored or shown as one.
 pub fn valid(code: &str) -> bool {
     (1..=64).contains(&code.len())
-        && code
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-')
+        && code.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
 }
 
 pub fn lookup(code: &str) -> Option<&'static Code> {
@@ -128,7 +273,11 @@ mod tests {
             assert!(valid(listed.code), "{}", listed.code);
             assert!(listed.text.ends_with('.') && !listed.text.contains(listed.code));
             // Something that goes on by itself is never a dead end.
-            assert!(listed.class != Waiting || listed.retryable, "{}", listed.code);
+            assert!(
+                listed.class != Waiting || listed.retryable,
+                "{}",
+                listed.code
+            );
         }
     }
 
@@ -138,7 +287,11 @@ mod tests {
     fn the_fixture_is_the_table() {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/codes.json")).unwrap();
-        assert_eq!(fixture, serde_json::to_value(CODES).unwrap(), "regenerate fixtures/codes.json");
+        assert_eq!(
+            fixture,
+            serde_json::to_value(CODES).unwrap(),
+            "regenerate fixtures/codes.json"
+        );
     }
 
     #[test]
@@ -146,7 +299,9 @@ mod tests {
         let reference = ref_of("m-1");
         assert_eq!(
             user_text("file-missing", "m-1"),
-            format!("An attached file is no longer available. Attach it again. (file-missing) Reference: {reference}")
+            format!(
+                "An attached file is no longer available. Attach it again. (file-missing) Reference: {reference}"
+            )
         );
         // A server code nobody worded keeps its code.
         assert_eq!(
@@ -160,10 +315,22 @@ mod tests {
 
     #[test]
     fn shape() {
-        for good in ["a", "cloud_task_command_not_found", "plan-or-credits-needed", "http-503"] {
+        for good in [
+            "a",
+            "cloud_task_command_not_found",
+            "plan-or-credits-needed",
+            "http-503",
+        ] {
             assert!(valid(good));
         }
-        for bad in ["", "Has Space", "UPPER", "semi;colon", "a/b", &"x".repeat(65)] {
+        for bad in [
+            "",
+            "Has Space",
+            "UPPER",
+            "semi;colon",
+            "a/b",
+            &"x".repeat(65),
+        ] {
             assert!(!valid(bad), "{bad}");
         }
     }
