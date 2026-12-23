@@ -485,6 +485,10 @@ impl Record {
     /// Records that the current step, or the runtime, failed for `cause`.
     pub fn failed(&mut self, cause: Cause, now: Millis) {
         let o = &mut self.observed;
+        if cause == Cause::MachineMissing {
+            // What was seen before is wrong now: look, whatever is wanted.
+            o.machine = None;
+        }
         // A repair whose request got lost was not tried. The limit on the
         // whole way to serving bounds how often that can happen.
         let repairing = o

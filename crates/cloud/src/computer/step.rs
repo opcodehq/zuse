@@ -234,7 +234,15 @@ impl At<'_> {
     /// Never a swap: half of one is no version at all.
     fn gives_way(&self, step: &InProgress, goal: &Goal) -> bool {
         match goal {
-            Goal::Deleted => step.kind != StepKind::Remove,
+            // A create under way has to be seen through: once this is
+            // deleted, nobody looks for its machine any more.
+            Goal::Deleted => match step.kind {
+                StepKind::Remove => false,
+                StepKind::Create => self.o.machine.is_some_and(|seen| {
+                    seen.at >= step.started_at && seen.value != Machine::Absent
+                }),
+                _ => true,
+            },
             Goal::Asleep => matches!(
                 step.kind,
                 StepKind::Start | StepKind::Repair | StepKind::PrepareLauncher | StepKind::Capture

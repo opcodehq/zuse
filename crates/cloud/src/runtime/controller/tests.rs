@@ -83,7 +83,8 @@ impl Provider for Box1 {
         })
     }
     async fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProviderError> {
-        unreachable!()
+        // A backup begins, and gets no further here.
+        Err(ProviderError::Unavailable)
     }
 }
 use crate::providers::contract::DesiredState;

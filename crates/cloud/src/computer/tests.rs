@@ -755,6 +755,8 @@ fn a_wish_does_not_run_out_while_the_computer_is_being_rebuilt() {
         NOW
     ));
     story.now += deadlines::REBUILT_WITHIN;
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Machine)));
+    story.saw(Sighting::Machine(Machine::Asleep));
     assert!(matches!(story.next().step, Some(Step::GiveUp { .. })));
 }
 
@@ -809,6 +811,50 @@ fn a_machine_step_that_is_overdue_is_looked_at_before_it_is_judged() {
     story.saw(Sighting::Machine(Machine::Running));
     let next = story.next();
     assert!(!matches!(next.step, Some(Step::GiveUp { .. })), "{next:?}");
+}
+
+/// Found by the simulation (seed 1909): the provider had lost the machine,
+/// and the controller asked for its sleep every five minutes for ever.
+#[test]
+fn a_machine_that_is_gone_is_not_put_to_sleep_again_and_again() {
+    let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::NotStarted,
+        version: Some(NEW),
+    });
+    assert_eq!(story.next().step, Some(Step::Sleep { memory: false }));
+    let id = story.ids.to_string();
+    story.saw(Sighting::StepFailed {
+        id,
+        cause: Cause::MachineMissing,
+    });
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Machine)));
+    story.saw(Sighting::Machine(Machine::Absent));
+    assert_eq!(story.next().because, Because::Met);
+}
+
+/// Found by the simulation (seed 933): deleted while its machine was being
+/// created. The older look said that there was none, and the new machine was
+/// left running.
+#[test]
+fn a_delete_during_a_create_removes_the_machine_that_comes_out_of_it() {
+    let mut story = Story::asleep_after_an_update();
+    story.record.observed.storage = Storage::Captured;
+    story.saw(Sighting::Machine(Machine::Absent));
+    let reason = AwakeReason::Message;
+    assert!(
+        story
+            .record
+            .intend(&Intent::NeedAwake { reason }, story.now)
+    );
+    assert!(matches!(story.next().step, Some(Step::Create { .. })));
+    let id = story.ids.to_string();
+    story.now += 1;
+    story.saw(Sighting::StepAccepted { id });
+    assert!(story.record.intend(&Intent::WantDeleted, story.now));
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Machine)));
+    story.saw(Sighting::Machine(Machine::Running));
+    assert_eq!(story.next().step, Some(Step::Remove));
 }
 
 /// Found by the simulation (seed 146): the computer could not be woken, and
@@ -1133,6 +1179,20 @@ impl World {
     }
 }
 
+/// Carries out the calls whose time has come.
+fn land(
+    world: &mut World,
+    landing: &mut Vec<(Millis, Step)>,
+    now: Millis,
+    dice: &mut Dice,
+    trouble: bool,
+    deleted: bool,
+) {
+    for (_, step) in landing.extract_if(.., |(at, _)| *at <= now) {
+        let _ = world.act(&step, dice, trouble, deleted);
+    }
+}
+
 /// Runs one computer through random wishes while calls fail, land late or
 /// not at all, replies are lost, late or doubled, runtimes and machines die,
 /// releases are bad and the clock jumps; then lets the trouble end and checks
@@ -1229,9 +1289,7 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             world.storage = Storage::Enrolled;
         }
         let deleted = record.desired.presence == Presence::Deleted;
-        for (_, step) in landing.extract_if(.., |(at, _)| *at <= now) {
-            let _ = world.act(&step, &mut dice, trouble, deleted);
-        }
+        land(&mut world, &mut landing, now, &mut dice, trouble, deleted);
         for (_, seen) in answers.extract_if(.., |(at, _)| *at <= now) {
             record.saw(
                 Fact {
@@ -1300,6 +1358,8 @@ fn simulate(seed: u64, trail: &mut Vec<String>) -> Vec<StepKind> {
             )
         };
         now += 1 + dice.roll(2_000) as Millis;
+        // A call that lands while we ask is seen by the answer.
+        land(&mut world, &mut landing, now, &mut dice, trouble, deleted);
         match &next {
             Step::Look(Subject::Machine) => {
                 if !(trouble && dice.one_in(4)) {
