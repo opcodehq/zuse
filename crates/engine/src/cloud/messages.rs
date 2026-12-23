@@ -120,13 +120,13 @@ impl CloudApi {
         let path = act_path(&to.workspace_id, &to.session_id, message);
         self.message_reply(auth, to, &path, Some(act), &[]).await
     }
-    /// The conversation's records, or `None` when there was no answer.
+    /// Read the conversation's messages, once.
     pub(crate) async fn read_messages(
         &self,
         auth: &Auth,
         to: &Conversation,
         query: &ReadQuery,
-    ) -> Option<Value> {
+    ) -> (u16, Vec<u8>) {
         let mut pairs = Vec::new();
         if let Some(since) = query.since {
             pairs.push(("since".to_owned(), since.to_string()));
@@ -138,11 +138,15 @@ impl CloudApi {
             pairs.push(("limit".to_owned(), limit.to_string()));
         }
         let path = messages_path(&to.workspace_id, &to.session_id);
-        let (status, body) = self.message_reply(auth, to, &path, None, &pairs).await;
-        let records: Value = serde_json::from_slice(&body).ok()?;
-        (status == 200 && serde_json::from_value::<Records>(records.clone()).is_ok())
-            .then_some(records)
+        self.message_reply(auth, to, &path, None, &pairs).await
     }
+}
+
+/// The server's own records in a reply to a read, or `None` when it holds
+/// none.
+pub(crate) fn records_of(status: u16, body: &[u8]) -> Option<Value> {
+    let whole: Value = serde_json::from_slice(body).ok()?;
+    (status == 200 && serde_json::from_value::<Records>(whole.clone()).is_ok()).then_some(whole)
 }
 
 /// `{since?, ids?, limit?}` of a `ReadMessages` call.
@@ -180,6 +184,11 @@ fn answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
         Answer::Refused(_) => Ok(json!({ "refusal": whole() })),
         Answer::None => Err(RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())),
     }
+}
+
+/// What a read is answered: the records as the server sent them.
+fn read_answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
+    records_of(status, body).ok_or_else(|| RpcError::Capability(methods::MESSAGE_NO_ANSWER.into()))
 }
 
 /// Serve `SubmitMessage`, `ActOnMessage` and `ReadMessages`.
@@ -224,10 +233,10 @@ pub(crate) async fn handle(
                 .await;
             answered(status, &body)
         }
-        methods::READ_MESSAGES => api
-            .read_messages(auth, &to, &read_query(&params)?)
-            .await
-            .ok_or_else(|| RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())),
+        methods::READ_MESSAGES => {
+            let (status, body) = api.read_messages(auth, &to, &read_query(&params)?).await;
+            read_answered(status, &body)
+        }
         _ => return Err(RpcError::UnknownMethod(method.into())),
     };
     if reply.is_err() {
@@ -472,6 +481,43 @@ mod tests {
             assert_eq!(
                 answered(status, body).unwrap_err().to_string(),
                 no_answer.to_string(),
+                "{status} {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    /// A read the server refuses is refused for good: the caller is told so,
+    /// with the server's own body, instead of asking for ever.
+    #[test]
+    fn a_read_is_answered_with_records_or_with_the_servers_refusal() {
+        let records = json!({"records":[],"revision":4,"more":false,"settings":{"sessionId":"sess-1","revision":4},"later":"kept"});
+        let whole = records.to_string();
+        assert!(records_of(200, whole.as_bytes()).is_some(), "a fixture");
+        assert_eq!(read_answered(200, whole.as_bytes()).unwrap(), records);
+        let refusal =
+            br#"{"reason":"conversation-unavailable","code":"cloud_conversation_deleted"}"#;
+        for status in [403, 404, 409] {
+            assert_eq!(
+                read_answered(status, refusal).unwrap(),
+                json!({"refusal":{"reason":"conversation-unavailable","code":"cloud_conversation_deleted"}}),
+                "{status}"
+            );
+        }
+        let receipt = br#"{"messageId":"m1","state":"accepted","attempt":1,"revision":7}"#;
+        for (status, body) in [
+            (0, &b""[..]),
+            (200, b"{}"),
+            (200, &receipt[..]),
+            (200, &refusal[..]),
+            (404, br#"{"error":"not_found"}"#),
+            (404, b""),
+            (500, &refusal[..]),
+            (502, b"<html>"),
+        ] {
+            assert_eq!(
+                read_answered(status, body).unwrap_err().to_string(),
+                RpcError::Capability(methods::MESSAGE_NO_ANSWER.into()).to_string(),
                 "{status} {:?}",
                 String::from_utf8_lossy(body)
             );

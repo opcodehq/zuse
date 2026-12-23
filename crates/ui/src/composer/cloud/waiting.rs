@@ -411,7 +411,12 @@ mod tests {
     #[test]
     fn only_a_hold_the_rows_cannot_show_is_named_in_the_header() {
         assert!(hold_wording(held::COMPUTER_ASLEEP).is_some());
-        assert!(hold_wording(held::PLAN_OR_CREDITS_NEEDED).is_some());
+        // A hold a person must act on is the held notice's, with its code and
+        // reference; the header never says a second, shorter version of it.
+        assert!(crate::turn_activity::cloud::held_needs_notice(
+            held::PLAN_OR_CREDITS_NEEDED
+        ));
+        assert_eq!(hold_wording(held::PLAN_OR_CREDITS_NEEDED), None);
         for everyday in [held::TURN_RUNNING, held::EARLIER_MESSAGE, "a-new-reason"] {
             assert_eq!(hold_wording(everyday), None);
         }

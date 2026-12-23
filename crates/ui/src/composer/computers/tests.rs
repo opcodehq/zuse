@@ -938,6 +938,100 @@ fn a_reply_from_a_form_to_a_sleeping_cloud_intern_sends_the_reply(cx: &mut gpui:
     );
 }
 
+/// An Intern works on while this window's link to its computer is away. What
+/// a person sends it then joins its running turn, as it does with the link
+/// up; only the queue chord waits behind the turn.
+#[gpui::test]
+fn a_message_to_a_working_intern_that_is_away_joins_its_turn(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    state.update(cx, |s, _| {
+        s.interns = vec![
+            serde_json::from_value(json!({
+                "id":"seo","revision":1,"status":"active",
+                "config":{"name":"SEO","purpose":"","homeDeviceId":"cloud:seo-computer",
+                    "repositories":[],
+                    "coordinatorModel":{"harness":"codex","model":"gpt-6.1-sol","modelOptions":{}},
+                    "workerDeviceId":"cloud:seo-computer","maxConcurrentWorkers":1,"maxFollowups":1},
+                "coordinatorChatId":"session","previousCoordinatorChats":[],"workers":[],
+                "decisions":[]
+            }))
+            .unwrap(),
+        ];
+        s.sessions = vec![
+            serde_json::from_value(json!({
+                "chatId":"session","deviceId":"cloud:seo-computer","status":"working",
+                "startedAt":chrono::Utc::now(),"updatedAt":chrono::Utc::now()
+            }))
+            .unwrap(),
+        ];
+        assert!(s.selected_chat_is_intern_coordinator());
+    });
+    composer.update(cx, |c, cx| {
+        assert!(c.run_live(cx), "its turn reads as running");
+        c.input
+            .update(cx, |input, cx| input.set_text("use the staging key", cx));
+        c.submit_for_test(cx);
+        assert!(c.send_reply("Yes, go on".into(), cx));
+        c.input
+            .update(cx, |input, cx| input.set_text("afterwards, tidy up", cx));
+        c.queue_for_test(cx);
+    });
+    settle(cx, &runtime);
+    let sent = submitted(&mut requests);
+    let said: Vec<_> = sent
+        .iter()
+        .map(|sent| {
+            let submit = &sent["submit"];
+            (
+                submit["content"]["text"].as_str(),
+                submit["intent"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some("use the staging key"), Some("join-turn")),
+            (Some("Yes, go on"), Some("join-turn")),
+            (Some("afterwards, tidy up"), Some("queue")),
+        ]
+    );
+    let queue: Vec<_> = state.read_with(cx, |s, _| {
+        s.queue.iter().map(|row| row.text.clone()).collect()
+    });
+    assert_eq!(
+        queue,
+        ["afterwards, tidy up"],
+        "a steer is never a queue row"
+    );
+}
+
+/// A screen capture names its picture by the path it has on the computer,
+/// inside the text, and a message to a sleeping computer is written before
+/// any path exists. So it is refused in words, as in every cloud chat, never
+/// held and never sent without its picture.
+#[gpui::test]
+fn a_capture_for_a_sleeping_cloud_intern_is_refused_and_kept(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, _state, mut requests, _replies) = sleeping_intern(cx, &runtime);
+    composer.update(cx, |c, cx| {
+        c.stage_appshot(crate::appshots::tests::shot(), cx);
+        c.input
+            .update(cx, |input, cx| input.set_text("what is wrong here?", cx));
+        c.submit_for_test(cx);
+        assert!(c.held_send.is_none() && c.pending_held_send(cx).is_none());
+        let said = c.visible_failure().expect("Send says why").to_string();
+        assert!(said.contains("Attach the capture as a file"), "{said}");
+        assert_eq!(c.input.read(cx).text(), "what is wrong here?");
+        assert_eq!(c.staged_appshots().len(), 1, "the capture stays staged");
+    });
+    settle(cx, &runtime);
+    assert!(submitted(&mut requests).is_empty());
+}
+
 /// A cloud computer that refused this window (deleted, another account)
 /// never holds a message, in its composer or in its source: Send says why
 /// under the draft, which stays as written.

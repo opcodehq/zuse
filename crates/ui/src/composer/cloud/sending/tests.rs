@@ -162,7 +162,12 @@ fn a_turn_that_started_and_then_failed_is_not_called_unsent(cx: &mut gpui::TestA
     ran["outcomeCode"] = json!("managed_inference_provider_stream_error");
     let mut never = failed("m2", 1);
     never["acceptedAt"] = json!(2);
-    chat.records = vec![ran, never];
+    // One its computer lost part way ran too.
+    let mut lost = ran.clone();
+    lost["messageId"] = json!("m0");
+    lost["state"] = json!("interrupted");
+    lost["acceptedAt"] = json!(0);
+    chat.records = vec![lost, ran, never];
     chat.say(cx);
     chat.composer.update(cx, |c, _| {
         let said: Vec<&str> = c
@@ -170,7 +175,14 @@ fn a_turn_that_started_and_then_failed_is_not_called_unsent(cx: &mut gpui::TestA
             .into_iter()
             .map(|record| super::notice_wording(record).title)
             .collect();
-        assert_eq!(said, ["The turn failed", "Message didn't go through"]);
+        assert_eq!(
+            said,
+            [
+                "The turn failed",
+                "The turn failed",
+                "Message didn't go through"
+            ]
+        );
     });
 }
 

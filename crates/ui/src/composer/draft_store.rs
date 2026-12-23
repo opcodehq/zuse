@@ -1017,4 +1017,31 @@ mod tests {
             vec![("a.txt".into(), Some(1))]
         );
     }
+
+    /// A refused or cancelled message is a draft as it was written: its
+    /// review comments are comments again, never text in the editor.
+    #[test]
+    fn a_returned_message_has_its_notes_and_review_comments_apart_from_its_words() {
+        use crate::comments::{CommentSide, ReviewComment, with_comments};
+        let comments = [
+            ReviewComment::file("src/main.rs", 7, "rename this\n\nand: that"),
+            ReviewComment::new("src/lib.rs", CommentSide::Old, 3, "why (L): gone?"),
+            ReviewComment::new("src/lib.rs", CommentSide::New, 4, "- a list\n- of two"),
+        ];
+        let seen = |comments: &[ReviewComment]| -> Vec<_> {
+            comments
+                .iter()
+                .map(|c| (c.location(), c.side(), c.body.clone()))
+                .collect()
+        };
+        for words in ["look at my notes", ""] {
+            let note = crate::context_items::chat_annotation("chat", "Quoted", "is this right?");
+            let prompt =
+                crate::context_items::with_contexts(&with_comments(words, &comments), &[note]);
+            let take = DraftTake::from_prompt(&prompt, Vec::new(), "m1");
+            assert_eq!(take.text(), words);
+            assert_eq!(take.contexts.len(), 1);
+            assert_eq!(seen(&take.comments), seen(&comments));
+        }
+    }
 }
