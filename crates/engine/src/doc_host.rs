@@ -656,6 +656,11 @@ pub struct ChatDocHandle {
     /// The next explicit prompt or queue send resumes it; incidental doc/status changes
     /// must not turn Cancel into "send the next row".
     queue_paused: AtomicBool,
+    /// How many times this queue was held. Guards every change of
+    /// `queue_paused`, so a send that thaws the queue can tell a hold placed
+    /// while it was starting from the one it means to lift (see
+    /// [`Self::thaw_queue_unless_held_since`]).
+    queue_holds: Mutex<u64>,
     queue_changes: watch::Sender<u64>,
     /// True when the doc changed while nobody watched: the mirror rebuild is
     /// deferred to the next `watch_messages` attach instead of paid per commit.
@@ -754,6 +759,32 @@ impl Drop for MailboxPending {
 
 impl ChatDocHandle {
     fn set_queue_paused(&self, paused: bool) -> bool {
+        let mut holds = lock(&self.queue_holds);
+        if paused {
+            *holds += 1;
+        }
+        self.set_queue_paused_held(paused)
+    }
+
+    /// The count of holds so far: what a send reads before it starts, to
+    /// thaw the queue afterwards only if nothing held it meanwhile.
+    fn queue_hold_mark(&self) -> u64 {
+        *lock(&self.queue_holds)
+    }
+
+    /// A send that started its turn thaws a queue frozen before it, but not
+    /// one held while it was starting: that hold is newer than the send (the
+    /// computer pausing or archiving, a Stop), and lifting it sent the rows
+    /// it was placed to keep.
+    fn thaw_queue_unless_held_since(&self, mark: u64) {
+        let holds = lock(&self.queue_holds);
+        if *holds == mark {
+            self.set_queue_paused_held(false);
+        }
+    }
+
+    /// [`Self::set_queue_paused`] with `queue_holds` locked by the caller.
+    fn set_queue_paused_held(&self, paused: bool) -> bool {
         let previous = self.queue_paused.load(Ordering::Acquire);
         if let Err(error) = self.doc.set_queue_paused(paused) {
             self.queue_paused.store(true, Ordering::Release);
@@ -1491,6 +1522,8 @@ impl DocHost {
     pub(crate) fn pause_all_queues(&self) {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
+            let mut holds = lock(&handle.queue_holds);
+            *holds += 1;
             handle.queue_paused.store(true, Ordering::Release);
         }
     }
@@ -1498,8 +1531,11 @@ impl DocHost {
     /// Keep pre-archive queued rows held until an explicit send resumes them.
     pub(crate) fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
+        let mut holds = lock(&handle.queue_holds);
+        *holds += 1;
         handle.queue_paused.store(true, Ordering::Release);
         handle.doc.set_queue_paused(true)?;
+        drop(holds);
         handle
             .queue_changes
             .send_modify(|version| *version = version.wrapping_add(1));
@@ -2155,6 +2191,7 @@ impl DocHost {
             held_sends: Mutex::new(held_sends),
             stopped_by: Mutex::new(None),
             queue_paused: AtomicBool::new(recovered_pause),
+            queue_holds: Mutex::new(0),
             queue_changes,
             mirror_dirty: AtomicBool::new(true),
             last_access: AtomicI64::new(now_ms()),
@@ -6812,6 +6849,7 @@ impl DocHost {
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
+                let held = handle.queue_hold_mark();
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -6822,8 +6860,9 @@ impl DocHost {
                 .await?;
                 // A fresh user-authored turn is the deliberate action that
                 // thaws a queue frozen by Cancel. Clear only after dispatch
-                // succeeds so a failed send cannot silently unfreeze it.
-                handle.set_queue_paused(false);
+                // succeeds so a failed send cannot silently unfreeze it, and
+                // never a hold placed while it was starting.
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::Applied)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
@@ -7152,12 +7191,13 @@ impl DocHost {
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
+        let held = handle.queue_hold_mark();
         match sessions
             .steer_at(chat_id, &prompt, message_id.clone(), issued_at)
             .await?
         {
             SteerOutcome::Accepted => {
-                handle.set_queue_paused(false);
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::Applied)
             }
             SteerOutcome::NotSteerable => {
@@ -7178,7 +7218,7 @@ impl DocHost {
                 let harness = self.harness_for_request(chat_id, &request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
-                handle.set_queue_paused(false);
+                handle.thaw_queue_unless_held_since(held);
                 Ok(Outcome::QueuedAsNewTurn)
             }
             SteerOutcome::DeferredByUpdate => {
@@ -8115,6 +8155,56 @@ fn run_queue<T>(
         QueueError::Store(error) => error.into(),
         refusal => EngineError::Other(refusal.to_string()),
     })
+}
+
+#[cfg(test)]
+mod queue_hold_tests {
+    use super::*;
+
+    /// 2026-12-24: `a_held_queue_stays_held_across_an_engine_restart` sent
+    /// its held row about one loaded run in fifteen. The message that had
+    /// started the turn was still finishing its send when the computer's
+    /// pause held the queue; the send then thawed the queue as it always
+    /// did, and the row went out when the turn ended.
+    #[tokio::test]
+    async fn a_send_does_not_thaw_a_queue_held_while_it_was_starting() {
+        let root = tempfile::tempdir().unwrap();
+        let host = DocHost::new(
+            Arc::new(DocsStore::open(root.path()).unwrap()),
+            DocHostConfig {
+                device_id: "local-queue".into(),
+                default_harness: HarnessId::Zuse,
+                edge: None,
+            },
+        );
+        let handle = host.open("chat").unwrap();
+        assert!(!handle.queue_paused());
+
+        // A send starts; the computer pauses before it is done starting.
+        let starting = handle.queue_hold_mark();
+        host.pause_chat_queue("chat").unwrap();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused(), "the send lifted a newer hold");
+        assert_eq!(handle.doc.queue_paused(), Some(true));
+
+        // A queue frozen before the send is the one the send thaws.
+        let starting = handle.queue_hold_mark();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(!handle.queue_paused());
+
+        // The same for every other way a queue is held.
+        let starting = handle.queue_hold_mark();
+        handle.set_queue_paused(true);
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused());
+        let starting = handle.queue_hold_mark();
+        handle.thaw_queue_unless_held_since(starting);
+        let starting = handle.queue_hold_mark();
+        host.pause_all_queues();
+        handle.thaw_queue_unless_held_since(starting);
+        assert!(handle.queue_paused());
+        host.shutdown_workers().await;
+    }
 }
 
 #[cfg(test)]
