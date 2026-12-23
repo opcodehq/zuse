@@ -2115,11 +2115,51 @@ async fn a_forced_sleep_ends_the_turn_its_computer_had() {
     let plan = Some("plan-or-credits-needed".to_owned());
     for (case, alive, reports, origin, state, held, attempt) in [
         ("taken", false, &[][..], "app", S::Held, plan.clone(), 2),
-        ("taken, runtime alive", true, &[][..], "app", S::Held, plan.clone(), 2),
-        ("running", true, &[E::Starting, E::Running][..], "app", S::Interrupted, None, 1),
-        ("its own turn", false, &[][..], "self-started", S::Interrupted, None, 1),
-        ("its own turn, runtime alive", true, &[E::Starting][..], "self-started", S::Interrupted, None, 1),
-        ("asks", true, &[E::Starting, E::Running, E::WaitingInput][..], "app", S::Started, None, 1),
+        (
+            "taken, runtime alive",
+            true,
+            &[][..],
+            "app",
+            S::Held,
+            plan.clone(),
+            2,
+        ),
+        (
+            "running",
+            true,
+            &[E::Starting, E::Running][..],
+            "app",
+            S::Interrupted,
+            None,
+            1,
+        ),
+        (
+            "its own turn",
+            false,
+            &[][..],
+            "self-started",
+            S::Interrupted,
+            None,
+            1,
+        ),
+        (
+            "its own turn, runtime alive",
+            true,
+            &[E::Starting][..],
+            "self-started",
+            S::Interrupted,
+            None,
+            1,
+        ),
+        (
+            "asks",
+            true,
+            &[E::Starting, E::Running, E::WaitingInput][..],
+            "app",
+            S::Started,
+            None,
+            1,
+        ),
     ] {
         let mut f = idle().await;
         std::sync::Arc::get_mut(&mut f.control)
@@ -2139,12 +2179,23 @@ async fn a_forced_sleep_ends_the_turn_its_computer_had() {
             sqlx::query("UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1")
                 .bind(WS).bind(later + 60_000).execute(&f.pool).await.unwrap();
             let mut tx = f.pool.begin().await.unwrap();
-            let row: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE")
-                .bind(WS).fetch_one(&mut *tx).await.unwrap();
-            let slept = crate::runtime::lifecycle::backstop::force_sleep_tx(&mut tx, &row, 1, later, "rustIdleBackstop")
-                .await
-                .unwrap()
-                .expect(case);
+            let row: Value = sqlx::query_scalar(
+                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
+            )
+            .bind(WS)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            let slept = crate::runtime::lifecycle::backstop::force_sleep_tx(
+                &mut tx,
+                &row,
+                1,
+                later,
+                "rustIdleBackstop",
+            )
+            .await
+            .unwrap()
+            .expect(case);
             assert!(slept.alive, "{case}");
             tx.commit().await.unwrap();
         } else {
