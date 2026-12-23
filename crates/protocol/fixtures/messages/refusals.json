@@ -1,5 +1,5 @@
 {
-  "_about": "The body of every refusal. `reason` is all a sender decides on; `code` is for the log. A reason a reader does not know is still a refusal.",
+  "_about": "The body of every refusal. `reason` is all a sender decides on; `code` is for the log. A reason a reader does not know is still a refusal. A key may name its case after a `/`; the reason is the part before it.",
   "invalid": {
     "status": 400,
     "body": {
@@ -19,6 +19,13 @@
     "body": {
       "reason": "conversation-unavailable",
       "code": "cloud_task_session_not_registered"
+    }
+  },
+  "conversation-unavailable/too-old-to-bring-back": {
+    "status": 409,
+    "body": {
+      "reason": "conversation-unavailable",
+      "code": "cloud_computer_recreate_required"
     }
   },
   "model-not-offered": {
