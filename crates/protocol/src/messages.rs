@@ -24,7 +24,10 @@ use crate::cloud_task_commands::{Action, Input, Request, RunSelection, WakePolic
 use serde::{Deserialize, Serialize};
 
 /// `messageRecordVersion` in a history read that carries
-/// [`MessageRecord`]s as `messages`.
+/// [`MessageRecord`]s as `messages`. A computer's own metadata carries it too,
+/// where it says that the server takes this module's requests: an app can ask
+/// before it sends, and before there is any history. Only the history read
+/// loses it when the server stops sending `messages`.
 pub const MESSAGE_RECORD_VERSION: u32 = 1;
 /// `conversationSettingsVersion` in a history read that carries a
 /// [`SettingsView`] as `conversationSettings`.

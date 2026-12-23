@@ -27,6 +27,7 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | 2026-12-22 | ZUSE-306, reading the code | One message's access mode became the whole computer's, and a model picked in an app lived only on the computer until a message carried it. | Phase 3: the conversation's row on the server owns its settings, with a revision. |
 | 2026-12-22 | ZUSE-306, found reading the desktop code | Three separate send paths (local queue command, cloud task command, Intern hold-and-resend), each with its own copy shown in the chat, its own retry and its own failure text. | App half (`foundation-one-submit-path`): one `submit` module in the engine, with one adapter per place a chat lives. |
 | 2026-12-22 | ZUSE-306, same reading | A chat's model, mode and access were kept in about 16 places, so a pick could be undone by a late read or ignored by the next message. | App half: one record per cloud chat (`crates/ui/src/cloud_settings.rs`); a local chat keeps its engine row as the only owner. |
+| 2026-12-23 | ZUSE-306, fast flow 18 on this branch (never shipped) | The runtime was killed in the middle of a turn and a message sent meanwhile ran first. The interrupted one was sent again but not picked up: it was sealed while the other turn held the conversation, and nothing told the computer when that turn ended. It would have waited for the computer's next poll, up to a minute. The flow passed, because it only noted how often the message ran. | The server bumps the mailbox revision when a turn ends and a run waits behind it. Flow 18 now fails unless the message runs again. |
 
 ## Root causes
 
@@ -72,6 +73,7 @@ do, waits with nobody to move it, or runs twice. The delivery half of
 | MSG-20 | A crash while a message is on its way shows it once: its draft stays on disk until the message is saved, and is off the disk from then on. If the message comes back as a draft, it is saved again. | `crates/ui/src/composer/draft_disk/tests.rs` `a_crash_while_a_message_is_on_its_way_shows_it_once` | ADDED |
 | MSG-21 | The web and the phones send, act on and read messages in the contract's shapes, checked against the same fixture files as the server. | `apps/web-solid/src/features/composer/messages/contract.test.ts`; `apps/ios/Tests/ZuseCoreTests/CloudMessageTests.swift`; `apps/android/core/src/test/kotlin/sh/zuse/core/CloudMessageTests.kt` (no CI job runs the Android one) | ADDED |
 | MSG-22 | On the web and the phones, waiting for a computer is never shown as a failure or a queue, and only a clear refusal is final. | same files; `apps/web-solid/src/features/composer/messages/client.test.ts` | ADDED |
+| MSG-23 | The end of a turn tells the computer to ask for work when a run was sealed behind that turn. | `message_record.rs` `an_interrupted_message_runs_right_after_the_turn_that_overtook_it`; fast flow 18 expects the interrupted message to reach the model a second time | ADDED |
 
 ## Before you touch X, read this
 

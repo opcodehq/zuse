@@ -92,8 +92,8 @@ fn on_chat(
 }
 
 /// Flow 18: the runtime dies while a turn runs, and a message is sent before
-/// it is back. The running turn's message stays, once; the new one is
-/// delivered to the model exactly once and answered.
+/// it is back. The running turn's message stays, once, and runs again by
+/// itself; the new one is delivered to the model exactly once and answered.
 pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
     on_chat(gate, None, |gate, workspace| {
         const COMMAND: &str = "sleep 600";
@@ -126,6 +126,11 @@ pub(super) fn runtime_killed_mid_turn(gate: &mut Gate) -> Result<(), String> {
             "both messages are in the conversation once",
             shown_first == 1 && shown_second == 1,
             format!("{shown_first} copies of the first, {shown_second} of the second"),
+        )?;
+        gate.expect(
+            "the interrupted message ran again by itself, once",
+            ran_first == 2,
+            format!("{ran_first} times"),
         )?;
         gate.expect(
             "the message sent while the runtime was down reached the model exactly once",

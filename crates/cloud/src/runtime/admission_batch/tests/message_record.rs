@@ -1173,6 +1173,53 @@ async fn an_interrupted_message_runs_again_three_times_then_offers_retry() {
     f.close().await;
 }
 
+/// MSG-23: a message sent while its computer restarts takes the turn first, as
+/// a steer with nothing left to join. The interrupted one is sealed behind it,
+/// so the end of that turn has to tell the computer to ask for work again: by
+/// itself it would only ask a minute later.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_interrupted_message_runs_right_after_the_turn_that_overtook_it() {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    send(&f, run("run:cut", &[]), f.now).await.unwrap();
+    execute(
+        &f.control,
+        "run:cut",
+        &[E::Starting, E::Running],
+        f.now + 1,
+    )
+    .await;
+    let steer = serde_json::from_value(json!({"commandId":"steer:next","sessionId":SESSION,"action":{"type":"submit","messageId":"m:steer:next","payload":{"kind":"steer","messageId":"m:steer:next","prompt":"and this"}}})).unwrap();
+    send(&f, steer, f.now + 2).await.unwrap();
+    assert_eq!(lease(&f, f.now + 3).await.len(), 1, "the steer is handed out");
+    let lost = Some("runtime-process-lost");
+    progress(&f, "run:cut", 3, E::OutcomeUnknown, lost, f.now + 4)
+        .await
+        .unwrap();
+    drain(&f, f.now + 5).await;
+    assert_eq!(attempt(&f, "m:run:cut:2").await["state"], "queued");
+    for (revision, state) in [(1, E::Starting), (2, E::Running)] {
+        progress(&f, "steer:next", revision, state, None, f.now + 6)
+            .await
+            .unwrap();
+    }
+    assert!(lease(&f, f.now + 7).await.is_empty(), "one turn at a time");
+
+    let before = f.control.mailbox_revision(WS).await.unwrap();
+    progress(&f, "steer:next", 3, E::Completed, None, f.now + 8)
+        .await
+        .unwrap();
+    assert!(
+        f.control.mailbox_revision(WS).await.unwrap() > before,
+        "the computer is told to ask again"
+    );
+    let next = lease(&f, f.now + 9).await;
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].command.command_id, "m:run:cut:2");
+    f.close().await;
+}
+
 /// What must not run again by itself: a message whose agent failed, one a
 /// person stopped, one from a chat app (which asks again itself), any on an
 /// older runtime, and all with the part off.
