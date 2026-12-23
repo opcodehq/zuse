@@ -9,19 +9,25 @@
 //! and dropped.
 
 use super::*;
+pub(in crate::runtime) use zuse_message_trace::{Event, store::Detail};
 use zuse_message_trace::{
     Ids, code,
     store::{self, Record},
 };
-pub(in crate::runtime) use zuse_message_trace::{Event, store::Detail};
 use zuse_protocol::messages::held as reasons;
 
 /// Which message an event is about, as its writer knows it.
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Of<'a> {
-    Message { session: &'a str, message: &'a str },
+    Message {
+        session: &'a str,
+        message: &'a str,
+    },
     /// By the id of its place in the queue.
-    Queued { session: &'a str, queue: &'a str },
+    Queued {
+        session: &'a str,
+        queue: &'a str,
+    },
     /// By one of its attempts. A command that is no message's has no
     /// timeline.
     Command(&'a str),
@@ -69,7 +75,11 @@ async fn find(conn: &mut sqlx::PgConnection, workspace: &str, of: Of<'_>) -> Opt
         (Ok(None), _) => None,
         (Err(error), _) => {
             let sqlstate = error.as_database_error().and_then(|error| error.code());
-            tracing::warn!(workspace, sqlstate = sqlstate.as_deref().unwrap_or("none"), "message event not recordable: its message was not read");
+            tracing::warn!(
+                workspace,
+                sqlstate = sqlstate.as_deref().unwrap_or("none"),
+                "message event not recordable: its message was not read"
+            );
             None
         }
     }
@@ -125,7 +135,17 @@ pub(in crate::runtime) async fn hold_tx(
         return note_tx(conn, workspace, of, Event::Released, None, now).await;
     };
     let detail = Detail::new().word("cause", cause);
-    note_with_tx(conn, workspace, of, Event::Held, Some(held::reason(cause)), None, detail, now).await;
+    note_with_tx(
+        conn,
+        workspace,
+        of,
+        Event::Held,
+        Some(held::reason(cause)),
+        None,
+        detail,
+        now,
+    )
+    .await;
 }
 
 /// A message just accepted waits for something no row says: the turn that
@@ -138,8 +158,13 @@ pub(in crate::runtime) async fn waits_tx(
     now: i64,
 ) {
     let reason = receipt.held_reason.as_deref();
-    if let Some(reason) = reason.filter(|reason| [reasons::TURN_RUNNING, reasons::EARLIER_MESSAGE].contains(reason)) {
-        let of = Of::Message { session, message: &receipt.message_id };
+    if let Some(reason) =
+        reason.filter(|reason| [reasons::TURN_RUNNING, reasons::EARLIER_MESSAGE].contains(reason))
+    {
+        let of = Of::Message {
+            session,
+            message: &receipt.message_id,
+        };
         note_tx(conn, workspace, of, Event::Held, Some(reason), now).await;
     }
 }
@@ -188,8 +213,20 @@ pub(in crate::runtime) async fn reported_tx(
         note_tx(conn, workspace, of, Event::Acted, None, now).await;
     }
     if let Some(event) = event.filter(|_| state != word) {
-        let took = started.filter(|_| report.state.terminal()).map(|started| now - started);
-        note_with_tx(conn, workspace, of, event, report.code, took, Detail::new(), now).await;
+        let took = started
+            .filter(|_| report.state.terminal())
+            .map(|started| now - started);
+        note_with_tx(
+            conn,
+            workspace,
+            of,
+            event,
+            report.code,
+            took,
+            Detail::new(),
+            now,
+        )
+        .await;
     }
 }
 
@@ -199,7 +236,14 @@ impl RuntimeControl {
     /// refusal that says the sender has no business with the conversation is
     /// logged and not stored: nobody writes into a timeline that is not
     /// theirs.
-    pub(super) async fn refused(&self, workspace: &str, session: &str, message: &str, refused: &ApiError, now: i64) {
+    pub(super) async fn refused(
+        &self,
+        workspace: &str,
+        session: &str,
+        message: &str,
+        refused: &ApiError,
+        now: i64,
+    ) {
         use zuse_protocol::messages::RefusalReason::{ConversationUnavailable, NotAllowed};
         let Some(refusal) = refusal::refusal_of(refused, Some(message)) else {
             return;
@@ -207,7 +251,12 @@ impl RuntimeControl {
         let reason = serde_json::to_value(refusal.reason).ok();
         let reason = reason.as_ref().and_then(|reason| reason.as_str());
         if matches!(refusal.reason, NotAllowed | ConversationUnavailable) {
-            zuse_message_trace::line::emit(Event::Refused, Ids::new(workspace, session, message), reason, None);
+            zuse_message_trace::line::emit(
+                Event::Refused,
+                Ids::new(workspace, session, message),
+                reason,
+                None,
+            );
             return;
         }
         let mut record = Record::new(Event::Refused, Ids::new(workspace, session, message), now)
@@ -302,7 +351,10 @@ mod tests {
         for refused in ["cloud_entitlement_required", "workspace_plan_required"] {
             let shown = held::reason(refused);
             assert_eq!(shown, reasons::PLAN_OR_CREDITS_NEEDED);
-            assert_eq!(code::lookup(shown).map(|code| code.class), Some(Class::Plan));
+            assert_eq!(
+                code::lookup(shown).map(|code| code.class),
+                Some(Class::Plan)
+            );
         }
     }
 

@@ -15,11 +15,11 @@ use std::{
 };
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
-use zuse_message_trace::{Event, Ids};
 use zuse_engine::{
     EngineCore, JournaledEvent,
     execution_progress::{Fact, State},
 };
+use zuse_message_trace::{Event, Ids};
 use zuse_protocol::{
     AgentEvent,
     cloud::CloudRuntimeBootstrap,

@@ -52,16 +52,12 @@ async fn a_message_leaves_a_row_for_each_step_of_its_life() {
     assert_eq!(events(&timeline(&f, "m1").await), [("accepted", None)]);
     execute(&f.control, "send:m1", &[E::Starting, E::Running], f.now + 1).await;
     // Behind a running turn, and behind the one that waits for it.
-    let second = submit(&f, message("m2", "queue"), f.now + 2)
-        .await
-        .unwrap();
+    let second = submit(&f, message("m2", "queue"), f.now + 2).await.unwrap();
     assert_eq!(
         (second.state, second.held_reason.as_deref()),
         (S::Held, Some(held::TURN_RUNNING))
     );
-    let third = submit(&f, message("m3", "queue"), f.now + 3)
-        .await
-        .unwrap();
+    let third = submit(&f, message("m3", "queue"), f.now + 3).await.unwrap();
     assert_eq!(third.held_reason.as_deref(), Some(held::EARLIER_MESSAGE));
     assert_eq!(
         events(&timeline(&f, "m2").await),

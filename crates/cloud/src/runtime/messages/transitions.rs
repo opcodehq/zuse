@@ -1,8 +1,8 @@
 //! The only SQL that writes a message's state. Each function is one
 //! transition; callers pass what they learned and hold the workspace lock.
+use super::trace::Event;
 use super::*;
 use zuse_protocol::cloud_commands::{AcknowledgmentState, RuntimeAcknowledgment};
-use super::trace::Event;
 use zuse_protocol::failure_class::FailureClass;
 use zuse_protocol::messages::held::MOVING;
 
