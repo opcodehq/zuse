@@ -718,6 +718,20 @@ fn a_cloud_conversation_reads_its_records_and_never_sends_an_old_call(
             assert_eq!(view.queue[0]["id"], "q1");
         })
         .unwrap();
+    // The computer's state changed (it went to sleep): read again.
+    f.window
+        .update(cx, |view, _, cx| {
+            let mut status = view.cloud.guest_status.clone();
+            status["connectionState"] = json!("connected");
+            view.set_cloud_guest_status(status.clone(), cx);
+            status["state"] = json!("paused");
+            view.set_cloud_guest_status(status.clone(), cx);
+            status["state"] = json!("ready");
+            view.set_cloud_guest_status(status, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.read(cx, 4, vec![])["since"], 4);
     // Everything a person does with a message, start to end.
     f.window
         .update(cx, |view, _, _| {

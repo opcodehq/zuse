@@ -1068,7 +1068,7 @@ impl WorkspaceView {
             let status = self.cloud_guest_status();
             if let Some(child) = &self.cloud.child {
                 child.update(cx, |view, cx| {
-                    view.cloud.guest_status = status;
+                    view.set_cloud_guest_status(status, cx);
                     cx.notify();
                 });
             }
@@ -1433,7 +1433,7 @@ impl WorkspaceView {
                                 value,
                             );
                             status["commandApiAuthorized"] = json!(self.cloud.command_api_ready);
-                            view.cloud.guest_status = status;
+                            view.set_cloud_guest_status(status, cx);
                             cx.notify();
                         });
                     }

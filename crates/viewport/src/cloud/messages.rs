@@ -580,6 +580,17 @@ impl WorkspaceView {
 
     // ------------------------------------------------------------ read
 
+    /// The computer's status as the outer view sees it. When its state
+    /// changed (it woke, went to sleep, is ready), the records moved on.
+    pub(crate) fn set_cloud_guest_status(&mut self, status: Value, cx: &mut Context<Self>) {
+        let changed = self.cloud.guest_status["state"] != status["state"];
+        self.cloud.guest_status = status;
+        if changed {
+            self.read_cloud_messages(cx);
+            self.pump_cloud_messages(cx);
+        }
+    }
+
     /// Read the open conversation's records: everything on the first read,
     /// then what changed since the last revision.
     pub(crate) fn read_cloud_messages(&mut self, cx: &mut Context<Self>) {
