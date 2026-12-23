@@ -303,6 +303,49 @@ fn a_message_takes_its_files_to_the_engine(cx: &mut gpui::TestAppContext) {
     assert!(chat.composer.read_with(cx, |c, _| c.staged().is_empty()));
 }
 
+/// A message with files sent while a turn runs still asks to join it, in
+/// its one call: the server says what becomes of it, never this app.
+#[gpui::test]
+fn a_message_with_files_sent_while_a_turn_runs_asks_to_join_it(cx: &mut gpui::TestAppContext) {
+    let mut chat = Chat::new(cx);
+    chat.composer.update(cx, |c, cx| {
+        let file = StagedAttachment::from_file("notes.txt", b"hello".to_vec());
+        c.adopt_staged_attachments(c.current_key.clone(), vec![file], cx)
+    });
+    chat.send("Read this", true, cx);
+    let (method, params) = one_call(&mut chat, cx);
+    assert_eq!(method, methods::OUTBOX_SEND);
+    assert_eq!(params["submit"]["intent"], "join-turn");
+    assert_eq!(params["files"][0]["name"], "notes.txt");
+}
+
+/// A cloud computer makes no suggestions from this device's setting, so a
+/// message for one carries exactly what its turn runs with: the hidden
+/// suggestion option made every such message differ from the running turn.
+#[gpui::test]
+fn a_message_for_a_cloud_computer_carries_no_suggestion_setting(cx: &mut gpui::TestAppContext) {
+    let chat = Chat::local(cx);
+    let option = zuse_protocol::PROMPT_SUGGESTIONS_OPTION;
+    chat.composer.read_with(cx, |c, cx| {
+        assert!(crate::settings::current(cx).prompt_suggestions_enabled);
+        let resolved = c.pickers.read(cx).resolved(cx);
+        let engine = c.state.read(cx).engine().cloned().unwrap();
+        let cloud = Route::Cloud(crate::state::CloudTarget {
+            controller: engine.clone().into(),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "computer".into(),
+            initial_session: "session".into(),
+        });
+        let sent = cloud.settings(resolved.clone(), cx);
+        assert!(!sent.model_options.contains_key(option));
+        assert_eq!(sent.model_options, resolved.model_options);
+        // This computer's own engine makes them.
+        let here = Route::Engine(engine).settings(resolved, cx);
+        assert_eq!(here.model_options[option], true);
+    });
+}
+
 /// Three sent quickly are handed over one after another, in order (I5).
 #[gpui::test]
 fn messages_are_handed_over_in_the_order_they_were_sent(cx: &mut gpui::TestAppContext) {

@@ -325,10 +325,10 @@ impl Composer {
         }
         // The chat's own settings are read from its computer: until they are
         // known here the message carries none, and the chat's apply.
-        let settings = state.selected_chat_row().map(|_| {
-            // A cloud computer makes no suggestions from this device's setting.
-            self.pickers.read(cx).resolved(cx).settings(false)
-        });
+        let route = Route::Cloud(target);
+        let settings = state
+            .selected_chat_row()
+            .map(|_| route.settings(self.pickers.read(cx).resolved(cx), cx));
         let message = Message {
             id: uuid::Uuid::new_v4().to_string(),
             chat: chat.clone(),
@@ -354,7 +354,7 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_text("", cx));
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
-        self.deliver(Route::Cloud(target), message, take, Vec::new(), cx);
+        self.deliver(route, message, take, Vec::new(), cx);
         true
     }
 

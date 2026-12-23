@@ -39,6 +39,9 @@ pub(crate) enum Target {
         /// The engine and host queue messages, and queue them with files.
         queues: bool,
         queues_files: bool,
+        /// A cloud computer runs it, so its server says what a message
+        /// that cannot join the turn does.
+        cloud: bool,
     },
     /// A cloud chat.
     CloudChat {
@@ -153,13 +156,14 @@ impl Refusal {
 }
 
 impl SendKind {
-    /// A busy agent takes a message into its turn only when the gesture asks
-    /// to steer and the message carries no files, which only an interrupt
-    /// can deliver; anything else sent while busy waits in the queue.
-    fn of(busy: bool, steer: bool, has_files: bool) -> Self {
+    /// A plain send while the agent is busy asks to join its turn; the queue
+    /// gesture waits behind it. `files_wait`: on this computer's engine a
+    /// message with files cannot join a turn, so it waits too. Nothing sent
+    /// stops the turn.
+    fn of(busy: bool, steer: bool, files_wait: bool) -> Self {
         if !busy {
             Self::Run
-        } else if steer && !has_files {
+        } else if steer && !files_wait {
             Self::Steer
         } else {
             Self::Queue
@@ -179,6 +183,7 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             connected,
             queues,
             queues_files,
+            cloud,
         } => {
             if archived {
                 return Err(Refusal::Archived);
@@ -193,7 +198,7 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
                 return Err(Refusal::EngineOffline);
             }
             // A new chat has no turn to queue behind.
-            let kind = SendKind::of(message.busy && !new, message.steer, has_files);
+            let kind = SendKind::of(message.busy && !new, message.steer, has_files && !cloud);
             // A steer joins the turn: only a queued message needs the queue.
             let queue_ok = if has_files { queues_files } else { queues };
             if kind == SendKind::Queue && !queue_ok {
@@ -206,7 +211,7 @@ pub(crate) fn plan(target: &Target, message: &Outgoing) -> Result<SendKind, Refu
             queue_keeps_choice,
         } => {
             cloud_files(limit, message)?;
-            let kind = SendKind::of(message.busy, message.steer, has_files);
+            let kind = SendKind::of(message.busy, message.steer, false);
             if kind == SendKind::Queue && !queue_keeps_choice {
                 return Err(Refusal::CloudQueueDropsChoice);
             }
@@ -312,6 +317,7 @@ mod tests {
             connected: true,
             queues: true,
             queues_files: true,
+            cloud: false,
         }
     }
 
@@ -506,6 +512,11 @@ mod tests {
                 *queues = false
             }
         });
+        let cloud_computer = with(engine(), |t| {
+            if let Target::Engine { cloud, .. } = t {
+                *cloud = true
+            }
+        });
         let old_server = with(cloud_chat(), |t| {
             if let Target::CloudChat {
                 queue_keeps_choice, ..
@@ -544,6 +555,12 @@ mod tests {
                 steer_capture,
                 SendKind::Queue,
             ),
+            (
+                "the server decides what a cloud computer's files do",
+                cloud_computer,
+                steer_file,
+                SendKind::Steer,
+            ),
             ("a new chat never queues", new_chat, steer, SendKind::Run),
             ("idle cloud chat", cloud_chat(), idle, SendKind::Run),
             ("busy cloud chat", cloud_chat(), busy, SendKind::Queue),
@@ -554,10 +571,10 @@ mod tests {
                 SendKind::Steer,
             ),
             (
-                "cloud files wait in the queue",
+                "the server decides what cloud files do",
                 cloud_chat(),
                 steer_file,
-                SendKind::Queue,
+                SendKind::Steer,
             ),
             (
                 "a steer joins the turn, so it needs no queue",
