@@ -34,7 +34,6 @@ pub(super) struct Cloud {
     command_api_ready: bool,
     pub(super) command_admissions: Vec<Value>,
     messages: messages::State,
-    queue_paused: Option<bool>,
     reviewed_commands: std::collections::HashSet<(String, String)>,
     registered_conversations: Vec<Value>,
     command_api_version: Option<u64>,
@@ -683,7 +682,6 @@ impl WorkspaceView {
         self.cloud.target = None;
         self.cloud.command_api_ready = false;
         self.cloud.command_admissions.clear();
-        self.cloud.queue_paused = None;
         self.cloud.reviewed_commands.clear();
         self.cloud.registered_conversations.clear();
         self.cloud.connected_epoch = None;
@@ -1488,7 +1486,6 @@ impl WorkspaceView {
                     }
                     if frame["cachedHistory"] != true && value["provisional"] != true {
                         if value["historyPage"] != true {
-                            self.cloud.queue_paused = value["queuePaused"].as_bool();
                             self.cloud.command_admissions = value["commandAdmissions"]
                                 .as_array()
                                 .cloned()
@@ -2070,9 +2067,6 @@ impl WorkspaceView {
                 if let Some(draft) = restored_draft {
                     view.restore_failed_draft(draft, cx);
                 }
-            }
-            if let Some(paused) = self.cloud.queue_paused {
-                view.queue_paused = paused;
             }
             view.keep_cloud_admissions(&self.cloud.command_admissions);
             view.show_cloud_records();

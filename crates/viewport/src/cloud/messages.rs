@@ -9,8 +9,10 @@
 //! back     receipt that says cancelled returns the draft once
 //! Queue    ActOnMessage with the revision on screen: edit, move, send-now,
 //!          join-turn, cancel; retry and dismiss for one that ended badly
-//! Read     ReadMessages since the last revision ─▶ the queue list, the
-//!          messages the transcript does not hold yet, the activity line
+//! Read     ReadMessages since the last revision ─▶ the queue list (what the
+//!          server placed to wait), the messages the transcript does not
+//!          hold yet, the activity line, whether the queue is paused, and
+//!          why a message about to run is held when that needs a person
 //! ```
 //!
 //! Any reply that is neither a receipt nor a refusal is no answer: the same
@@ -23,6 +25,7 @@ use zuse_protocol::messages::{
     self as wire, Act, Content, Intent, MessageRecord, MessageState, Receipt, Records, Refusal,
     RefusalReason, Verb, held,
 };
+use zuse_message_trace::code::{self, Class};
 use zuse_protocol::presentation::QueueAction;
 
 /// The clock of everything here: resend delays, attempt timeouts, the poll.
@@ -108,11 +111,13 @@ fn cancel_params(session: &str, message: &str) -> Value {
     json!({"sessionId":session,"messageId":message,"act":Act { verb: Verb::Cancel, revision: None }})
 }
 /// What an answered act still has to do here.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 enum Then {
     Nothing,
     /// It saved the queued message open in the composer.
     CloseEdit,
+    /// It took back a message about to run: cancelled, this is its draft.
+    ReturnDraft(Box<Draft>),
 }
 struct Acting {
     call: Call,
@@ -245,29 +250,37 @@ fn turn_ended(messages: &[SessionMessageEntry], message: &str) -> bool {
             )
         })
 }
-/// What the records say the agent does about the newest message, and whether
-/// that is work in progress.
-///
-/// ```text
-/// delivered         Starting agent turn…   (busy)
-/// started           Agent working…         (busy)
-/// started, waiting  Agent needs your input
-/// accepted          Waiting for agent…     (busy)
-/// with a position   nothing: it waits in the queue
-/// held              nothing: the queue or the computer's row says why
-/// any ended state   nothing: one that ended badly has its own row
-/// ```
-pub(crate) fn activity(
-    records: &[MessageRecord],
+/// Placed to wait for the running turn or an earlier message: a row of the
+/// queue list. A held message the server placed to run is about to run, also
+/// while it waits for its computer, and is never a queue row.
+fn queued(record: &MessageRecord) -> bool {
+    record.state == MessageState::Held && record.intent == Intent::Queue
+}
+/// Whether a held message goes on without anybody doing anything about it:
+/// the reasons the shared code table classes as waiting, and the two the
+/// queue itself shows. Every other reason, also a word this app has never
+/// heard of, is said to the person.
+pub(crate) fn clears_by_itself(reason: Option<&str>) -> bool {
+    reason.is_none_or(|reason| {
+        matches!(reason, held::BEING_EDITED | held::PAUSED_BY_PERSON)
+            || code::lookup(reason).is_some_and(|listed| listed.class == Class::Waiting)
+    })
+}
+/// The message the activity line is about: the newest one that runs, else
+/// the newest the computer is about to get, else the newest held for
+/// something that clears by itself.
+fn current<'a>(
+    records: &'a [MessageRecord],
     messages: &[SessionMessageEntry],
-) -> Option<(&'static str, bool)> {
-    use MessageState::{Accepted, Delivered, Started};
+) -> Option<&'a MessageRecord> {
+    use MessageState::{Accepted, Delivered, Held, Started};
     let eligible = |record: &&MessageRecord| {
         let id = record.message_id.as_str();
-        record.position.is_none()
+        !queued(record)
             && !turn_ended(messages, id)
             && (record.state == Started
                 || !crate::cloud::preparation::response_started(messages, id))
+            && (record.state != Held || clears_by_itself(record.held_reason.as_deref()))
     };
     let newest = |states: &[MessageState]| {
         records
@@ -276,31 +289,73 @@ pub(crate) fn activity(
             .filter(|record| states.contains(&record.state))
             .max_by_key(|record| record.accepted_at)
     };
-    let record = newest(&[Delivered, Started]).or_else(|| newest(&[Accepted]))?;
+    newest(&[Delivered, Started])
+        .or_else(|| newest(&[Accepted]))
+        .or_else(|| newest(&[Held]))
+}
+/// What the records say the agent does about the newest message, and whether
+/// that is work in progress.
+///
+/// ```text
+/// delivered         Starting agent turn…   (busy)
+/// started           Agent working…         (busy)
+/// started, waiting  Agent needs your input
+/// accepted          Waiting for agent…     (busy)
+/// held, to run      the shared table's words for what it waits for (busy);
+///                   nothing when a person is needed: the notice says why
+/// held, to wait     nothing: it is a row of the queue list
+/// any ended state   nothing: one that ended badly has its own row
+/// ```
+pub(crate) fn activity(
+    records: &[MessageRecord],
+    messages: &[SessionMessageEntry],
+) -> Option<(&'static str, bool)> {
+    use MessageState::{Delivered, Held, Started};
+    let record = current(records, messages)?;
     Some(match record.state {
         Delivered => ("Starting agent turn…", true),
         Started if record.waiting_for_person => ("Agent needs your input", false),
         Started => ("Agent working…", true),
+        Held => {
+            let listed = record.held_reason.as_deref().and_then(code::lookup);
+            (listed.map_or("Waiting for agent…", |listed| listed.text), true)
+        }
         _ => ("Waiting for agent…", true),
     })
 }
-/// Why a waiting message waits, for its row in the queue list.
-pub(crate) fn held_label(reason: &str) -> Option<&'static str> {
-    Some(match reason {
-        held::COMPUTER_ASLEEP | held::COMPUTER_WAKING | held::COMPUTER_STARTING => {
-            "Sends when the computer wakes"
+/// What a queue row says about why it waits, when that is not simply the
+/// turn before it: the shared table's words and the server's word.
+pub(crate) fn held_label(reason: &str) -> Option<String> {
+    if reason == held::BEING_EDITED
+        || (clears_by_itself(Some(reason)) && reason != held::PAUSED_BY_PERSON)
+    {
+        return None;
+    }
+    let text = code::lookup(reason).map_or("Waiting.", |listed| listed.text);
+    Some(if code::valid(reason) {
+        format!("{text} ({reason})")
+    } else {
+        text.to_owned()
+    })
+}
+/// A message about to run that is held for something that does not clear by
+/// itself: why, with the server's word and the reference a person can read
+/// out. Shown as a notice, never only as a thinking line.
+pub(crate) fn held_notice(records: &[MessageRecord]) -> Option<String> {
+    let held = records.iter().filter(|record| {
+        record.state == MessageState::Held
+            && !queued(record)
+            && !clears_by_itself(record.held_reason.as_deref())
+    });
+    let record = held.max_by_key(|record| record.accepted_at)?;
+    let (reason, id) = (record.held_reason.as_deref()?, record.message_id.as_str());
+    const UNKNOWN: &str = "Your message is waiting, and this app does not know what for";
+    Some(match code::lookup(reason) {
+        Some(_) => code::user_text(reason, id),
+        None if code::valid(reason) => {
+            format!("{UNKNOWN}{}", zuse_message_trace::reference::suffix(reason, id))
         }
-        held::COMPUTER_UPDATING | held::AGENT_UPDATING | held::COMPUTER_RECREATING => {
-            "Updating computer · message kept"
-        }
-        held::COMPUTER_RESTARTING => "Restarting computer · message kept",
-        held::COMPUTER_NEEDS_ATTENTION => "The computer needs attention · message kept",
-        held::PAUSED_BY_PERSON => "Queue paused · Resume to send",
-        held::MOVING => "Moving to another computer · message kept",
-        held::PLAN_OR_CREDITS_NEEDED => "Needs a plan or credits · message kept",
-        held::SENDER_ACCESS_CHANGED => "Check account access · message kept",
-        held::TURN_RUNNING | held::EARLIER_MESSAGE | held::BEING_EDITED => return None,
-        _ => "Waiting · message kept",
+        None => format!("{UNKNOWN}. Reference: {}", zuse_message_trace::ref_of(id)),
     })
 }
 /// Why the server did not take a message or an act, with its own code.
@@ -372,9 +427,11 @@ impl WorkspaceView {
     pub(crate) fn cloud_activity(&self) -> Option<(&'static str, bool)> {
         activity(self.cloud_records_of_selection(), &self.messages)
     }
-    /// A turn of this conversation runs, or waits for the person.
+    /// A turn of this conversation runs, or waits for the person. A held
+    /// message is never a running turn.
     pub(crate) fn cloud_turn_running(&self) -> bool {
-        self.cloud_activity().is_some()
+        current(self.cloud_records_of_selection(), &self.messages)
+            .is_some_and(|record| record.state != MessageState::Held)
     }
     /// A message of this conversation has no response on screen yet.
     pub(crate) fn cloud_awaiting_response(&self) -> bool {
@@ -383,11 +440,10 @@ impl WorkspaceView {
         };
         self.cloud_sending(&session)
             || self.cloud_records_of_selection().iter().any(|record| {
-                record.position.is_none()
-                    && matches!(
-                        record.state,
-                        MessageState::Accepted | MessageState::Delivered | MessageState::Started
-                    )
+                let held = record.state == MessageState::Held;
+                !queued(record)
+                    && on_its_way(record)
+                    && (!held || clears_by_itself(record.held_reason.as_deref()))
                     && !crate::cloud::preparation::response_started(
                         &self.messages,
                         &record.message_id,
@@ -409,8 +465,9 @@ impl WorkspaceView {
                 )
             })
     }
+    /// Why a message about to run is held, when that needs a person.
     pub(crate) fn cloud_held_notice(&self) -> Option<String> {
-        None
+        held_notice(self.cloud_records_of_selection())
     }
     /// What a queued message says, for the composer that edits it.
     pub(crate) fn cloud_queued_content(&self, message: &str) -> Option<(String, Vec<Value>)> {
@@ -609,18 +666,26 @@ impl WorkspaceView {
         cx.notify();
         true
     }
-    /// The newest message of the open conversation that Stop takes back:
-    /// one that is not a turn yet.
-    fn cloud_take_back_target(&self) -> Option<String> {
+    /// The newest message of the open conversation that Stop takes back: one
+    /// that is not a turn yet, still being sent (`true`) or about to run.
+    fn cloud_take_back_target(&self) -> Option<(String, bool)> {
         if !self.cloud_server_commands() || self.is_working() {
             return None;
         }
         let session = self.cloud_session()?;
         let sending = self.cloud.messages.sending.iter().rev();
-        sending
+        let sending = sending
             .filter(|row| row.session == session && row.cancel.is_none())
             .find(|row| row.submit.intent != Intent::Queue)
-            .map(|row| row.submit.message_id.clone())
+            .map(|row| (row.submit.message_id.clone(), true));
+        sending.or_else(|| {
+            let waiting = self.cloud_records_of_selection().iter().filter(|record| {
+                matches!(record.state, MessageState::Accepted | MessageState::Held)
+                    && !queued(record)
+            });
+            let record = waiting.max_by_key(|record| record.accepted_at)?;
+            (!self.cloud_acting(&session)).then(|| (record.message_id.clone(), false))
+        })
     }
     pub(crate) fn cloud_can_take_back(&self) -> bool {
         self.cloud_take_back_target().is_some()
@@ -628,10 +693,27 @@ impl WorkspaceView {
     /// Stop, while no turn runs: `true` when there was a message to take
     /// back. Its text is a draft again once the server says it is cancelled.
     pub(crate) fn take_back_cloud_message(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(message) = self.cloud_take_back_target() else {
+        let Some((message, sending)) = self.cloud_take_back_target() else {
             return false;
         };
-        self.cancel_cloud_sending(&message, false, cx)
+        if sending {
+            return self.cancel_cloud_sending(&message, false, cx);
+        }
+        let Some((text, attachments)) = self.cloud_queued_content(&message) else {
+            return false;
+        };
+        let draft = Draft {
+            text,
+            attachments,
+            key: self.draft_key(),
+            chat_id: self.cloud_session(),
+            host_id: self.draft_host(),
+            not_sent: true,
+            ..Default::default()
+        };
+        let then = Then::ReturnDraft(Box::new(draft));
+        self.cloud_act(&message, Verb::Cancel, None, then, cx);
+        true
     }
     /// A message that was being sent is no record and will not be one: its
     /// text and files are a draft again, unless the person removed it.
@@ -866,6 +948,10 @@ impl WorkspaceView {
             messages.settings = read.settings.settings;
         }
         messages.read_again |= read.more;
+        if self.cloud.messages.session == self.cloud_session() {
+            // Every read says whether the conversation's queue is paused.
+            self.queue_paused = read.paused.is_some();
+        }
         self.show_cloud_records();
         if let Some(session) = self.cloud.messages.session.clone() {
             self.queue_unconfirmed.remove(&session);
@@ -888,14 +974,11 @@ impl WorkspaceView {
             return;
         };
         if self.cloud.messages.session.as_deref() == Some(session.as_str()) {
-            let mut waiting = self
-                .cloud
-                .messages
-                .records
-                .iter()
-                .filter(|record| record.position.is_some() && on_its_way(record))
-                .collect::<Vec<_>>();
-            waiting.sort_by_key(|record| (record.position, record.accepted_at));
+            let records = self.cloud.messages.records.iter();
+            let mut waiting = records.filter(|record| queued(record)).collect::<Vec<_>>();
+            waiting.sort_by_key(|record| {
+                (record.position.unwrap_or(i64::MAX), record.accepted_at)
+            });
             self.queue = waiting
                 .into_iter()
                 .map(|record| {
@@ -941,7 +1024,7 @@ impl WorkspaceView {
         let device = self.device_id.clone().unwrap_or_default();
         let mut shown = Vec::new();
         for record in self.cloud_records_of_selection() {
-            if record.position.is_some() || !seen.insert(record.message_id.clone()) {
+            if queued(record) || !seen.insert(record.message_id.clone()) {
                 continue;
             }
             shown.push(entry(
@@ -1162,11 +1245,20 @@ impl WorkspaceView {
                 if let Some(refusal) = &refusal {
                     self.error = Some(refusal_text(refusal, true));
                 }
-                if row.then == Then::CloseEdit && self.queue_edit.is_some() {
+                let cancelled =
+                    receipt.is_some_and(|receipt| receipt.state == MessageState::Cancelled);
+                match row.then {
                     // Leaving the editor reads the queue as it is now.
-                    self.cloud_queue_edit_answered(refusal.is_none(), cx);
-                } else {
-                    self.read_cloud_messages(cx);
+                    Then::CloseEdit if self.queue_edit.is_some() => {
+                        self.cloud_queue_edit_answered(refusal.is_none(), cx)
+                    }
+                    then => {
+                        if let (Then::ReturnDraft(draft), true) = (then, cancelled) {
+                            self.restore_failed_draft(*draft, cx);
+                            self.persist_drafts(cx);
+                        }
+                        self.read_cloud_messages(cx);
+                    }
                 }
             }
         }
@@ -1180,8 +1272,16 @@ impl WorkspaceView {
         if self.cloud_session().as_deref() == Some(row.session.as_str()) {
             self.open_cloud_records(&row.session);
         }
-        if row.submit.intent != Intent::Queue
-            && self.cloud.messages.session.as_deref() == Some(row.session.as_str())
+        // Where the server placed it, as far as a receipt says: the read
+        // that follows says it for good.
+        let waits = receipt.state == MessageState::Held
+            && (row.submit.intent == Intent::Queue
+                || matches!(
+                    receipt.held_reason.as_deref(),
+                    Some(held::TURN_RUNNING | held::EARLIER_MESSAGE)
+                ));
+        let intent = if waits { Intent::Queue } else { Intent::Run };
+        if self.cloud.messages.session.as_deref() == Some(row.session.as_str())
             && !self
                 .cloud
                 .messages
@@ -1191,7 +1291,7 @@ impl WorkspaceView {
             && let Ok(record) = serde_json::from_value::<MessageRecord>(json!({
                 "messageId":receipt.message_id,"sessionId":row.session,"state":receipt.state,
                 "heldReason":receipt.held_reason,"attempt":receipt.attempt,"revision":receipt.revision,
-                "acceptedAt":row.at,
+                "acceptedAt":row.at,"intent":intent,
                 "input":row.submit.content.clone().into_input(row.submit.settings.clone()),
             }))
         {

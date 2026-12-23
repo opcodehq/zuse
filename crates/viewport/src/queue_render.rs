@@ -103,9 +103,9 @@ impl WorkspaceView {
                 let move_enabled = !blocked && !sending && details.allows(QueueAction::Move);
                 // A message sent to wait that has no answer yet says so.
                 let note = if item["takenBack"] == true {
-                    Some("Taking it back…")
+                    Some("Taking it back…".to_owned())
                 } else if sending {
-                    Some("Sending…")
+                    Some("Sending…".to_owned())
                 } else {
                     let reason = item["heldReason"].as_str();
                     reason.and_then(crate::cloud::messages::held_label)
@@ -160,7 +160,7 @@ impl WorkspaceView {
                                         div()
                                             .id(("queued-message-error", i))
                                             .role(Role::Status)
-                                            .aria_label(message)
+                                            .aria_label(message.clone())
                                             .text_size(px(10.))
                                             .text_color(rgb(0xe2b876))
                                             .text_ellipsis()
