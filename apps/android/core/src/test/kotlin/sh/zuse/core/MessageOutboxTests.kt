@@ -194,6 +194,24 @@ class MessageOutboxTests {
     }
 
     @Test
+    fun `removing a message is the server's cancel too, and then it is gone`() = runBlocking {
+        server.down = true
+        val outbox = outbox()
+        store.update(key) { it.copy(draft = "typed") }
+        outbox.send(key, row("m1")) { it }
+        until("is asking") { server.asked.isNotEmpty() }
+        outbox.cancel(key, "m1", discard = true)
+        outbox.stop()
+        // The app died meanwhile: what the person meant was saved.
+        server.down = false
+        outbox().start("account")
+        until("is answered") { rows().isEmpty() }
+        assertTrue("CANCEL m1" in server.asked)
+        assertEquals("typed", draft())
+        assertTrue(server.records.isEmpty())
+    }
+
+    @Test
     fun `a message that started before it was taken back stands`() = runBlocking {
         server.script += "drop"
         server.down = true
@@ -257,6 +275,13 @@ class MessageOutboxTests {
         until("is given back") { rows().isEmpty() }
         assertEquals("Text of m1", draft())
         assertTrue(server.asked.none { it.startsWith("POST") })
+        // Removed, not taken back to edit: cancelled, it is gone and the composer is left alone.
+        server.states["m0"] = "held"
+        outbox.takeBack(key, "m0", "w", "s", "Text of m0", null, discard = true)
+        assertEquals(listOf(true), rows().map { it.discard }, "which of the two is saved before the server is asked")
+        until("is removed") { rows().isEmpty() }
+        assertEquals("cancelled", server.states["m0"])
+        assertEquals("Text of m1", draft())
         // Started by then: it stands, and nothing comes back.
         server.states["m2"] = "started"
         outbox.takeBack(key, "m2", "w", "s", "Text of m2", null)

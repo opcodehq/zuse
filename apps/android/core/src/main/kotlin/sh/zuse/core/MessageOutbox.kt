@@ -25,6 +25,8 @@ data class OutboxRow(
     val organizationId: String? = null,
     /** The person took it back before the server answered: the server is asked to cancel it. */
     val cancelling: Boolean = false,
+    /** With [cancelling]: the person removed it, so once cancelled it is gone, not a draft again. */
+    val discard: Boolean = false,
     /** The server refused it. Its text is back in the composer; this stays to say why. */
     val refusal: Refusal? = null,
 ) {
@@ -131,20 +133,24 @@ class MessageOutbox(
         }
     }
 
-    /** Takes a message back: the server is asked to cancel it, whether or not it got there. */
-    suspend fun cancel(conversation: String, messageId: String) {
-        changed(conversation) { row -> if (row.messageId == messageId && row.refusal == null) row.copy(cancelling = true) else row }
+    /**
+     * Takes a message back: the server is asked to cancel it, whether or not it got there. Cancelled,
+     * it is a draft again, or with [discard] gone for good; which of the two is saved before asking.
+     */
+    suspend fun cancel(conversation: String, messageId: String, discard: Boolean = false) {
+        changed(conversation) { row -> if (row.messageId == messageId && row.refusal == null) row.copy(cancelling = true, discard = discard) else row }
         log("outbox $messageId cancelling")
         kick(conversation)
     }
 
     /**
      * Takes back a message the server already has, saved first like a message: once the server says
-     * it is cancelled its text is a draft again, however often the app died meanwhile.
+     * it is cancelled its text is a draft again, or with [discard] it is gone, however often the app
+     * died meanwhile.
      */
-    suspend fun takeBack(conversation: String, messageId: String, workspaceId: String, sessionId: String, text: String, organizationId: String?) {
+    suspend fun takeBack(conversation: String, messageId: String, workspaceId: String, sessionId: String, text: String, organizationId: String?, discard: Boolean = false) {
         store.remember(conversation)
-        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, organizationId = organizationId, cancelling = true)
+        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, organizationId = organizationId, cancelling = true, discard = discard)
         val saved = store.update(conversation) { held -> if (held.outbox.any { it.messageId == row.messageId }) held else held.copy(outbox = held.outbox + row) }
         log("outbox ${row.messageId} cancelling")
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))
@@ -179,10 +185,15 @@ class MessageOutbox(
      */
     private suspend fun giveBack(conversation: String, row: OutboxRow, refusal: CloudMessages.Refusal?) {
         var given = false
+        var discarded = false
         val saved =
             store.update(conversation) { held ->
-                given = held.outbox.any { it.messageId == row.messageId && it.refusal == null }
-                if (!given) return@update held
+                val kept = held.outbox.firstOrNull { it.messageId == row.messageId && it.refusal == null }
+                given = kept != null
+                if (kept == null) return@update held
+                // Removed by the person: cancelled, it is gone, and the composer is left as it is.
+                discarded = refusal == null && kept.cancelling && kept.discard
+                if (discarded) return@update held.copy(outbox = held.outbox - kept)
                 val typed = held.draft.trim()
                 held.copy(
                     outbox =
@@ -199,8 +210,8 @@ class MessageOutbox(
                 )
             }
         if (!given) return
-        log("outbox ${row.messageId} given back code=${refusal?.code ?: "cancelled"}")
-        changes.tryEmit(OutboxEvent.GivenBack(conversation, saved, row))
+        log("outbox ${row.messageId} ${if (discarded) "removed" else "given back"} code=${refusal?.code ?: "cancelled"}")
+        changes.tryEmit(if (discarded) OutboxEvent.Changed(conversation, saved) else OutboxEvent.GivenBack(conversation, saved, row))
     }
 
     private fun kick(conversation: String) {

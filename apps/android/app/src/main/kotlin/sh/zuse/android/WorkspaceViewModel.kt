@@ -2611,10 +2611,17 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** Takes back a message the server hasn't answered for: the server is asked to cancel it. */
+    /** Removes a message the server hasn't answered for: the server is asked to cancel it, and it is gone. */
     fun removeSending(messageId: String) = action {
         val session = selectedSession ?: return@action
+        app.outbox.cancel(archiveKey(session), messageId, discard = true)
+    }
+
+    /** Takes a message the server hasn't answered for back into the composer, once the server has cancelled it. */
+    fun rewriteSending(messageId: String) = action {
+        val session = selectedSession ?: return@action
         app.outbox.cancel(archiveKey(session), messageId)
+        focusComposer = true
     }
 
     /** Stops saying that a message was refused. */
@@ -3084,16 +3091,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val workspaceId = (source as? Source.Cloud)?.chat?.workspaceId
             if (workspaceId == null)
                 return CanonicalWorkspace(rpc ?: return false).act(action, row, session.id)
-            val verb =
-                when (action) {
-                    QueueAction.Steer -> CloudMessages.Verb.JoinTurn
-                    QueueAction.Send -> CloudMessages.Verb.SendNow
-                    QueueAction.Remove -> CloudMessages.Verb.Cancel
-                }
-            val receipt = cloud.act(workspaceId, session.id, row.messageId, verb)
+            if (action == QueueAction.Remove) {
+                // Saved first: the server is asked to cancel it until it answers, and then it is gone.
+                app.outbox.takeBack(archiveKey(session), row.messageId, workspaceId, session.id, row.text, account.workspace.organizationId, discard = true)
+                if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
+                return true
+            }
+            val verb = if (action == QueueAction.Steer) CloudMessages.Verb.JoinTurn else CloudMessages.Verb.SendNow
+            cloud.act(workspaceId, session.id, row.messageId, verb)
             if (current == sessionGeneration) queue = queue.copy(rows = queue.rows.filterNot { it.id == row.id })
-            // A message that had started by then stands: it wasn't removed.
-            return action != QueueAction.Remove || receipt.state == MessageRecord.State.Cancelled
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

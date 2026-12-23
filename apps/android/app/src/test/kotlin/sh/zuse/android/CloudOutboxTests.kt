@@ -234,12 +234,44 @@ class CloudOutboxTests {
         send("Hi")
         until("lands unanswered") { accepted.size == 1 }
         val id = accepted.single()
+        model.updateDraft("typed since")
         model.removeSending(id)
+        until("asks the server") { "cancel $id" in acts }
+        until("is gone") { saved().outbox.isEmpty() && model.sendingMessages.isEmpty() }
+        assertEquals("cancelled", states[id])
+        // Removed is removed: the composer is as the person left it.
+        assertEquals("typed since", model.draft)
+        until("saves what was typed") { saved().draft == "typed since" }
+    }
+
+    @Test
+    fun editOfAnUnconfirmedMessageBringsItBackOnceTheServerCancelsIt() {
+        drops = true
+        open()
+        send("Hi")
+        until("lands unanswered") { accepted.size == 1 }
+        val id = accepted.single()
+        model.rewriteSending(id)
+        assertEquals("not before the server says so", "", model.draft)
         until("asks the server") { "cancel $id" in acts }
         until("is a draft again") { model.draft == "Hi" && saved().outbox.isEmpty() }
         assertEquals("cancelled", states[id])
         assertEquals("Hi", saved().draft)
         assertTrue(model.sendingMessages.isEmpty())
+    }
+
+    @Test
+    fun leavingEveryChatDoesNotStopASend() {
+        takes = false
+        open()
+        send("Hi")
+        until("is trying") { bodies.size > 1 }
+        // No chat, no computer: the account's messages still go.
+        model.disconnect()
+        assertNull(model.selectedSession)
+        takes = true
+        until("sends it") { accepted.size == 1 && saved().outbox.isEmpty() }
+        assertEquals(1, bodies.toSet().size)
     }
 
     @Test

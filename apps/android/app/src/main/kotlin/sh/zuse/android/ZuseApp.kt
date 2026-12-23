@@ -1786,7 +1786,8 @@ private fun SendingRow(workspace: WorkspaceViewModel, row: OutboxRow) {
         if (slow) SupportDetail(row.detail)
         if (slow && !row.cancelling)
             JoinedButtons(Modifier.padding(top = 6.dp)) {
-                JoinedButton("Remove", Joined.Alone, { workspace.removeSending(row.messageId) })
+                JoinedButton("Edit", Joined.Start, { workspace.rewriteSending(row.messageId) })
+                JoinedButton("Remove", Joined.End, { workspace.removeSending(row.messageId) })
             }
     }
 }
