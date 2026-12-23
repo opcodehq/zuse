@@ -1,11 +1,13 @@
 """Prepare and sign the acceptance base using its installed runtime and CLI."""
 
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 from services import run
 
@@ -45,14 +47,20 @@ def register(env, cloud):
     github_cli = json.loads(run(str(guest), "local-github-cli-receipt", env=env))
     digest = run("sha256sum", env["ZUSE_AUTH_CLAUDE_BINARY"]).decode().split()[0]
     catalog = json.loads(run(str(cloud), "print-claude-base-catalog", env=env))
-    identity = hashlib.sha256(json.dumps([runtime, github_cli, digest, catalog], sort_keys=True).encode()).hexdigest()
+    # Whether this run's computers sleep with their memory, as the provider in
+    # production does, or only with their disk (`disk`): the server sleeps
+    # them, and the runtime parks, differently. The newest base is the one new
+    # computers use, so each start of the stack registers its own.
+    memory = "ZUSE_LOCAL_COMPUTER" in env and os.environ.get("ZUSE_TEAM_LIVE_SLEEP", "memory") == "memory"
+    identity = hashlib.sha256(json.dumps([runtime, github_cli, digest, catalog, memory, time.time()],
+                                         sort_keys=True).encode()).hexdigest()
     release_id = "team-live-v2-" + identity[:16]
     release = {
         "provider": "boxd", "releaseId": release_id, "artifactId": "team-live",
         "architecture": "x86_64",
         "capabilities": {"id": "boxd", "configured": True, "managedBaseReady": True,
                          "commandAdmissionVersion": runtime["commandAdmissionVersion"],
-                         "preservesDisk": True, "preservesMemory": False, "supportsSnapshots": False,
+                         "preservesDisk": True, "preservesMemory": memory, "supportsSnapshots": False,
                          "supportsDocker": False, "sizes": [{"id": "default", "label": "Standard",
                             "vcpus": 2, "memoryMib": 2048, "diskGib": 20}]},
         "harnesses": [{"agent": "claude", "version": "2.1.228", "sha256": digest, "catalog": catalog}],
@@ -63,8 +71,9 @@ def register(env, cloud):
                      "rustRepositoryFetchVersion": 1, "rustEnvironmentRecipeVersion": 1,
                      "rustLaunchModelConfigVersion": 1, "rustLaunchAssetsVersion": 1,
                      "rustGithubCredentialsVersion": 1, "rustOrganizationExecutionVersion": 1,
-                     "rustGithubCliVersion": 1, "githubCli": github_cli,
+                     "rustGithubCliVersion": 1, "rustSlackVersion": 2, "githubCli": github_cli,
                      "rustCommandAdmissionVersion": runtime["commandAdmissionVersion"], "commandAdmission": runtime,
+                     **({"rustMemorySleepVersion": 1} if memory else {}),
                      "rustWorkloadSecretsVersion": 1, "credentialsRemoved": True, "repositories": []},
     }
     report = Path(env["ZUSE_LOCAL_BASE_REPORT"])
@@ -80,3 +89,27 @@ def register(env, cloud):
     manifest = report.with_name("local-base-v2.json")
     write_json(manifest, release)
     subprocess.run([str(cloud), "register-managed-base", "--release", str(manifest)], env=env, check=True)
+    register_runtime(env, cloud, guest, runtime, key, report)
+
+
+def register_runtime(env, cloud, guest, runtime, key, report):
+    """Register the stack's own runtime as the stable release, signed with the
+    base key, so what a release advertises at bootstrap (Intern launch and the
+    rest) is on offer. Computers already run it, so none is ever updated."""
+    version = run(str(guest), "--version", env=env).decode().split()[-1]
+    signed = {"sha256": runtime["runtimeSha256"], "version": version, "architecture": "x86_64",
+              "storageFormats": [runtime["storageFormat"]]}
+    # The signature covers these keys in this order, as compact JSON.
+    payload = report.with_name("local-runtime-release.signing")
+    payload.write_bytes(b"zuse-runtime-release-v1\n"
+                        + json.dumps(signed, separators=(",", ":")).encode())
+    signature = run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(payload))
+    release = report.with_name("local-runtime-release.json")
+    write_json(release, {
+        "release": signed, "signature": base64.b64encode(signature).decode(),
+        "capabilities": runtime,
+        "bootstrapCapabilities": json.loads(run(str(guest), "bootstrap-capabilities", env=env)),
+        # No artifact is stored: nothing ever downloads this release.
+        "compressedSizeBytes": 1})
+    subprocess.run([str(cloud), "register-runtime-release", "--release", str(release),
+                    "--state", "stable"], env=env, check=True)

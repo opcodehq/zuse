@@ -16,10 +16,9 @@ use super::everyday;
 use super::intern;
 use super::*;
 
-/// The staging team ("stg-team-test"): the staging owner is an admin, it
-/// has a comp plan and a Cloud project.
-pub(super) const TEAM_ORG: &str = "org_01MABWNGXADT1Z4CR1A5HKSG5H";
-pub(super) const TEAM_PROJECT: &str = "project_e47d6706262b4959befe6dd4940c284e";
+// The team comes from the gate's target (`target().team_org`): on staging
+// "stg-team-test", where the staging owner is an admin with a comp plan and a
+// Cloud project; on the local stack its fixture team.
 
 /// What the window never shows while a team Intern works.
 pub(super) const FORBIDDEN: [&str; 6] = [
@@ -204,7 +203,7 @@ impl Gate<'_> {
 /// Flow 11.
 pub(super) fn team_intern(gate: &mut Gate) -> Result<(), String> {
     switch_to_team(gate)?;
-    let id = intern::create_in(gate, PURPOSE, TEAM_PROJECT)?;
+    let id = intern::create_in(gate, PURPOSE, &target().team_project)?;
     let checked = drive(gate, &id);
     let deleted = intern::delete(gate, &id).or_else(|failure| {
         // Its computer bills until it is gone: remove it directly.
@@ -220,7 +219,7 @@ pub(super) fn team_intern(gate: &mut Gate) -> Result<(), String> {
 
 /// The sidebar's workspace switcher → the staging team; the app comes back
 /// signed in to the team with Cloud, and Interns turned on there.
-fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     let mut opened = false;
@@ -238,7 +237,7 @@ fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
                 return Err("opened the switcher".into());
             }
             if card.update(gate.cx, |card, cx| {
-                card.select_workspace(TEAM_ORG.into(), cx)
+                card.select_workspace(target().team_org.clone(), cx)
             }) {
                 Ok(())
             } else {
@@ -268,7 +267,12 @@ fn switch_to_team(gate: &mut Gate) -> Result<(), String> {
                     state.cloud_organization_id(),
                     state.cloud_access(),
                 ) {
-                    (Some(OWNER), Some(TEAM_ORG), access) if access.subscribed() && settled => {
+                    (Some(user), Some(organization), access)
+                        if user == target().owner
+                            && organization == target().team_org
+                            && access.subscribed()
+                            && settled =>
+                    {
                         Ok(())
                     }
                     (user, organization, access) => Err(format!(
@@ -452,7 +456,7 @@ pub(super) fn queue_and_send_next(gate: &mut Gate) -> Result<String, String> {
 
 /// A message with an image attached (the paperclip) is sent, shows with its
 /// image, and gets a reply.
-fn image_message(gate: &mut Gate) -> Result<(), String> {
+pub(super) fn image_message(gate: &mut Gate) -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("gate-image.png");
     image::RgbImage::from_pixel(64, 64, image::Rgb([220, 30, 30]))

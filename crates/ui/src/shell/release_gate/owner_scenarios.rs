@@ -182,7 +182,7 @@ impl Gate<'_> {
 
     /// Wait until the turn in front is really running the shell command
     /// `command`: its call shows with no output yet, and the working line is up.
-    fn running(&mut self, command: &str) -> Result<(), String> {
+    pub(super) fn running(&mut self, command: &str) -> Result<(), String> {
         self.wait_clean(
             &format!("the agent is running the task (its `{command}` call shows and the working line is up)"),
             Duration::from_secs(180),
