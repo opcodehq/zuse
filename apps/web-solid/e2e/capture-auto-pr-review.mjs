@@ -149,7 +149,7 @@ async function reviewer() {
   if (findings.length) { say("review-stage: verifying"); say(`review-step: Double-checking: ${findings[0].title}`); }
   while (!(await ask("/fixture/review")).release) await wait(200);
   const golden = JSON.parse(process.env.FIXTURE_PLAN);
-  const summary = findings.length ? "A payment that times out can be charged twice, and the last error is lost." : "Retries reuse one key, and the last error reaches the caller.";
+  const summary = findings.length > 1 ? "A payment that times out can be charged twice, and the last error is lost." : findings.length ? "The last error still doesn't reach the caller." : "Retries reuse one key, and the last error reaches the caller.";
   const candidate = (f) => ({ title: f.title, severity: f.severity, explanation: f.why, location: { path: "src/payments/retry.ts", revision: "head", start_line: f.start, end_line: f.end } });
   writeFileSync(at("--output"), JSON.stringify({ schema_version: 1, mode: "live", status: "complete", summary, quality: { complete: true }, scorecard: { unresolved: 0 }, snapshot: { head }, findings: findings.map((f) => ({ id: f.id, candidate: candidate(f) })) }));
   const body = `${summary}\n\n<!-- zuse-review:${golden.key} -->`;
