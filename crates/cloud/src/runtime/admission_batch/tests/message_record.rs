@@ -1245,12 +1245,23 @@ async fn a_runtime_that_restarts_before_its_start_was_taken_runs_the_turn_once()
     send(&f, run("run:carried", &[]), f.now).await.unwrap();
     starts(&f, "run:carried", f.now).await;
     restarted(&f, 2, true).await;
-    let go = says(&f, "run:carried", 2, E::Running, None, Some(false), f.now + 1)
-        .await
-        .unwrap();
+    let go = says(
+        &f,
+        "run:carried",
+        2,
+        E::Running,
+        None,
+        Some(false),
+        f.now + 1,
+    )
+    .await
+    .unwrap();
     assert_eq!(go["state"], "running");
     assert!(go["terminal"].is_null());
-    assert!(lease(&f, f.now + 1).await.is_empty(), "not handed out twice");
+    assert!(
+        lease(&f, f.now + 1).await.is_empty(),
+        "not handed out twice"
+    );
     progress(&f, "run:carried", 3, E::Completed, None, f.now + 2)
         .await
         .unwrap();
