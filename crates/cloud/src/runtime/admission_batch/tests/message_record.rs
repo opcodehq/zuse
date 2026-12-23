@@ -1691,7 +1691,11 @@ async fn a_turn_whose_start_the_server_never_took_runs_again_by_itself() {
     let f = idle().await;
     restarted(&f, 1, true).await;
     let cases = [
-        ("unstarted", "runtime-process-lost-before-terminal-ack", true),
+        (
+            "unstarted",
+            "runtime-process-lost-before-terminal-ack",
+            true,
+        ),
         ("stopped", "stopped-during-input-preparation", false),
     ];
     let mut now = f.now;
