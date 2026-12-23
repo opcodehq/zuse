@@ -120,7 +120,7 @@ object CloudMessages {
     data class Receipt(val messageId: String, val state: MessageRecord.State, val heldReason: String?, val attempt: Long, val revision: Long)
 
     /** The server will never take this request. */
-    data class Refusal(val reason: String, val code: String) {
+    data class Refusal(val reason: String, val code: String, /** Asset ids the server no longer has. */ val missing: List<String> = emptyList()) {
         val words: String
             get() =
                 when (reason) {
@@ -177,6 +177,10 @@ data class MessageRecord(
     val text: String,
     /** Its files as the composer holds them: what a draft made of it again is sent with. */
     val attachments: List<JsonElement>,
+    /** Who sent it, in the server's word; a word unknown here is kept as it is. */
+    val origin: String? = null,
+    /** The server placed it in the queue: a queue row. Otherwise it is about to run, whatever it still waits for. */
+    val queued: Boolean = false,
 ) {
     val files: Int
         get() = attachments.size
