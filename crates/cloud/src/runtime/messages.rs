@@ -36,9 +36,9 @@ mod writers_lint;
 pub(in crate::runtime) use accept::{Accepted, is_message, named};
 pub use accept::{NewMessage, Origin};
 pub(in crate::runtime) use legacy::input_of;
+pub(in crate::runtime) use parts::{Part, Parts};
 pub use reference::reference;
 pub(in crate::runtime) use refusal::ID_TAKEN;
-pub(in crate::runtime) use parts::{Part, Parts};
 pub const MIGRATION: &str = concat!(
     include_str!("../../migrations/0116_message_record.sql"),
     include_str!("../../migrations/0117_conversation_settings.sql"),

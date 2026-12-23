@@ -142,7 +142,10 @@ async fn every_request_of_the_contract_is_taken_and_answered() {
         } else {
             let page = read(&f, case["query"].clone()).await;
             let page = json!(page);
-            assert!(page["records"].is_array() && page["revision"].is_i64(), "{name}");
+            assert!(
+                page["records"].is_array() && page["revision"].is_i64(),
+                "{name}"
+            );
             assert_eq!(page["settings"]["sessionId"], SESSION, "{name}");
         }
         seen += 1;
@@ -206,14 +209,23 @@ async fn a_cancelled_id_never_runs_whichever_came_first() {
         early
     );
     let row = stored(&f, "ghost").await;
-    assert_eq!((&row["state"], &row["ciphertext"]), (&json!("deleted"), &json!("")));
+    assert_eq!(
+        (&row["state"], &row["ciphertext"]),
+        (&json!("deleted"), &json!(""))
+    );
     // Nobody's record: only a read that names it sees it.
     assert!(!ids(&read(&f, json!({})).await).contains(&"ghost"));
     assert!(!ids(&read(&f, json!({"since":0})).await).contains(&"ghost"));
     let named = read(&f, json!({"ids":"ghost"})).await;
     assert_eq!(ids(&named), ["ghost"]);
     assert_eq!(named.records[0].state, S::Cancelled);
-    assert!(history(&f).await["messages"].as_array().unwrap().iter().all(|m| m["messageId"] != "ghost"));
+    assert!(
+        history(&f).await["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["messageId"] != "ghost")
+    );
     let late = submit(&f, message("ghost", "Too late", "run"), f.now + 2)
         .await
         .unwrap();
@@ -268,7 +280,9 @@ async fn execute_nothing(f: &Fixture) {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_cancel_of_a_started_message_changes_nothing() {
     let f = idle().await;
-    submit(&f, message("m1", "Run", "run"), f.now).await.unwrap();
+    submit(&f, message("m1", "Run", "run"), f.now)
+        .await
+        .unwrap();
     execute(&f.control, "send:m1", &[E::Starting, E::Running], f.now + 1).await;
     let before = read(&f, json!({"ids":"m1"})).await.records[0].revision;
     let receipt = act(&f, "m1", json!({"verb":"cancel"}), f.now + 2)
@@ -299,7 +313,13 @@ async fn every_act_sent_twice_answers_the_same_receipt() {
     submit(&f, message("turn", "Run", "run"), f.now + 2)
         .await
         .unwrap();
-    execute(&f.control, "send:turn", &[E::Starting, E::Running], f.now + 3).await;
+    execute(
+        &f.control,
+        "send:turn",
+        &[E::Starting, E::Running],
+        f.now + 3,
+    )
+    .await;
     for id in ["cancelled", "edited", "moved", "sent-now", "joined"] {
         let waits = submit(&f, message(id, "Waits", "queue"), f.now + 4)
             .await
@@ -330,9 +350,11 @@ async fn every_act_sent_twice_answers_the_same_receipt() {
         if body.get("revision").is_some() {
             body["revision"] = json!(seen(&f, id).await);
         }
-        let once = act(&f, id, body.clone(), now).await.unwrap_or_else(|refused| {
-            panic!("{id} was refused: {}", refused.code);
-        });
+        let once = act(&f, id, body.clone(), now)
+            .await
+            .unwrap_or_else(|refused| {
+                panic!("{id} was refused: {}", refused.code);
+            });
         if let Some(state) = state {
             assert_eq!(once.state, state, "{id}");
         }
@@ -344,7 +366,12 @@ async fn every_act_sent_twice_answers_the_same_receipt() {
         assert_eq!(count(&f, commands).await, taken, "{id}: no second command");
     }
     assert_eq!(stored(&f, "retried").await["attempt"], 2);
-    assert_eq!(read(&f, json!({"ids":"edited"})).await.records[0].input.text, "Edited");
+    assert_eq!(
+        read(&f, json!({"ids":"edited"})).await.records[0]
+            .input
+            .text,
+        "Edited"
+    );
     assert_eq!(attempts(&f, "cancelled").await, 0);
     f.close().await;
 }
@@ -357,7 +384,9 @@ async fn every_act_sent_twice_answers_the_same_receipt() {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_stale_edit_is_refused_and_a_refusal_is_read_as_one() {
     let f = idle().await;
-    submit(&f, message("turn", "Run", "run"), f.now).await.unwrap();
+    submit(&f, message("turn", "Run", "run"), f.now)
+        .await
+        .unwrap();
     execute(&f.control, "send:turn", &[E::Starting, E::Running], f.now).await;
     let waits = submit(&f, message("m1", "First", "queue"), f.now + 1)
         .await
@@ -435,7 +464,9 @@ async fn a_read_since_a_revision_pages_through_every_change() {
     let total = MAX_READ + 5;
     for n in 0..total {
         let id = format!("m{n}");
-        submit(&f, message(&id, "Waits", "queue"), f.now).await.unwrap();
+        submit(&f, message(&id, "Waits", "queue"), f.now)
+            .await
+            .unwrap();
         act(&f, &id, json!({"verb":"cancel"}), f.now).await.unwrap();
     }
     let first = read(&f, json!({"since":start})).await;
@@ -507,7 +538,11 @@ async fn a_read_since_a_revision_pages_through_every_change() {
 async fn the_database_stamps_what_an_older_server_writes() {
     let f = idle().await;
     let revision = || async {
-        count(&f, "SELECT revision FROM zuse_rust_mailboxes WHERE workspace_id=$1").await
+        count(
+            &f,
+            "SELECT revision FROM zuse_rust_mailboxes WHERE workspace_id=$1",
+        )
+        .await
     };
     let before = revision().await;
     sqlx::query("INSERT INTO zuse_rust_task_command_queue(workspace_id,session_id,queue_id,message_id,actor_id,revision,position,state,hold_for_turn_end,ciphertext,created_at,updated_at) VALUES($1,$2,'old','old','user-test',1,7,'queued',true,'sealed',$3,$3)")
@@ -548,33 +583,37 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
     let pinned = contract("legacy-0.29.4.json");
     let mut driven = std::collections::BTreeSet::new();
     // One of its requests, about this conversation and these ids.
-    let mut old = |name: &str, command: &str, with: &[(&str, &str)], change: &dyn Fn(&mut Value)| {
-        let case = pinned["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["name"] == name)
-            .unwrap_or_else(|| panic!("0.29.4 sends no {name}"));
-        driven.insert(name.to_owned());
-        let mut text = on_this_computer(case["request"].clone()).to_string();
-        for (from, to) in [("session-1", SESSION), ("command-1", command)]
-            .iter()
-            .chain(with)
-        {
-            text = text.replace(from, to);
-        }
-        let mut request: Value = serde_json::from_str(&text).unwrap();
-        change(&mut request);
-        let reads: Vec<String> = serde_json::from_value(case["reads"].clone()).unwrap();
-        let request: w::Request = serde_json::from_value(request).unwrap();
-        (request, reads)
-    };
+    let mut old =
+        |name: &str, command: &str, with: &[(&str, &str)], change: &dyn Fn(&mut Value)| {
+            let case = pinned["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap_or_else(|| panic!("0.29.4 sends no {name}"));
+            driven.insert(name.to_owned());
+            let mut text = on_this_computer(case["request"].clone()).to_string();
+            for (from, to) in [("session-1", SESSION), ("command-1", command)]
+                .iter()
+                .chain(with)
+            {
+                text = text.replace(from, to);
+            }
+            let mut request: Value = serde_json::from_str(&text).unwrap();
+            change(&mut request);
+            let reads: Vec<String> = serde_json::from_value(case["reads"].clone()).unwrap();
+            let request: w::Request = serde_json::from_value(request).unwrap();
+            (request, reads)
+        };
     let same = |_: &mut Value| {};
     let check = |name: &str, command: &str, reply: &Value, reads: &[String]| {
         assert_eq!(reply["commandId"], command, "{name}");
         assert_eq!(reply["durablyAdmitted"], true, "{name}");
         for field in reads {
-            assert!(!reply[field].is_null(), "{name}: 0.29.4 reads `{field}` of {reply}");
+            assert!(
+                !reply[field].is_null(),
+                "{name}: 0.29.4 reads `{field}` of {reply}"
+            );
         }
     };
     macro_rules! drive {
@@ -591,17 +630,32 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
     // A turn, then what waits behind it.
     drive!("submit-run", "c-run", &[("message-1", "run-1")], &same, now);
     execute(&f.control, "c-run", &[E::Starting, E::Running], now).await;
-    drive!("submit-steer", "c-steer", &[("message-1", "steer-1")], &same, now + 1);
+    drive!(
+        "submit-steer",
+        "c-steer",
+        &[("message-1", "steer-1")],
+        &same,
+        now + 1
+    );
     let ids = [("queue-1", "q1"), ("message-1", "qm1")];
     drive!("queue-hold-for-turn-end", "q1", &ids, &same, now + 2);
     let row = stored(&f, "qm1").await;
-    assert_eq!((&row["queue_id"], &row["state"]), (&json!("q1"), &json!("queued")));
+    assert_eq!(
+        (&row["queue_id"], &row["state"]),
+        (&json!("q1"), &json!("queued"))
+    );
     drive!("queue", "c-queue", &[], &same, now + 2);
     assert_eq!(
         stored(&f, "message:c-queue").await["queue_id"],
         "message:c-queue"
     );
-    drive!("queue-moved-to-cloud", "handoff-1:queue:0", &[("queue-1", "q3")], &same, now + 2);
+    drive!(
+        "queue-moved-to-cloud",
+        "handoff-1:queue:0",
+        &[("queue-1", "q3")],
+        &same,
+        now + 2
+    );
     // Its edit of a waiting row holds a lease.
     let begun = drive!("begin-edit", "c-begin", &ids, &same, now + 3);
     let lease_id = begun["leaseId"].as_str().unwrap().to_owned();
@@ -622,11 +676,18 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
     let moved = drive!("move", "c-move", &[("queue-1", "q3")], &same, now + 9);
     assert_eq!(moved["changed"], true);
     // What it reads while they wait.
-    let queue = f.control.task_command_queue(WS, &access(), SESSION).await.unwrap();
+    let queue = f
+        .control
+        .task_command_queue(WS, &access(), SESSION)
+        .await
+        .unwrap();
     let first = &queue["items"][0];
     assert_eq!(first["id"], "q3");
     for field in pinned["queue"].as_array().unwrap() {
-        assert!(!first[field.as_str().unwrap()].is_null(), "queue list `{field}`");
+        assert!(
+            !first[field.as_str().unwrap()].is_null(),
+            "queue list `{field}`"
+        );
     }
     let removed = drive!("delete", "c-delete", &[("queue-1", "q3")], &same, now + 10);
     assert_eq!(removed["removed"], true);
@@ -671,7 +732,13 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
         drive!(name, command, &[("queue-1", row.as_str())], &same, now + 16);
         assert_eq!(stored(&f, &row).await["claimed_command_id"], command);
     }
-    drive!("submit-interrupt", "c-stop", &[("message-1", "stop-1")], &same, now + 20);
+    drive!(
+        "submit-interrupt",
+        "c-stop",
+        &[("message-1", "stop-1")],
+        &same,
+        now + 20
+    );
     // A turn lost with its computer, which it reviews before it sends on.
     let lost: Vec<(String, String)> = {
         let mut conn = f.application.acquire().await.unwrap();
@@ -702,14 +769,26 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
         (&shown["executionState"], &shown["unknownReviewed"]),
         (&json!("outcome-unknown"), &json!(false))
     );
-    let reviewed = drive!("review-unknown", "c-review", &[("command-2", "c-review")], &|request: &mut Value| {
-        request["commandId"] = json!("c-review");
-        request["action"]["interruptedCommandId"] = json!("c-run");
-    }, now + 22);
+    let reviewed = drive!(
+        "review-unknown",
+        "c-review",
+        &[("command-2", "c-review")],
+        &|request: &mut Value| {
+            request["commandId"] = json!("c-review");
+            request["action"]["interruptedCommandId"] = json!("c-run");
+        },
+        now + 22
+    );
     assert_eq!(reviewed["reviewed"], true);
-    drive!("create-session", "c-session", &[("session-1", "session-new")], &|request: &mut Value| {
-        request["sessionId"] = json!("session-new");
-    }, now + 23);
+    drive!(
+        "create-session",
+        "c-session",
+        &[("session-1", "session-new")],
+        &|request: &mut Value| {
+            request["sessionId"] = json!("session-new");
+        },
+        now + 23
+    );
     // A computer that can't take a run now keeps it, and says so.
     super::message_record::sleep(&f, "pause-legacy", "quiesced").await;
     let waits = drive!(
@@ -723,7 +802,13 @@ async fn each_request_of_the_released_app_gets_the_reply_it_reads() {
     // The codes it reads as done are the codes it still gets.
     let (gone, _) = old("delete", "c-delete-again", &[("queue-1", "q3")], &same);
     let code = send(&f, gone, now + 25).await.unwrap_err().code;
-    assert!(pinned["errorsReadAsDone"].as_array().unwrap().contains(&json!(code)), "{code}");
+    assert!(
+        pinned["errorsReadAsDone"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(code)),
+        "{code}"
+    );
     let all: std::collections::BTreeSet<String> = pinned["cases"]
         .as_array()
         .unwrap()

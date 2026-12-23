@@ -923,7 +923,10 @@ pub(super) async fn restarted(f: &Fixture, generation: i64, lifecycle: bool) {
         .bind(json!({"runtimeGeneration":generation,"gatewayEpoch":generation,"messageRedeliveryGeneration":generation,"runtimeBootstrapReceipt":{"workspaceId":WS,"generation":generation,"gatewayEpoch":generation,"capabilities":capabilities}}))
         .bind(json!(generation)).execute(&f.pool).await.unwrap();
 }
-pub(super) async fn lease(f: &Fixture, now: i64) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
+pub(super) async fn lease(
+    f: &Fixture,
+    now: i64,
+) -> Vec<zuse_protocol::cloud_commands::RuntimeLease> {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
         complete_swap_token: None,
         control_only: false,
@@ -1546,7 +1549,10 @@ async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
     polled(launch()).await;
     drain(&f, f.now + 4).await;
-    assert!(lease(&f, f.now + 4).await.is_empty(), "once more, not twice");
+    assert!(
+        lease(&f, f.now + 4).await.is_empty(),
+        "once more, not twice"
+    );
     assert_eq!(count(&f, ran).await, 1);
 
     // A follow-up in its chat. Sent again by a worker pass that repeats, it
@@ -1581,7 +1587,10 @@ async fn a_chat_apps_lost_turn_runs_once_more_and_only_the_server_runs_it() {
     assert_eq!((done.state, done.attempt), (w::MessageState::Finished, 2));
     polled("cloud-chat-1".into()).await;
     drain(&f, f.now + 11).await;
-    assert!(lease(&f, f.now + 11).await.is_empty(), "once more, not twice");
+    assert!(
+        lease(&f, f.now + 11).await.is_empty(),
+        "once more, not twice"
+    );
     assert_eq!(count(&f, ran).await, 2);
     f.close().await;
 }
@@ -1719,9 +1728,7 @@ async fn a_message_that_landed_is_not_refused_in_another_shape() {
         assert_eq!(landed["state"], "accepted", "{server}");
         assert_eq!(landed["executionCommandId"], "run:shape", "{server}");
         // Other words under the same id are still that message.
-        let other = send(&f, queued("something else"), f.now + 1)
-            .await
-            .unwrap();
+        let other = send(&f, queued("something else"), f.now + 1).await.unwrap();
         assert_eq!(other["executionCommandId"], "run:shape", "{server}");
     }
     assert_eq!(count(&f, "SELECT count(*) FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND message_id='m:run:shape'").await, 1);

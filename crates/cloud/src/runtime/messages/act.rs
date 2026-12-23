@@ -24,7 +24,9 @@ fn act_command(sender: &Access, session: &str, message: &str, attempt: i64, act:
     let actor = &sender.actor.account_id;
     format!(
         "act:{}",
-        hash(&format!("{actor}\n{session}\n{message}\n{attempt}\n{asked}"))
+        hash(&format!(
+            "{actor}\n{session}\n{message}\n{attempt}\n{asked}"
+        ))
     )
 }
 
@@ -336,7 +338,8 @@ mod tests {
             assert_eq!(sent["type"], "queue");
             assert_eq!(sent["holdForTurnEnd"], false);
         }
-        let goal = serde_json::from_value(json!({"messageId":"m1","content":{"text":"x","asGoal":true}}));
+        let goal =
+            serde_json::from_value(json!({"messageId":"m1","content":{"text":"x","asGoal":true}}));
         assert_eq!(
             request_of("session-1", goal.unwrap()).err().unwrap().code,
             refusal::GOAL

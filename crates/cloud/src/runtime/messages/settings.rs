@@ -2,7 +2,9 @@
 //! owns it. It changes only when a message that carries settings is accepted,
 //! in the order of the computer's mailbox revision; a pick in a composer is
 //! that composer's until it sends.
-use super::super::task_commands::{command_mode, drop_device_model_options, launch_config, session_config};
+use super::super::task_commands::{
+    command_mode, drop_device_model_options, launch_config, session_config,
+};
 use super::*;
 use crate::access::Access;
 use zuse_protocol::{ChatConfig, messages::SettingsView};

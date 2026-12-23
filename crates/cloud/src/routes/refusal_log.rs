@@ -36,9 +36,9 @@ fn logged(route: &str) -> bool {
         "task-commands" | "computer-recreations" | "runtime-repairs" | "allocations" | "commands"
     ) || (first == "conversations" && rest.contains("/messages"))
         || matches!(
-        rest,
-        "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | GATEWAY
-    )
+            rest,
+            "pause" | "resume" | "archive" | "unarchive" | "delete" | "runtime/lifecycle" | GATEWAY
+        )
 }
 
 pub(super) async fn log(request: Request, next: Next) -> Response {

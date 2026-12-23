@@ -4,7 +4,9 @@ use super::*;
 use state::{Attempt, Facts, state_of};
 use zuse_protocol::cloud_task_commands::{Input, MessageRecord, MessageState};
 use zuse_protocol::failure_class::FailureClass;
-use zuse_protocol::messages::{MAX_READ, RECENT_FINISHED, ReadQuery, Receipt, Records, SettingsView};
+use zuse_protocol::messages::{
+    MAX_READ, RECENT_FINISHED, ReadQuery, Receipt, Records, SettingsView,
+};
 
 /// A message with its latest attempt, whether an earlier message of its
 /// conversation still waits, and whether the conversation has a turn going.
