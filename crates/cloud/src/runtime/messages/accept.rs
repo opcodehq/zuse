@@ -79,7 +79,6 @@ impl Accepted {
     }
 }
 
-/// Whether `action` is a message this module accepts.
 /// Whether the settings a message names are judged when it is accepted
 /// ([`RuntimeControl::offered_tx`]). Only the released apps' adapter
 /// (`legacy.rs`) says they are not.
@@ -89,6 +88,8 @@ pub(in crate::runtime) enum Named {
     /// Taken as sent, and judged when the message is sent.
     AsSent,
 }
+
+/// Whether `action` is a message this module accepts.
 pub(in crate::runtime) fn is_message(action: &wire::Action) -> bool {
     matches!(
         action,

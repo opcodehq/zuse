@@ -353,15 +353,23 @@ async fn a_steer_naming_a_model_that_is_not_offered_is_refused_when_no_turn_runs
     let f = idle().await;
     let asset = super::asset_release::upload(&f.control, "asset-1", f.now).await;
     let steer = |id: &str, files: Value| -> Submit {
-        serde_json::from_value(json!({"messageId":id,"content":{"text":"Join","attachments":files},
-            "intent":"join-turn","settings":settings(CODEX, "another")}))
+        serde_json::from_value(
+            json!({"messageId":id,"content":{"text":"Join","attachments":files},
+            "intent":"join-turn","settings":settings(CODEX, "another")}),
+        )
         .unwrap()
     };
     let kept = "SELECT count(*) FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND message_id LIKE 'refused-%'";
     // No turn runs.
     let refused = f
         .control
-        .message_submit(WS, &access(), SESSION, steer("refused-idle", json!([])), f.now)
+        .message_submit(
+            WS,
+            &access(),
+            SESSION,
+            steer("refused-idle", json!([])),
+            f.now,
+        )
         .await
         .map(|receipt| receipt.state);
     assert_eq!(
@@ -369,7 +377,14 @@ async fn a_steer_naming_a_model_that_is_not_offered_is_refused_when_no_turn_runs
         Err("cloud_task_model_not_installed")
     );
     // A turn runs, and the message brings a file: it would be the next turn.
-    submit(&f, "turn", "run", Some(settings(CODEX, "fixture")), f.now + 1).await;
+    submit(
+        &f,
+        "turn",
+        "run",
+        Some(settings(CODEX, "fixture")),
+        f.now + 1,
+    )
+    .await;
     runs(&f, "send:turn", f.now + 2).await;
     let before = conversation(&f).await;
     let refused = f
