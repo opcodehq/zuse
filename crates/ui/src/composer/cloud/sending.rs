@@ -23,7 +23,7 @@ use futures::channel::oneshot;
 use gpui::{AsyncApp, WeakEntity};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use zuse_protocol::failure_class::{FailureClass, Wording};
-use zuse_protocol::messages::{Act, MessageRecord, MessageState, Refusal, Verb, held};
+use zuse_protocol::messages::{Act, MessageRecord, MessageState, Verb, held};
 use zuse_protocol::methods::outbox::{Conversation, LocalFile, Row, RowState, Watched};
 
 /// How long a draft may take to be read from disk before a message that
@@ -55,7 +55,7 @@ pub(in crate::composer) struct State {
     /// The read says the conversation's queue is paused.
     paused: bool,
     /// The server refused the read: the chat is not there for this account.
-    refusal: Option<Refusal>,
+    refusal: Option<zuse_protocol::messages::Refusal>,
     /// Refused or cancelled rows another window is returning to its draft.
     elsewhere: HashSet<String>,
     /// Retry or Dismiss on its way.
