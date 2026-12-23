@@ -327,7 +327,13 @@ pub fn parse_dollars(text: &str) -> Result<Option<i64>, ()> {
     if whole.len() + cents.len() == 0 || cents.len() > 2 || !digits(whole) || !digits(cents) {
         return Err(());
     }
-    let number = |s: &str| if s.is_empty() { Ok(0) } else { s.parse::<i64>() };
+    let number = |s: &str| {
+        if s.is_empty() {
+            Ok(0)
+        } else {
+            s.parse::<i64>()
+        }
+    };
     let whole = number(whole).map_err(|_| ())?;
     let cents = number(&format!("{cents:0<2}")).map_err(|_| ())?;
     whole
@@ -366,7 +372,12 @@ mod tests {
     use super::*;
     const USD: i64 = 1_000_000;
 
-    fn status(workspace: Option<Budget>, spent: i64, mine: Option<Budget>, my: i64) -> BudgetStatus {
+    fn status(
+        workspace: Option<Budget>,
+        spent: i64,
+        mine: Option<Budget>,
+        my: i64,
+    ) -> BudgetStatus {
         let mut status = BudgetStatus::empty(Utc::now());
         status.membership_id = Some("om_me".into());
         status.workspace = BudgetRow::new(BudgetScope::Workspace, None, spent, workspace);

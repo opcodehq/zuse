@@ -75,7 +75,7 @@ async fn start(pool: &PgPool, member: &str, at: i64) -> Result<(), &'static str>
     let mut tx = pool.begin().await.unwrap();
     let result = crate::billing::budgets::require(&mut tx, OWNER, Some(member), at).await;
     tx.rollback().await.unwrap();
-    result.map_err(|error| match error.code.as_ref() {
+    result.map_err(|error| match error.code {
         WORKSPACE_REACHED => WORKSPACE_REACHED,
         MEMBER_REACHED => MEMBER_REACHED,
         other => panic!("{other}"),
@@ -193,9 +193,17 @@ async fn one_request_seen_by_the_ledger_and_the_agent_counts_once() {
         .await
         .unwrap();
     for (entry, amount, metadata) in [
-        ("shared", 6 * DOLLAR, json!({"memberMicros":{"om_ada":2 * DOLLAR,"om_bo":4 * DOLLAR}})),
+        (
+            "shared",
+            6 * DOLLAR,
+            json!({"memberMicros":{"om_ada":2 * DOLLAR,"om_bo":4 * DOLLAR}}),
+        ),
         // Half of this one was credited back after it was shared out.
-        ("credited", DOLLAR, json!({"memberMicros":{"om_ada":2 * DOLLAR}})),
+        (
+            "credited",
+            DOLLAR,
+            json!({"memberMicros":{"om_ada":2 * DOLLAR}}),
+        ),
         ("nobody", DOLLAR, json!({})),
     ] {
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,'p',$2,'machine-time',$3,$1,$4,$5,$5)")

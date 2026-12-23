@@ -204,8 +204,7 @@ async fn status(
     }
     let mut spend = spend(db, account, now).await?;
     status.partial = spend.partial;
-    status.workspace =
-        BudgetRow::new(BudgetScope::Workspace, None, spend.total, policy.workspace);
+    status.workspace = BudgetRow::new(BudgetScope::Workspace, None, spend.total, policy.workspace);
     for member in &policy.members {
         spend
             .members

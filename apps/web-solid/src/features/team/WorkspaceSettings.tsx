@@ -3,6 +3,7 @@
 import { navigate } from "@/core/view";
 import { state } from "@/core/store";
 import { owner, ownerKey, signedIn } from "@/features/plugins-cloud/account";
+import { BudgetSettings } from "@/features/budgets/Settings";
 import { Action, ErrorStrip, Group, PageTitle, Row, Segmented } from "@/features/plugins-cloud/ui";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -51,6 +52,7 @@ export function WorkspaceSettings() {
         <Switch fallback={<Page onOpen={setOpen} />}>
           <Match when={!signedIn()}>
             <div class="pc-card"><Blank title="Sign in to use workspaces" body="Workspaces share repositories, agents and billing with your team. Sign in from General to create or join one." /></div>
+            <BudgetSettings />
           </Match>
           <Match when={!team.loaded}>
             <div class="pc-card"><Blank title="Loading your workspace" body="Checking your workspaces and invitations…" /></div>
@@ -104,9 +106,10 @@ function Page(props: { onOpen: (open: Open) => void }) {
           <Show when={admin()}><SentInvitations onAgain={() => props.onOpen("invite")} /><Rename /></Show>
           <Defaults />
           <Show when={canRun(role())}><PolicySection /><KeySections /></Show>
-          <Show when={canBill(role())}><LimitsSection /></Show>
+          <Show when={canBill(role())}><BudgetSettings /><LimitsSection /></Show>
         </Show>
       </Show>
+      <Show when={!inTeam()}><BudgetSettings /></Show>
       <Workspaces onCreate={() => props.onOpen("create")} />
       <Show when={inTeam() && team.team}><Departure /></Show>
     </>

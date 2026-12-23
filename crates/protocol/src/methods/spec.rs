@@ -807,7 +807,7 @@ pub const METHODS: &[Method] = &[
     m(WATCH_BUDGETS).stream().read(),
     m(BUDGETS_UPDATE).guest_blocked().feature("budget changed"),
     m(BUDGET_NOTICE_DISMISS).guest_blocked(),
-    m(INTERN_BUDGET_UPDATE).device().guest_blocked(),
+    m(INTERN_BUDGET_UPDATE).device(),
     m(WATCH_WORKSPACE_CONTENT_ACCESS).stream().read(),
     m(CLOUD_WORKSPACES).route(Cloud).read().hosted().beta(),
     m(CLOUD_LIST_PUBLICATIONS)

@@ -3,6 +3,7 @@ import type { MessagePart } from "@/core/protocol";
 import { queueHold, threadGoal } from "@/core/chat";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
+import { BudgetNotice } from "@/features/budgets/Notice";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
@@ -631,6 +632,7 @@ export function TrayRows() {
       <SendFailure />
       <DeliveryRow />
       <ProviderRows />
+      <BudgetNotice />
       <GoalRow />
       <QueuePanel />
     </>

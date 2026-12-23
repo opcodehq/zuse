@@ -1,14 +1,18 @@
 // How an Intern's automations read (crates/ui/src/shell/automations/{intern,format}.rs).
+import { spent } from "@/features/budgets/model";
+
 export type Trigger =
   | { _tag: "schedule"; cron: string; timezone: string; onceAt?: string | null }
   | { _tag: "github"; events: string[]; repositories: string[]; actions?: string[] }
   | { _tag: "slack"; events: string[]; channelIds: string[] }
   | { _tag: "manual" } | { _tag: "webhook" } | { _tag: "security_scan" } | { _tag: "snapshot_build" };
-export interface AutomationRun { status: string; createdAt: number; startedAt?: number | null; finishedAt?: number | null; error?: string | null }
+export interface AutomationRun { status: string; createdAt: number; startedAt?: number | null; finishedAt?: number | null; error?: string | null; spentMicros?: number }
+/** Estimated dollars, in millionths, one run and one day of runs may reach. */
+export interface SpendLimit { perRunMicros?: number; perDayMicros?: number }
 export interface InternAutomation {
   id: string;
   revision: number;
-  config: { name: string; prompt: string; triggers: Trigger[]; enabled: boolean; onlyWhenNew?: boolean };
+  config: { name: string; prompt: string; triggers: Trigger[]; enabled: boolean; onlyWhenNew?: boolean; spendLimit?: SpendLimit };
   nextRunAt?: number | null;
   /** Written by its Intern, and off until the person turns it on. */
   needsApproval?: boolean;
@@ -122,7 +126,13 @@ export function shortTriggers(triggers: readonly Trigger[], here = localTimezone
 export function lastRun(run: AutomationRun): string {
   const status = run.status ? run.status[0]!.toUpperCase() + run.status.slice(1) : "";
   const line = `${status} ${formatTime(run.finishedAt ?? run.startedAt ?? run.createdAt)}`;
-  return run.error?.trim() ? `${line}. ${run.error}` : line;
+  const cost = typeof run.spentMicros === "number" ? `, ${spent(run.spentMicros)} spent` : "";
+  return run.error?.trim() ? `${line}${cost}. ${run.error}` : line + cost;
+}
+/** The limit after one of its two amounts changed; `null` once neither is set. */
+export function withLimit(old: SpendLimit | undefined, change: { perRunMicros: number | null } | { perDayMicros: number | null }): SpendLimit | null {
+  const next = Object.fromEntries(Object.entries({ ...old, ...change }).filter(([, micros]) => typeof micros === "number"));
+  return Object.keys(next).length ? next : null;
 }
 /** Error text without the layers that passed it on ("rpc: intern: …"). */
 export function friendlyError(text: string): string {

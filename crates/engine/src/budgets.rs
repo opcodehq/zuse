@@ -180,14 +180,11 @@ impl Budgets {
             Box::pin(async move { gate?.refusal(&chat).await })
         }));
         let waiter = Arc::downgrade(&budgets.inner);
-        budgets
-            .inner
-            .docs
-            .set_budget_waiter(Arc::new(move |chat| {
-                if let Some(inner) = waiter.upgrade() {
-                    Self { inner }.waits(chat);
-                }
-            }));
+        budgets.inner.docs.set_budget_waiter(Arc::new(move |chat| {
+            if let Some(inner) = waiter.upgrade() {
+                Self { inner }.waits(chat);
+            }
+        }));
         Ok(budgets)
     }
 
@@ -253,12 +250,9 @@ impl Budgets {
 
     /// The current budgets with this moment's spend.
     pub async fn read(&self) -> Result<BudgetStatus, EngineError> {
-        if self.inner.hosted.load(Ordering::Acquire) {
-            return Ok(self.status());
-        }
         self.measure().await?;
         // Offline, the last budgets read are the answer.
-        if self.inner.shared
+        if self.shared()
             && let Err(error) = self.sync().await
         {
             tracing::debug!(%error, "budgets not refreshed from the cloud");
@@ -268,12 +262,18 @@ impl Budgets {
 
     pub async fn update(&self, update: BudgetsUpdate) -> Result<BudgetStatus, EngineError> {
         if !update.valid() {
-            return Err(EngineError::Other("Enter budgets as dollar amounts.".into()));
+            return Err(EngineError::Other(
+                "Enter budgets as dollar amounts.".into(),
+            ));
         }
         if self.inner.shared {
             let params = serde_json::to_value(&update).map_err(failed)?;
             let status = self.cloud(methods::CLOUD_BUDGETS_UPDATE, params).await?;
             self.keep_shared(status, None)?;
+        } else if self.hosted() {
+            return Err(EngineError::Other(
+                "Change this workspace's budgets in Settings → Workspace.".into(),
+            ));
         } else {
             if !update.members.is_empty() {
                 return Err(EngineError::Other(
@@ -296,9 +296,14 @@ impl Budgets {
         Ok(self.status())
     }
 
-    pub async fn set_intern(&self, update: InternBudgetUpdate) -> Result<BudgetStatus, EngineError> {
+    pub async fn set_intern(
+        &self,
+        update: InternBudgetUpdate,
+    ) -> Result<BudgetStatus, EngineError> {
         if update.per_day_micros.is_some_and(|m| !valid_limit(m)) {
-            return Err(EngineError::Other("Enter the limit as a dollar amount.".into()));
+            return Err(EngineError::Other(
+                "Enter the limit as a dollar amount.".into(),
+            ));
         }
         self.save(|saved| {
             match update.per_day_micros {
@@ -366,19 +371,21 @@ impl Budgets {
         meter().await
     }
 
+    fn hosted(&self) -> bool {
+        self.inner.hosted.load(Ordering::Acquire)
+    }
+    /// The cloud keeps this workspace's budgets and expects reports. It
+    /// counts what its own computers spend by itself.
+    fn shared(&self) -> bool {
+        self.inner.shared && !self.hosted()
+    }
     /// Whether anything is set that could hold a turn back.
     fn limits_turns(&self) -> bool {
-        if self.inner.hosted.load(Ordering::Acquire) {
-            return false;
-        }
         let saved = lock(&self.inner.saved);
         saved.has_budget(self.inner.shared) || !saved.interns.is_empty()
     }
 
     fn next_check(&self) -> Option<Duration> {
-        if self.inner.hosted.load(Ordering::Acquire) {
-            return None;
-        }
         let status = self.status();
         let saved = lock(&self.inner.saved);
         if !saved.waiting.is_empty() || status.blocking().is_some() {
@@ -386,7 +393,7 @@ impl Budgets {
         } else if saved.has_budget(self.inner.shared) || !saved.interns.is_empty() {
             Some(CHECK)
         } else {
-            self.inner.shared.then_some(CHECK_UNSET)
+            self.shared().then_some(CHECK_UNSET)
         }
     }
 
@@ -401,14 +408,11 @@ impl Budgets {
 
     /// Measure, exchange with the cloud, and let waiting messages go.
     async fn check(&self) -> Result<(), EngineError> {
-        if self.inner.hosted.load(Ordering::Acquire) {
-            return Ok(());
-        }
         if self.limits_turns() {
             self.measure().await?;
         }
         // Without a connection the last budgets read stay in force.
-        if self.inner.shared
+        if self.shared()
             && self.sync_due()
             && let Err(error) = self.sync().await
         {
@@ -682,8 +686,7 @@ impl Saved {
         };
         if !shared {
             status.revision = self.revision;
-            status.workspace =
-                BudgetRow::new(BudgetScope::Workspace, None, here, self.workspace);
+            status.workspace = BudgetRow::new(BudgetScope::Workspace, None, here, self.workspace);
             status.partial = self.month.partial && here > 0;
             status.settle(&self.dismissed);
             return status;

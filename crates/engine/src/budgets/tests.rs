@@ -282,7 +282,8 @@ async fn a_used_up_budget_holds_new_turns_until_it_is_raised() {
     let f = Fixture::new().await;
     f.budget(10, AtLimit::Pause).await;
     f.send(CHAT, "first");
-    f.until("the first turn", |f| f.prompts() == ["first"]).await;
+    f.until("the first turn", |f| f.prompts() == ["first"])
+        .await;
 
     f.spend(CHAT, 11 * DOLLAR);
     let status = f.core.budgets.read().await.unwrap();
@@ -353,8 +354,8 @@ async fn each_threshold_is_announced_once() {
     f.core.budgets.dismiss(&reached.id).unwrap();
     f.spend(CHAT, 5 * DOLLAR);
     assert!(f.core.budgets.read().await.unwrap().notice.is_none());
-    let saved: Saved = serde_json::from_slice(&std::fs::read(&f.core.budgets.inner.path).unwrap())
-        .unwrap();
+    let saved: Saved =
+        serde_json::from_slice(&std::fs::read(&f.core.budgets.inner.path).unwrap()).unwrap();
     assert!(saved.status(false, chrono::Utc::now()).notice.is_none());
     f.core.shutdown().await;
 }
@@ -415,13 +416,23 @@ fn a_new_month_starts_from_zero() {
     assert!(saved.status(false, december).blocking().is_some());
     let next = saved.status(false, january);
     assert!(next.blocking().is_none() && next.notice.is_none());
-    assert_eq!((next.month.as_str(), next.workspace.spent_micros), ("2027-01", 0));
+    assert_eq!(
+        (next.month.as_str(), next.workspace.spent_micros),
+        ("2027-01", 0)
+    );
 
     let mut status = BudgetStatus::empty(december);
     status.local = false;
     status.membership_id = Some("om_me".into());
     status.workspace = BudgetRow::new(BudgetScope::Workspace, None, 40 * DOLLAR, None);
-    let mine = |spent| BudgetRow::new(BudgetScope::Member, Some("om_me".into()), spent, Some(budget));
+    let mine = |spent| {
+        BudgetRow::new(
+            BudgetScope::Member,
+            Some("om_me".into()),
+            spent,
+            Some(budget),
+        )
+    };
     status.members = vec![mine(9 * DOLLAR)];
     saved.shared = Some(Shared {
         status,
@@ -446,7 +457,8 @@ async fn a_run_that_reaches_its_limit_stops_and_turns_its_automation_off() {
         })
         .await;
     f.trigger(&automation, "1").await;
-    f.until("the run to start", |f| f.prompts().len() == 1).await;
+    f.until("the run to start", |f| f.prompts().len() == 1)
+        .await;
     f.until("the run to be followed", |f| {
         f.run(&automation).status == AutomationRunStatus::Running
     })
@@ -456,7 +468,10 @@ async fn a_run_that_reaches_its_limit_stops_and_turns_its_automation_off() {
         .await;
     let run = f.run(&automation);
     assert_eq!(run.status, AutomationRunStatus::Cancelled);
-    assert_eq!(run.error.as_deref(), Some("Reached the spend limit of $2.00 a run."));
+    assert_eq!(
+        run.error.as_deref(),
+        Some("Reached the spend limit of $2.00 a run.")
+    );
     assert_eq!(run.spent_micros, Some(3 * DOLLAR));
     assert!(!f.core.sessions.turn_in_flight(&run.chat_id));
     let off = f.core.automations.get(&automation.id).unwrap();
@@ -543,7 +558,14 @@ async fn a_run_stops_where_the_workspace_budget_ends() {
         f.run(&automation).status == AutomationRunStatus::Skipped
     })
     .await;
-    assert!(f.core.automations.get(&automation.id).unwrap().config.enabled);
+    assert!(
+        f.core
+            .automations
+            .get(&automation.id)
+            .unwrap()
+            .config
+            .enabled
+    );
     f.budget(30, AtLimit::Pause).await;
     f.trigger(&automation, "3").await;
     f.until("work to resume", |f| f.prompts().len() == 2).await;

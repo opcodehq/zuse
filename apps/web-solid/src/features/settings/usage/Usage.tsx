@@ -1,6 +1,7 @@
 import { CloudUsage } from "./ScopedUsage";
 // Usage dashboard: locally recorded tokens and estimated cost, plan limits, breakdowns and sessions
 // (crates/viewport/src/usage_dashboard/view.rs).
+import { BudgetUsage } from "@/features/budgets/Usage";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -129,6 +130,7 @@ export function Usage() {
             <div class="us-body">
               <Daily report={r()} />
               <Metrics report={r()} />
+              <BudgetUsage />
               <Limits />
               <Breakdown report={r()} />
               <Sessions report={r()} />
