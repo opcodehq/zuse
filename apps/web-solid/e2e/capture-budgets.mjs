@@ -182,6 +182,7 @@ async function local() {
     await press("Refresh usage");
     await page.waitFor(`document.querySelector('.us-budgets')?.innerText.includes("$21.00")`, 60000);
     await says("Estimated");
+    await reveal(`document.querySelector('.us-budgets')`);
     await shot("usage-local-budget");
 
     // An Intern's automation with a limit a run.
