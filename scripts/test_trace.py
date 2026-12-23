@@ -3,6 +3,7 @@ personal gets through, and the reads it builds are safe to run on a live
 database. See internal-docs/reliability/untraceable-failures.md."""
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib.util
 import io
@@ -71,12 +72,6 @@ class Lines(unittest.TestCase):
         self.assertEqual((entry.at, entry.level, entry.message), (at("2026-12-23T11:00:01.5Z"), "WARN", "wake failed"))
         self.assertEqual((entry.fields["workspace"], entry.fields["attempt"], entry.code()), (WS, "2", "wake_failed"))
 
-    def test_json_line_of_the_fixed_schema(self):
-        line = json.dumps({"ts": "2026-12-23T11:00:02Z", "level": "info", "component": "runtime", "event": "claimed",
-                           "workspace": WS, "message_id": "m-1", "ref": "7KQ2M9XA", "attempt": 1})
-        entry = trace.parse_line(line, "runtime-file")
-        self.assertEqual((entry.component, entry.level, entry.fields["event"], entry.fields["message_id"], entry.message), ("runtime", "INFO", "claimed", "m-1", "claimed"))
-
     def test_supervisor_line_has_no_time_and_takes_the_one_above(self):
         above = at("2026-12-23T11:00:00Z")
         entry = trace.parse_line('{"event":"runtime_relaunched","childPid":41,"attempt":1}', "runtime", fallback=above)
@@ -129,13 +124,14 @@ class Reading(unittest.TestCase):
 
 
 class Redaction(unittest.TestCase):
-    """The cases are shared with the Rust redactor
-    (crates/message-trace/src/redact.rs): both must remove the same things."""
+    """What the pattern redactor must remove and must keep. The same cases
+    are run through the diagnostics bundle (crates/message-trace/src/bundle.rs),
+    which keeps listed fields only and so must hold none of them."""
 
-    CASES = json.loads((ROOT / "crates/message-trace/fixtures/redaction.json").read_text())
+    CASES = json.loads((ROOT / "scripts/fixtures/trace-redaction.json").read_text())
 
     def test_secrets_and_content_are_removed(self):
-        self.assertGreaterEqual(len(self.CASES["removed"]), 15)
+        self.assertGreaterEqual(len(self.CASES["removed"]), 30)
         for case in self.CASES["removed"]:
             cleaned = trace.redact(case["line"])
             for piece in case["forbidden"]:
@@ -144,6 +140,11 @@ class Redaction(unittest.TestCase):
     def test_ids_codes_and_digests_survive(self):
         for line in self.CASES["kept"]:
             self.assertEqual(trace.redact(line), line)
+
+    def test_redacting_twice_changes_nothing_more(self):
+        for case in self.CASES["removed"]:
+            once = trace.redact(case["line"])
+            self.assertEqual(trace.redact(once), once, case["name"])
 
     def test_a_traced_id_survives_even_when_it_looks_opaque(self):
         odd = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
@@ -224,6 +225,7 @@ class Reads(unittest.TestCase):
         self.assertTrue(sent["sql"].startswith("BEGIN READ ONLY;"))
         self.assertTrue(sent["sql"].rstrip().endswith("ROLLBACK;"))
         self.assertIn('rm -f "$f"', sent["script"])
+        self.assertIn("f=$(mktemp) &&", sent["script"])
 
     def test_a_database_error_is_reported_without_its_connection_string(self):
         class Fake(trace.Server):
@@ -233,6 +235,16 @@ class Reads(unittest.TestCase):
         with self.assertRaises(RuntimeError) as raised:
             Fake("staging", "host", None, "/root/sq.sh").query([("a", "SELECT 1")])
         self.assertNotIn("pw123456", str(raised.exception))
+
+    def test_a_host_that_does_not_answer_is_reported_without_the_command(self):
+        with self.assertRaises(RuntimeError) as raised:
+            trace.Server("staging", "local", None, None).run("sleep 5; echo secret-in-command", timeout=0.2)
+        self.assertEqual(str(raised.exception), "the host did not answer within 0.2 s")
+
+    def test_there_is_no_option_that_runs_a_command_of_the_callers(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            trace.parser().parse_args(["--runtime-cmd", "id"])
+        self.assertNotIn("shell=True", (ROOT / "scripts/trace.py").read_text())
 
     def test_container_reads_only_name_this_environment_and_quote_every_id(self):
         sent = {}
@@ -246,9 +258,9 @@ class Reads(unittest.TestCase):
         self.assertEqual((len(found["api"]), found["worker"]), (1, []))
         self.assertNotIn("production", sent["script"])
         self.assertEqual(sent["script"].count("docker logs -t"), len(trace.CONTAINERS))
-        # The host journal, which outlives a deploy, is read first when the container logs there.
         self.assertEqual(sent["script"].count("journalctl CONTAINER_NAME=$n --since '2026-12-23 11:00:00 UTC'"), len(trace.CONTAINERS))
-        for word in ("docker rm", "docker exec", "docker restart", ">", "sudo"):
+        self.assertEqual(sent["script"].count("docker inspect -f"), len(trace.CONTAINERS))
+        for word in ("docker rm", "docker exec", "docker restart", "docker run", ">", "sudo"):
             self.assertNotIn(word, sent["script"].replace("2>&1", "").replace("2>/dev/null", ""))
 
 

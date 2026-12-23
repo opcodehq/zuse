@@ -242,7 +242,7 @@
  "kept": [
   "workspace=workspace_c0d2ac8a9b5d4572acfa2808905a08e1",
   "command=queue:423254a34f8fd47220776bc8f798030faa8740a462ce6fb79b41052d3912ecba",
-  "message=cloud-slack-8969db88766342567a1e9dc8ef14929a340bd18767c2c366607513ec14159447-message",
+  "message_id=cloud-slack-8969db88766342567a1e9dc8ef14929a340bd18767c2c366607513ec14159447-message",
   "running_sha256=4e726ed29f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4",
   "code=\"cloud_task_command_not_found\" status=404 duration_ms=739",
   "route=/v1/cloud/workspaces/{id}/task-commands/queue",

@@ -110,31 +110,6 @@ The shared edge is managed with `check edge`, `up edge`, `status edge` and
 `logs edge`. Restarting it interrupts both environments' connections. Docker
 restarts API/worker/Caddy after a host reboot. The host is one shared failure domain.
 
-## Logs
-
-The server containers log to the host journal (`logging.driver: journald` in
-`compose.yaml`), so their lines outlive a deploy. journald enforces the limits
-itself: 1 GB in total and 14 days, for the whole journal.
-
-Once per host, before the first deploy of that compose file:
-
-```bash
-install -D -m 0644 journald-zuse-logs.conf /etc/systemd/journald.conf.d/zuse-logs.conf
-systemctl restart systemd-journald
-journalctl --disk-usage          # at most 1.0G; journald trims at once when over
-```
-
-After the next deploy of an environment:
-
-```bash
-docker inspect -f '{{.HostConfig.LogConfig.Type}}' zuse-staging-api-1     # journald
-journalctl CONTAINER_NAME=zuse-staging-api-1 -n 3 -o cat -a
-```
-
-`docker logs` keeps working. Reading across containers, records and app logs:
-`scripts/trace.py` (run `--help`). To go back, deploy a compose file with the
-`json-file` block; the journal keeps what it has until it ages out.
-
 ## Memory and polling
 
 Configured limits:

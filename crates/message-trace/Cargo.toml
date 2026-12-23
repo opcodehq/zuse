@@ -10,7 +10,6 @@ publish.workspace = true
 postgres = ["dep:sqlx"]
 
 [dependencies]
-regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -38,10 +38,14 @@ hours to locate before any fix could start.
   secrets and content removed. Works against servers as they are today.
 - `crates/message-trace`: one closed list of events, one table of reasons
   with their sentences, one reference derived from the message id, one set of
-  field names, one redactor.
+  field names, and a diagnostics bundle that holds listed fields only.
 - `zuse_rust_message_events` (0118): the durable timeline, kept 30 days.
-- Server containers log to the host journal (1 GB, 14 days, enforced by
-  journald), so a deploy no longer erases them.
+
+Not fixed here: server container logs are still deleted by every deploy (root
+cause 3). Moving them to the host journal is proposed on its own branch,
+`swarajbachu/server-logs-survive-deploys`, and must be tried on staging before
+it merges, because staging and production share one compose file. Until then
+the stored timeline is the only server record that outlives a deploy.
 
 ## Fixes that didn't
 
@@ -58,8 +62,9 @@ hours to locate before any fix could start.
 | TRACE-2 | Event names and reason codes, once shipped, are never renamed or removed. | `event::tests::shipped_names_never_change`, `code::tests::the_fixture_is_the_table` | Added |
 | TRACE-3 | Text cannot reach the timeline: a code must be code-shaped, a detail is a number, a flag or an id-shaped word. | `store::tests::text_cannot_be_stored_as_a_code_an_id_or_a_detail` | Added |
 | TRACE-4 | Writing the timeline never fails the transition it describes, also when the table is missing. | `store::tests::a_failed_write_never_fails_the_transition_around_it` | Added |
-| TRACE-5 | Nothing printed by the trace command or put in a diagnostics bundle holds a token, a signed URL, a connection string, message text, a file name or an email address. | `redact::tests::*`, `test_trace.Redaction` (one fixture) | Added |
-| TRACE-6 | The trace command only reads: `docker logs`, `journalctl`, and SQL inside `BEGIN READ ONLY`; it never selects an envelope, ciphertext or actor; ids are checked before they reach a shell or a query. | `test_trace.Reads` | Added |
+| TRACE-5 | A diagnostics bundle holds a value only if it stood directly after one of the field names listed in `bundle.rs` and is a number, an id-shaped word (letters, digits, `_`, `:`, `-`, at most 128) or a lowercase route template. Sentences, quoted text, error text, paths, file names, links and email addresses cannot be in it. Not ruled out, because the log file is text: one id-shaped word a person typed, if the app logged their text unquoted and it read `<listed name>=<word>`. | `bundle::tests::nothing_secret_or_personal_can_be_in_a_bundle`, `a_listed_name_does_not_let_a_sentence_a_path_or_a_file_name_through`, `text_after_the_fields_or_in_an_open_quote_ends_the_line` | Added |
+| TRACE-10 | The trace command's output is redacted by patterns, a best effort for an operator's terminal and not a guarantee: it removes every case in `scripts/fixtures/trace-redaction.json` (secrets by field name at any length, everything after `Authorization`, connection strings, URL paths and queries, labelled or quoted content, paths, document and media file names, email addresses, long opaque values). Unlabelled, unquoted free text stays. | `test_trace.Redaction` | Added |
+| TRACE-6 | The trace command runs only `docker inspect`, `docker logs`, `journalctl` and SQL inside `BEGIN READ ONLY`; its one write is a private temporary file with the query text on the host, removed afterwards. It never selects an envelope, ciphertext or actor, never runs a command of the caller's, and checks ids before they reach a shell or a query. It reads a container from the log it writes to now, never from a stale one. | `test_trace.Reads`, `test_trace.Source` | Added |
 | TRACE-7 | Every event is a resting place or has a deadline after which the message is reported stuck. | `store::tests::every_event_is_either_a_resting_place_or_has_a_deadline`, `only_messages_sitting_where_none_should_are_stuck` | Added |
 | TRACE-8 | Every user-visible failure on the message path ends with `(code) Reference: <ref>`. | MISSING. Per app: render each row of `fixtures/codes.json` for a failed and a held message and assert the code and `ref_of(messageId)` are in the visible text. Catches a sentence that drops its code (ZUSE-309). | Missing |
 | TRACE-9 | Every transition writer records its event. | MISSING. In `crates/cloud/tests/message_model/`: after each step, the timeline's newest server event for a message agrees with `state_of`. Catches a writer added without a record. | Missing |
@@ -71,7 +76,10 @@ hours to locate before any fix could start.
 - A new event or reason goes into `event.rs` or `code.rs` and its fixture.
   Never rename one.
 - Never log or store message text, file names, URLs with a query, tokens or
-  headers. Ids, sizes, counts and codes only.
+  headers. Ids, sizes, counts and codes only. The bundle's guarantee
+  (TRACE-5) rests on this for text logged outside quotes.
+- A field a bundle should keep goes into `WORDS` or `NUMBERS` in `bundle.rs`.
+  Do not add one that can hold a sentence, a path or a name.
 - A sentence shown to a person keeps its code and the reference.
 - When a failure took long to find, add a row above saying what was missing.
 

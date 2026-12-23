@@ -7,7 +7,13 @@ Merges, in time order and with secrets removed:
   - the per-message timeline table, when the server has it;
   - a desktop log file and a computer runtime log file, when supplied.
 
-Read-only everywhere. Standard library only.
+It only reads: `docker inspect`, `docker logs`, `journalctl`, and SQL inside
+a read-only transaction. The one thing it writes is a temporary file holding
+the query text on the host (the host's SQL helper takes a file), removed when
+the query ends. Standard library only.
+
+What is printed is redacted as well as patterns allow (`redact` below): it is
+for an operator's terminal, not for publishing.
 
   scripts/trace.py --env staging --workspace workspace_c0d2... --since 30m
   scripts/trace.py --env staging --ref 7KQ2M9XA
@@ -65,27 +71,63 @@ def ref_hex(ref):
 
 # ---------------------------------------------------------------- redaction
 
-SECRET_KEY = r"[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|authorization|cookie|signature|credential|api[_-]?key|private[_-]?key|session[_-]?key|bearer|ticket|otp|verifier|assertion)[A-Za-z0-9_.-]*"
-CONTENT_KEY = r"(?:text|prompt|content|body|input|message_text|draft|title|summary_text|file_name|filename|path_text|stdout|stderr|output)"
+# Printed lines pass through `redact`. It works on patterns, so it is a best
+# effort and not a guarantee: it removes what it recognises (listed below and
+# in scripts/fixtures/trace-redaction.json) and removes rather than keeps when
+# unsure. Free text that carries no label, no quotes and no recognisable shape
+# (`user said hello there`) stays. The diagnostics bundle that leaves a
+# person's device does not use this: it keeps listed fields only
+# (crates/message-trace/src/bundle.rs).
+
+# A field whose name says it holds a secret: any length, any value.
+SECRET_KEY = r"[A-Za-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|passphrase|cookie|signature|credential|bearer|ticket|otp|verifier|assertion)[A-Za-z0-9_.-]*"
+# A field whose name says it holds a person's content, a file or a place on disk.
+CONTENT_KEY = (r"(?:[A-Za-z0-9.-]+[_-])?(?:text|prompt|content|body|input|message|draft|title|name|file|filename|path|dir"
+               r"|cwd|folder|stdout|stderr|output|said|query)")
+# Fields whose quoted sentences are what a trace is for.
+DIAGNOSTIC_KEY = re.compile(r"^(?:error|reason|cause|because|panic|msg|outcome|summary|what|status)$", re.I)
 # Names whose long values are digests or ids, not secrets.
-HASH_KEY = re.compile(r"(?:sha256|sha|digest|fingerprint|hash|checksum|revision|commit|etag|id|ref|command|message|queue|launch|turn"
+HASH_KEY = re.compile(r"(?:sha256|sha|digest|fingerprint|hash|checksum|revision|commit|etag|id|ref|command|queue|launch|turn"
                       r"|session|conversation|workspace|operation|machine|thread|subject|generation|sandbox|incarnation)$", re.I)
-VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s,;&}\]]+'
+# A value: quoted, parenthesised, or everything up to the next `name=` or the
+# end of the line (an unquoted value may have spaces).
+VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|\([^)\n]*\)|[^\n]*?(?=[ \t]+[A-Za-z_][\w.-]*=|[ \t]*$)'
+FILE_ENDINGS = r"docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|txt|zip|pem|env|mov|mp4|heic|webp|svg|sql|key|p12|pages|numbers"
+
+
+def _quoted(match):
+    if match.group("key") and DIAGNOSTIC_KEY.match(match.group("key")) or not re.search(r"\s", match.group("q")):
+        return match.group(0)
+    return match.group(0)[: match.start("q") - match.start()] + '"<redacted-content>"'
+
+
+def _path(match):
+    if match.group("key") == "route":
+        return match.group(0)
+    return match.group(0)[: match.start("path") - match.start()] + "<path>"
+
+
 REDACTIONS = (
-    # Whole connection strings and URL credentials.
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "<redacted-private-key>"),
+    # Whatever follows `Authorization`, any scheme, to the end of the line.
+    (re.compile(r"(?i)(\bauthorization[\"']?\s*[=:]\s*)[^\n]*"), r"\1<redacted>"),
     (re.compile(r"\b((?:postgres(?:ql)?|mysql|redis|amqps?|mongodb(?:\+srv)?)://)\S+", re.I), r"\1<redacted>"),
-    (re.compile(r"\b(https?://)[^/\s:@]+:[^/\s@]+@", re.I), r"\1<redacted>@"),
-    # A URL keeps its origin and path; the query (signatures, tokens) goes.
-    (re.compile(r"\b(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", re.I), r"\1?[redacted]"),
+    # A URL keeps its host only: the path can name a file, the query can sign.
+    (re.compile(r"(?i)\b(?P<origin>https?://)(?:[^/\s@\"'<>]*@)?(?P<host>[^/\s?#\"'<>@]+)(?P<rest>[/?#][^\s\"'<>]*)?"),
+     lambda m: m.group("origin") + m.group("host") + ("/[redacted]" if m.group("rest") else "")),
     (re.compile(r"\b(Bearer|Basic|DPoP)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 <redacted>"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?"), "<redacted-jwt>"),
     (re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
                 r"|\bxox[a-z]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bwhsec_[A-Za-z0-9]{16,}"
                 r"|\b[a-z]{2,8}_(?:live|test|secret)_[A-Za-z0-9]{16,}"), "<redacted-key>"),
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.S), "<redacted-private-key>"),
-    (re.compile(rf'(?i)(["\']?\b{SECRET_KEY}["\']?\s*[=:]\s*)(?:{VALUE})'), r"\1<redacted>"),
-    (re.compile(rf'(?i)(["\']?\b{CONTENT_KEY}["\']?\s*[=:]\s*)(?:{VALUE})'), r"\1<redacted-content>"),
+    (re.compile(rf'(?im)([("\']?\b{SECRET_KEY}[)"\']?\s*[=:]\s*)(?:{VALUE})'), r"\1<redacted>"),
+    (re.compile(rf'(?im)([("\']?\b{CONTENT_KEY}[)"\']?\s*[=:]\s*)(?:{VALUE})'), r"\1<redacted-content>"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"), "<email>"),
+    # A quoted sentence, unless it is the error or the reason of the line.
+    (re.compile(r'(?:["\']?(?P<key>[A-Za-z_][\w.]*)["\']?\s*[=:]\s*)?(?P<q>"(?:[^"\\]|\\.)*")'), _quoted),
+    # A place on disk (two or more segments), except a route template.
+    (re.compile(r"(?:[\"']?(?P<key>[A-Za-z_][\w.]*)[\"']?\s*[=:]\s*[\"']?)?(?P<path>(?<![\w/.<\]~])(?:~|\.{1,2})?/(?:[^\s/\"'<>]+/)+[^\s\"'<>]*)"), _path),
+    (re.compile(rf"(?i)[\w.%-]+\.(?:{FILE_ENDINGS})\b"), "<file>"),
 )
 LONG_OPAQUE = re.compile(r'(?:(?P<key>[A-Za-z0-9_.-]+)\s*[=:]\s*"?)?(?P<value>\b[A-Za-z0-9+/_-]{40,}={0,2})')
 HEX = re.compile(r"^[0-9a-fA-F]+$")
@@ -106,9 +148,10 @@ KEEP = set()
 
 
 def redact(text):
-    """Remove anything that could be a secret or a person's content. Errs on
-    the side of removing: an id that looks like a secret is lost, never the
-    other way round. The ids being traced (`KEEP`) are the one exception."""
+    """Remove what looks like a secret, a person's content, a file or a place
+    on disk. Removes when unsure: an id that looks like a secret is lost,
+    never the other way round. The ids being traced (`KEEP`) are the one
+    exception."""
     held = sorted(KEEP, key=len, reverse=True)
     for index, value in enumerate(held):
         text = text.replace(value, f"\x00{index}\x00")
@@ -196,7 +239,7 @@ def fields_of(text):
 def parse_line(line, component, fallback=None):
     """One log line in any of the shapes in use: tracing text (with or
     without colour, with or without a docker timestamp in front), tracing
-    JSON, the fixed JSON schema, or the supervisor's `{"event":…}` lines.
+    JSON, or the supervisor's `{"event":…}` lines.
     Returns None for a line with no time when no fallback time is given."""
     line = ANSI.sub("", line.rstrip("\r\n"))
     if not line.strip():
@@ -242,24 +285,23 @@ def parse_line(line, component, fallback=None):
 
 
 def _json_entry(record, component, fallback, raw):
-    when = record.get("ts") or record.get("timestamp") or record.get("time")
+    when = record.get("timestamp")
     try:
-        at = parse_timestamp(when) if isinstance(when, str) else from_millis(when) if when else fallback
+        at = parse_timestamp(when) if isinstance(when, str) else fallback
     except ValueError:
         at = fallback
     if at is None:
         return None
     fields = {}
-    for scope in list(record.get("spans") or []) + [record.get("span") or {}, record.get("fields") or {}, record]:
+    inner = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+    for scope in list(record.get("spans") or []) + [record.get("span") or {}, inner, record]:
         if isinstance(scope, dict):
             for key, value in scope.items():
-                if key in ("ts", "timestamp", "time", "level", "target", "fields", "span", "spans", "message", "msg", "name", "component"):
+                if key in ("timestamp", "level", "target", "fields", "span", "spans", "message", "name"):
                     continue
                 fields[key] = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
-    inner = record.get("fields") if isinstance(record.get("fields"), dict) else {}
-    message = record.get("msg") or inner.get("message") or record.get("message") or record.get("event") or ""
-    return Entry(at, record.get("component") or component, str(record.get("level") or "INFO").upper(),
-                 record.get("target") or "", str(message), fields, raw)
+    message = inner.get("message") or record.get("event") or ""
+    return Entry(at, component, str(record.get("level") or "INFO").upper(), record.get("target") or "", str(message), fields, raw)
 
 
 def read_entries(lines, component, since, until, needles, floor="WARN"):
@@ -299,13 +341,17 @@ class Server:
             if self.key:
                 command += ["-i", self.key]
             command += [self.host, script]
-        done = subprocess.run(command, input=stdin, capture_output=True, text=True,
-                              errors="replace", timeout=timeout)
+        try:
+            done = subprocess.run(command, input=stdin, capture_output=True, text=True,
+                                  errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Not the exception's own text: it prints the whole command.
+            raise RuntimeError(f"the host did not answer within {timeout} s") from None
         return done.returncode, done.stdout, done.stderr
 
     def logs(self, since, until, needles, floor, cap):
         """Lines per container. Filtering runs on the host so only matching
-        lines cross the wire; `docker logs` is a read."""
+        lines cross the wire."""
         if needles:
             keep = "grep -aF " + " ".join("-e " + shlex.quote(n) for n in sorted(needles))
         elif floor:
@@ -313,13 +359,15 @@ class Server:
             keep = "grep -aE " + shlex.quote(rf"(^|[^A-Za-z])({wanted})([^A-Za-z]|$)")
         else:
             keep = "cat"
-        # A container that logs to the host journal keeps its lines across
-        # deploys there; one that does not only has `docker logs`, which
-        # starts at its last deploy.
+        # One decision per container, by how it logs now. A container on
+        # the host journal keeps its lines across deploys there; any other
+        # is read with `docker logs`, which starts at its last deploy. Asking
+        # the journal whether it has lines would be wrong: after a change
+        # back to json-file it still holds old ones.
         day = "%Y-%m-%d %H:%M:%S UTC"
         script = "".join(
             f"n=zuse-{self.env}-{name}-1; echo '@@container {name}'; "
-            "{ if journalctl CONTAINER_NAME=$n -n 1 -q --no-pager 2>/dev/null | grep -q .; then "
+            "{ if [ \"$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' $n 2>/dev/null)\" = journald ]; then "
             f"journalctl CONTAINER_NAME=$n --since {shlex.quote(since.strftime(day))} --until {shlex.quote(until.strftime(day))} -o cat -a -q --no-pager 2>/dev/null; "
             f"else docker logs -t --since {shlex.quote(stamp(since))} --until {shlex.quote(stamp(until))} $n 2>&1; fi; }} "
             f"| {keep} | tail -n {int(cap)}; "
@@ -337,15 +385,17 @@ class Server:
         return found
 
     def query(self, statements):
-        """Run read-only SQL through the host's helper; rows come back as
-        JSON objects tagged with the statement's label."""
+        """Run SQL in a read-only transaction through the host's helper; rows
+        come back as JSON objects tagged with the statement's label. The
+        helper takes a file, so the query text is written to a private
+        temporary file on the host and removed afterwards."""
         if not self.helper:
             return None
         sql = "BEGIN READ ONLY;\nSET LOCAL statement_timeout='20s';\n"
         for label, body in statements:
             sql += f"SELECT 'J|{label}|'||row_to_json(q)::text FROM ({body}) q;\n"
         sql += "ROLLBACK;\n"
-        script = ("f=$(mktemp /root/.zuse-trace.XXXXXX) && cat > \"$f\" && "
+        script = ("f=$(mktemp) && cat > \"$f\" && "
                   f"timeout 60 sh {shlex.quote(self.helper)} \"$f\" 2>&1; s=$?; rm -f \"$f\"; exit $s")
         code, out, err = self.run(script, stdin=sql)
         rows = {label: [] for label, _ in statements}
@@ -439,17 +489,17 @@ def record_entries(rows):
             shown = {k: str(v) for k, v in fields.items() if v not in (None, "")}
             entries.append(Entry(moment, component, level, "", what, shown, ""))
     for row in rows.get("execution", []):
-        ids = dict(workspace=row["workspace_id"], session=row["session_id"], command=row["command_id"], message=row["message_id"])
+        ids = dict(workspace=row["workspace_id"], session=row["session_id"], command=row["command_id"], message_id=row["message_id"])
         add(row["created_at"], "db", "INFO", "execution record created", **ids)
         if row.get("usage_started_at"):
             add(row["usage_started_at"], "db", "INFO", "execution usage started", command=row["command_id"])
         level = "WARN" if row["state"] in ("failed", "outcome-unknown") or row.get("error_code") else "INFO"
         add(row["updated_at"], "db", level, f"execution record now {row['state']}", command=row["command_id"],
-            message=row["message_id"], code=row.get("error_code"), turn=row.get("turn_id"), generation=row.get("runtime_generation"))
+            message_id=row["message_id"], code=row.get("error_code"), turn=row.get("turn_id"), generation=row.get("runtime_generation"))
     for row in rows.get("queue", []):
         add(row["created_at"], "db", "INFO", "queue record created", workspace=row["workspace_id"], session=row["session_id"],
-            message=row["message_id"], queue=row["queue_id"])
-        add(row["updated_at"], "db", "INFO", f"queue record now {row['state']}", message=row["message_id"],
+            message_id=row["message_id"], queue=row["queue_id"])
+        add(row["updated_at"], "db", "INFO", f"queue record now {row['state']}", message_id=row["message_id"],
             command=row.get("claimed_command_id"), position=row.get("position"))
     for row in rows.get("mailbox", []):
         add(row["accepted_at"], "db", "INFO", "mailbox command accepted", workspace=row["workspace_id"], command=row["command_id"],
@@ -463,7 +513,7 @@ def record_entries(rows):
     for row in rows.get("event", []):
         detail = row.get("detail") or {}
         add(row["at"], "timeline:" + row["source"], "WARN" if row.get("code") else "INFO", row["event"], workspace=row["workspace_id"],
-            session=row["session_id"], message=row["message_id"], ref=row["ref"], code=row.get("code"), attempt=row.get("attempt"),
+            session=row["session_id"], message_id=row["message_id"], ref=row["ref"], code=row.get("code"), attempt=row.get("attempt"),
             command=row.get("command_id"), duration_ms=row.get("duration_ms"), **{f"detail.{k}": v for k, v in detail.items()})
     return entries
 
@@ -566,7 +616,7 @@ def trace(args, out=sys.stdout):
             raise SystemExit(f"not a reference (8 letters and digits): {args.ref}")
     server = server_of(args, needed=False)
     notes, entries, rows = [], [], {}
-    if not server and not (args.desktop_log or args.runtime_log or args.runtime_cmd):
+    if not server and not (args.desktop_log or args.runtime_log):
         raise SystemExit("nothing to read: give --env with a host, or log files")
     if server and server.helper:
         try:
@@ -605,7 +655,7 @@ def trace(args, out=sys.stdout):
                 if len(lines) >= args.cap:
                     notes.append(f"{name}: more than {args.cap} matching lines, oldest dropped (narrow the window or raise --cap)")
                 entries += found
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
+        except RuntimeError as error:
             notes.append(f"server logs: {error}")
     files = [(path, "desktop") for path in args.desktop_log] + [(path, "runtime") for path in args.runtime_log]
     for path, component in files:
@@ -613,13 +663,6 @@ def trace(args, out=sys.stdout):
             found = read_entries(handle, component, since, until, needles, floor=None if args.all and not needles else args.level)
         counts[f"{component}:{os.path.basename(path)}"] = len(found)
         entries += found
-    if args.runtime_cmd:
-        done = subprocess.run(args.runtime_cmd, shell=True, capture_output=True, text=True, errors="replace", timeout=120)
-        found = read_entries(done.stdout.splitlines(), "runtime", since, until, needles, floor=args.level)
-        counts["runtime:cmd"] = len(found)
-        entries += found
-        if done.returncode:
-            notes.append(f"runtime command exited {done.returncode}")
     entries.sort(key=lambda e: e.at)
     if args.json:
         for e in entries:
@@ -687,7 +730,7 @@ def stuck(args, out=sys.stdout):
         for row in found:
             total += 1
             age = (now - int(row["updated_at"])) // 60000
-            ids = " ".join(f"{k.replace('_id', '')}={row[k]}" for k in ("workspace_id", "session_id", "message_id", "command_id") if row.get(k))
+            ids = " ".join(f"{k}={row[k]}" for k in ("workspace_id", "session_id", "message_id", "command_id") if row.get(k))
             extra = " ".join(f"{k}={row[k]}" for k in ("lane", "category", "error_code") if row.get(k))
             print(redact(f"{label:<9} {row['state']:<28} {age:>6} min  {ids} {extra}".rstrip()), file=out)
     print(f"\n{total} record(s) unchanged for more than {args.older_than} (looked back {args.within}). "
@@ -724,7 +767,6 @@ def parser():
     top.add_argument("--to", help="window end, UTC (default: now, or one hour after --from)")
     top.add_argument("--desktop-log", action="append", default=[])
     top.add_argument("--runtime-log", action="append", default=[])
-    top.add_argument("--runtime-cmd", help="a command that prints the computer's runtime log (run locally)")
     top.add_argument("--level", choices=("INFO", "WARN", "ERROR"), default="WARN", type=str.upper,
                      help="lowest level kept for lines not matched by id (default WARN)")
     top.add_argument("--all", action="store_true", help="with no id: every line in the window, not only warnings")

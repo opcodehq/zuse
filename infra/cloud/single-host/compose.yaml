@@ -21,14 +21,11 @@ x-runtime: &runtime
   tmpfs:
     - /tmp:rw,noexec,nosuid,size=16m
   pids_limit: 256
-  # The host journal, not json-file: json-file logs are deleted with the
-  # container, so every deploy used to erase them. journald itself enforces
-  # the limits (1 GB in total, 14 days) set by journald-zuse-logs.conf, which
-  # must be installed on the host before this is deployed (README, "Logs").
   logging:
-    driver: journald
+    driver: json-file
     options:
-      tag: "{{.Name}}"
+      max-size: "10m"
+      max-file: "3"
 
 services:
   api:
