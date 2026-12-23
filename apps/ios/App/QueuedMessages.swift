@@ -45,7 +45,12 @@ struct QueuedMessages: View {
         HStack(spacing: 10) {
           Image(systemName: workspace.queuePaused ? "pause.fill" : "clock")
             .font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 18)
-          Text(title(message)).font(.subheadline).lineLimit(1)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(title(message)).font(.subheadline).lineLimit(1)
+            if let wait = message.row?.waitText {
+              Text(wait).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+          }
           Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -76,7 +81,7 @@ struct QueuedMessages: View {
       }
     }
     .padding(.leading, 12).frame(height: Self.rowHeight)
-    .disabled(workspace.connectionState != "Connected")
+    .disabled(workspace.connectionState != "Connected" && !workspace.cloudTakesMessages)
   }
   private func title(_ message: WorkspaceModel.QueuedMessage) -> String {
     let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)

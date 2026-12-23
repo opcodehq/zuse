@@ -419,12 +419,7 @@ public struct CanonicalWorkspace: Sendable {
       let cwd = chat["cwd"].string, chat["config"]["harness"].string != nil
     else { throw ClientError("The host has not resolved this chat's agent and folder.") }
     let input = message.input ?? .null
-    let paths = try input["attachments"].array.map { ref -> String in
-      guard let path = ref["path"].string ?? ref["id"].string, path.hasPrefix("/") else {
-        throw ClientError("Upload this attachment to the connected host again.")
-      }
-      return path
-    }
+    let paths = try message.files()
     let text = input["text"].string ?? message.text
     let prompt =
       paths.isEmpty

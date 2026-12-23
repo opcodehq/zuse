@@ -18,6 +18,9 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public var delivery: Delivery
   /// Sent while the agent was working: it waits for the turn to end.
   public var followUp: Bool?
+  /// What was asked of a cloud that keeps message records, fixed by the first attempt: every
+  /// attempt is the same request, whatever the chat's settings or the server are by then.
+  public var request: JSONValue?
 
   public init(
     sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
@@ -39,6 +42,27 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
       "text": .string(text), "attachments": .array(attachments), "fileRefs": .array([]),
       "skillRefs": .array([]), "annotations": .array([]),
     ])
+  }
+  /// Where its files are on the chat's computer.
+  public func files() throws -> [String] {
+    try (input?["attachments"].array ?? []).map { ref in
+      guard let path = ref["path"].string ?? ref["id"].string, path.hasPrefix("/") else {
+        throw ClientError("Upload this attachment to the connected host again.")
+      }
+      return path
+    }
+  }
+  /// This message for a cloud that keeps message records. `settings` is what the chat shows; nil
+  /// runs it on the chat's own.
+  public func cloudRequest(settings: JSONValue?) throws -> JSONValue {
+    let files = try files()
+    let written = input?["text"].string ?? text
+    return CloudMessages.request(
+      sessionID: sessionID, messageID: messageID,
+      input: CloudMessages.input(
+        text: written.isEmpty && !files.isEmpty ? "Please review the attached files." : written,
+        files: files, settings: settings),
+      intent: followUp == true ? .queue : .run)
   }
   /// This message as its chat will show it, under the identity the host gives it, so the real one
   /// takes its place unnoticed. Nothing for one that is only attachments.
@@ -224,6 +248,26 @@ public actor ArchiveStore {
     record.pending[index].delivery = .uncertain
     try save(record, sessionID: sessionID)
     return record.pending[index]
+  }
+  /// Marks an attempt to send `request`, or whatever the message's first attempt sent.
+  public func attempt(_ commandID: String, sessionID: String, request: JSONValue) throws
+    -> PendingMessage?
+  {
+    guard var message = try markAttempted(commandID, sessionID: sessionID) else { return nil }
+    guard message.request == nil else { return message }
+    message.request = request
+    var record = try load(sessionID)
+    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return nil }
+    record.pending[index] = message
+    try save(record, sessionID: sessionID)
+    return message
+  }
+  /// This device was offline: the message goes by itself once it isn't.
+  public func requeue(_ commandID: String, sessionID: String) throws {
+    var record = try load(sessionID)
+    guard let index = record.pending.firstIndex(where: { $0.id == commandID }) else { return }
+    record.pending[index].delivery = .queued
+    try save(record, sessionID: sessionID)
   }
   public func remove(_ commandID: String, sessionID: String) throws {
     var record = try load(sessionID)
