@@ -198,7 +198,8 @@ impl RuntimeControl {
                 }
                 transition(&mut tx, &row, &op, "capturing", now).await?;
                 tx.commit().await?;
-                self.begin_recovery(&workspace, now, by_controller).await?;
+                self.begin_recovery_by(&workspace, now, by_controller)
+                    .await?;
                 return Ok(());
             }
             Some("capturing") => {
@@ -206,7 +207,8 @@ impl RuntimeControl {
                     Ok(archive) => archive,
                     Err(_) => {
                         tx.commit().await?;
-                        self.begin_recovery(&workspace, now, by_controller).await?;
+                        self.begin_recovery_by(&workspace, now, by_controller)
+                            .await?;
                         return Ok(());
                     }
                 };
