@@ -462,7 +462,10 @@ impl Lab {
     /// Time goes by: every stored time is that much longer ago.
     pub async fn pass(&self, ms: i64) {
         let pool = &self.w.pool;
-        let columns: Vec<(String, String, String, String)> = sqlx::query_as("SELECT c.table_name::text,c.column_name::text,c.data_type::text,k.column_name::text FROM information_schema.columns c JOIN information_schema.tables t USING(table_schema,table_name) JOIN LATERAL (SELECT u.column_name FROM information_schema.table_constraints p JOIN information_schema.key_column_usage u USING(constraint_schema,constraint_name) WHERE p.constraint_type='PRIMARY KEY' AND p.table_schema=c.table_schema AND p.table_name=c.table_name ORDER BY u.ordinal_position LIMIT 1) k ON true WHERE c.table_schema=current_schema() AND t.table_type='BASE TABLE' AND c.table_name NOT LIKE '%billing%' AND c.table_name NOT LIKE '%entitlement%' AND (c.data_type='bigint' OR c.column_name IN ('request_config','provider_effects','observed','step','failure','payload') AND c.data_type='jsonb')")
+        // From the system tables of this schema alone: information_schema looks
+        // at every test's schema in the database, so each step got slower with
+        // each test beside this one.
+        let columns: Vec<(String, String, String, String)> = sqlx::query_as("SELECT t.relname::text,c.attname::text,format_type(c.atttypid,NULL),k.attname::text FROM pg_class t JOIN pg_index p ON p.indrelid=t.oid AND p.indisprimary JOIN pg_attribute k ON k.attrelid=t.oid AND k.attnum=p.indkey[0] JOIN pg_attribute c ON c.attrelid=t.oid AND c.attnum>0 AND NOT c.attisdropped WHERE t.relnamespace=(SELECT oid FROM pg_namespace WHERE nspname=current_schema()) AND t.relkind='r' AND t.relname NOT LIKE '%billing%' AND t.relname NOT LIKE '%entitlement%' AND (c.atttypid='bigint'::regtype OR c.attname IN ('request_config','provider_effects','observed','step','failure','payload') AND c.atttypid='jsonb'::regtype)")
             .fetch_all(pool).await.unwrap();
         let now = clock();
         let is_time = near(now);
