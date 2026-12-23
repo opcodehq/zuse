@@ -1326,7 +1326,7 @@ struct WorkspaceView: View {
                 HStack {
                   Text(waiting(row)).lineLimit(3)
                     .foregroundStyle(row.refusal == nil ? .secondary : Color.red)
-                  if !row.cancelling {
+                  if row.cancelling == nil {
                     Button(row.refusal == nil ? "Remove" : "Dismiss", role: .destructive) {
                       Task { await workspace.remove(row) }
                     }

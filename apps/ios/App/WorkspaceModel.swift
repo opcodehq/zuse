@@ -192,6 +192,8 @@ private struct CloudLaunch {
   private var cloudUnanswered = Set<String>()
   /// Each cloud workspace's sender. It outlives chats, views and connections.
   @ObservationIgnored private var outboxes: [String: MessageOutbox] = [:]
+  /// The noting, on this device, that a workspace has messages to send: before its first row.
+  @ObservationIgnored private var outboxListed: [String: Task<Void, Error>] = [:]
   /// Ids the open chat shows already: in its transcript, or as a record of the server's.
   private var shownIDs: Set<String> {
     Set(transcript.messages.suffix(500).flatMap { [$0.id, $0.content["_entryId"].string ?? ""] })
@@ -231,7 +233,7 @@ private struct CloudLaunch {
     let recorded = Set(conversation.records.map(\.messageID))
     return cloudRows.filter {
       $0.refusal == nil && !recorded.contains($0.id)
-        && ($0.cancelling || cloudUnanswered.contains($0.id))
+        && ($0.cancelling != nil || cloudUnanswered.contains($0.id))
     }
   }
   /// Cloud messages the server refused. Their text is back in the composer.
@@ -935,6 +937,8 @@ private struct CloudLaunch {
       cloudCatalogProblem = nil
       return
     }
+    // What earlier launches left unsent goes out whatever is on screen, chats loaded or not.
+    Task { await startOutboxes() }
     // With nothing picked yet, the list decides which workspace to load.
     if restoreSelectedWorkspace() {
       if workspacesStale { Task { await refreshWorkspaces() } }
@@ -958,7 +962,6 @@ private struct CloudLaunch {
         guard account.generation == accountGeneration, catalogRequest == request else { return }
         if let cached {
           cloudChats = (try? cached["chats"].decode([CloudChat].self)) ?? []
-          startOutboxes()
           // Computers are the account's; switching workspaces doesn't go back to older ones.
           if environments.isEmpty {
             environments = (try? cached["environments"].decode([RemoteEnvironment].self)) ?? []
@@ -984,7 +987,6 @@ private struct CloudLaunch {
     switch chatsResult {
     case .success(let rows):
       cloudChats = rows
-      startOutboxes()
       cloudCatalogProblem = nil
     case .failure(let failure):
       account.recordAuthenticationFailure(failure)
@@ -1473,7 +1475,7 @@ private struct CloudLaunch {
     if let next = home ?? listed.first(where: \.connected) { focus(on: next.source) }
   }
   /// Puts the chat on screen away, keeping what was typed.
-  private func leaveChat() {
+  func leaveChat() {
     persistDraft(immediate: true)
     if let session = selectedSession { drafts[session.id] = draft }
     sessionActivity.restart()
@@ -1781,9 +1783,8 @@ private struct CloudLaunch {
         sessionActivity.restored(generation: generation)
         loadCloudHistory(session.id, generation: generation)
         if case .cloud(let workspaceID) = source {
-          let outbox = messageOutbox(workspaceID, archive: archive)
           Task {
-            await outbox.start()
+            await (try? await messageOutbox(workspaceID, archive: archive))?.start()
             await outboxChanged(.changed(sessionID: session.id), in: workspaceID)
           }
         }
@@ -2282,10 +2283,25 @@ private struct CloudLaunch {
   // MARK: Cloud outbox
 
   /// The sender of one cloud workspace's messages, made once and kept until sign-out.
-  private func messageOutbox(_ workspaceID: String, archive: ArchiveStore) -> MessageOutbox {
-    if let existing = outboxes[workspaceID] { return existing }
+  /// It throws only when this device could not note that the workspace has messages to send.
+  private func messageOutbox(
+    _ workspaceID: String, archive: ArchiveStore, organizationID: String?? = nil
+  ) async throws -> MessageOutbox {
     // Its messages stay in the workspace they were written in, under whoever is signed in now.
-    let organizationID = selectedWorkspace.organizationID
+    let organizationID = organizationID ?? selectedWorkspace.organizationID
+    let generation = account.generation
+    if outboxListed[workspaceID] == nil {
+      let account = try makeArchive(for: .cloud("__outbox"))
+      outboxListed[workspaceID] = Task {
+        try await account.noteOutboxWorkspace(workspaceID, organizationID: organizationID)
+      }
+    }
+    do { try await outboxListed[workspaceID]?.value } catch {
+      outboxListed[workspaceID] = nil
+      throw error
+    }
+    guard account.generation == generation else { throw CancellationError() }
+    if let existing = outboxes[workspaceID] { return existing }
     var backoff: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(5)]
     #if DEBUG
       backoff = CloudPreview.backoff ?? backoff
@@ -2298,14 +2314,20 @@ private struct CloudLaunch {
     outboxes[workspaceID] = outbox
     return outbox
   }
-  /// Sends what earlier launches left unanswered, whichever chats it belongs to.
-  private func startOutboxes() {
-    for workspaceID in Set(cloudChats.map(\.workspaceId)) {
-      guard let archive = try? makeArchive(for: .cloud(workspaceID), existing: true) else {
-        continue
-      }
-      let outbox = messageOutbox(workspaceID, archive: archive)
-      Task { await outbox.start() }
+  /// Sends what earlier launches left unanswered, whichever chats it belongs to and whether or
+  /// not any of them is ever opened.
+  private func startOutboxes() async {
+    let generation = account.generation
+    guard let listed = try? await makeArchive(for: .cloud("__outbox"), existing: true)
+      .outboxWorkspaces()
+    else { return }
+    for (workspaceID, organization) in listed {
+      guard account.signedIn, account.generation == generation,
+        let archive = try? makeArchive(for: .cloud(workspaceID), existing: true),
+        let outbox = try? await messageOutbox(
+          workspaceID, archive: archive, organizationID: .some(organization.string))
+      else { continue }
+      await outbox.start()
     }
   }
   /// Ends every sender: the account is leaving this device, or (in a test) the app is.
@@ -2313,6 +2335,7 @@ private struct CloudLaunch {
     queueTask?.cancel()
     let stopped = Array(outboxes.values)
     outboxes = [:]
+    outboxListed = [:]
     for outbox in stopped { await outbox.stop() }
   }
   private func outboxChanged(_ event: MessageOutbox.Event, in workspaceID: String) async {
@@ -2338,7 +2361,7 @@ private struct CloudLaunch {
   /// What a cloud message's row says: why it was refused, or that it is still on its way.
   static func status(of row: OutboxRow) -> String {
     if let refusal = row.refusal { return "Not sent · " + refusal.words }
-    return row.cancelling ? "Removing…" : "Not delivered yet. Trying again…"
+    return row.cancelling != nil ? "Removing…" : "Not delivered yet. Trying again…"
   }
   /// Removes a cloud message this device still holds: a refused one is only its notice; any
   /// other is cancelled.
@@ -2352,13 +2375,15 @@ private struct CloudLaunch {
     }
   }
   /// Cancels a message of the open cloud chat, whether or not the server has it yet. The outbox
-  /// asks the server until it answers; the text is back in the composer only once the answer is
-  /// `cancelled`. A message that already started stays as it is.
-  func cancelMessage(_ messageID: String, in sessionID: String, text: String) async {
+  /// asks the server until it answers `cancelled`: then the message is gone, or with `toEdit`
+  /// its text is back in the composer. A message that already started stays as it is.
+  func cancelMessage(
+    _ messageID: String, in sessionID: String, text: String, toEdit: Bool = false
+  ) async {
     guard case .cloud(let workspaceID) = source, let archive else { return }
     do {
       try await messageOutbox(workspaceID, archive: archive).cancel(
-        messageID, sessionID: sessionID, text: text)
+        messageID, sessionID: sessionID, text: text, toEdit: toEdit)
     } catch { self.error = error.localizedDescription }
   }
   /// Whether the server's records of the open chat have this message.
@@ -3127,7 +3152,6 @@ private struct CloudLaunch {
         return try await CanonicalWorkspace(rpc).act(action, on: row, chatID: session.id)
       }
       if action == .remove {
-        // Its text comes back to the composer when the server says it is cancelled.
         await cancelMessage(row.messageID, in: session.id, text: row.text)
         return true
       }
@@ -3153,10 +3177,11 @@ private struct CloudLaunch {
   /// Takes a waiting message back into the composer.
   func rewrite(_ row: MessageQueue.Row) async {
     let generation = sessionGeneration
-    // A cloud chat's message comes back by itself once it is cancelled.
-    guard await act(.remove, on: row), generation == sessionGeneration, !isCloudChat else {
-      return
+    if isCloudChat, let session = selectedSession {
+      // Its text is back once the server says it is cancelled.
+      return await cancelMessage(row.messageID, in: session.id, text: row.text, toEdit: true)
     }
+    guard await act(.remove, on: row), generation == sessionGeneration else { return }
     let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     draft = typed.isEmpty ? row.text : row.text + "\n\n" + draft
     persistDraft()
@@ -3231,7 +3256,6 @@ private struct CloudLaunch {
       // delay cloud chats, and a slow cloud fetch must not delay the computer. A cloud failure
       // stays as a retryable notice rather than a one-shot alert.
       for place in places.values { place.drive { $0.cameToForeground() } }
-      for outbox in outboxes.values { Task { await outbox.start() } }
       Task { await refreshCloud(reportErrors: false) }
     } else {
       persistDraft(immediate: true)

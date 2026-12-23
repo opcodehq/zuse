@@ -227,19 +227,72 @@ import ZuseCore
     try await send("Hi")
     try await until("shows as unanswered") { model.unansweredMessages.count == 1 }
     let row = try XCTUnwrap(model.unansweredMessages.first)
-    XCTAssertEqual(model.draft, "", "not a draft while nobody has answered")
+    model.draft = "typed since"
     await model.remove(row)
+    try await until("asks the server") { cloud.acts == ["\(row.id) cancel"] }
+    try await until("its row goes") { try await self.saved(model).outbox == [] }
+    try await until("it is off the screen") { model.unansweredMessages.isEmpty }
+    // Removed is gone: the composer is as it was.
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(model.draft, "typed since")
+    let kept = try await saved(model)
+    XCTAssertFalse(kept.draft.contains("Hi"))
+    XCTAssertTrue(cloud.accepted.isEmpty)
+    model.draft = ""
+    // A copy of the submit that arrives late is not taken.
+    cloud.mode = .takes
+    try await send("Hi")
+    try await until("the new one goes") { cloud.accepted.count == 1 }
+    XCTAssertNotEqual(cloud.accepted, [row.id], "sending the draft again is a new message")
+  }
+
+  func testTakingAnUnconfirmedMessageBackToWriteItAgainReturnsItsText() async throws {
+    cloud.mode = .submitsDown
+    try await open(model)
+    try await send("Hi")
+    try await until("shows as unanswered") { model.unansweredMessages.count == 1 }
+    let row = try XCTUnwrap(model.unansweredMessages.first)
+    XCTAssertEqual(model.draft, "", "not a draft while nobody has answered")
+    await model.cancelMessage(row.id, in: "s", text: row.text, toEdit: true)
     try await until("asks the server") { cloud.acts == ["\(row.id) cancel"] }
     try await until("its text is back") { model.draft == "Hi" }
     let kept = try await saved(model)
     XCTAssertEqual(kept.outbox, [])
     XCTAssertEqual(kept.draft, "Hi")
     XCTAssertTrue(cloud.accepted.isEmpty && model.unansweredMessages.isEmpty)
-    // A copy of the submit that arrives late is not taken.
-    cloud.mode = .takes
+  }
+
+  func testAMessageLandsWithNoChatOpen() async throws {
+    cloud.mode = .submitsDown
+    try await open(model)
     try await send("Hi")
-    try await until("the new one goes") { cloud.accepted.count == 1 }
-    XCTAssertNotEqual(cloud.accepted, [row.id], "sending the draft again is a new message")
+    try await until("is trying") { cloud.submits.count >= 2 }
+    model.leaveChat()
+    XCTAssertNil(model.selectedSession, "no chat is open")
+    cloud.mode = .takes
+    try await until("sends it") { cloud.accepted.count == 1 }
+    try await until("its row goes") { try await self.saved(model).outbox?.isEmpty == true }
+    XCTAssertEqual(Set(cloud.submits).count, 1, "every attempt is the same bytes")
+  }
+
+  func testALaunchSendsWhatWasSavedWithoutAnyChatBeingOpened() async throws {
+    cloud.mode = .submitsDown
+    try await open(model)
+    try await send("Hi")
+    try await until("is trying") { cloud.submits.count >= 1 }
+    await model.stopOutboxes()
+    let left = try await saved(model).outbox
+    XCTAssertEqual(left?.count, 1)
+    cloud.mode = .takes
+    // The app again: it loads its chats, as every launch does, and nothing is opened.
+    let reopened = WorkspaceModel()
+    defer { Task { await reopened.stopOutboxes() } }
+    await reopened.refreshCloud(reportErrors: false)
+    XCTAssertNil(reopened.selectedSession)
+    try await until("sends it") { cloud.accepted.count == 1 }
+    try await until("its row goes") { try await self.saved(reopened).outbox?.isEmpty == true }
+    XCTAssertNil(reopened.selectedSession, "still nothing open")
+    XCTAssertEqual(Set(cloud.submits).count, 1)
   }
 
   func testARefusalLooksDifferentFromUncertainty() async throws {
