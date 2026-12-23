@@ -1120,7 +1120,10 @@ case!(
                     world.last.wakes
                 ),
             )?;
+            // The provider could not start it: the computer is put back to
+            // sleep, and time passes.
             world.step(Step::WakeDone { ok: false }).await?;
+            world.step(Step::PauseDone).await?;
             world.step(Step::Tick(1_260_000)).await?;
         }
         world.step(Step::Drain(0)).await?;

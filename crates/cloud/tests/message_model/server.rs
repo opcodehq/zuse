@@ -309,6 +309,51 @@ pub(super) async fn pause_completed(
     }
 }
 
+/// The status a completed pause leaves (the worker's own words).
+pub(super) const PAUSED_STATUS: &str = super::super::lifecycle::PAUSED_STATUS_SQL;
+
+/// What the lifecycle worker does with a resume that could not start the
+/// computer (`settle_failed_resume`): it hands the computer to a pause, which
+/// keeps the failure as its status.
+pub(super) async fn resume_failed(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    resume: &str,
+    code: &str,
+    now: i64,
+) -> String {
+    let mut tx = control.pool.begin().await.unwrap();
+    let row: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 FOR UPDATE",
+    )
+    .bind(&ids.workspace)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let generation: i64 = sqlx::query_scalar(
+        "SELECT generation FROM zuse_rust_lifecycle_operations WHERE operation_id=$1",
+    )
+    .bind(resume)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let settled = super::super::lifecycle::settle_to_sleep(
+        &mut tx,
+        &row,
+        generation,
+        Some(resume),
+        &format!("resume-failed:{resume}"),
+        code,
+        now,
+    )
+    .await;
+    tx.commit().await.unwrap();
+    match settled {
+        Ok(sleeping) => format!("sleeping={sleeping}"),
+        Err(error) => format!("error={}", error.code),
+    }
+}
+
 /// Upload one file the server holds (chunk, then commit). Both halves can be
 /// repeated; `commit=false` stops after the chunk, as a client killed mid
 /// upload does.

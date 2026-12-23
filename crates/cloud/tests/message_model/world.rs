@@ -1184,6 +1184,7 @@ impl<'a> World<'a> {
                 }
             }
             Step::WakeDone { ok } => {
+                let resume = lifecycle::waking(self.db).await;
                 match lifecycle::wake_done(self.db, ok, self.computer.old, now).await {
                     Some(generation) => {
                         let said = self.computer.restart(generation);
@@ -1196,7 +1197,22 @@ impl<'a> World<'a> {
                             format!("runtime_restarted generation={generation} {said:?}"),
                         );
                     }
-                    None => self.say("lifecycle", format!("wake_failed ok={ok}")),
+                    None => {
+                        let settled = match resume {
+                            Some(resume) if !ok => {
+                                server::resume_failed(
+                                    &self.servers[0],
+                                    &ids,
+                                    &resume,
+                                    lifecycle::RESUME_FAILED,
+                                    now,
+                                )
+                                .await
+                            }
+                            _ => "no resume in flight".into(),
+                        };
+                        self.say("lifecycle", format!("wake_failed ok={ok}; settled {settled}"));
+                    }
                 }
             }
             Step::Tick(ms) => {
@@ -1212,7 +1228,7 @@ impl<'a> World<'a> {
                     .last
                     .messages
                     .get(&id)
-                    .and_then(|seen| seen.row["revision"].as_i64());
+                    .and_then(|seen| seen.row["record_revision"].as_i64());
                 let text = format!("text of {id} (edit {})", self.pressed);
                 self.requests.push(Packet::Act {
                     client,
@@ -1239,7 +1255,7 @@ impl<'a> World<'a> {
                     .last
                     .messages
                     .get(&id)
-                    .and_then(|seen| seen.row["revision"].as_i64());
+                    .and_then(|seen| seen.row["record_revision"].as_i64());
                 self.requests.push(Packet::Act {
                     client,
                     message: id.clone(),
@@ -1260,7 +1276,7 @@ impl<'a> World<'a> {
                     .last
                     .messages
                     .get(&id)
-                    .and_then(|seen| seen.row["revision"].as_i64());
+                    .and_then(|seen| seen.row["record_revision"].as_i64());
                 // An edit says nothing of files: only for a message without.
                 let filed = self
                     .model

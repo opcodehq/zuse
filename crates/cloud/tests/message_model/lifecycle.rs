@@ -7,7 +7,8 @@
 //!
 //! Its writes follow the helpers of
 //! `runtime/admission_batch/tests/message_record.rs` (`sleep`, `awake`,
-//! `restarted`) and `lifecycle/worker.rs` (pause completed, resume failed).
+//! `restarted`) and `lifecycle/worker.rs` (pause completed). A resume that
+//! failed is settled by the server's own code (`server::resume_failed`).
 use super::*;
 
 /// What the computer is doing, read from its row.
@@ -99,9 +100,20 @@ pub(super) async fn pause_done(db: &db::Db, now: i64) -> Option<String> {
         .bind(&op).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_jobs SET state='completed',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind='workspace-lifecycle' AND resource_id=$1 AND payload->>'operationId'=$2 AND state IN ('pending','running')")
         .bind(&db.ids.workspace).bind(&op).bind(now).execute(&db.pool).await.unwrap();
-    sqlx::query("UPDATE api_cloud_workspaces SET state='paused',runtime_state='offline',status_code='paused',request_config=jsonb_set(request_config,'{rustLifecycleOperation,phase}','\"paused\"'),revision=revision+1 WHERE workspace_id=$1")
+    // The pause of a failed resume keeps the failure as the status.
+    sqlx::query(&format!("UPDATE api_cloud_workspaces SET state='paused',runtime_state='offline',status_code={},request_config=jsonb_set(request_config,'{{rustLifecycleOperation,phase}}','\"paused\"'),revision=revision+1 WHERE workspace_id=$1", server::PAUSED_STATUS))
         .bind(&db.ids.workspace).execute(&db.pool).await.unwrap();
     Some(op)
+}
+
+/// The code of a resume whose provider could not start the computer.
+pub(super) const RESUME_FAILED: &str = "cloud_retained_provider_failed";
+
+/// The resume in flight, if one is.
+pub(super) async fn waking(db: &db::Db) -> Option<String> {
+    let row = db.workspace().await;
+    let (op, action) = operation(&row);
+    (machine(&row) == Machine::Waking && action == "resume").then_some(op)
 }
 
 /// A resume in flight ends: the computer is up with a new runtime
@@ -115,10 +127,10 @@ pub(super) async fn wake_done(db: &db::Db, ok: bool, old_runtime: bool, now: i64
     }
     let ws = &db.ids.workspace;
     if !ok {
-        sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_retained_provider_failed',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind='workspace-lifecycle' AND resource_id=$1 AND payload->>'operationId'=$2")
-            .bind(ws).bind(&op).bind(now).execute(&db.pool).await.unwrap();
-        sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline',status_code='cloud_retained_provider_failed',revision=revision+1 WHERE workspace_id=$1")
-            .bind(ws).execute(&db.pool).await.unwrap();
+        // The worker fails the resume's job; the server then settles the
+        // computer to sleep (`server::resume_failed`).
+        sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=$4,lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE kind='workspace-lifecycle' AND resource_id=$1 AND payload->>'operationId'=$2")
+            .bind(ws).bind(&op).bind(now).bind(RESUME_FAILED).execute(&db.pool).await.unwrap();
         return None;
     }
     let generation = row["request_config"]["runtimeGeneration"]

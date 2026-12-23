@@ -154,7 +154,8 @@ impl Computer {
         let from = self.journal[command].phase;
         match to {
             Phase::Admitted => {}
-            Phase::Starting => self.append(command, E::Starting, None, None),
+            // A runtime that knows `acted` says so on every report.
+            Phase::Starting => self.append(command, E::Starting, None, Some(false)),
             Phase::Running => self.append(command, E::Running, None, Some(false)),
             // A report of its own only where the server can read `acted`.
             Phase::Acted if !self.old => self.append(command, E::Running, None, Some(true)),
@@ -248,7 +249,7 @@ impl Computer {
                 }
                 Phase::Admitted | Phase::Starting => {
                     // Ask the server before it may start.
-                    self.append(&command, E::Starting, None, None);
+                    self.append(&command, E::Starting, None, Some(false));
                     self.journal.get_mut(&command).unwrap().phase = Phase::Starting;
                     said.push(format!("{command}: carried, asking the server"));
                 }

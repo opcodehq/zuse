@@ -37,7 +37,7 @@ pub(super) enum Gap {
 }
 
 /// Empty when the server branch implements the plan.
-pub(super) const OPEN: &[Gap] = &[];
+pub(super) const OPEN: &[Gap] = &[Gap::FileExpiry];
 
 /// Named cases that fail today because of an open gap: the case, the finding
 /// reported to the server stream, and words its failure must contain. A
@@ -45,7 +45,18 @@ pub(super) const OPEN: &[Gap] = &[];
 /// prints why; once it passes the test fails until its line is removed
 /// here, so a gap that closes is seen. A listed case that fails any other way
 /// fails the test.
-pub(super) const PENDING: &[(&str, &str, &str)] = &[];
+pub(super) const PENDING: &[(&str, &str, &str)] = &[
+    (
+        "file_is_kept_while_its_message_shows_retry",
+        "finding 9 (a file is deleted after seven days while its message shows Retry)",
+        "to be kept past seven days",
+    ),
+    (
+        "file_is_kept_while_its_message_waits",
+        "finding 9 (a file is deleted after seven days while its message shows Retry)",
+        "to be kept past seven days",
+    ),
+];
 
 pub(super) fn pending(case: &str) -> Option<(&'static str, &'static str)> {
     PENDING

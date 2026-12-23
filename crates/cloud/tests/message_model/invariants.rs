@@ -222,7 +222,7 @@ pub(super) fn act_answered(
                 return Ok(());
             }
             let stale = matches!(act.verb, Verb::Edit { .. } | Verb::Move { .. })
-                && act.revision != was.and_then(|seen| seen.row["revision"].as_i64());
+                && act.revision != was.and_then(|seen| seen.row["record_revision"].as_i64());
             let changed = refusal.reason == RefusalReason::MessageChanged;
             if changed && !(unknown || stale) {
                 return Err(format!(
@@ -324,7 +324,10 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     known.plan
                 ));
             }
-        } else if known.by.is_some() {
+        } else if known.by.is_some()
+            // An id cancelled before its message arrived says nothing.
+            && !(seen.row["state"] == "deleted" && seen.row["ciphertext"] == "")
+        {
             return Err(format!(
                 "records: the stored content of {id} cannot be opened"
             ));
