@@ -1465,7 +1465,10 @@ fn send_with_no_chat_open_says_so_and_sends_nothing(cx: &mut gpui::TestAppContex
     f.press_send(cx);
     f.window
         .update(cx, |view, _, _| {
-            assert_eq!(view.error.as_deref(), Some("Open a chat to send a message."));
+            assert_eq!(
+                view.error.as_deref(),
+                Some("Open a chat to send a message.")
+            );
         })
         .unwrap();
     assert_eq!(f.composer(cx), "hello", "the draft stays");
