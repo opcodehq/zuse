@@ -10,6 +10,7 @@ mod reupload;
 mod runtime_update;
 pub(super) mod send_upload;
 mod sending;
+pub(super) use sending::{Claim, Unconfirmed};
 #[cfg(test)]
 pub(crate) mod test_chat;
 mod waiting;
@@ -810,6 +811,7 @@ impl Composer {
             self.cloud.admissions = admissions.clone();
             cx.notify();
         }
+        self.confirm_from_history(history, cx);
         self.observe_cloud_outcome(history, cx);
         self.observe_cloud_reupload(admissions, cx);
         self.observe_cloud_refused(admissions, cx);
@@ -2080,35 +2082,183 @@ mod cached_tests {
         }
     }
 
-    /// Refused, or never confirmed: it leaves the chat and returns to the
-    /// draft with the reason, and nothing sends it later.
+    /// Refused: it leaves the chat and returns to the draft with the reason,
+    /// and nothing sends it later.
     #[gpui::test]
-    fn a_cloud_send_joins_the_chat_at_once_and_returns_to_the_draft_when_not_sent(
+    fn a_cloud_send_joins_the_chat_at_once_and_returns_to_the_draft_when_refused(
         cx: &mut gpui::TestAppContext,
     ) {
-        let refused = OutgoingState::Refused {
-            reason: "This computer was deleted.".into(),
-        };
-        for (state, why) in [
-            (refused, "This computer was deleted."),
-            (OutgoingState::NotSent, "didn't confirm"),
-        ] {
+        let mut chat = Chat::new(cx);
+        chat.send("Look at this", false, cx);
+        assert_eq!(chat.draft(cx), "", "the draft clears at once");
+        assert_eq!(chat.echoed(cx).len(), 1, "and it is in the chat at once");
+        let (request, message) = chat.handed_over(cx);
+        assert_eq!(message.intent, Intent::Run);
+        chat.refuse(&request, "This computer was deleted.", cx);
+        assert!(chat.echoed(cx).is_empty());
+        assert_eq!(chat.draft(cx), "Look at this");
+        let failure = chat.failure(cx).unwrap();
+        assert!(failure.contains("This computer was deleted."), "{failure}");
+    }
+
+    /// The next call that acts on a message, past whatever else is asked.
+    fn acted(chat: &mut Chat, cx: &mut gpui::TestAppContext) -> Option<Value> {
+        std::iter::from_fn(|| chat.next(cx))
+            .find(|request| request["method"] == methods::ACT_ON_MESSAGE)
+    }
+
+    /// The cloud may have it: it stays in the chat under its id, and nothing
+    /// puts a second copy of it in the draft.
+    #[gpui::test]
+    fn an_unconfirmed_message_stays_in_the_chat_and_retry_is_the_same_message(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for queue in [false, true] {
             let mut chat = Chat::new(cx);
-            chat.send("Look at this", false, cx);
-            assert_eq!(chat.draft(cx), "", "the draft clears at once");
-            assert_eq!(
-                chat.echoed(cx).len(),
-                1,
-                "the message is in the chat at once"
-            );
+            chat.send("Look at this", queue, cx);
             let (request, message) = chat.handed_over(cx);
-            assert_eq!(message.intent, Intent::Run);
-            chat.fail(&request, state, cx);
-            assert!(chat.echoed(cx).is_empty());
-            assert_eq!(chat.draft(cx), "Look at this");
-            let failure = chat.failure(cx).unwrap();
-            assert!(failure.contains(why), "{failure}");
+            chat.answer(
+                &request,
+                answered(&request["params"], OutgoingState::NotSent),
+                cx,
+            );
+            assert_eq!(chat.draft(cx), "");
+            let shown = chat.echoed(cx).len() + chat.queued(cx).len();
+            assert_eq!(shown, 1, "queue: {queue}");
+            let row = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+                chat.composer.update(cx, |c, cx| {
+                    let theme = Theme::dark();
+                    c.cloud_unconfirmed_row(&theme, cx).is_some()
+                })
+            };
+            assert!(row(&chat, cx));
+            let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+            assert!(acted(&mut chat, cx).is_none(), "nothing takes it back");
+
+            chat.composer
+                .update(cx, |c, cx| c.act_on_unconfirmed(Verb::Retry, cx));
+            let retry = acted(&mut chat, cx).unwrap();
+            assert_eq!(retry["params"]["verb"], "retry");
+            assert_eq!(retry["params"]["messageId"], message.id);
+            chat.answer(&retry, json!({"messageId": message.id}), cx);
+            chat.stream(
+                &watch,
+                json!([answered(&request["params"], OutgoingState::Sending)]),
+                cx,
+            );
+            assert!(!row(&chat, cx));
+            let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+            chat.stream(&watch, json!([taken(&request["params"])]), cx);
+            assert_eq!(chat.draft(cx), "");
+            assert_eq!(chat.echoed(cx).len() + chat.queued(cx).len(), 1);
+            assert!(!row(&chat, cx));
         }
+    }
+
+    /// Edit asks the cloud first. Only a message it doesn't have goes back to
+    /// the draft, and the engine forgets it after that.
+    #[gpui::test]
+    fn edit_takes_an_unconfirmed_message_back_once_the_cloud_says_it_has_it_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut chat = Chat::new(cx);
+        chat.send("Look at this", false, cx);
+        let (request, _) = chat.handed_over(cx);
+        let state = |state| answered(&request["params"], state);
+        chat.answer(&request, state(OutgoingState::NotSent), cx);
+        let watch = chat.asked(methods::WATCH_MESSAGES, cx);
+        let edit = |chat: &Chat, cx: &mut gpui::TestAppContext| {
+            chat.composer
+                .update(cx, |c, cx| c.act_on_unconfirmed(Verb::TakeBack, cx))
+        };
+        edit(&chat, cx);
+        let act = acted(&mut chat, cx).unwrap();
+        assert_eq!(act["params"]["verb"], "take-back");
+        chat.error(&act, "Couldn't reach the cloud.", cx);
+        assert_eq!(chat.draft(cx), "", "nothing is known yet");
+        assert_eq!(chat.echoed(cx).len(), 1);
+
+        edit(&chat, cx);
+        let act = acted(&mut chat, cx).unwrap();
+        chat.answer(&act, json!({"removed": true}), cx);
+        let reason = "Not sent.".to_owned();
+        chat.stream(
+            &watch,
+            json!([state(OutgoingState::Refused { reason })]),
+            cx,
+        );
+        assert_eq!(chat.draft(cx), "Look at this");
+        assert!(chat.echoed(cx).is_empty());
+        assert_eq!(acted(&mut chat, cx).unwrap()["params"]["verb"], "dismiss");
+    }
+
+    /// The answer was lost, but the chat's history lists the message.
+    #[gpui::test]
+    fn a_message_the_history_lists_confirms_itself(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        chat.send("Look at this", false, cx);
+        let (request, message) = chat.handed_over(cx);
+        let not_sent = answered(&request["params"], OutgoingState::NotSent);
+        chat.answer(&request, not_sent, cx);
+        let history = json!({"messageRecordVersion":1,"messages":[{"messageId":message.id}]});
+        chat.composer
+            .update(cx, |c, cx| c.confirm_from_history(&history, cx));
+        let act = acted(&mut chat, cx).unwrap();
+        assert_eq!(act["params"]["verb"], "retry");
+        assert_eq!(act["params"]["messageId"], message.id);
+    }
+
+    /// A pending message is this chat's however it was left: the composer it
+    /// was sent from is gone after a workspace switch.
+    #[gpui::test]
+    fn a_pending_message_is_there_when_its_chat_opens_again(cx: &mut gpui::TestAppContext) {
+        let mut chat = Chat::new(cx);
+        let pending = |state| {
+            let mut message = answered(
+                &json!({"id":"pending","conversation":{"chatId":"session"},
+                    "text":"Sent just now","intent":"run"}),
+                state,
+            );
+            message["createdAt"] = json!(chrono::Utc::now().timestamp_millis() + 60_000);
+            message
+        };
+        let watch = chat.earlier.clone();
+        chat.stream(&watch, json!([pending(OutgoingState::Sending)]), cx);
+        assert_eq!(
+            chat.echoed(cx),
+            [("pending".to_owned(), "Sent just now".to_owned())]
+        );
+        // Refused while nobody showed the chat.
+        let mut chat = Chat::new(cx);
+        let watch = chat.earlier.clone();
+        let reason = "No plan.".to_owned();
+        chat.stream(
+            &watch,
+            json!([pending(OutgoingState::Refused { reason })]),
+            cx,
+        );
+        assert_eq!(chat.draft(cx), "Sent just now");
+        assert!(chat.failure(cx).unwrap().contains("No plan."));
+        assert_eq!(acted(&mut chat, cx).unwrap()["params"]["verb"], "dismiss");
+    }
+
+    /// The files of a message from an earlier run can't be put back.
+    #[gpui::test]
+    fn a_recovered_message_names_the_files_it_lost(cx: &mut gpui::TestAppContext) {
+        let chat = Chat::new(cx);
+        let watch = chat.earlier.clone();
+        let refused = answered(
+            &json!({"id":"old","conversation":{"chatId":"session"},"text":"Plot this",
+                "intent":"run","files":[{"path":"/data/uploads/a/sales.csv"}]}),
+            OutgoingState::Refused {
+                reason: "No plan.".into(),
+            },
+        );
+        chat.stream(&watch, json!([refused]), cx);
+        assert_eq!(chat.draft(cx), "Plot this");
+        let failure = chat.failure(cx).unwrap();
+        assert!(failure.contains("sales.csv"), "{failure}");
+        assert!(failure.contains("again"), "{failure}");
     }
 
     /// One view, one state: a chat on this computer and one on a cloud
@@ -2275,12 +2425,11 @@ mod cached_tests {
             }
         }
         assert_eq!(handed, [json!(prompt("Second", &second))]);
-        assert_eq!(chat.draft(cx), "Third");
+        assert_eq!(chat.draft(cx), "First\n\nThird");
         assert!(staged_notes(&chat, cx).contains(&first.body));
         assert!(staged_notes(&chat, cx).contains(&third.body));
         let failure = chat.failure(cx).unwrap();
-        assert!(failure.contains("“First”"), "{failure}");
-        assert!(!failure.contains("<context"), "{failure}");
+        assert_eq!(failure, "Not this one.");
     }
 
     #[gpui::test]
@@ -2328,12 +2477,17 @@ mod cached_tests {
         );
         chat.stream(
             &watch,
-            json!([answered(&earlier, OutgoingState::NotSent)]),
+            json!([answered(
+                &earlier,
+                OutgoingState::Refused {
+                    reason: "No.".into()
+                }
+            )]),
             cx,
         );
         let act = std::iter::from_fn(|| chat.next(cx))
             .find(|request| request["method"] == methods::ACT_ON_MESSAGE)
-            .expect("dropped before it returns to the draft");
+            .expect("dropped once it is back in the draft");
         chat.answer(&act, json!({}), cx);
         assert_eq!(chat.draft(cx), "Before the restart");
         assert!(chat.echoed(cx).is_empty());

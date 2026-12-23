@@ -314,9 +314,11 @@ impl TaskRejection {
 pub(crate) enum MessageFailure {
     /// Final: nothing was admitted. A sentence to show.
     Refused(String),
-    /// Its computer takes it soon: it is updating, or a new one has not
-    /// registered the conversation yet.
+    /// Its computer takes it soon: it is updating.
     ComputerNotReady,
+    /// The server has something under this id already: an earlier attempt of
+    /// the same message, sent in another shape.
+    AlreadyTaken,
     /// A server from before message records wants a lost message reviewed.
     ReviewFirst,
     /// It may or may not have been admitted; the same request is safe.
@@ -343,8 +345,17 @@ pub(crate) fn message_failure(error: &anyhow::Error) -> MessageFailure {
         };
     }
     match error.downcast_ref::<CloudHttpFailure>() {
+        // Soon, on a new computer; never, on one that lost the conversation.
         Some(CloudHttpFailure(_, Some(code))) if code == "cloud_task_session_not_registered" => {
-            MessageFailure::ComputerNotReady
+            MessageFailure::NoAnswer
+        }
+        Some(CloudHttpFailure(_, Some(code)))
+            if matches!(
+                code.as_str(),
+                "cloud_task_command_idempotency_conflict" | "cloud_task_queue_identity_conflict"
+            ) =>
+        {
+            MessageFailure::AlreadyTaken
         }
         Some(CloudHttpFailure(status, code))
             if status.is_client_error() && !matches!(status.as_u16(), 401 | 408 | 429) =>

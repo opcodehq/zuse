@@ -108,6 +108,55 @@ pub(super) async fn submit(
     }
 }
 
+/// The newest command that carried message `id`.
+pub(super) fn row<'a>(history: &'a Value, id: &str) -> Option<&'a Value> {
+    history["commandAdmissions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|row| row["messageId"] == id)
+}
+/// Such a server can't run a message again, so it gets a copy. The copy's id
+/// follows from the message's: every window that asks, and every attempt
+/// whose answer was lost, asks for the same copy.
+pub(super) fn again(act: &Act, history: &Value) -> Result<Again, RouteError> {
+    let row = row(history, &act.message_id).ok_or_else(|| {
+        RouteError::Refused("This message is no longer available to send again.".into())
+    })?;
+    copy(act, row).map(|message| Again::New(Box::new(message)))
+}
+fn copy_id(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(format!("{id}\0again").as_bytes()))
+}
+fn copy(act: &Act, row: &Value) -> Result<Submission, RouteError> {
+    let files: Vec<zuse_protocol::cloud_assets::Asset> = match &row["attachments"] {
+        Value::Null => Vec::new(),
+        files => serde_json::from_value(files.clone()).map_err(|_| {
+            RouteError::Refused("This message's files can't be read. Attach them again.".into())
+        })?,
+    };
+    let selection: Option<wire::RunSelection> =
+        serde_json::from_value(row["runSelection"].clone()).unwrap_or_default();
+    Ok(Submission {
+        id: copy_id(&act.message_id),
+        conversation: act.conversation.clone(),
+        text: row["text"].as_str().unwrap_or_default().to_owned(),
+        files: files.into_iter().map(FileRef::Held).collect(),
+        settings: selection.map(|selection| Settings {
+            harness: Some(selection.harness),
+            model: Some(selection.model),
+            reasoning: selection.reasoning,
+            model_options: selection.model_options,
+            sandbox: selection.sandbox,
+            plan: selection.plan.unwrap_or(false),
+            payer: selection.payer,
+        }),
+        intent: Intent::Run,
+        place: Default::default(),
+    })
+}
+
 /// The commands whose lost outcome keeps such a server from taking more.
 fn lost(history: &Value) -> Vec<String> {
     history["commandAdmissions"]

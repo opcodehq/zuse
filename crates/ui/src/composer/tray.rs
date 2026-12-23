@@ -1087,6 +1087,7 @@ impl Composer {
         } else if let Some(notice) = self.cloud_model_notice_row(&theme, cx) {
             rows.push(TrayRow::Pill(notice));
         }
+        rows.extend(self.cloud_unconfirmed_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_outcome_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.cloud_runtime_update_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.live_cloud_row(&theme, cx).map(TrayRow::Pill));

@@ -22,8 +22,9 @@ use zuse_rpc::RpcError;
 
 /// An engine that doesn't answer a local queue call by then won't.
 const ENGINE_ANSWER: Duration = Duration::from_secs(30);
-/// Shown when the server confirmed nothing for as long as a message gets.
-const NOT_CONFIRMED: &str = "The cloud didn't confirm this message, so it wasn't sent. Your draft is kept; check your connection, then send it again.";
+/// The engine's connection may be replaced during a hand-over; the same
+/// message is then handed over again.
+const HAND_OVER_TRIES: usize = 4;
 
 /// Where a conversation takes messages.
 #[derive(Clone)]
@@ -43,9 +44,63 @@ pub(crate) struct Taken {
     pub(crate) waiting_for: Option<String>,
 }
 
-/// When this app started: messages from before it are an earlier run's.
-static STARTED: std::sync::LazyLock<i64> =
-    std::sync::LazyLock::new(|| chrono::Utc::now().timestamp_millis());
+impl From<Taken> for OutgoingState {
+    fn from(taken: Taken) -> Self {
+        Self::Accepted {
+            queue_id: taken.queue_id,
+            revision: taken.revision,
+            command_id: taken.command_id,
+            waiting_for: taken.waiting_for,
+        }
+    }
+}
+/// Why a message was not sent. Never a guess: a message nobody confirmed is
+/// still on its way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NotSent {
+    /// A sentence to show.
+    pub(crate) reason: String,
+    /// The engine keeps it until it is dismissed, which is for whoever has
+    /// saved its text somewhere else.
+    pub(crate) kept: bool,
+}
+impl From<String> for NotSent {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            kept: false,
+        }
+    }
+}
+impl From<&str> for NotSent {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
+impl std::fmt::Display for NotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+/// What a message's state means for the app; `None` while it is on its way
+/// or unconfirmed.
+pub(crate) fn settled(state: &OutgoingState) -> Option<Result<Taken, NotSent>> {
+    match state.clone() {
+        OutgoingState::Sending | OutgoingState::NotSent => None,
+        OutgoingState::Accepted {
+            queue_id,
+            revision,
+            command_id,
+            waiting_for,
+        } => Some(Ok(Taken {
+            queue_id,
+            revision,
+            command_id,
+            waiting_for,
+        })),
+        OutgoingState::Refused { reason } => Some(Err(NotSent { reason, kept: true })),
+    }
+}
 
 impl Route {
     /// Where the conversations of `state`'s computer take messages. A cloud
@@ -80,7 +135,7 @@ impl Route {
     }
 
     /// Hand `message` over. Once this returns it is safe from this app
-    /// quitting; [`Self::taken`] says what became of it.
+    /// quitting; [`Self::next`] says what becomes of it.
     pub(crate) async fn hand_over(
         &self,
         executor: &gpui::BackgroundExecutor,
@@ -88,12 +143,24 @@ impl Route {
     ) -> Result<Outgoing, String> {
         match self {
             Self::Cloud(target) => {
-                let reply = target
-                    .controller
-                    .client()
-                    .call_scoped(methods::SUBMIT_MESSAGE, json!(message))
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let mut tries = 1;
+                let reply = loop {
+                    let reply = target
+                        .controller
+                        .client()
+                        .call_scoped(methods::SUBMIT_MESSAGE, json!(message))
+                        .await;
+                    match reply {
+                        // It may be saved already: the same id is the same message.
+                        Err(RpcError::Closed | RpcError::Transport(_))
+                            if tries < HAND_OVER_TRIES =>
+                        {
+                            tries += 1;
+                            executor.timer(Duration::from_secs(1)).await;
+                        }
+                        reply => break reply.map_err(|error| error.to_string())?,
+                    }
+                };
                 serde_json::from_value(reply)
                     .map_err(|_| "The message was not confirmed as saved.".to_owned())
             }
@@ -116,120 +183,48 @@ impl Route {
         }
     }
 
-    /// Wait for the conversation to take a message handed over, however long
-    /// it has no connection. An error is a sentence to show: the message was
-    /// not sent and never will be by itself.
-    pub(crate) async fn taken(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        outgoing: Outgoing,
-    ) -> Result<Taken, String> {
-        let Submission {
-            id, conversation, ..
-        } = outgoing.submission;
-        self.settled(executor, conversation, id, outgoing.state)
+    /// The messages of `chat` no conversation took yet, whoever sent them and
+    /// whenever, those that were refused included.
+    pub(crate) async fn left_behind(&self, chat: &str) -> Result<Vec<Outgoing>, String> {
+        let Self::Cloud(target) = self else {
+            return Ok(Vec::new());
+        };
+        let watch = json!({ "conversation": self.conversation(chat) });
+        let messages = target
+            .controller
+            .client()
+            .subscribe_scoped(methods::WATCH_MESSAGES, watch)
             .await
+            .map_err(|error| error.to_string())?
+            .recv()
+            .await
+            .ok_or("the list of unsent messages ended")?;
+        Ok(serde_json::from_value::<Vec<Outgoing>>(messages)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|message| !matches!(message.state, OutgoingState::Accepted { .. }))
+            .collect())
     }
-    /// [`Self::taken`] for a message known only by its id.
-    pub(crate) async fn outcome(
+    /// The next state of message `id` after `state`. `None`: the engine that
+    /// had it is gone or forgot it.
+    pub(crate) async fn next(
         &self,
         executor: &gpui::BackgroundExecutor,
         chat: &str,
         id: &str,
-    ) -> Result<Taken, String> {
-        let conversation = self.conversation(chat);
-        self.settled(executor, conversation, id.into(), OutgoingState::Sending)
-            .await
-    }
-    async fn settled(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        conversation: Conversation,
-        id: String,
-        mut state: OutgoingState,
-    ) -> Result<Taken, String> {
-        loop {
-            let reason = match state {
-                OutgoingState::Accepted {
-                    queue_id,
-                    revision,
-                    command_id,
-                    waiting_for,
-                } => {
-                    return Ok(Taken {
-                        queue_id,
-                        revision,
-                        command_id,
-                        waiting_for,
-                    });
-                }
-                OutgoingState::Refused { reason } => reason,
-                OutgoingState::NotSent => NOT_CONFIRMED.to_owned(),
-                OutgoingState::Sending => {
-                    match self.changed(executor, &conversation, &id).await {
-                        Some(next) => {
-                            state = next;
-                            continue;
-                        }
-                        // The engine that has it is gone or forgot it; it
-                        // still goes, and its record will say so.
-                        None => return Ok(Taken::default()),
-                    }
-                }
-            };
-            // It goes back to the draft, so nothing here may send it later.
-            if let Err(error) = self.act(&conversation.chat_id, &id, Verb::Dismiss).await {
-                tracing::warn!(%error, "a message that was not sent could not be dropped");
-            }
-            return Err(reason);
-        }
-    }
-    /// The messages of `chat` an earlier run of this app sent and no
-    /// conversation took yet.
-    pub(crate) async fn left_behind(&self, chat: &str) -> Vec<Outgoing> {
-        let Self::Cloud(target) = self else {
-            return Vec::new();
-        };
-        let started = *STARTED;
-        let watch = json!({ "conversation": self.conversation(chat) });
-        let client = target.controller.client();
-        let messages = match client
-            .subscribe_scoped(methods::WATCH_MESSAGES, watch)
-            .await
-        {
-            Ok(mut messages) => messages.recv().await.unwrap_or_default(),
-            Err(error) => {
-                tracing::warn!(%chat, %error, "unsent messages could not be listed");
-                return Vec::new();
-            }
-        };
-        serde_json::from_value::<Vec<Outgoing>>(messages)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|message| message.created_at < started)
-            .filter(|message| !matches!(message.state, OutgoingState::Accepted { .. }))
-            .collect()
-    }
-    /// The state of message `id` once it is no longer being sent.
-    async fn changed(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        conversation: &Conversation,
-        id: &str,
+        state: &OutgoingState,
     ) -> Option<OutgoingState> {
         let Self::Cloud(target) = self else {
             return None;
         };
+        let watch = json!({ "conversation": self.conversation(chat) });
         // The stream ends when the engine is replaced; the next one has the
         // same messages.
         for _ in 0..5 {
             if let Ok(mut messages) = target
                 .controller
                 .client()
-                .subscribe_scoped(
-                    methods::WATCH_MESSAGES,
-                    json!({ "conversation": conversation }),
-                )
+                .subscribe_scoped(methods::WATCH_MESSAGES, watch.clone())
                 .await
             {
                 while let Some(messages) = messages.recv().await {
@@ -241,7 +236,7 @@ impl Route {
                         }
                     };
                     match messages.into_iter().find(|m| m.submission.id == id) {
-                        Some(message) if message.state == OutgoingState::Sending => {}
+                        Some(message) if message.state == *state => {}
                         found => return found.map(|message| message.state),
                     }
                 }
@@ -251,13 +246,14 @@ impl Route {
         None
     }
 
+    /// Hand `message` over from outside its chat. If it can't be sent, it is
+    /// there when the chat is opened.
     pub(crate) async fn send(
         &self,
         executor: &gpui::BackgroundExecutor,
         message: &Submission,
-    ) -> Result<Taken, String> {
-        let outgoing = self.hand_over(executor, message).await?;
-        self.taken(executor, outgoing).await
+    ) -> Result<(), String> {
+        self.hand_over(executor, message).await.map(|_| ())
     }
 
     /// Act on a message of `chat`.

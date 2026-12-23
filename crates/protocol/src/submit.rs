@@ -117,8 +117,9 @@ pub struct Submission {
 )]
 pub enum OutgoingState {
     Sending,
-    /// Unconfirmed for as long as the budget allows. Retry sends it again
-    /// under the same id.
+    /// Unconfirmed for as long as the budget allows. The conversation may
+    /// have it, so it is nobody's draft: Retry sends it again under the same
+    /// id, and [`Verb::TakeBack`] finds out.
     NotSent,
     /// Final: nothing was admitted. `reason` is a sentence to show.
     Refused {
@@ -155,8 +156,11 @@ pub struct Outgoing {
 )]
 pub enum Verb {
     Retry,
-    /// Forget a message that was not sent or was refused.
+    /// Forget a refused message, whose text is safe elsewhere by now.
     Dismiss,
+    /// Make sure an unconfirmed message is not sent: it becomes refused, so
+    /// its text can go back to the draft. One that did arrive stays sent.
+    TakeBack,
     Cancel {
         revision: Option<i64>,
     },
@@ -275,7 +279,7 @@ pub fn engine_act(act: &Act) -> Option<(&'static str, Value)> {
     let chat = &act.conversation.chat_id;
     let mut params = json!({ "chatId": chat, "id": act.message_id });
     let (method, revision) = match &act.verb {
-        Verb::Retry | Verb::Dismiss => return None,
+        Verb::Retry | Verb::Dismiss | Verb::TakeBack => return None,
         Verb::Control { command } => {
             return Some((
                 methods::QUEUE_COMMAND,

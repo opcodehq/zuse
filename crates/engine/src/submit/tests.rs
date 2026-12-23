@@ -10,6 +10,8 @@ struct Script {
     answers: Mutex<VecDeque<Answer>>,
     sent: Mutex<Vec<String>>,
     acted: Mutex<Vec<Act>>,
+    /// What taking a message back comes to; past its end it is taken back.
+    withdrawn: Mutex<VecDeque<Option<Result<bool, RouteError>>>>,
 }
 impl Script {
     fn new(answers: Vec<Answer>) -> Arc<Self> {
@@ -36,6 +38,15 @@ impl Route for Script {
     async fn act(&self, act: &Act) -> Result<Value, RouteError> {
         self.acted.lock().unwrap().push(act.clone());
         Ok(json!({"removed": true}))
+    }
+    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError> {
+        self.acted.lock().unwrap().push(act.clone());
+        let answer = self.withdrawn.lock().unwrap().pop_front();
+        match answer {
+            Some(Some(answer)) => answer,
+            Some(None) => std::future::pending().await,
+            None => Ok(true),
+        }
     }
     async fn again(&self, _: &Act) -> Result<Again, RouteError> {
         Ok(Again::New(Box::new(message("m1-again"))))
@@ -214,4 +225,51 @@ async fn retry_of_a_message_the_conversation_has_sends_it_once_more() {
     assert_eq!(reply["messageId"], "m1-again");
     until(&submit, settled).await;
     assert_eq!(route.sent(), ["m1-again"]);
+}
+
+/// A message nobody confirmed may be running. It leaves this device only once
+/// the cloud says it does not have it.
+#[tokio::test(start_paused = true)]
+async fn an_unconfirmed_message_is_kept_until_the_cloud_says_what_became_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let route = Script::new((0..200).map(|_| no_answer()).collect());
+    let submit = Submit::new(route.clone(), Some(store.clone()));
+    submit.send(message("m1")).unwrap();
+    until(&submit, settled).await;
+    route.withdrawn.lock().unwrap().extend([
+        None,
+        Some(Err(RouteError::NoAnswer("503".into()))),
+        Some(Ok(false)),
+    ]);
+    // The app quits, or the connection is gone, while the cloud is asked.
+    let cancel = || act("m1", Verb::Cancel { revision: None });
+    let asked = tokio::time::timeout(Duration::from_secs(1), submit.act(cancel())).await;
+    assert!(asked.is_err());
+    assert_eq!(store.outgoing().unwrap().len(), 1);
+    assert!(submit.act(cancel()).await.is_err(), "nothing is known yet");
+    assert_eq!(store.outgoing().unwrap().len(), 1);
+    assert_eq!(
+        until(&submit, settled).await[0].state,
+        OutgoingState::NotSent
+    );
+    // It ran after all: it is the conversation's, not a draft's.
+    assert_eq!(submit.act(cancel()).await.unwrap()["removed"], false);
+    assert!(is_accepted(&until(&submit, settled).await[0]));
+    assert!(store.outgoing().unwrap().is_empty());
+}
+
+/// Back to the draft: the text is still saved until the app says it has it.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_is_kept_until_its_text_is_somewhere_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let submit = Submit::new(Script::new(vec![None]), Some(store.clone()));
+    submit.send(message("m1")).unwrap();
+    submit.act(act("m1", Verb::TakeBack)).await.unwrap();
+    let held = until(&submit, settled).await;
+    assert!(matches!(held[0].state, OutgoingState::Refused { .. }));
+    assert_eq!(store.outgoing().unwrap().len(), 1);
+    submit.act(act("m1", Verb::Dismiss)).await.unwrap();
+    assert!(store.outgoing().unwrap().is_empty());
 }

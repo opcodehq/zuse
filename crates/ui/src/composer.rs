@@ -63,7 +63,7 @@ use crate::motion;
 use crate::pickers::Pickers;
 use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
-use crate::submit::{Route, file_ref};
+use crate::submit::{NotSent, Route, file_ref};
 use crate::theme::Theme;
 use crate::uploads;
 
@@ -6844,8 +6844,15 @@ pub struct Composer {
     profile_scope: String,
     pub(crate) profile_epoch: u64,
     profile_drafts: HashMap<String, ProfileDrafts>,
-    /// Conversations whose unsent messages from an earlier run were taken up.
-    adopted: HashSet<zuse_protocol::submit::Conversation>,
+    /// The conversation whose unsent messages were last looked up.
+    adopted: Option<zuse_protocol::submit::Conversation>,
+    /// Messages this composer sees through, until the conversation has them
+    /// or their text is back in a draft.
+    followed: HashSet<String>,
+    /// Those nobody confirmed in time.
+    unconfirmed: cloud::Unconfirmed,
+    /// Drafts being written to disk.
+    draft_saves: usize,
     cloud: cloud::Launch,
     /// Commands the cloud chat in front asks to run on the owner's computers.
     computers: computers::State,
@@ -7893,7 +7900,10 @@ impl Composer {
             profile_scope,
             profile_epoch: 0,
             profile_drafts: HashMap::new(),
-            adopted: Default::default(),
+            adopted: None,
+            followed: Default::default(),
+            unconfirmed: Default::default(),
+            draft_saves: 0,
             state,
             input,
             pickers,
@@ -8585,6 +8595,7 @@ impl Composer {
                 cx.notify();
             }
         });
+        self.keep_taken(&key, &mut take, cx);
         self.sync_attachment_chips(cx);
         take
     }
@@ -11769,30 +11780,39 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
+        let (drop_chat_id, drop_message_id, drop_scope) = (
+            chat_id.clone(),
+            message_id.clone(),
+            send_profile_scope.clone(),
+        );
         let settings = resolved
             .clone()
             .settings(crate::settings::current(cx).prompt_suggestions_enabled);
         let route = Route::of_engine(&engine);
         let is_cloud = route.is_cloud();
+        let claim = is_cloud.then(|| cloud::Claim::of(&message_id));
         let task = cx.spawn(async move |this, cx| {
             let take = std::cell::RefCell::new(take);
             // Hand the message over and wait until it is taken. The composer
             // takes the next one as soon as this one is saved.
             let hand_over = async |message: &Submission, cx: &mut gpui::AsyncApp| {
-                let executor = cx.background_executor().clone();
-                let outgoing = route.hand_over(&executor, message).await?;
-                take.replace_with(|take| std::mem::take(take).settled());
-                this.update(cx, |composer, cx| {
-                    composer.sent_draft_is_safe(&send_profile_scope, cx);
-                    if route.is_cloud() && composer.profile_epoch == send_profile_epoch {
+                let cloud = route.is_cloud();
+                let on_saved = |composer: &mut Self, cx: &mut Context<Self>| {
+                    if cloud && composer.profile_epoch == send_profile_epoch {
                         composer.sending = false;
                         cx.notify();
                     }
+                };
+                let mut taken = take.take();
+                let sent =
+                    Self::send_out(&this, &route, message, &mut taken, on_saved, cx).await;
+                take.replace(taken);
+                sent.map_err(|mut not_sent| {
+                    not_sent.reason = format!("Send failed: {not_sent}");
+                    not_sent
                 })
-                .ok();
-                route.taken(&executor, outgoing).await
             };
-            let result: Result<Option<String>, String> = async {
+            let result: Result<Option<String>, NotSent> = async {
                 // Attachments stage FIRST — before the chat row or anything
                 // else exists. Staging is chat-independent (keyed by
                 // uploadId), and ordering it first makes a new-chat send
@@ -12110,9 +12130,7 @@ impl Composer {
                         intent: Intent::Queue,
                         place: Place::default(),
                     };
-                    let taken = hand_over(&message, cx)
-                        .await
-                        .map_err(|e| format!("Send failed: {e}"))?;
+                    let taken = hand_over(&message, cx).await?;
                     let queue_id = taken
                         .queue_id
                         .filter(|id| !id.is_empty())
@@ -12169,9 +12187,7 @@ impl Composer {
                         }
                     },
                 };
-                let taken = hand_over(&message, cx)
-                    .await
-                    .map_err(|e| format!("Send failed: {e}"))?;
+                let taken = hand_over(&message, cx).await?;
                 if expects_setup_handoff
                     && let Some(command_id) = taken.command_id
                 {
@@ -12290,7 +12306,8 @@ impl Composer {
                 .await;
             }
             let take = take.into_inner();
-            this.update(cx, |composer, cx| {
+            let kept = result.as_ref().is_err_and(|not_sent| not_sent.kept);
+            let returned = this.update(cx, |composer, cx| {
                 if composer.profile_epoch != send_profile_epoch {
                     // Failure recovery belongs to the captured profile, never the
                     // currently visible editor. Preserve drafts created meanwhile.
@@ -12306,9 +12323,7 @@ impl Composer {
                         bin.sending = false;
                         if result.is_err() && !keep_draft {
                             let recovered = bin.drafts.hand_back(take, &key, &[err_chat_id.as_str()]);
-                            if bin.drafts.text(&key).is_empty() {
-                                bin.drafts.save_text(&key, recovered);
-                            }
+                            bin.drafts.join_text(&key, &recovered);
                             composer.save_profile_drafts(&send_profile_scope, cx);
                         }
                     }
@@ -12327,7 +12342,7 @@ impl Composer {
                         composer.steer_queued_message(&err_chat_id, message_id.clone(), cx);
                     }
                 }
-                if let Err(message) = result {
+                if let Err(NotSent { reason: message, .. }) = result {
                     // Failure: red banner, echo removed, prompt back in the
                     // draft, staged files back in the stash. A failed NEW
                     // chat restores to the CANVAS (key "") and navigates back
@@ -12367,8 +12382,19 @@ impl Composer {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            });
+            if kept && keep_draft {
+                // No draft has its text: the engine keeps it, and the chat
+                // finds it there the next time it opens.
+                let _ = this.update(cx, |composer, _| {
+                    composer.followed.remove(&drop_message_id);
+                    composer.adopted = None;
+                });
+            } else if kept && returned.is_ok() {
+                let (chat, id, scope) = (&drop_chat_id, &drop_message_id, &drop_scope);
+                Self::drop_returned(&this, &route, chat, id, scope, cx).await;
+            }
+            drop(claim);
         });
         if is_cloud {
             // A message waiting for a connection must not end with the next send.

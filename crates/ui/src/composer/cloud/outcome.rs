@@ -17,13 +17,21 @@ use zuse_protocol::{
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::composer) struct Outcome {
     pub(in crate::composer) message: String,
+    /// Which try of it this is about.
+    attempt: String,
     text: String,
     attachments: Value,
     class: Option<FailureClass>,
     /// The computer lost it: it may have done some of its work.
     lost: bool,
-    /// The server tries it again itself.
-    can_retry: bool,
+    can_retry: Retry,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Retry {
+    /// The server says whether it runs this message again.
+    Server(bool),
+    /// An older server gets a copy, while nothing shows the first one ran.
+    Copy,
 }
 
 impl Outcome {
@@ -35,9 +43,13 @@ impl Outcome {
                     title: "Couldn't confirm this message",
                     next: "It may have run. Check its reply.",
                 },
-                _ => Wording {
+                (_, true) => Wording {
                     title: "Message didn't go through",
                     next: "The computer couldn't run it. Retry to send it again.",
+                },
+                (false, false) => Wording {
+                    title: "Message didn't go through",
+                    next: "The computer couldn't run it. Send it as a new message.",
                 },
             })
     }
@@ -48,8 +60,9 @@ pub(in crate::composer) struct State {
     pub(in crate::composer) current: Option<Outcome>,
     /// Retry or Dismiss on its way.
     acting: bool,
-    /// Messages retried or dismissed here; an older read can't bring them back.
-    settled: HashSet<String>,
+    /// Tries retried or dismissed here, by message and attempt: an older read
+    /// can't bring them back, and the next failure of the message is news.
+    settled: HashSet<(String, String)>,
 }
 
 fn class(code: &Value) -> Option<FailureClass> {
@@ -67,7 +80,8 @@ fn of_records(records: &Value) -> Option<Outcome> {
     Some(Outcome {
         class: class(&json!(record.outcome_code)),
         lost: record.state == MessageState::Interrupted,
-        can_retry: record.can_retry,
+        can_retry: Retry::Server(record.can_retry),
+        attempt: record.attempt.to_string(),
         attachments: json!(record.input.attachments),
         text: record.input.text,
         message: record.message_id,
@@ -94,7 +108,8 @@ fn of_admissions(rows: &Value) -> Option<Outcome> {
         attachments: row["attachments"].clone(),
         class: class(&row["failureClass"]),
         lost,
-        can_retry: false,
+        can_retry: Retry::Copy,
+        attempt: row["commandId"].as_str().unwrap_or_default().to_owned(),
     })
 }
 
@@ -121,7 +136,10 @@ impl Composer {
         } else {
             of_admissions(&history["commandAdmissions"])
         }
-        .filter(|found| !self.cloud.outcome.settled.contains(&found.message));
+        .filter(|found| {
+            let attempt = (found.message.clone(), found.attempt.clone());
+            !self.cloud.outcome.settled.contains(&attempt)
+        });
         if self.cloud.outcome.current != found {
             if let Some(found) = &found {
                 self.show_cloud_outcome_files(found, cx);
@@ -160,13 +178,15 @@ impl Composer {
             cx.notify();
         });
     }
-    /// It got a reply, so it may have run: only its server may run it again.
     fn cloud_outcome_can_retry(&self, outcome: &Outcome, cx: &App) -> bool {
-        outcome.can_retry
-            || !zuse_viewport::cloud_response_started(
+        match outcome.can_retry {
+            Retry::Server(can) => can,
+            // Once it got a reply it may have run: a copy would run it twice.
+            Retry::Copy => !zuse_viewport::cloud_response_started(
                 &self.state.read(cx).transcript,
                 &outcome.message,
-            )
+            ),
+        }
     }
     #[cfg(all(test, feature = "release-gate"))]
     pub(in crate::composer) fn cloud_outcome_title(&self) -> Option<&'static str> {
@@ -243,7 +263,9 @@ impl Composer {
                 state.acting = false;
                 match result {
                     Ok(_) => {
-                        state.settled.insert(outcome.message.clone());
+                        state
+                            .settled
+                            .insert((outcome.message.clone(), outcome.attempt.clone()));
                         state.current = None;
                         if let Some(again) = &again {
                             let text = with_files(&outcome.text, &outcome.attachments);
@@ -266,15 +288,7 @@ impl Composer {
             let Some(again) = again else {
                 return;
             };
-            let executor = cx.background_executor().clone();
-            if let Err(reason) = route.outcome(&executor, &chat, &again).await {
-                let _ = this.update(cx, |this, cx| {
-                    this.state
-                        .update(cx, |state, _| state.remove_echo(&chat, &again));
-                    let take = DraftTake::from_prompt(&outcome.text, Vec::new(), &again);
-                    this.return_unsent(take, reason, origin, cx);
-                });
-            }
+            Self::follow_copy(&this, &route, &chat, &again, &outcome.text, origin, cx).await;
         })
         .detach();
         cx.notify();
@@ -307,8 +321,34 @@ mod tests {
                 "acceptedAt":1,"noticeOpen":open,"canRetry":true,"input":{"text":"hi"}}])
         };
         let outcome = of_records(&record(true)).unwrap();
-        assert!(outcome.lost && outcome.can_retry);
+        assert!(outcome.lost);
+        assert_eq!(outcome.can_retry, Retry::Server(true));
         // While the server retries it by itself, there is nothing to press.
         assert_eq!(of_records(&record(false)), None);
+    }
+
+    /// Retry failed too: that is news, and the message can be retried again.
+    #[gpui::test]
+    fn a_message_that_fails_again_after_retry_says_so(cx: &mut gpui::TestAppContext) {
+        let mut chat = super::super::test_chat::Chat::new(cx);
+        let failed = |attempt: u32| {
+            json!({"messageRecordVersion":1,"messages":[{"messageId":"m","sessionId":"session",
+                "state":"failed","attempt":attempt,"revision":attempt,"acceptedAt":1,
+                "noticeOpen":true,"canRetry":true,"input":{"text":"hi"}}]})
+        };
+        let observe =
+            |chat: &super::super::test_chat::Chat, attempt, cx: &mut gpui::TestAppContext| {
+                chat.composer.update(cx, |c, cx| {
+                    c.observe_cloud_outcome(&failed(attempt), cx);
+                    c.cloud.outcome.current.is_some()
+                })
+            };
+        assert!(observe(&chat, 1, cx));
+        chat.composer
+            .update(cx, |c, cx| c.act_on_outcome(Verb::Retry, cx));
+        let act = chat.asked(zuse_protocol::methods::ACT_ON_MESSAGE, cx);
+        chat.answer(&act, json!({"messageId":"m"}), cx);
+        assert!(!observe(&chat, 1, cx), "an older read changes nothing");
+        assert!(observe(&chat, 2, cx));
     }
 }

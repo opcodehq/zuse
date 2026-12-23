@@ -8,7 +8,7 @@ use std::{future::Future, sync::Arc};
 use zuse_protocol::{
     cloud_task_commands::{self as wire, Request},
     message_budget as budget,
-    messages::{self, MessageReceipt, MessageRecord, act_request},
+    messages::{self, MessageReceipt, MessageRecord, MessageState, act_request},
     session_commands::SessionCommandPayload,
     submit::{CloudPlace, FileRef, Intent, Settings, Verb, engine_act, message_request},
 };
@@ -78,18 +78,18 @@ impl Relayed {
             .await
             .map_err(|error| Failure::of(error).into())
     }
-    /// The server's record of a message; `None` from a server without them.
-    async fn record(
+    /// What the server knows of a message.
+    async fn known(
         &self,
         api: &Arc<CloudApi>,
         place: &CloudPlace,
         act: &Act,
-    ) -> Result<Option<MessageRecord>, RouteError> {
+    ) -> Result<Known, RouteError> {
         let mut history = self.history(api, place, act).await?;
         if history["messageRecordVersion"].as_u64().unwrap_or(0)
             < u64::from(messages::MESSAGE_RECORD_VERSION)
         {
-            return Ok(None);
+            return Ok(Known::Older(history));
         }
         let records: Vec<MessageRecord> = serde_json::from_value(history["messages"].take())
             .map_err(|error| {
@@ -98,8 +98,22 @@ impl Relayed {
             })?;
         Ok(records
             .into_iter()
-            .find(|record| record.message_id == act.message_id))
+            .find(|record| record.message_id == act.message_id)
+            .map_or(Known::Missing, |record| Known::Record(Box::new(record))))
     }
+}
+enum Known {
+    Record(Box<MessageRecord>),
+    Missing,
+    /// A server from before message records, and the history it has instead.
+    Older(Value),
+}
+/// Whether it ended without its answer, so it can be tried again.
+fn ended_badly(record: &MessageRecord) -> bool {
+    matches!(
+        record.state,
+        MessageState::Failed | MessageState::Interrupted
+    )
 }
 
 /// Do `attempt` until it is answered, for as long as a message gets. Every
@@ -150,6 +164,8 @@ enum Failure {
     /// A server from before message records wants a lost message reviewed
     /// before it takes another.
     ReviewFirst,
+    /// The server has something under this id already.
+    AlreadyTaken,
 }
 impl Failure {
     fn of(error: anyhow::Error) -> Self {
@@ -158,6 +174,7 @@ impl Failure {
             Refused(reason) => RouteError::Refused(reason),
             ComputerNotReady => RouteError::NotYet("its computer is not ready"),
             ReviewFirst => return Self::ReviewFirst,
+            AlreadyTaken => return Self::AlreadyTaken,
             NoAnswer => RouteError::NoAnswer(format!("{error:#}")),
         })
     }
@@ -167,6 +184,7 @@ impl From<Failure> for RouteError {
         match failure {
             Failure::Route(error) => error,
             Failure::ReviewFirst => Self::NoAnswer("an earlier message is being reviewed".into()),
+            Failure::AlreadyTaken => Self::Refused("This was already done.".into()),
         }
     }
 }
@@ -199,11 +217,21 @@ impl Route for Relayed {
             .await
             .map_err(|error| RouteError::from(Failure::of(error)))?;
         let reply = if version >= wire::MESSAGE_RECORD_VERSION {
-            self.post(api, place, &message_request(message)).await?
+            self.post(api, place, &message_request(message)).await
         } else {
-            older_server::submit(self, api, place, message).await?
+            older_server::submit(self, api, place, message).await
         };
-        Ok(accepted(&reply, message))
+        match reply {
+            Ok(reply) => Ok(accepted(&reply, message)),
+            // The id is this message's alone, so what the server has under it
+            // is an earlier attempt, in the shape an older or newer server
+            // took it in.
+            Err(Failure::AlreadyTaken) => {
+                tracing::info!(message = %message.id, "an earlier attempt of this message had arrived");
+                Ok(super::arrived(message))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn act(&self, act: &Act) -> Result<Value, RouteError> {
@@ -213,7 +241,7 @@ impl Route for Relayed {
             return insist(|| async { Ok(self.post(api, place, &request).await?) }).await;
         }
         if act.verb == Verb::Dismiss {
-            let Some(record) = self.record(api, place, act).await? else {
+            let Known::Record(record) = self.known(api, place, act).await? else {
                 return Ok(json!({ "removed": false }));
             };
             let request = act_request(
@@ -246,6 +274,27 @@ impl Route for Relayed {
         .await
     }
 
+    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError> {
+        let (api, place) = self.place(&act.conversation)?;
+        let cancel = Act {
+            verb: Verb::Cancel { revision: None },
+            ..act.clone()
+        };
+        // Its row goes if it still waits. Whether it had left the queue, or
+        // never came, only the history says.
+        match self.act(&cancel).await {
+            Ok(_) | Err(RouteError::Refused(_)) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(match self.known(api, place, act).await {
+            Ok(Known::Record(record)) => record.state == MessageState::Cancelled,
+            Ok(Known::Older(history)) => older_server::row(&history, &act.message_id).is_none(),
+            // Without a conversation there is no message in it.
+            Ok(Known::Missing) | Err(RouteError::Refused(_)) => true,
+            Err(error) => return Err(error),
+        })
+    }
+
     async fn pick(&self, pick: &PickSettings) -> Result<SettingsView, RouteError> {
         let (api, place) = self.place(&pick.conversation)?;
         let session = &pick.conversation.chat_id;
@@ -258,57 +307,42 @@ impl Route for Relayed {
 
     async fn again(&self, act: &Act) -> Result<Again, RouteError> {
         let (api, place) = self.place(&act.conversation)?;
-        if let Some(record) = self.record(api, place, act).await?
-            && record.can_retry
-        {
-            let request = act_request(
-                &uuid::Uuid::new_v4().to_string(),
-                &record,
-                messages::Verb::Retry,
-            );
-            insist(|| async { Ok(self.post(api, place, &request).await?) }).await?;
+        let record = match self.known(api, place, act).await? {
+            Known::Record(record) => record,
+            Known::Older(history) => return older_server::again(act, &history),
+            Known::Missing => {
+                return Err(RouteError::Refused(
+                    "This message is no longer available to send again.".into(),
+                ));
+            }
+        };
+        // Another window or device retried it, or this Retry arrived and its
+        // answer didn't: it waits, runs or is done.
+        if !ended_badly(&record) {
             return Ok(Again::Same);
         }
-        let history = self.history(api, place, act).await?;
-        let row = history["commandAdmissions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rfind(|row| row["messageId"] == act.message_id.as_str())
-            .ok_or_else(|| {
-                RouteError::Refused("This message is no longer available to send again.".into())
-            })?;
-        sent_again(act, row).map(|message| Again::New(Box::new(message)))
+        if !record.can_retry {
+            return Err(RouteError::Refused(
+                "This message can't be retried. Send it as a new message.".into(),
+            ));
+        }
+        let request = act_request(
+            &uuid::Uuid::new_v4().to_string(),
+            &record,
+            messages::Verb::Retry,
+        );
+        let answer = insist(|| async { Ok(self.post(api, place, &request).await?) }).await;
+        let Err(refused @ RouteError::Refused(_)) = answer else {
+            return answer.map(|_| Again::Same);
+        };
+        // The same, between the read and this request.
+        match self.known(api, place, act).await? {
+            Known::Record(now) if !ended_badly(&now) || now.attempt > record.attempt => {
+                Ok(Again::Same)
+            }
+            _ => Err(refused),
+        }
     }
-}
-
-/// A message the server recorded, under a new id.
-fn sent_again(act: &Act, row: &Value) -> Result<Submission, RouteError> {
-    let files: Vec<zuse_protocol::cloud_assets::Asset> = match &row["attachments"] {
-        Value::Null => Vec::new(),
-        files => serde_json::from_value(files.clone()).map_err(|_| {
-            RouteError::Refused("This message's files can't be read. Attach them again.".into())
-        })?,
-    };
-    let selection: Option<wire::RunSelection> =
-        serde_json::from_value(row["runSelection"].clone()).unwrap_or_default();
-    Ok(Submission {
-        id: uuid::Uuid::new_v4().to_string(),
-        conversation: act.conversation.clone(),
-        text: row["text"].as_str().unwrap_or_default().to_owned(),
-        files: files.into_iter().map(FileRef::Held).collect(),
-        settings: selection.map(|selection| Settings {
-            harness: Some(selection.harness),
-            model: Some(selection.model),
-            reasoning: selection.reasoning,
-            model_options: selection.model_options,
-            sandbox: selection.sandbox,
-            plan: selection.plan.unwrap_or(false),
-            payer: selection.payer,
-        }),
-        intent: Intent::Run,
-        place: Default::default(),
-    })
 }
 
 #[cfg(test)]

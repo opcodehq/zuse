@@ -3,6 +3,7 @@
 //! It shows in the chat at once with the working line and goes to the server,
 //! which wakes the computer for it. Nothing on screen says the computer was
 //! away.
+use super::cloud::Claim;
 use super::*;
 
 impl Composer {
@@ -76,31 +77,15 @@ impl Composer {
         // The server wakes it for the message; this opens the live view.
         crate::state::AppState::wake_computer(self.state.clone(), cx);
         let origin = self.origin();
-        // The chat's own state keeps the shown copy, whichever chat is in
-        // front when the answer comes.
-        let shown_in = self.state.downgrade();
+        let claim = Claim::of(&message.id);
         cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
             let mut take = take;
-            let sent = async {
-                let outgoing = route.hand_over(&executor, &message).await?;
-                take = std::mem::take(&mut take).settled();
-                let _ = this.update(cx, |this, cx| this.sent_draft_is_safe(&origin.scope, cx));
-                route.taken(&executor, outgoing).await
-            };
-            let Err(error) = sent.await else {
-                return;
-            };
-            tracing::warn!(%chat, message_id = %message.id, %error, "message send failed");
-            let _ = shown_in.update(cx, |s, cx| {
-                s.remove_echo(&chat, &message.id);
-                s.end_pending_send(&chat, &message.id);
-                cx.notify();
-            });
-            this.update(cx, |this, cx| {
-                this.return_unsent(take, format!("Send failed: {error}"), origin, cx);
-            })
-            .ok();
+            let sent = Self::send_out(&this, &route, &message, &mut take, |_, _| {}, cx).await;
+            if let Err(mut not_sent) = sent {
+                not_sent.reason = format!("Send failed: {not_sent}");
+                let id = &message.id;
+                Self::give_back(&this, &route, &chat, id, take, not_sent, origin, claim, cx).await;
+            }
         })
         .detach();
         cx.notify();

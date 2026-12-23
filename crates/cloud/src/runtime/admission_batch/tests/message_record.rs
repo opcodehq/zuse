@@ -1173,7 +1173,7 @@ async fn an_interrupted_message_runs_again_three_times_then_offers_retry() {
     f.close().await;
 }
 
-/// MSG-23: a message sent while its computer restarts takes the turn first, as
+/// MSG-15: a message sent while its computer restarts takes the turn first, as
 /// a steer with nothing left to join. The interrupted one is sealed behind it,
 /// so the end of that turn has to tell the computer to ask for work again: by
 /// itself it would only ask a minute later.
