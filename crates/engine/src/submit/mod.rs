@@ -5,13 +5,17 @@
 //!                               │  no answer: same id again, backing off
 //!                               │  no connection: waits, no clock
 //!                               ├─ accepted ─▶ its record takes over
-//!                               ├─ refused ──▶ shown, the next one goes
-//!                               └─ a minute online unconfirmed ─▶ not sent · Retry
+//!                               ├─ refused ──▶ kept until the app has the text
+//!                               └─ a minute online unconfirmed ─▶ kept, the next one goes
+//!                                     ├─ Retry: the same id again
+//!                                     └─ taken back: only once the cloud says it has it not
 //! ```
 //!
 //! `send` saves and returns; it never waits for a computer or a server. The
 //! same id is the same message however often it is handed over, so a lost
-//! reply is resolved by sending it again. Nothing outside [`relayed`] knows
+//! reply is resolved by sending it again. A message leaves the outbox when the
+//! conversation has it or the app drops a refused one, never on a guess.
+//! Nothing outside [`relayed`] knows
 //! that servers have versions.
 //!
 //! A conversation on this engine needs no outbox: its document already keeps
@@ -70,6 +74,9 @@ pub(crate) trait Route: Send + Sync {
     async fn submit(&self, message: &Submission) -> Result<OutgoingState, RouteError>;
     /// Act on a message the conversation has.
     async fn act(&self, act: &Act) -> Result<Value, RouteError>;
+    /// Take back a message that may or may not have arrived. `false`: the
+    /// conversation has it and it is past taking back.
+    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError>;
     /// Try a message the conversation has once more.
     async fn again(&self, act: &Act) -> Result<Again, RouteError>;
     /// Change the conversation's settings for everyone in it.
@@ -85,6 +92,7 @@ pub(crate) enum Again {
     New(Box<Submission>),
 }
 
+const TAKEN_BACK: &str = "This message wasn't sent. It's back in your draft.";
 /// Accepted messages stay listed this long, so a watcher that looks away for
 /// a moment still learns that its message was taken.
 const REMEMBERED: usize = 32;
@@ -267,24 +275,7 @@ impl Submit {
         let held = held.filter(|held| !matches!(held.state, OutgoingState::Accepted { .. }));
         match (&act.verb, held) {
             (Verb::Retry, Some(held)) => {
-                let mut again = held;
-                if !matches!(again.state, OutgoingState::Sending) {
-                    again.state = OutgoingState::Sending;
-                    if let Err(error) = save(self.0.store.as_deref(), &again) {
-                        tracing::error!(%error, "a retried message could not be saved");
-                    }
-                }
-                self.lane(&act.conversation, |lane| {
-                    lane.messages.send_modify(|messages| {
-                        if let Some(message) = messages
-                            .iter_mut()
-                            .find(|message| message.submission.id == act.message_id)
-                        {
-                            message.state = OutgoingState::Sending;
-                        }
-                    });
-                    lane.changed.notify_one();
-                });
+                self.put(&held.submission, OutgoingState::Sending);
                 Ok(serde_json::json!({ "messageId": act.message_id }))
             }
             (Verb::Retry, None) => {
@@ -298,25 +289,41 @@ impl Submit {
                 };
                 Ok(serde_json::json!({ "messageId": id }))
             }
-            (Verb::Dismiss | Verb::Cancel { .. }, Some(held)) => {
-                self.forget(&held.submission);
-                // An attempt nobody answered may have been taken after all.
-                if !matches!(held.state, OutgoingState::Refused { .. }) {
-                    let taken = Act {
-                        verb: Verb::Cancel { revision: None },
-                        ..act
-                    };
-                    if let Err(error) = self.0.route.act(&taken).await {
-                        tracing::info!(?error, "a dropped message could not be checked for");
-                    }
+            (Verb::Dismiss | Verb::Cancel { .. } | Verb::TakeBack, Some(held))
+                if matches!(held.state, OutgoingState::Refused { .. }) =>
+            {
+                if act.verb != Verb::TakeBack {
+                    self.forget(&held.submission);
                 }
                 Ok(serde_json::json!({ "removed": true }))
+            }
+            (Verb::Dismiss | Verb::Cancel { .. } | Verb::TakeBack, Some(held)) => {
+                // Nothing sends it while the cloud is asked, and it stays
+                // saved until there is an answer.
+                self.put(&held.submission, OutgoingState::NotSent);
+                let removed = self.0.route.withdraw(&act).await?;
+                if !removed {
+                    self.put(&held.submission, arrived(&held.submission));
+                } else if act.verb == Verb::TakeBack {
+                    let reason = TAKEN_BACK.to_owned();
+                    self.put(&held.submission, OutgoingState::Refused { reason });
+                } else {
+                    self.forget(&held.submission);
+                }
+                Ok(serde_json::json!({ "removed": removed }))
             }
             (_, Some(_)) => Err(RouteError::Refused(
                 "This message is still being sent. Try again in a moment.".into(),
             )),
             (_, None) => self.0.route.act(&act).await,
         }
+    }
+    /// Give a message a new state, here and on disk.
+    fn put(&self, message: &Submission, state: OutgoingState) {
+        self.lane(&message.conversation, |lane| {
+            settle(&lane.messages, self.0.store.as_deref(), &message.id, state);
+            lane.changed.notify_one();
+        });
     }
     fn forget(&self, message: &Submission) {
         if let Some(store) = &self.0.store
@@ -374,8 +381,9 @@ impl Worker {
                 .map(|message| message.submission.clone());
             match next {
                 Some(message) => {
-                    if let Some(state) = self.deliver(&message).await {
-                        self.settle(&message, state);
+                    let state = self.deliver(&message).await;
+                    if let Some(state) = state.filter(|_| self.still_sending(&message.id)) {
+                        settle(&self.messages, self.store.as_deref(), &message.id, state);
                     }
                 }
                 None => self.changed.notified().await,
@@ -449,47 +457,60 @@ impl Worker {
             }
         }
     }
-    fn settle(&self, message: &Submission, state: OutgoingState) {
-        if !self.still_sending(&message.id) {
-            return;
-        }
-        if let Some(store) = &self.store {
-            let saved = if matches!(state, OutgoingState::Accepted { .. }) {
-                store.remove_outgoing(&message.id).map_err(Into::into)
-            } else {
-                find(&self.messages.borrow(), &message.id).map_or(Ok(()), |held| {
-                    save(
-                        Some(store),
-                        &Outgoing {
-                            state: state.clone(),
-                            ..held.clone()
-                        },
-                    )
-                })
-            };
-            if let Err(error) = saved {
-                // Sent again after a restart, under the same id.
-                tracing::error!(%error, "a message's outcome could not be saved");
-            }
-        }
-        self.messages.send_modify(|messages| {
-            if let Some(held) = messages
-                .iter_mut()
-                .find(|held| held.submission.id == message.id)
-            {
-                held.state = state;
-            }
-            let accepted = |held: &Outgoing| matches!(held.state, OutgoingState::Accepted { .. });
-            let mut extra = messages
-                .iter()
-                .filter(|held| accepted(held))
-                .count()
-                .saturating_sub(REMEMBERED);
-            messages.retain(|held| {
-                let drop = extra > 0 && accepted(held);
-                extra -= usize::from(drop);
-                !drop
-            });
-        });
+}
+
+/// The state of a message its conversation turned out to have.
+pub(crate) fn arrived(message: &Submission) -> OutgoingState {
+    OutgoingState::Accepted {
+        queue_id: (message.intent == zuse_protocol::submit::Intent::Queue)
+            .then(|| message.id.clone()),
+        revision: None,
+        command_id: Some(message.id.clone()),
+        waiting_for: None,
     }
+}
+
+/// Record what became of a message. An accepted one is the conversation's:
+/// it leaves the disk and stays listed for a while.
+fn settle(
+    messages: &watch::Sender<Vec<Outgoing>>,
+    store: Option<&DocsStore>,
+    id: &str,
+    state: OutgoingState,
+) {
+    let accepted = |state: &OutgoingState| matches!(state, OutgoingState::Accepted { .. });
+    if let Some(store) = store {
+        let saved = if accepted(&state) {
+            store.remove_outgoing(id).map_err(Into::into)
+        } else {
+            find(&messages.borrow(), id).map_or(Ok(()), |held| {
+                save(
+                    Some(store),
+                    &Outgoing {
+                        state: state.clone(),
+                        ..held.clone()
+                    },
+                )
+            })
+        };
+        if let Err(error) = saved {
+            // Sent again after a restart, under the same id.
+            tracing::error!(%error, "a message's outcome could not be saved");
+        }
+    }
+    messages.send_modify(|messages| {
+        if let Some(held) = messages.iter_mut().find(|held| held.submission.id == id) {
+            held.state = state;
+        }
+        let mut extra = messages
+            .iter()
+            .filter(|held| accepted(&held.state))
+            .count()
+            .saturating_sub(REMEMBERED);
+        messages.retain(|held| {
+            let drop = extra > 0 && accepted(&held.state);
+            extra -= usize::from(drop);
+            !drop
+        });
+    });
 }

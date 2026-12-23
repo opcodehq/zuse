@@ -37,11 +37,15 @@ impl Route for Script {
     }
     async fn act(&self, act: &Act) -> Result<Value, RouteError> {
         self.acted.lock().unwrap().push(act.clone());
+        Ok(json!({"removed": true}))
+    }
+    async fn withdraw(&self, act: &Act) -> Result<bool, RouteError> {
+        self.acted.lock().unwrap().push(act.clone());
         let answer = self.withdrawn.lock().unwrap().pop_front();
         match answer {
-            Some(Some(answer)) => answer.map(|removed| json!({ "removed": removed })),
+            Some(Some(answer)) => answer,
             Some(None) => std::future::pending().await,
-            None => Ok(json!({"removed": true})),
+            None => Ok(true),
         }
     }
     async fn again(&self, _: &Act) -> Result<Again, RouteError> {
@@ -252,5 +256,20 @@ async fn an_unconfirmed_message_is_kept_until_the_cloud_says_what_became_of_it()
     // It ran after all: it is the conversation's, not a draft's.
     assert_eq!(submit.act(cancel()).await.unwrap()["removed"], false);
     assert!(is_accepted(&until(&submit, settled).await[0]));
+    assert!(store.outgoing().unwrap().is_empty());
+}
+
+/// Back to the draft: the text is still saved until the app says it has it.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_is_kept_until_its_text_is_somewhere_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+    let submit = Submit::new(Script::new(vec![None]), Some(store.clone()));
+    submit.send(message("m1")).unwrap();
+    submit.act(act("m1", Verb::TakeBack)).await.unwrap();
+    let held = until(&submit, settled).await;
+    assert!(matches!(held[0].state, OutgoingState::Refused { .. }));
+    assert_eq!(store.outgoing().unwrap().len(), 1);
+    submit.act(act("m1", Verb::Dismiss)).await.unwrap();
     assert!(store.outgoing().unwrap().is_empty());
 }

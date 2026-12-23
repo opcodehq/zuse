@@ -161,8 +161,9 @@ pub(crate) struct DraftSettings {
     project: Option<String>,
     branch: Option<String>,
     new_worktree: bool,
-    /// A cloud chat's picks its next message carries.
-    cloud: Option<zuse_protocol::ChatConfigPatch>,
+    /// A cloud chat's picks its next message carries. (0.29.4 kept the whole
+    /// settings as `cloud`, which can't say what was picked.)
+    cloud_pick: Option<crate::cloud_settings::UnsavedPick>,
 }
 
 /// Where a new session runs (`local | worktree`). "Current
@@ -1170,7 +1171,7 @@ impl Pickers {
         if self.cloud.task_binding.is_some() {
             let cloud = self.unsent_cloud_task_choice();
             return Some(cloud.map(|choice| DraftSettings {
-                cloud: Some(choice),
+                cloud_pick: Some(choice),
                 ..Default::default()
             }));
         }
@@ -1192,7 +1193,7 @@ impl Pickers {
             project: self.space_owner.clone(),
             branch: config.branch.clone(),
             new_worktree: config.checkout == CheckoutKind::NewWorktree,
-            cloud: None,
+            cloud_pick: None,
         }))
     }
 
@@ -1202,7 +1203,7 @@ impl Pickers {
         settings: DraftSettings,
         cx: &mut Context<Self>,
     ) {
-        if let Some(choice) = settings.cloud {
+        if let Some(choice) = settings.cloud_pick {
             self.restore_cloud_task_choice(choice, cx);
             return;
         }

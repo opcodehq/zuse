@@ -64,6 +64,20 @@ impl ChatConfigPatch {
             model: model.then_some(chosen),
         }
     }
+    /// Without the settings that changed from `base` to `now`: somebody else
+    /// picked those since.
+    pub fn keep_unchanged(&mut self, base: Option<&ChatConfig>, now: &ChatConfig) {
+        let theirs = Self::between(base, now.clone());
+        if theirs.model.is_some() {
+            self.model = None;
+        }
+        if theirs.sandbox.is_some() {
+            self.sandbox = None;
+        }
+        if theirs.plan.is_some() {
+            self.plan = None;
+        }
+    }
     /// The whole choice, when it names a model.
     pub fn complete(&self) -> Option<ChatConfig> {
         self.model.as_ref().map(|model| self.apply_to(model))

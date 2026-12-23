@@ -207,8 +207,8 @@ impl Chat {
     pub(in crate::composer) fn take(&self, request: &Value, cx: &mut gpui::TestAppContext) {
         self.answer(request, taken(&request["params"]), cx);
     }
-    /// It is not sent; the app then has to drop it from the engine, or the
-    /// engine could still send what is back in the draft.
+    /// It is refused; the engine keeps it until it is back in the draft, and
+    /// the app then drops it.
     pub(in crate::composer) fn fail(
         &mut self,
         request: &Value,

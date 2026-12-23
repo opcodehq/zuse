@@ -15,6 +15,7 @@
 //! own row instead ([`crate::chat_configuration`]).
 use crate::state::CloudTarget;
 use gpui::App;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use zuse_protocol::{
@@ -44,12 +45,32 @@ struct State {
     /// What the running turn uses, when the server says.
     running: Option<ChatConfig>,
     picked: ChatConfigPatch,
+    /// `picked` comes from a saved draft, made on top of this. Until the
+    /// conversation is read, somebody may have picked something newer.
+    unchecked: Option<Base>,
+    /// The conversation was read.
+    read: bool,
     /// The server keeps picks. False for servers from before it did.
     shared: bool,
     /// `picked` is on its way to the server.
     sharing: bool,
     /// The server refused it. The next message carries it and says why.
     refused: bool,
+}
+
+/// The settings a pick was made on top of.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Base {
+    revision: i64,
+    settings: Option<ChatConfig>,
+}
+/// A pick the conversation doesn't have yet, as a saved draft keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnsavedPick {
+    picked: ChatConfigPatch,
+    base: Base,
 }
 
 /// What one read of the conversation says about its settings.
@@ -185,6 +206,8 @@ impl CloudSettings {
         if observed.config.is_some() {
             state.saved = observed.config;
         }
+        state.read = true;
+        state.check();
         state.settle();
     }
 
@@ -202,16 +225,27 @@ impl CloudSettings {
         }
     }
     /// The picks the conversation doesn't have yet, kept with a saved draft.
-    pub(crate) fn unsaved(&self) -> Option<ChatConfigPatch> {
+    pub(crate) fn unsaved(&self) -> Option<UnsavedPick> {
         let state = self.0.borrow();
-        (!state.picked.is_empty()).then(|| state.picked.clone())
+        let base = || Base {
+            revision: state.revision,
+            settings: state.saved.clone(),
+        };
+        (!state.picked.is_empty()).then(|| UnsavedPick {
+            picked: state.picked.clone(),
+            base: state.unchecked.clone().unwrap_or_else(base),
+        })
     }
-    /// Picks from a saved draft. Only what was picked comes back, so changes
-    /// others made since stay; a newer pick here wins.
-    pub(crate) fn restore(&self, picked: ChatConfigPatch) {
+    /// Picks from a saved draft. Whatever others picked since stays; a newer
+    /// pick here wins.
+    pub(crate) fn restore(&self, pick: UnsavedPick) {
         let mut state = self.0.borrow_mut();
         if state.picked.is_empty() && !state.sharing {
-            state.picked = picked;
+            state.picked = pick.picked;
+            state.unchecked = Some(pick.base);
+            if state.read {
+                state.check();
+            }
             state.settle();
         }
     }
@@ -219,7 +253,12 @@ impl CloudSettings {
     /// [`Self::shared`].
     pub(crate) fn share(&self, payer: Option<Payer>) -> Option<SettingsPick> {
         let mut state = self.0.borrow_mut();
-        if !state.shared || state.sharing || state.refused || state.picked.is_empty() {
+        if !state.shared
+            || state.sharing
+            || state.refused
+            || state.unchecked.is_some()
+            || state.picked.is_empty()
+        {
             return None;
         }
         state.sharing = true;
@@ -245,6 +284,16 @@ impl CloudSettings {
     }
 }
 impl State {
+    /// The conversation was read: drop the restored picks it has newer ones
+    /// of.
+    fn check(&mut self) {
+        if let Some(base) = self.unchecked.take()
+            && (base.revision != self.revision || self.revision == 0)
+            && let Some(saved) = &self.saved
+        {
+            self.picked.keep_unchanged(base.settings.as_ref(), saved);
+        }
+    }
     /// Forget picks the conversation already has.
     fn settle(&mut self) {
         if !self.sharing

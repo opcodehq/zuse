@@ -661,7 +661,7 @@ impl Pickers {
         self.cloud.task_binding.as_ref()?.settings.current()
     }
     /// The user's own picks the conversation doesn't have yet.
-    pub(super) fn unsent_cloud_task_choice(&self) -> Option<zuse_protocol::ChatConfigPatch> {
+    pub(super) fn unsent_cloud_task_choice(&self) -> Option<crate::cloud_settings::UnsavedPick> {
         self.cloud.task_binding.as_ref()?.settings.unsaved()
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
@@ -732,7 +732,7 @@ impl Pickers {
     /// Picks a saved draft kept, back in the conversation it belongs to.
     pub(super) fn restore_cloud_task_choice(
         &mut self,
-        picked: zuse_protocol::ChatConfigPatch,
+        picked: crate::cloud_settings::UnsavedPick,
         cx: &mut Context<Self>,
     ) {
         let Some(binding) = &self.cloud.task_binding else {
