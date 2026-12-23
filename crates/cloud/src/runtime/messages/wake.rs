@@ -272,13 +272,19 @@ impl RuntimeControl {
         let attempt = first.attempts + 1;
         // The lifecycle keeps one operation for each key.
         let key = format!("{}:{}:{attempt}:{now}", first.session, first.message);
-        let mut savepoint = sqlx::Acquire::begin(&mut **tx).await?;
-        let result = self
-            .task_command_wake_tx(&mut savepoint, row, &first.actor, &key, now)
-            .await;
+        let result = {
+            let mut savepoint = sqlx::Acquire::begin(&mut **tx).await?;
+            let result = self
+                .task_command_wake_tx(&mut savepoint, row, &first.actor, &key, now)
+                .await;
+            match result {
+                Ok(_) => savepoint.commit().await?,
+                Err(_) => savepoint.rollback().await?,
+            }
+            result
+        };
         let tried = match result {
             Ok(wake) => {
-                savepoint.commit().await?;
                 if !matches!(wake["state"].as_str(), Some("waking" | "restarting")) {
                     return Ok(Wake::Underway(wake));
                 }
@@ -286,7 +292,6 @@ impl RuntimeControl {
                 Wake::Started(wake)
             }
             Err(refused) => {
-                savepoint.rollback().await?;
                 let code = refused.code;
                 if refused.status == StatusCode::FORBIDDEN || held::needs_a_person(code) {
                     tracing::info!(workspace = %id, session = %first.session, message_id = %first.message, code, event = "held", "Message waits: no plan, credits or access to start its computer");
