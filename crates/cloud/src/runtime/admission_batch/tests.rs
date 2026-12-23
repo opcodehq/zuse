@@ -193,17 +193,15 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     .unwrap();
     let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
     let jwk = json!({"kty":"OKP","crv":"Ed25519","d":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([49u8;32]),"x":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
-    let control = std::sync::Arc::new(
-        RuntimeControl::from_pool(
-            application.clone(),
-            crate::crypto::MasterKey::parse(
-                &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([48u8; 32]),
-            )
+    let control = std::sync::Arc::new(RuntimeControl::from_pool(
+        application.clone(),
+        crate::crypto::MasterKey::parse(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([48u8; 32]),
+        )
+        .unwrap(),
+        crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
             .unwrap(),
-            crate::tickets::TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test")
-                .unwrap(),
-        ),
-    );
+    ));
     let access = crate::access::Access {
         actor: crate::auth::Principal {
             account_id: "user-test".into(),

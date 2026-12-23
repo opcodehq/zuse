@@ -24,10 +24,7 @@ async fn an_archived_computer_from_before_server_messages_is_not_brought_back() 
         .control
         .lifecycle_action(WS, &access(), Action::Unarchive, Some("current"), f.now)
         .await;
-    assert_ne!(
-        current.err().map(|refused| refused.code),
-        Some(RECREATE)
-    );
+    assert_ne!(current.err().map(|refused| refused.code), Some(RECREATE));
     for key in [
         "commandDeliveryMode",
         "rustCommandAdmissionVersion",

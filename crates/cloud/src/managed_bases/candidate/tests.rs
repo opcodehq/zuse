@@ -299,12 +299,12 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     let mut tx = pool.begin().await.unwrap();
     assert!(
         source_for(&mut tx, &pin, "other", "codex", now)
-        .await
-        .is_err()
+            .await
+            .is_err()
     );
     let source = source_for(&mut tx, &pin, "owner", "codex", now)
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     assert_eq!(source["snapshot_id"], c.artifact_id);
     assert_eq!(
         source["settings"]["managedBaseReadiness"],
@@ -349,8 +349,8 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     );
     let mut tx = pool.begin().await.unwrap();
     let revised_source = source_for(&mut tx, &revision_pin, "owner", "claude", now)
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     assert_eq!(revised_source["snapshot_id"], c.artifact_id);
     assert_eq!(
         revised_source["settings"]["managedReleaseId"],

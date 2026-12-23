@@ -251,7 +251,9 @@ async fn a_slack_request_launches_a_server_admitted_chat_like_the_desktop() {
     // Whatever a request asks for, the server takes its computer's messages.
     let unasked = |key: &str, branch: &str| {
         let mut body = serde_json::to_value(request(key, branch)).unwrap();
-        body.as_object_mut().unwrap().remove("initialMessageDelivery");
+        body.as_object_mut()
+            .unwrap()
+            .remove("initialMessageDelivery");
         serde_json::from_value::<crate::runtime::creation::CreateWorkspace>(body).unwrap()
     };
     let (plain, _) = control

@@ -726,15 +726,14 @@ impl RuntimeControl {
                 "cloud_task_command_admission_unavailable",
             ));
         }
-        let inference_catalog =
-            if build["settings"]["rustManagedInferenceVersion"] == 1 {
-                match self.inference.get() {
-                    Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
-                    None => None,
-                }
-            } else {
-                None
-            };
+        let inference_catalog = if build["settings"]["rustManagedInferenceVersion"] == 1 {
+            match self.inference.get() {
+                Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                None => None,
+            }
+        } else {
+            None
+        };
         if credits
             && inference_catalog
                 .as_ref()
@@ -1112,8 +1111,7 @@ impl RuntimeControl {
         if starts_alongside_checkout(brokered, self.fast_start_accounts.contains(owner)) {
             config["rustFastStartVersion"] = json!(1);
         }
-        if crate::providers::manifest::by_name(&body.provider_id).is_some_and(|m| m.guest_start())
-        {
+        if crate::providers::manifest::by_name(&body.provider_id).is_some_and(|m| m.guest_start()) {
             // The first start waits inside the computer (allocation::guest_start).
             config[crate::runtime::allocation::guest_start::VERSION_KEY] = json!(1);
         }
@@ -1342,12 +1340,8 @@ impl RuntimeControl {
             ));
         }
         let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
-        plan.initial_task_command = Some(self.prepare_initial_task_command(
-            &initial_row,
-            access,
-            &admission,
-            release,
-        )?);
+        plan.initial_task_command =
+            Some(self.prepare_initial_task_command(&initial_row, access, &admission, release)?);
         let row = self.write_fresh_admission_batch_tx(&mut tx, &plan).await?;
         if !pending.is_empty() {
             self.reserve_pending_assets_tx(&mut tx, owner, &plan.workspace_id, &pending, now)
