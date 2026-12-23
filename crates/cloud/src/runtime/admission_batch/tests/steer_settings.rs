@@ -53,7 +53,7 @@ async fn offers_more(f: &Fixture) {
         .bind(&owner).bind(f.now).execute(&f.pool).await.unwrap();
 }
 /// The sealed command is leased, runs, and names its turn.
-async fn runs(f: &Fixture, command: &str, now: i64) {
+pub(super) async fn runs(f: &Fixture, command: &str, now: i64) {
     execute(&f.control, command, &[E::Starting, E::Running], now).await;
     let fingerprint = attempt(f, command).await["fingerprint"]
         .as_str()
