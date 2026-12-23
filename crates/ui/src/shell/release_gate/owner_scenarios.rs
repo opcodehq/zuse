@@ -800,6 +800,6 @@ fn queue_once(gate: &mut Gate) -> Result<(), String> {
         format!("{copies} copies in the conversation, {queued} still queued; queue {rows:?}, header {held:?}"),
     )?;
     // Still the one act, well after the reply.
-    team_intern::acted_once(gate, &nonce, "Send next")?;
+    team_intern::acted_once(gate, &nonce, "The press")?;
     gate.delivered("Send next")
 }
