@@ -708,9 +708,10 @@ impl Shell {
         &self,
         state: &'a AppState,
     ) -> impl Iterator<Item = &'a Intern> {
-        let supported = state
-            .engine()
-            .is_some_and(|e| e.engine_info().supports(zuse_protocol::interns::CAPABILITY));
+        let supported = state.replacing_foreground()
+            || state
+                .engine()
+                .is_some_and(|e| e.engine_info().supports(zuse_protocol::interns::CAPABILITY));
         state.interns.iter().filter(move |intern| {
             supported
                 && intern.status != InternStatus::Archived

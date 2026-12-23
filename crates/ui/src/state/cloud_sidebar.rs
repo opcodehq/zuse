@@ -152,6 +152,13 @@ impl CloudArchive {
         });
     }
 }
+/// A workspace's catalog as its snapshot keeps it.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedCatalog {
+    origin: String,
+    projects: Vec<Value>,
+    workspaces: Vec<Value>,
+}
 /// What one computer's state needs to feed and read the shared catalogs.
 #[derive(Default)]
 pub(super) struct Feed {
@@ -163,6 +170,9 @@ pub(super) struct Feed {
     pending_denials: [Option<(Read, &'static str)>; 2],
     pending_revocations: HashMap<String, Read>,
     loading: bool,
+    /// The catalog shown came with the workspace's snapshot: it stays until
+    /// the attaching engine names its API.
+    restored: bool,
     refresh: Arc<tokio::sync::Notify>,
     /// Changes another computer makes to the shared catalogs reach this
     /// state's observers too.
@@ -987,6 +997,55 @@ impl AppState {
         self.cloud_feed.pending_denials = [None; 2];
         self.cloud_feed.pending_revocations.clear();
         self.cloud_feed.loading = false;
+        self.cloud_feed.restored = false;
+    }
+    /// A (re)attached engine reads the catalog again. A catalog painted from
+    /// the workspace's snapshot stays on screen meanwhile.
+    pub(super) fn restart_cloud_sidebar(&mut self) {
+        let shown = self
+            .cloud_feed
+            .restored
+            .then(|| self.cloud_feed.origin.take())
+            .flatten();
+        self.clear_cloud_sidebar();
+        self.cloud_feed.restored = shown.is_some();
+        self.cloud_feed.origin = shown;
+    }
+    /// The open workspace's catalog, for its snapshot.
+    pub(super) fn saved_cloud_sidebar(&self, cx: &App) -> Option<SavedCatalog> {
+        let catalog = self.cloud_catalog(cx)?;
+        catalog.workspaces_loaded.then(|| SavedCatalog {
+            origin: self.cloud_feed.origin.clone().unwrap_or_default(),
+            projects: catalog.projects.clone(),
+            workspaces: catalog.workspaces(),
+        })
+    }
+    /// Show a saved catalog until the engine lists it. One the app already
+    /// holds for this workspace is newer and stays.
+    pub(super) fn show_saved_cloud_sidebar(
+        &mut self,
+        saved: &SavedCatalog,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self
+            .cloud_account()
+            .and_then(|status| Scope::from_value(&status))
+        else {
+            return;
+        };
+        let read = self.begin_cloud_sidebar_read(cx);
+        for (part, rows) in [
+            (Part::Projects, json!({"projects": saved.projects})),
+            (Part::Workspaces, json!({"workspaces": saved.workspaces})),
+        ] {
+            let mut reply = rows;
+            reply["accountId"] = json!(scope.account);
+            reply["organizationId"] = json!(scope.organization);
+            reply["apiOrigin"] = json!(saved.origin);
+            reply["provisional"] = json!(true);
+            self.apply_sidebar_part(part, &reply, read, cx);
+        }
+        self.cloud_feed.restored = true;
     }
     fn begin_cloud_sidebar_read(&mut self, cx: &mut Context<Self>) -> Read {
         self.update_cloud_catalogs(cx, |catalogs, _| catalogs.begin_read())
@@ -1026,7 +1085,6 @@ impl AppState {
             self.cloud_feed.pending_revocations.extend(revoked);
         }
     }
-    #[cfg_attr(not(test), allow(dead_code))]
     fn apply_sidebar_part(
         &mut self,
         part: Part,
@@ -1194,7 +1252,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
     }
     // A replacement controller must not inherit another API's visible catalog.
     cx.spawn(async move |this, cx| {
-        if this.update(cx, |state, _| state.clear_cloud_sidebar()).is_err() {
+        if this.update(cx, |state, _| state.restart_cloud_sidebar()).is_err() {
             return;
         }
         let executor = cx.background_executor().clone();

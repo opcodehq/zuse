@@ -112,7 +112,10 @@ impl Shell {
                 return;
             }
         }
+        let workspace = command.workspace_slot().is_some()
+            || matches!(command, Command::NextWorkspace | Command::PrevWorkspace);
         if self.navigation_overlay_open(cx)
+            && !workspace
             && !matches!(
                 command,
                 Command::Settings
@@ -125,6 +128,26 @@ impl Shell {
             return;
         }
         match command {
+            Command::SwitchWorkspace1
+            | Command::SwitchWorkspace2
+            | Command::SwitchWorkspace3
+            | Command::SwitchWorkspace4
+            | Command::SwitchWorkspace5
+            | Command::SwitchWorkspace6
+            | Command::SwitchWorkspace7
+            | Command::SwitchWorkspace8
+            | Command::SwitchWorkspace9 => {
+                if let (Some(slot), Some(card)) = (command.workspace_slot(), &self.workspace_card) {
+                    card.update(cx, |card, cx| card.select_slot(slot, cx));
+                }
+            }
+            Command::NextWorkspace | Command::PrevWorkspace => {
+                if let Some(card) = &self.workspace_card {
+                    card.update(cx, |card, cx| {
+                        card.step_workspace(command == Command::NextWorkspace, cx)
+                    });
+                }
+            }
             Command::NewChat => self.open_new_session(None, cx),
             Command::NewChatWithoutProject => {
                 self.open_new_session(None, cx);

@@ -144,6 +144,8 @@ pub struct TeamCard {
     dialog_surface: Surface,
     menu: Option<String>,
     switcher_index: usize,
+    /// The host's shortcut for each switcher row, first row first.
+    shortcuts: Vec<String>,
     switcher_focus: FocusHandle,
     administration: std::collections::BTreeMap<&'static str, Value>,
     admin_intents: std::collections::BTreeMap<&'static str, (Value, String)>,
@@ -211,6 +213,7 @@ impl TeamCard {
             dialog_surface: Surface::Switcher,
             menu: None,
             switcher_index: 0,
+            shortcuts: vec![],
             switcher_focus: cx.focus_handle(),
             administration: Default::default(),
             admin_intents: Default::default(),
@@ -241,6 +244,13 @@ impl TeamCard {
             cx.notify();
         }
     }
+    /// The host's shortcut for each switcher row, first row first.
+    pub fn set_shortcuts(&mut self, shortcuts: Vec<String>, cx: &mut Context<Self>) {
+        if self.shortcuts != shortcuts {
+            self.shortcuts = shortcuts;
+            cx.notify();
+        }
+    }
     pub fn set_owner(&mut self, owner: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
         if self.owner == owner {
             return;
@@ -263,17 +273,26 @@ impl TeamCard {
                 && self.owner.as_ref().map(|(account, _)| account)
                     == owner.as_ref().map(|(account, _)| account)
         });
+        let same_account = self.owner.as_ref().map(|(account, _)| account)
+            == owner.as_ref().map(|(account, _)| account);
         self.owner = owner;
         self.quiet_request = None;
         self.switcher_open = false;
         self.menu = None;
         self.administration.clear();
         self.admin_intents.clear();
-        self.workspaces.clear();
-        self.workspaces_loaded = false;
-        self.incoming = Default::default();
+        // Its workspaces and invitations are the account's: a switch keeps
+        // them on screen while they refresh.
+        if same_account {
+            self.incoming.request = None;
+            self.incoming.responding = None;
+        } else {
+            self.workspaces.clear();
+            self.workspaces_loaded = false;
+            self.incoming = Default::default();
+            self.available = true;
+        }
         self.create_open = false;
-        self.available = true;
         self.data = Value::Null;
         self.pending = None;
         self.error = None;
@@ -374,11 +393,14 @@ impl TeamCard {
         window.focus(&self.switcher_focus, cx);
     }
     /// Select a workspace by its list id: `personal` or an organization id.
-    /// Returns false while another workspace request is still in flight.
+    /// Returns false while a change to the workspace is still in flight.
     pub fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) -> bool {
-        // Opening the switcher refreshes the list; a choice made while that
-        // read is in flight replaces it (its late reply no longer matches).
-        if matches!(self.pending, Some((_, Kind::List))) {
+        // A choice replaces a read in flight, or an earlier choice: the last
+        // one wins (a late reply no longer matches).
+        if matches!(
+            self.pending,
+            Some((_, Kind::List | Kind::Team | Kind::Select))
+        ) {
             self.pending = None;
         }
         if self.pending.is_some() {
@@ -396,6 +418,32 @@ impl TeamCard {
         self.switcher_open = false;
         cx.notify();
         true
+    }
+    /// Every listed workspace, in the switcher's order: its id and name.
+    pub fn choices(&self) -> Vec<(String, String)> {
+        self.workspaces
+            .iter()
+            .filter_map(|row| Some((row["id"].as_str()?.to_owned(), self.workspace_name(row))))
+            .collect()
+    }
+    /// Select the switcher's row `slot` (from 0). Nothing there: no change.
+    pub fn select_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if let Some((id, _)) = self.choices().into_iter().nth(slot) {
+            self.select_workspace(id, cx);
+        }
+    }
+    /// Select the workspace after (or before) this one, around the ends.
+    pub fn step_workspace(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let choices = self.choices();
+        let Some(at) = choices
+            .iter()
+            .position(|(id, _)| Some(id.as_str()) == self.selected_id())
+        else {
+            return;
+        };
+        let step = if forward { 1 } else { choices.len() - 1 };
+        let next = (at + step) % choices.len();
+        self.select_workspace(choices[next].0.clone(), cx);
     }
     fn switcher_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let len = self.workspaces.len();

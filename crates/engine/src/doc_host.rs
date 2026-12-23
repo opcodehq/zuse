@@ -114,6 +114,19 @@ enum TransferError {
     Permanent(String),
 }
 
+impl TransferError {
+    /// The host answered a commit with a refusal. One that only lost the
+    /// chunks (it restarted, or they expired) takes them again from the start.
+    fn of_refused_commit(error: &str) -> Self {
+        let text = format!("host refused commit: {error}");
+        if zuse_protocol::cloud_assets::staging_missing(error) {
+            Self::Transient(text)
+        } else {
+            Self::Permanent(text)
+        }
+    }
+}
+
 /// Peer-relay delivery fallback pacing (`spawn_command_delivery`): the grace
 /// the normal rows→edge path gets before the relay road opens, the poll while
 /// waiting, the relay retry curve, its per-call deadline, and the give-up cap
@@ -5753,7 +5766,7 @@ impl DocHost {
                     return Err(Transient("commit timed out; peer link suspect".into()));
                 }
                 Ok(Err(zuse_rpc::RpcError::Failed(err))) => {
-                    return Err(Permanent(format!("host refused commit: {err}")));
+                    return Err(TransferError::of_refused_commit(&err));
                 }
                 Ok(Err(err)) => {
                     links.invalidate(target);
@@ -7741,6 +7754,22 @@ fn encode_part_segment(part_id: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod transfer_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_host_that_lost_the_chunks_gets_them_again() {
+        use zuse_protocol::cloud_assets::{STAGING_EXPIRED, UPLOAD_EXPIRED};
+        for lost in [STAGING_EXPIRED, UPLOAD_EXPIRED] {
+            let error = TransferError::of_refused_commit(lost);
+            assert!(matches!(error, TransferError::Transient(_)), "{lost}");
+        }
+        let refused = TransferError::of_refused_commit("File name is not allowed");
+        assert!(matches!(refused, TransferError::Permanent(_)));
+    }
 }
 
 #[cfg(test)]
