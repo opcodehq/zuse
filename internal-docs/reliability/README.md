@@ -29,14 +29,14 @@ Status counts come from each file's Invariants table:
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 28 rows (SLACK-19 used three times) | 18 | 9 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
-| Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
+| Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 13 | 10 | 0 | 3 (KILL-11, 12, 13), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 9 | 3 | 2 | 4 (VER-5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
 | Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
-| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 6 | 0 | 6 | 0 |
+| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 7 | 0 | 6 | 1 (SILENT-7) |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 14 | 0 | 13 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |

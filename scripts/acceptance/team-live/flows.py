@@ -65,7 +65,7 @@ DISK_SLEEP = "-disk"
 DEFAULT = (*(str(flow) for flow in FLOWS), f"15{DISK_SLEEP}")
 # Seconds a flow takes, to share the flows out over parallel stacks; a flow not
 # listed takes about 20. Only the balance depends on these.
-SECONDS = {"8": 135, "9": 130, "15-disk": 145, "7": 60, "15": 50, "18": 45, "19": 45, "17": 35}
+SECONDS = {"8": 130, "9": 130, "15-disk": 170, "7": 85, "15": 45, "18": 30, "19": 36, "17": 30}
 # Product defects a flow finds here, by flow as named on the command line: the
 # step that fails and where the finding is written down. Reported as KNOWN
 # FAILURE, never as passed; a different failure, or a pass, fails the run.
@@ -510,12 +510,24 @@ def main():
     parser.add_argument("--seed-only", action="store_true", help="start the stack, seed it and stop")
     parser.add_argument("--stacks", type=int, default=int(os.environ.get("ZUSE_FAST_FLOWS_STACKS", "1")),
                         help="run the flows on this many stacks side by side (default 1)")
+    parser.add_argument("--part", metavar="I/N",
+                        help="run only the I-th of N even shares of the flows (CI splits them over runners)")
     parser.add_argument("--rows", type=Path, help="also write each flow's result to this file, as JSON")
     args = parser.parse_args()
     flows = args.flows or list(DEFAULT)
     for flow in flows:
         if flow.removesuffix(DISK_SLEEP) not in map(str, FLOWS):
             parser.error(f"unknown flow {flow} (flows are 1-{len(FLOWS)}, or e.g. 15{DISK_SLEEP})")
+    if args.part:
+        part, parts = map(int, args.part.split("/"))
+        if not 1 <= part <= parts:
+            parser.error(f"--part {args.part}: I goes from 1 to N")
+        mine = share_out(flows, parts)[part - 1:part]
+        if not mine:
+            print(f"Part {args.part}: fewer flows than parts, nothing to run")
+            return 0
+        flows = [flow for flow in flows if flow in mine[0]]
+        print(f"Part {args.part}: flows {' '.join(flows)}", flush=True)
     STATE.mkdir(parents=True, exist_ok=True)
     timings = {}
     started = time.time()

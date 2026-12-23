@@ -4,7 +4,7 @@
         computer and nothing else; its supervisor starts it again. It waits
         ZUSE_FAULT_KILL_AFTER seconds first (default 3): a chat is on disk a
         second after its computer creates it, and a kill before that leaves
-        a computer that never starts again (START-10; 0 reproduces it)
+        a computer that never starts again (KILL-13; 0 reproduces it)
     flows.py fault model <mode> [count]   the credit models' next `count` turn
         requests (default 1) behave as `mode`: stall (accepts the request and
         sends nothing), keepalive (sends only keepalives), error (its stream

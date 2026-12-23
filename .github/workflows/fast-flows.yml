@@ -31,15 +31,6 @@ on:
       - Cargo.lock
       - .github/workflows/fast-flows.yml
   pull_request:
-    paths:
-      - crates/**
-      - apps/**
-      - infra/cloud/**
-      - scripts/acceptance/**
-      - scripts/fast-flows.sh
-      - Cargo.toml
-      - Cargo.lock
-      - .github/workflows/fast-flows.yml
 
 permissions:
   contents: read
@@ -52,6 +43,10 @@ jobs:
   flows:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
@@ -74,7 +69,7 @@ jobs:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
           prefix-key: v2-ci
-          save-if: true # TEMPORARY: measures a warm run on this branch; back to main only
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
@@ -94,17 +89,18 @@ jobs:
       - name: Run the flows on the loopback stack
         env:
           ZUSE_FAST_FLOWS_NO_BUILD: '1'
-          # Side by side: the flows mostly wait, on a watch window or a sleep.
-          ZUSE_FAST_FLOWS_STACKS: '4'
+          # Two stacks fit a hosted runner. Four starve each other, and flows
+          # that watch something happen in time then fail.
+          ZUSE_FAST_FLOWS_STACKS: '2'
           FLOWS: ${{ inputs.flows }}
         run: |
           # shellcheck disable=SC2086
-          scripts/fast-flows.sh --no-build $FLOWS
+          scripts/fast-flows.sh --no-build --part ${{ matrix.part }}/3 $FLOWS
       - name: Keep the stack's logs when a flow fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: fast-flows-logs
+          name: fast-flows-logs-${{ matrix.part }}
           path: |
             .context/fast-flows/**/*.log
             .context/fast-flows/**/launch.out
