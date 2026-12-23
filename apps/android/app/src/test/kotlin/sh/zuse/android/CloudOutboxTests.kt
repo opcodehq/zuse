@@ -228,6 +228,24 @@ class CloudOutboxTests {
     }
 
     @Test
+    fun whatTheReleasedAppLeftWaitingIsSentAtLaunchUnderItsOwnId() {
+        val released = WireJson.parseToJsonElement(javaClass.getResource("/released-0.29.4-cloud-pending.json")!!.readText())
+        val ids = released.field("value").array("pending").map { it.text("messageId")!! }
+        vault { write("archive:$key", released.field("value").toString()) }
+        model = WorkspaceViewModel(app)
+        // Nobody opens the chat: they go all the same, in the order they were written, once each.
+        until("sends them") { accepted.toList() == ids && saved().outbox.isEmpty() }
+        assertEquals(ids, bodies.map { WireJson.parseToJsonElement(it).text("messageId") })
+        assertEquals(listOf("run", "queue"), bodies.map { WireJson.parseToJsonElement(it).text("intent") })
+        assertTrue(saved().pending.isEmpty())
+        // And once only, however often it is launched.
+        kill()
+        model = WorkspaceViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+        assertEquals(2, bodies.size)
+    }
+
+    @Test
     fun removeOnAnUnconfirmedMessageGoesThroughTheServerCancel() {
         drops = true
         open()
