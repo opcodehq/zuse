@@ -2291,6 +2291,13 @@ impl WorkspaceView {
         if self.project_archive.project.is_some() || self.usage_open {
             return;
         }
+        if self.cloud_conversation() && self.selected.is_none() {
+            // A cloud computer's conversations are started by its own
+            // controls; there is none to send to here.
+            self.error = Some("Open a chat to send a message.".into());
+            cx.notify();
+            return;
+        }
         if self.cloud.cached && self.cloud_server_commands() {
             self.submit_cloud_message(cx);
             return;
