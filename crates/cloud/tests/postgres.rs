@@ -3850,7 +3850,8 @@ for line in sys.stdin:
         let db = rusqlite_for_acceptance(&db_path);
         let unfinished:i64=db.query_row("SELECT COUNT(*) FROM zuse_cloud_command_receipts WHERE command_id=?1 AND acknowledgment IS NULL",[&gap],|row|row.get(0)).unwrap();
         assert_eq!(unfinished, 1);
-        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_progress;").unwrap();
+        db.execute_batch("DROP TRIGGER fail_receipt; DROP TRIGGER fail_progress;")
+            .unwrap();
         drop(db);
         let mut recovered = guest_command(&api, &directory, &checkout, None, &log)
             .spawn()
