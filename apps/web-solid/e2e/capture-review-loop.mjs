@@ -52,11 +52,11 @@ function agent() {
     await wait(reviewing ? 5000 : fixing ? 4000 : 800);
     let reply;
     if (reviewing && size) reply = second
-      ? "The message is right now, but the limit still runs after the file is read.\n\n[Blocking] src/upload.ts:2 Large files are read before the check\nA 2 GB file still fills memory before it is refused. Check file.size first.\n\nVerdict: changes needed"
-      : "I read the change and the callers of upload().\n\n[Blocking] src/upload.ts:2 The limit uses 1000 instead of 1024\nA 10 MB file is refused.\n[Blocking] src/upload.ts:3 The error has no message\nThe person only sees that the upload failed.\n\nVerdict: changes needed";
+      ? "The message is right now, but the limit still runs after the file is read.\n\n- [Blocking] src/upload.ts:2 Large files are read before the check. A 2 GB file still fills memory before it is refused. Check file.size first.\n\nVerdict: changes needed"
+      : "I read the change and the callers of upload().\n\n- [Blocking] src/upload.ts:2 The limit uses 1000 instead of 1024. A 10 MB file is refused.\n- [Blocking] src/upload.ts:3 The error has no message. The person only sees that the upload failed.\n\nVerdict: changes needed";
     else if (reviewing) reply = second
       ? "The wait now grows between attempts, and the last error reaches the caller.\n\nVerdict: clean"
-      : "I read the change and the callers of upload().\n\n[Blocking] src/upload.ts:5 The last error is swallowed\nAfter three failed attempts the function returns normally, so the caller shows a success message.\n[Note] src/upload.ts:4 No wait between attempts\nA short pause gives a busy server time to recover.\n\nVerdict: changes needed";
+      : "I read the change and the callers of upload().\n\n- [Blocking] src/upload.ts:5 The last error is swallowed. After three failed attempts the function returns normally, so the caller shows a success message.\n- [Note] src/upload.ts:4 No wait between attempts. A short pause gives a busy server time to recover.\n\nVerdict: changes needed";
     else {
       const body = size
         ? fixing ? "  const bytes = await file.arrayBuffer();\n  if (bytes.byteLength > 10 * 1024 * 1024) throw new Error(\"Files must be 10 MB or smaller.\");\n  await send(file);\n" : "  const bytes = await file.arrayBuffer();\n  if (bytes.byteLength > 10 * 1000 * 1000) throw new Error();\n  await send(file);\n"
@@ -136,7 +136,7 @@ try {
   await page.waitFor(`document.querySelector(".review-menu")?.textContent.includes("Stop this review")`);
   await shot("stop-or-turn-off-while-it-runs");
   await page.press('.cmp-chip[aria-label^="Review loop"]');
-  await lastRow("1 finding, 1 note sent to the writer");
+  await lastRow("1 finding sent to the writer, 1 note");
   await page.waitFor(`document.querySelector('.cmp-chip[aria-label^="Review loop"] .cmp-chip-text')?.textContent === "Fixing 1 of 2"`);
   await shot("findings-go-back-to-the-writer");
   await lastRow("Clean");

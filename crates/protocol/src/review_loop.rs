@@ -148,7 +148,7 @@ impl ReviewRound {
         match self.state {
             ReviewState::Reviewing => "Reviewing the change…".into(),
             ReviewState::Findings => {
-                format!("{}{notes} sent to the writer", findings(self.findings))
+                format!("{} sent to the writer{notes}", findings(self.findings))
             }
             ReviewState::Clean => format!("Clean{notes}"),
             ReviewState::CapReached => format!(
@@ -190,6 +190,13 @@ mod tests {
         assert!(request.settings.enabled);
         assert_eq!(request.settings.clone().clamped().max_rounds, MAX_ROUNDS);
         assert_eq!(request.settings.reviewer.unwrap().harness, HarnessId::Codex);
+        let round: ReviewRound = serde_json::from_value(serde_json::json!({
+            "round": 1, "maxRounds": 2, "reviewer": { "harness": "codex" },
+            "reviewerChatId": "r", "state": "findings", "findings": 1, "notes": 2
+        }))
+        .unwrap();
+        // Only findings are sent; the web client's test has the same words.
+        assert_eq!(round.summary(), "1 finding sent to the writer, 2 notes");
         let bare: SetReviewLoopRequest =
             serde_json::from_value(serde_json::json!({ "chatId": "c" })).unwrap();
         assert_eq!(bare.settings, ReviewLoopSettings::default());

@@ -33,7 +33,7 @@ export function roundSummary(round: ReviewRound): string {
   const notes = round.notes ? `, ${count(round.notes, "note")}` : "";
   switch (round.state) {
     case "reviewing": return "Reviewing the change…";
-    case "findings": return `${findings}${notes} sent to the writer`;
+    case "findings": return `${findings} sent to the writer${notes}`;
     case "clean": return `Clean${notes}`;
     case "capReached": return `Stopped after ${count(round.round, "round")}${round.detail ? `: ${round.detail}` : ""}, ${findings} left${notes}`;
     case "stopped": return "Stopped";
