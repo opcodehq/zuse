@@ -204,6 +204,15 @@ impl At<'_> {
             return None;
         }
         if self.now >= step.deadline_at {
+            // An answer that came after its deadline, or a worker that was
+            // away: the machine may well be there. Judge what it is now.
+            if machine_step && self.o.machine.is_none_or(|seen| seen.at < step.deadline_at) {
+                return Some(Decision {
+                    step: Some(Step::Look(Subject::Machine)),
+                    check_at: self.now + deadlines::LOOK_EVERY,
+                    because: Because::NotKnown,
+                });
+            }
             return Some(self.over(cause::of_timeout(step.kind)));
         }
         let because = Because::Waiting(step.kind);
@@ -553,8 +562,14 @@ impl At<'_> {
     fn give_up(&self, cause: Cause) -> Decision {
         let because = Because::Failed(cause);
         match self.machine() {
-            Some(Machine::Asleep | Machine::Absent) => self.act(Step::GiveUp { cause }, because),
-            None => self.look(Subject::Machine, Millis::MAX, because),
+            // Said for the last time only of what was seen a moment ago:
+            // nobody looks again afterwards.
+            Some(Machine::Asleep | Machine::Absent) if self.fresh_machine().is_some() => {
+                self.act(Step::GiveUp { cause }, because)
+            }
+            None | Some(Machine::Asleep | Machine::Absent) => {
+                self.look(Subject::Machine, Millis::MAX, because)
+            }
             Some(_) => self
                 .hold_off()
                 .unwrap_or_else(|| self.act(Step::Sleep { memory: false }, because)),

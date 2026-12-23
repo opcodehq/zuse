@@ -417,7 +417,9 @@ impl Record {
                 }
             }
             Sighting::StepFailed { id, cause } => {
-                if o.in_progress.as_ref().is_some_and(|step| step.id == id) {
+                if let Some(step) = o.in_progress.as_mut().filter(|step| step.id == id) {
+                    // It arrived, and this is its answer.
+                    step.effect = Effect::Accepted;
                     self.failed(cause, now);
                 }
                 return self.settle(now);
@@ -483,10 +485,12 @@ impl Record {
     /// Records that the current step, or the runtime, failed for `cause`.
     pub fn failed(&mut self, cause: Cause, now: Millis) {
         let o = &mut self.observed;
+        // A repair whose request got lost was not tried. The limit on the
+        // whole way to serving bounds how often that can happen.
         let repairing = o
             .in_progress
             .take()
-            .is_some_and(|step| step.kind == StepKind::Repair);
+            .is_some_and(|step| step.kind == StepKind::Repair && step.effect == Effect::Accepted);
         o.failure = Some(match o.failure {
             Some(before) if before.cause == cause => Failure {
                 count: before.count.saturating_add(1),

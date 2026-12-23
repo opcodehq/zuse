@@ -787,12 +787,40 @@ fn a_machine_whose_start_was_never_answered_is_not_removed_unasked() {
     assert_eq!(story.next().step, Some(Step::Capture));
 }
 
+/// Found by the simulation (seed 1523): the answer to a create arrived long
+/// after its deadline. The controller judged by what it had seen before the
+/// create, gave up, and left a new machine running that nobody knew of.
+#[test]
+fn a_machine_step_that_is_overdue_is_looked_at_before_it_is_judged() {
+    let mut story = Story::asleep_after_an_update();
+    story.record.observed.storage = Storage::Captured;
+    story.saw(Sighting::Machine(Machine::Absent));
+    assert!(story.record.intend(
+        &Intent::NeedAwake {
+            reason: AwakeReason::Message
+        },
+        story.now
+    ));
+    assert!(matches!(story.next().step, Some(Step::Create { .. })));
+    let id = story.ids.to_string();
+    story.now += 40 * MINUTE;
+    story.saw(Sighting::StepAccepted { id });
+    assert_eq!(story.next().step, Some(Step::Look(Subject::Machine)));
+    story.saw(Sighting::Machine(Machine::Running));
+    let next = story.next();
+    assert!(!matches!(next.step, Some(Step::GiveUp { .. })), "{next:?}");
+}
+
 /// Found by the simulation (seed 146): the computer could not be woken, and
 /// the wish to archive it afterwards was taken for met. Its files were never
 /// backed up and its machine never removed.
 #[test]
 fn a_computer_that_could_not_be_woken_can_still_be_archived() {
     let mut story = Story::asleep_after_an_update();
+    story.saw(Sighting::Runtime {
+        runtime: Runtime::NotStarted,
+        version: Some(NEW),
+    });
     story.saw(Sighting::Machine(Machine::Asleep));
     story.record.begin(
         "gave-up".into(),
@@ -1426,7 +1454,7 @@ fn whatever_fails_on_the_way_a_computer_ends_as_wanted() {
             }
             Err(_) => {
                 wrong += 1;
-                if wrong <= 3 {
+                if wrong <= 6 {
                     let from = trail.len().saturating_sub(40);
                     println!(
                         "seed {seed}, its last decisions:\n{}",
