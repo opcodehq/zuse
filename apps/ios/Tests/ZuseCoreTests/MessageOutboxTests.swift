@@ -89,7 +89,7 @@ private struct Bench {
   func rows() async throws -> [OutboxRow] { try await store.outbox("s") }
   func draft() async throws -> String { try await store.load("s").draft }
   /// A transport that answers nothing until the flag is set.
-  func gated(_ online: Flag) -> MessageOutbox.Transport {
+  func gated(_ online: Gate) -> MessageOutbox.Transport {
     { [fake] in online.isSet ? fake.handle($0, $1, $2) : nil }
   }
   func until(_ what: String, _ condition: () async throws -> Bool) async throws {
@@ -139,7 +139,7 @@ private struct Bench {
 @Test func aRefusalGivesTheTextBackOnceAndSaysWhy() async throws {
   let bench = try Bench()
   bench.fake.fail(.reply(402, #"{"reason":"plan-or-credits-needed","code":"workspace_plan_required"}"#))
-  let online = Flag()
+  let online = Gate()
   let outbox = bench.outbox(bench.gated(online))
   try await outbox.send(try bench.row("a", "First", files: ["/uploads/a.png"]))
   try await outbox.send(try bench.row("b", "Second"))
@@ -166,7 +166,7 @@ private struct Bench {
 @Test func aCancelledReceiptGivesTheTextBack() async throws {
   let bench = try Bench()
   bench.fake.cancelled("m1")
-  let online = Flag()
+  let online = Gate()
   try await bench.outbox(bench.gated(online)).send(
     try bench.row("m1", "Hi", files: ["/uploads/a.png"]))
   try await bench.store.saveDraft("typed since", sessionID: "s")
@@ -180,7 +180,7 @@ private struct Bench {
 
 @Test func removingAnUnansweredMessageAsksTheServerToCancelIt() async throws {
   let bench = try Bench()
-  let online = Flag()
+  let online = Gate()
   let outbox = bench.outbox(bench.gated(online))
   try await outbox.send(try bench.row("m1"))
   try await Task.sleep(for: .milliseconds(30))
@@ -224,8 +224,8 @@ private struct Bench {
   for applied in [false, true] {
     for step in 0..<4 {
       let bench = try Bench()
-      let box = Box()
-      let calls = Counter()
+      let box = OutboxBox()
+      let calls = StepCounter()
       let first = bench.outbox { [fake = bench.fake] method, path, body in
         guard calls.next() == step else { return fake.handle(method, path, body) }
         if applied { _ = fake.handle(method, path, body) }
@@ -277,13 +277,13 @@ private struct Bench {
   #expect(bench.fake.accepted == ["old-1"] && saved.pending.isEmpty)
 }
 
-final class Flag: @unchecked Sendable {
+private final class Gate: @unchecked Sendable {
   private let lock = NSLock()
   private var value = false
   var isSet: Bool { lock.withLock { value } }
   func set() { lock.withLock { value = true } }
 }
-final class Counter: @unchecked Sendable {
+private final class StepCounter: @unchecked Sendable {
   private let lock = NSLock()
   private var value = -1
   func next() -> Int {
@@ -293,7 +293,7 @@ final class Counter: @unchecked Sendable {
     }
   }
 }
-final class Box: @unchecked Sendable {
+private final class OutboxBox: @unchecked Sendable {
   private let lock = NSLock()
   private var value: MessageOutbox?
   var outbox: MessageOutbox? {
