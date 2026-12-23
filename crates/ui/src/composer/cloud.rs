@@ -305,6 +305,7 @@ impl Composer {
         self.cloud.reupload = Default::default();
         self.cloud.refused = Default::default();
         self.cloud.sending = Default::default();
+        self.adopted = None;
         self.cloud.native = None;
         self.cloud.admitted_native = None;
         self.cloud.admissions = Value::Null;

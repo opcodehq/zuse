@@ -10513,6 +10513,7 @@ impl Composer {
         self.cloud_canvas_scope = restored.cloud_canvas_scope;
         self.profile_scope = scope;
         self.profile_epoch = self.profile_epoch.wrapping_add(1);
+        self.adopted = None;
         self.file_picker_generation = self.file_picker_generation.wrapping_add(1);
         self.flash_seq = self.flash_seq.wrapping_add(1);
         self.picker_task = None;
