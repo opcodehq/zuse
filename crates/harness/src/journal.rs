@@ -850,6 +850,35 @@ mod tests {
     fn initial() -> Checkpoint {
         serde_json::from_value(serde_json::json!({"version":1,"rootId":"root","model":"fixture","requests":0,"tools":{},"agents":[{"id":"root","name":"root","parentId":null,"parentItemId":null,"depth":0,"readOnly":false,"history":[{"role":"user","content":"original task"}],"mailbox":[],"status":"idle","turns":0,"summary":"","pendingCalls":[],"completedDelivery":false}]})).unwrap()
     }
+    /// The writer appends a frame in several writes and empties the log after
+    /// each new snapshot. None of that makes the journal invalid to a reader.
+    #[test]
+    fn inspecting_a_journal_being_written_never_reports_it_corrupt() {
+        const COMMITS: u64 = SNAPSHOT_COMMITS + 100;
+        let directory = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(directory.path());
+        let mut state = initial();
+        store.save(&state).unwrap();
+        let writer = std::thread::spawn(move || {
+            for requests in 1..=COMMITS {
+                state.requests = requests;
+                store.save(&state).unwrap();
+            }
+        });
+        let mut seen = 0;
+        let mut reads = 0;
+        while !writer.is_finished() {
+            let state = JournalStore::inspect(directory.path())
+                .unwrap_or_else(|error| panic!("read {reads} after request {seen}: {error:?}"))
+                .unwrap();
+            assert!(state.requests >= seen, "read {reads} went back in time");
+            seen = state.requests;
+            reads += 1;
+        }
+        writer.join().unwrap();
+        let last = JournalStore::inspect(directory.path()).unwrap().unwrap();
+        assert_eq!(last.requests, COMMITS);
+    }
     #[test]
     fn corrupt_record_length_cannot_discard_a_committed_tail() {
         let directory = tempfile::tempdir().unwrap();
