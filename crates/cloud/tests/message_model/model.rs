@@ -306,7 +306,10 @@ impl Model {
                 let known = self.known.entry(id.clone()).or_default();
                 known.cancelled = true;
                 known.tombstone = true;
-                events.push(format!("cancelled message={id} attempt={} code=tombstone", now.attempt));
+                events.push(format!(
+                    "cancelled message={id} attempt={} code=tombstone",
+                    now.attempt
+                ));
                 continue;
             }
             let Some(known) = self.known.get_mut(id) else {

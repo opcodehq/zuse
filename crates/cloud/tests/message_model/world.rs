@@ -565,7 +565,9 @@ impl<'a> World<'a> {
                         ));
                     }
                     known.text = content.text.clone();
-                } else if stored.as_deref() != Some(known.text.as_str()) && seen.state != S::Cancelled {
+                } else if stored.as_deref() != Some(known.text.as_str())
+                    && seen.state != S::Cancelled
+                {
                     return Err(format!(
                         "acts: after an edit {message} says {stored:?}: neither what it said ({:?}) nor the edit ({:?})",
                         known.text, content.text
@@ -781,19 +783,22 @@ impl<'a> World<'a> {
                                 receipt.state == zuse_protocol::messages::MessageState::Cancelled;
                         }
                     }
-                    (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => match &act.verb {
-                        Verb::Retry => did.retry = Some(message.clone()),
-                        Verb::Dismiss => did.dismiss = Some(message.clone()),
-                        Verb::Cancel => {
-                            did.cancel = Some(message.clone());
-                            if receipt.state == zuse_protocol::messages::MessageState::Cancelled {
-                                if let Some(known) = self.model.known.get_mut(message) {
-                                    known.cancelled = true;
+                    (Packet::Act { message, act, .. }, Reply::Receipt(receipt)) => {
+                        match &act.verb {
+                            Verb::Retry => did.retry = Some(message.clone()),
+                            Verb::Dismiss => did.dismiss = Some(message.clone()),
+                            Verb::Cancel => {
+                                did.cancel = Some(message.clone());
+                                if receipt.state == zuse_protocol::messages::MessageState::Cancelled
+                                {
+                                    if let Some(known) = self.model.known.get_mut(message) {
+                                        known.cancelled = true;
+                                    }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
-                    },
+                    }
                     _ => {}
                 }
                 if let Packet::Act { message, act, .. } = &packet {
@@ -1261,8 +1266,7 @@ impl<'a> World<'a> {
             }
             Step::Replace => {
                 let disk = format!("{}:restored", self.db.ids.disk);
-                let generation =
-                    lifecycle::replace(self.db, &disk, self.computer.old, now).await;
+                let generation = lifecycle::replace(self.db, &disk, self.computer.old, now).await;
                 self.disk = Some(disk.clone());
                 self.computer.replace(generation);
                 self.say(

@@ -4,10 +4,10 @@ use super::*;
 use client::{Packet, RowState};
 use computer::Phase;
 use lifecycle::Machine;
-use server::Reply;
-use zuse_protocol::messages::{MessageState, RefusalReason};
 use model::S;
+use server::Reply;
 use world::{Step, World};
+use zuse_protocol::messages::{MessageState, RefusalReason};
 
 /// Run a case on its own schema; print the trace when it fails.
 macro_rules! case {
@@ -475,7 +475,10 @@ case!(bug_crash_mid_upload, old = false, |world| {
     expect(
         world,
         receipt(&reply).is_some(),
-        &format!("a receipt for the message; it was answered {}", said(&reply)),
+        &format!(
+            "a receipt for the message; it was answered {}",
+            said(&reply)
+        ),
     )?;
     bring(world, &id, Phase::Ended).await?;
     expect(
@@ -528,7 +531,10 @@ case!(bug_workspace_switch_mid_send, old = false, |world| {
     expect(
         world,
         receipt(&reply) == Some(MessageState::Cancelled),
-        &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+        &format!(
+            "the waiting message to be cancelled; the answer was {}",
+            said(&reply)
+        ),
     )?;
     world.step(Step::Acknowledge(0)).await?;
     expect(
@@ -629,9 +635,7 @@ case!(bug_killed_runtime_leaves_chat_busy, old = false, |world| {
     bring(world, &m1, Phase::Acted).await?;
     let m2 = send(world, 1, false).await?;
     world.step(Step::Kill).await?;
-    world
-        .step(Step::Tick(db::CREDENTIAL_MS + 181_000))
-        .await?;
+    world.step(Step::Tick(db::CREDENTIAL_MS + 181_000)).await?;
     world.step(Step::Backstop(0)).await?;
     if machine(world) == Machine::Pausing {
         world.step(Step::PauseDone).await?;
@@ -728,11 +732,18 @@ case!(
         reports(world).await?;
         world.step(Step::Sleep).await?;
         world.step(Step::Answer(command.clone())).await?;
-        let (key, taken) = world.answers.iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
+        let (key, taken) = world
+            .answers
+            .iter()
+            .next()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .unwrap();
         expect(
             world,
             taken.is_ok(),
-            &format!("the answer to be accepted while the computer sleeps; the server said {taken:?}"),
+            &format!(
+                "the answer to be accepted while the computer sleeps; the server said {taken:?}"
+            ),
         )?;
         world.step(Step::Drain(0)).await?;
         expect(
@@ -747,7 +758,12 @@ case!(
         world.step(Step::Lease).await?;
         reports(world).await?;
         world.step(Step::Lease).await?;
-        let times = world.computer.controls.iter().filter(|c| **c == key).count();
+        let times = world
+            .computer
+            .controls
+            .iter()
+            .filter(|c| **c == key)
+            .count();
         expect(
             world,
             times == 1,
@@ -781,7 +797,12 @@ case!(
         )?;
         world.step(Step::Lease).await?;
         world.step(Step::Lease).await?;
-        let times = world.computer.controls.iter().filter(|c| **c == key).count();
+        let times = world
+            .computer
+            .controls
+            .iter()
+            .filter(|c| **c == key)
+            .count();
         expect(world, times == 1, "the answer never to be handed out again")?;
     }
 );
@@ -808,83 +829,92 @@ case!(history_of_200_entries_is_readable, old = false, |world| {
 });
 
 // I7: a message that shows Retry keeps its file, however long it shows.
-case!(file_is_kept_while_its_message_shows_retry, old = false, |world| {
-    launch_done(world).await?;
-    let m1 = send(world, 0, true).await?;
-    let command = bring(world, &m1, Phase::Running).await?;
-    world
-        .step(Step::End {
-            command,
-            failed: true,
-        })
-        .await?;
-    reports(world).await?;
-    world.step(Step::Expire).await?;
-    world.step(Step::Sweep(0)).await?;
-    world.step(Step::Sweep(0)).await?;
-    let file = world.model.known[&m1].file.clone().unwrap();
-    expect(
-        world,
-        world.objects.holds(&file) && world.last.files.get(&file).map(String::as_str) == Some("ready"),
-        &format!(
-            "the file of a message that shows Retry to be kept past seven days; it is {:?}",
-            world.last.files.get(&file)
-        ),
-    )?;
-    world
-        .step(Step::Retry {
-            client: 0,
-            id: m1.clone(),
-        })
-        .await?;
-    deliver(world).await?;
-    bring(world, &m1, Phase::Ended).await?;
-    expect(
-        world,
-        state(world, &m1) == Some(S::Finished),
-        "M1 to finish on Retry, with its file",
-    )?;
-});
+case!(
+    file_is_kept_while_its_message_shows_retry,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, true).await?;
+        let command = bring(world, &m1, Phase::Running).await?;
+        world
+            .step(Step::End {
+                command,
+                failed: true,
+            })
+            .await?;
+        reports(world).await?;
+        world.step(Step::Expire).await?;
+        world.step(Step::Sweep(0)).await?;
+        world.step(Step::Sweep(0)).await?;
+        let file = world.model.known[&m1].file.clone().unwrap();
+        expect(
+            world,
+            world.objects.holds(&file)
+                && world.last.files.get(&file).map(String::as_str) == Some("ready"),
+            &format!(
+                "the file of a message that shows Retry to be kept past seven days; it is {:?}",
+                world.last.files.get(&file)
+            ),
+        )?;
+        world
+            .step(Step::Retry {
+                client: 0,
+                id: m1.clone(),
+            })
+            .await?;
+        deliver(world).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "M1 to finish on Retry, with its file",
+        )?;
+    }
+);
 
 // An upload nobody sent is deleted after seven days, and a message that
 // then names it is refused as file-missing: it comes back as a draft.
-case!(unsent_upload_expires_and_its_message_is_refused, old = false, |world| {
-    launch_done(world).await?;
-    world
-        .step(Step::Compose {
-            client: 0,
-            file: true,
-            plan: false,
-            queue: true,
-        })
-        .await?;
-    let id = world.clients[0].outbox.last().unwrap().id.clone();
-    world
-        .step(Step::Upload {
-            client: 0,
-            commit: true,
-        })
-        .await?;
-    let file = world.model.known[&id].file.clone().unwrap();
-    world.step(Step::Expire).await?;
-    world.step(Step::Sweep(0)).await?;
-    world.step(Step::Sweep(0)).await?;
-    expect(
-        world,
-        !world.objects.holds(&file),
-        "an upload no message names to be deleted after seven days",
-    )?;
-    world.step(Step::Send { client: 0 }).await?;
-    let reply = deliver(world).await?;
-    expect(
-        world,
-        matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::FileMissing),
-        &format!(
-            "the message naming the deleted file to be refused as file-missing; the answer was {}",
-            said(&reply)
-        ),
-    )?;
-});
+case!(
+    unsent_upload_expires_and_its_message_is_refused,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world
+            .step(Step::Compose {
+                client: 0,
+                file: true,
+                plan: false,
+                queue: true,
+            })
+            .await?;
+        let id = world.clients[0].outbox.last().unwrap().id.clone();
+        world
+            .step(Step::Upload {
+                client: 0,
+                commit: true,
+            })
+            .await?;
+        let file = world.model.known[&id].file.clone().unwrap();
+        world.step(Step::Expire).await?;
+        world.step(Step::Sweep(0)).await?;
+        world.step(Step::Sweep(0)).await?;
+        expect(
+            world,
+            !world.objects.holds(&file),
+            "an upload no message names to be deleted after seven days",
+        )?;
+        world.step(Step::Send { client: 0 }).await?;
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::FileMissing),
+            &format!(
+                "the message naming the deleted file to be refused as file-missing; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+    }
+);
 
 // --------------------------------- the open gaps, one failing case for each
 
@@ -922,7 +952,10 @@ case!(gap_cancelled_id_never_runs_again, old = false, |world| {
     expect(
         world,
         receipt(&reply) == Some(MessageState::Cancelled),
-        &format!("the waiting message to be cancelled; the answer was {}", said(&reply)),
+        &format!(
+            "the waiting message to be cancelled; the answer was {}",
+            said(&reply)
+        ),
     )?;
     let submit = frozen(world, 1, &m1);
     world.requests.push(Packet::Submit {
@@ -946,161 +979,185 @@ case!(gap_cancelled_id_never_runs_again, old = false, |world| {
 // Finding 4. A cancel that arrives before its message is answered cancelled
 // and remembered: the late submit is answered cancelled too, and the
 // tombstone is in no read unless the read names it.
-case!(gap_cancel_of_an_unknown_id_leaves_a_tombstone, old = false, |world| {
-    launch_done(world).await?;
-    world
-        .step(Step::Compose {
+case!(
+    gap_cancel_of_an_unknown_id_leaves_a_tombstone,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world
+            .step(Step::Compose {
+                client: 0,
+                file: false,
+                plan: false,
+                queue: true,
+            })
+            .await?;
+        let id = world.clients[0].outbox.last().unwrap().id.clone();
+        let submit = frozen(world, 0, &id);
+        let reply = cancel(world, 0, &id).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Cancelled),
+            &format!(
+                "the cancel of an id the server never saw to be answered cancelled; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        world.requests.push(Packet::Submit {
             client: 0,
-            file: false,
-            plan: false,
-            queue: true,
-        })
-        .await?;
-    let id = world.clients[0].outbox.last().unwrap().id.clone();
-    let submit = frozen(world, 0, &id);
-    let reply = cancel(world, 0, &id).await?;
-    expect(
-        world,
-        receipt(&reply) == Some(MessageState::Cancelled),
-        &format!(
-            "the cancel of an id the server never saw to be answered cancelled; the answer was {}",
-            said(&reply)
-        ),
-    )?;
-    world.requests.push(Packet::Submit {
-        client: 0,
-        submit,
-        shape: 0,
-    });
-    let reply = deliver(world).await?;
-    expect(
-        world,
-        receipt(&reply) == Some(MessageState::Cancelled),
-        &format!("the late submit to be answered cancelled; the answer was {}", said(&reply)),
-    )?;
-    let plain = server::read(&world.servers[0], &world.db.ids, None, &[]).await?;
-    expect(
-        world,
-        !plain.iter().any(|record| record.message_id == id),
-        "the tombstone to be in no read that does not name it",
-    )?;
-    let named = server::read(&world.servers[0], &world.db.ids, None, &[id.clone()])
-        .await
-        .map_err(|why| format!("case: expected the tombstone in a read that names it: {why}"))?;
-    expect(
-        world,
-        named
-            .iter()
-            .any(|record| record.message_id == id && record.state == MessageState::Cancelled),
-        "the tombstone in a read that names it",
-    )?;
-});
+            submit,
+            shape: 0,
+        });
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Cancelled),
+            &format!(
+                "the late submit to be answered cancelled; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        let plain = server::read(&world.servers[0], &world.db.ids, None, &[]).await?;
+        expect(
+            world,
+            !plain.iter().any(|record| record.message_id == id),
+            "the tombstone to be in no read that does not name it",
+        )?;
+        let named = server::read(&world.servers[0], &world.db.ids, None, &[id.clone()])
+            .await
+            .map_err(|why| {
+                format!("case: expected the tombstone in a read that names it: {why}")
+            })?;
+        expect(
+            world,
+            named
+                .iter()
+                .any(|record| record.message_id == id && record.state == MessageState::Cancelled),
+            "the tombstone in a read that names it",
+        )?;
+    }
+);
 
 // Finding 4. The cancel of a message that has started is answered with its
 // receipt, and the record stands.
-case!(gap_cancel_of_a_started_message_answers_its_receipt, old = false, |world| {
-    launch_done(world).await?;
-    let m1 = send(world, 0, false).await?;
-    bring(world, &m1, Phase::Running).await?;
-    let reply = cancel(world, 0, &m1).await?;
-    expect(
-        world,
-        receipt(&reply) == Some(MessageState::Started),
-        &format!(
-            "the cancel of a started message to be answered with its receipt (started); the answer was {}",
-            said(&reply)
-        ),
-    )?;
-    bring(world, &m1, Phase::Ended).await?;
-    expect(
-        world,
-        state(world, &m1) == Some(S::Finished),
-        "the started message to finish",
-    )?;
-});
+case!(
+    gap_cancel_of_a_started_message_answers_its_receipt,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Running).await?;
+        let reply = cancel(world, 0, &m1).await?;
+        expect(
+            world,
+            receipt(&reply) == Some(MessageState::Started),
+            &format!(
+                "the cancel of a started message to be answered with its receipt (started); the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+        expect(
+            world,
+            state(world, &m1) == Some(S::Finished),
+            "the started message to finish",
+        )?;
+    }
+);
 
 // A message for a sleeping computer starts it at most three times; then it is
 // held for `computer-needs-attention`.
-case!(gap_wake_is_tried_three_times_then_asks_for_attention, old = false, |world| {
-    launch_done(world).await?;
-    world.step(Step::Sleep).await?;
-    let m1 = send(world, 0, false).await?;
-    for wake in 1..=3 {
+case!(
+    gap_wake_is_tried_three_times_then_asks_for_attention,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        world.step(Step::Sleep).await?;
+        let m1 = send(world, 0, false).await?;
+        for wake in 1..=3 {
+            world.step(Step::Drain(0)).await?;
+            expect(
+                world,
+                machine(world) == Machine::Waking && world.last.wakes == wake,
+                &format!(
+                    "wake {wake} for M1; the computer is {:?} after {} wake(s)",
+                    machine(world),
+                    world.last.wakes
+                ),
+            )?;
+            world.step(Step::WakeDone { ok: false }).await?;
+            world.step(Step::Tick(1_260_000)).await?;
+        }
         world.step(Step::Drain(0)).await?;
         expect(
             world,
-            machine(world) == Machine::Waking && world.last.wakes == wake,
+            machine(world) == Machine::Asleep
+                && world.last.wakes == 3
+                && world.last.messages[&m1].held.as_deref() == Some("computer-needs-attention"),
             &format!(
-                "wake {wake} for M1; the computer is {:?} after {} wake(s)",
-                machine(world),
-                world.last.wakes
+                "no fourth wake and M1 held for computer-needs-attention; {} wake(s), held for {:?}",
+                world.last.wakes, world.last.messages[&m1].held
             ),
         )?;
-        world.step(Step::WakeDone { ok: false }).await?;
-        world.step(Step::Tick(1_260_000)).await?;
     }
-    world.step(Step::Drain(0)).await?;
-    expect(
-        world,
-        machine(world) == Machine::Asleep
-            && world.last.wakes == 3
-            && world.last.messages[&m1].held.as_deref() == Some("computer-needs-attention"),
-        &format!(
-            "no fourth wake and M1 held for computer-needs-attention; {} wake(s), held for {:?}",
-            world.last.wakes,
-            world.last.messages[&m1].held
-        ),
-    )?;
-});
+);
 
 // The id alone identifies a message: a repeat with other bytes is answered
 // with the stored receipt and changes nothing.
-case!(gap_same_id_with_other_bytes_answers_the_stored_receipt, old = false, |world| {
-    launch_done(world).await?;
-    let m1 = send(world, 0, false).await?;
-    let mut submit = frozen(world, 0, &m1);
-    submit.content.text.push_str(" (other bytes)");
-    world.requests.push(Packet::Submit {
-        client: 0,
-        submit,
-        shape: 0,
-    });
-    let reply = deliver(world).await?;
-    expect(
-        world,
-        receipt(&reply).is_some(),
-        &format!(
-            "a repeat of the id with other bytes to be answered with the stored receipt; the answer was {}",
-            said(&reply)
-        ),
-    )?;
-    bring(world, &m1, Phase::Ended).await?;
-});
+case!(
+    gap_same_id_with_other_bytes_answers_the_stored_receipt,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        let mut submit = frozen(world, 0, &m1);
+        submit.content.text.push_str(" (other bytes)");
+        world.requests.push(Packet::Submit {
+            client: 0,
+            submit,
+            shape: 0,
+        });
+        let reply = deliver(world).await?;
+        expect(
+            world,
+            receipt(&reply).is_some(),
+            &format!(
+                "a repeat of the id with other bytes to be answered with the stored receipt; the answer was {}",
+                said(&reply)
+            ),
+        )?;
+        bring(world, &m1, Phase::Ended).await?;
+    }
+);
 
 // Every act can be repeated: one that no longer applies answers the current
 // receipt; only an id the server never saw is refused, as message-changed.
-case!(gap_an_act_that_no_longer_applies_answers_the_current_receipt, old = false, |world| {
-    launch_done(world).await?;
-    let m1 = send(world, 0, false).await?;
-    bring(world, &m1, Phase::Ended).await?;
-    for (verb, name) in [(0, "Retry"), (1, "Dismiss"), (2, "Move"), (3, "Edit")] {
-        let reply = press(world, 0, &m1, verb).await?;
+case!(
+    gap_an_act_that_no_longer_applies_answers_the_current_receipt,
+    old = false,
+    |world| {
+        launch_done(world).await?;
+        let m1 = send(world, 0, false).await?;
+        bring(world, &m1, Phase::Ended).await?;
+        for (verb, name) in [(0, "Retry"), (1, "Dismiss"), (2, "Move"), (3, "Edit")] {
+            let reply = press(world, 0, &m1, verb).await?;
+            expect(
+                world,
+                receipt(&reply) == Some(MessageState::Finished),
+                &format!(
+                    "{name} of a finished message to be answered with its receipt; the answer was {}",
+                    said(&reply)
+                ),
+            )?;
+        }
+        let reply = press(world, 0, "never-sent", 0).await?;
         expect(
             world,
-            receipt(&reply) == Some(MessageState::Finished),
+            matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::MessageChanged),
             &format!(
-                "{name} of a finished message to be answered with its receipt; the answer was {}",
+                "Retry of an id the server never saw to be refused as message-changed; the answer was {}",
                 said(&reply)
             ),
         )?;
     }
-    let reply = press(world, 0, "never-sent", 0).await?;
-    expect(
-        world,
-        matches!(&reply, Reply::Refused(refusal) if refusal.reason == RefusalReason::MessageChanged),
-        &format!(
-            "Retry of an id the server never saw to be refused as message-changed; the answer was {}",
-            said(&reply)
-        ),
-    )?;
-});
+);

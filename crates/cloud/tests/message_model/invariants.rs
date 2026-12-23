@@ -491,16 +491,18 @@ pub(super) async fn at_rest(world: &World<'_>) -> Result<(), String> {
                     ));
                 }
                 let named = server::read(control, ids, None, std::slice::from_ref(id)).await?;
-                if !named
-                    .iter()
-                    .any(|record| &record.message_id == id && record.state == MessageState::Cancelled)
-                {
+                if !named.iter().any(|record| {
+                    &record.message_id == id && record.state == MessageState::Cancelled
+                }) {
                     return Err(format!(
                         "cancel: the tombstone of {id} is not in a read that names it"
                     ));
                 }
             } else if known.cancelled
-                && snapshot.messages.get(id).is_some_and(|seen| seen.state == S::Cancelled)
+                && snapshot
+                    .messages
+                    .get(id)
+                    .is_some_and(|seen| seen.state == S::Cancelled)
                 && !has(&changes)
             {
                 return Err(format!(

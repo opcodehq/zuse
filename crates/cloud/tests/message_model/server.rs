@@ -203,13 +203,19 @@ pub(super) fn kind(opened: &Value) -> (String, Option<String>) {
 }
 
 /// How a command stands in the computer's mailbox.
-pub(super) async fn command_state(control: &RuntimeControl, ids: &db::Ids, command: &str) -> Option<String> {
-    sqlx::query_scalar("SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
-        .bind(&ids.workspace)
-        .bind(command)
-        .fetch_optional(&control.pool)
-        .await
-        .unwrap()
+pub(super) async fn command_state(
+    control: &RuntimeControl,
+    ids: &db::Ids,
+    command: &str,
+) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2",
+    )
+    .bind(&ids.workspace)
+    .bind(command)
+    .fetch_optional(&control.pool)
+    .await
+    .unwrap()
 }
 
 /// The contract's records read. `since` and `ids` are the plan's; today only
