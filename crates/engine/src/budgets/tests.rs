@@ -96,7 +96,11 @@ impl Fixture {
         core.budgets.set_meter(Arc::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
             let rows = lock(&rows).clone();
-            Box::pin(async move { Ok(rows) })
+            Box::pin(async move {
+                // Reading the logs takes a moment, so callers overlap.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(rows)
+            })
         }));
         let fixture = Self {
             core,
@@ -114,7 +118,7 @@ impl Fixture {
             .create_chat(
                 id,
                 None,
-                None,
+                Some(&self.core.device_id),
                 Some(ChatConfig {
                     plan: false,
                     harness: HarnessId::Mock,
@@ -371,6 +375,7 @@ async fn turns_racing_the_limit_are_all_measured_against_it() {
     f.spend(CHAT, 9 * DOLLAR);
     assert!(f.core.budgets.refusal(CHAT).await.is_none());
     f.spend(CHAT, DOLLAR);
+    let before = f.measured.load(Ordering::SeqCst);
     let asked: Vec<_> = (0..32)
         .map(|_| {
             let budgets = f.core.budgets.clone();
@@ -381,7 +386,7 @@ async fn turns_racing_the_limit_are_all_measured_against_it() {
         assert!(refusal.await.unwrap().is_some());
     }
     assert!(
-        f.measured.load(Ordering::SeqCst) < 32,
+        f.measured.load(Ordering::SeqCst) - before < 16,
         "callers share a measurement"
     );
     for n in 0..8 {
