@@ -24,6 +24,8 @@ mod legacy;
 mod policy;
 mod record;
 #[cfg(test)]
+mod cycle_tests;
+#[cfg(test)]
 mod replay_tests;
 mod rollout;
 mod shadow;

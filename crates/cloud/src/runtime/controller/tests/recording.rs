@@ -539,7 +539,7 @@ impl Lab {
             .task_command_wake_tx(&mut tx, &row, "user-bob", key, clock())
             .await
             .unwrap();
-        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,updated_at) VALUES('ws-bob',$1,'queued',$2)")
+        sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,state,created_at,updated_at) VALUES('ws-bob',$1,'queued',$2,$2)")
             .bind(key).bind(clock()).execute(&mut *tx).await.unwrap();
         sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=$1,revision=revision+1")
             .bind(clock())
