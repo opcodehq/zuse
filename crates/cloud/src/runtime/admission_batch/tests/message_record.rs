@@ -1824,6 +1824,92 @@ async fn a_turn_whose_start_the_server_never_took_runs_again_by_itself() {
     f.close().await;
 }
 
+/// The computer's word that it gave a turn up unlaunched may reach the server
+/// only after the turn's lease ended. The end of a lease ends no attempt: the
+/// command waits for that computer's answer, which is still taken. So the
+/// message runs again by itself, once, whichever comes first, and the same
+/// receipt sent again changes nothing.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_lost_unlaunched_receipt_that_comes_after_the_lease_ended_still_runs_the_message_again_once()
+ {
+    let f = idle().await;
+    restarted(&f, 1, true).await;
+    let mut now = f.now;
+    for expiry_first in [true, false] {
+        now += 100;
+        let command = format!("run:{expiry_first}");
+        let message = format!("m:{command}");
+        let next = format!("{message}:2");
+        send(&f, run(&command, &[]), now).await.unwrap();
+        let leased = lease(&f, now).await;
+        assert_eq!(leased.len(), 1, "{expiry_first}");
+        let ended = leased[0].lease_deadline;
+        let receipt = zuse_protocol::cloud_commands::RuntimeAcknowledgment {
+            command_id: command.clone(),
+            lease_token: leased[0].lease_token.clone(),
+            fingerprint: leased[0].command.fingerprint.clone(),
+            state: zuse_protocol::cloud_commands::AcknowledgmentState::OutcomeUnknown,
+            category: Some("runtime-process-lost-before-terminal-ack".into()),
+            result_iv: None,
+            result_ciphertext: None,
+        };
+        let delivery = |f: &Fixture| {
+            let pool = f.application.clone();
+            let command = command.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT state FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
+                    .bind(WS).bind(command).fetch_one(&pool).await.unwrap()
+            }
+        };
+        if expiry_first {
+            // The lease ends unanswered: nothing is over, nothing runs again.
+            assert!(asked(&f, ended + 1).await.unwrap().is_empty());
+            assert_eq!(delivery(&f).await, "lease-expired-awaiting-fence");
+            let waits = attempt(&f, &command).await;
+            assert_eq!(waits["state"], "queued");
+            assert_eq!(record(&f, &message).await.attempt, 1);
+            f.control
+                .command_ack(WS, "runtime-fixture", &receipt, ended + 2)
+                .await
+                .unwrap();
+        } else {
+            f.control
+                .command_ack(WS, "runtime-fixture", &receipt, now + 1)
+                .await
+                .unwrap();
+        }
+        let left = attempt(&f, &command).await;
+        assert_eq!(
+            (&left["state"], &left["error_code"]),
+            (&json!("outcome-unknown"), &json!("runtime-process-lost"))
+        );
+        let again = record(&f, &message).await;
+        assert_eq!(
+            (again.state, again.attempt),
+            (w::MessageState::Accepted, 2),
+            "{expiry_first}"
+        );
+        assert!(!again.notice_open && !again.can_retry, "{expiry_first}");
+        // Its next attempt is leased after the first one's lease has ended,
+        // and the first one's receipt comes once more.
+        drain(&f, ended + 3).await;
+        execute(&f.control, &next, &[E::Starting], ended + 4).await;
+        f.control
+            .command_ack(WS, "runtime-fixture", &receipt, ended + 5)
+            .await
+            .unwrap();
+        assert_eq!(record(&f, &message).await.attempt, 2, "{expiry_first}");
+        assert_eq!(attempt(&f, &next).await["state"], "starting");
+        says(&f, &next, 2, E::Completed, None, None, ended + 6)
+            .await
+            .unwrap();
+        assert_eq!(record(&f, &message).await.attempt, 2, "{expiry_first}");
+        now = ended + 10;
+    }
+    f.close().await;
+}
+
 /// What must not run again by itself, though it had done nothing yet: a
 /// message whose agent failed, one a person stopped, and one that had acted
 /// (flow 18).
