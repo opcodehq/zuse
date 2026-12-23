@@ -172,6 +172,12 @@ pub struct Observed {
     /// When somebody asked for it, until it serves them. Such a wish ends by
     /// being met or given up, never as idle time.
     pub wished_at: Option<Millis>,
+    /// Whoever asked up to this time had their chance: the computer served
+    /// and was put to sleep because nothing held it any more. A message that
+    /// no runtime ever takes must not wake it a second time.
+    pub answered: Option<Millis>,
+    /// Since when we see that the runtime renews nothing.
+    pub silent_since: Option<Millis>,
     #[serde(skip)]
     pub in_progress: Option<InProgress>,
     #[serde(skip)]

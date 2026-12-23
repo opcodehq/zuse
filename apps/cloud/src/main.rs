@@ -1584,19 +1584,26 @@ async fn main() -> Result<()> {
                 })),
                 _ => None,
             };
+            use zuse_cloud::runtime::supervised;
             // Compares the one controller per computer with this worker's own
             // decisions, for computers put in shadow mode. Changes no computer.
-            let controller_task =
-                (!once).then(|| tokio::spawn(runtime.computer_controller().run_shadow(now_ms)));
+            let controller_task = (!once).then(|| {
+                let runtime = runtime.clone();
+                tokio::spawn(supervised("computer-rollout", move || {
+                    runtime.computer_controller().run_shadow(now_ms)
+                }))
+            });
             // Runs the computers that are in controller mode. Every round of
             // the loop below may have been woken for one of them.
             let controller_kick = Arc::new(tokio::sync::Notify::new());
             let takeover_task = (!once).then(|| {
-                tokio::spawn(runtime.clone().run_controller(
-                    registry.clone(),
-                    controller_kick.clone(),
-                    now_ms,
-                ))
+                let (runtime, registry) = (runtime.clone(), registry.clone());
+                let kick = controller_kick.clone();
+                tokio::spawn(supervised("computer-controller", move || {
+                    runtime
+                        .clone()
+                        .run_controller(registry.clone(), kick.clone(), now_ms)
+                }))
             });
             // Provider running limits (E2B: one hour) must not pause a busy computer.
             let keep_running_task = if once {

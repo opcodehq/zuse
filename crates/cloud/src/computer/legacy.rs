@@ -59,6 +59,23 @@ pub(super) struct Rows {
     pub launch_at: Option<Millis>,
     pub swapping: Option<String>,
 }
+impl Reading {
+    /// Forgets the wishes that had their chance. Not while something that was
+    /// asked for is under way: that wish ends by being met or given up.
+    pub fn without_answered(&mut self, answered: Option<Millis>) {
+        let o = &mut self.record.observed;
+        let resting = matches!(
+            self.doing,
+            Doing::Nothing | Doing::Sleeping | Doing::Updating
+        );
+        if let (true, Some(wished), Some(answered)) = (resting, o.wished_at, answered) {
+            o.wished_at = self
+                .asked_at
+                .filter(|asked| *asked > answered)
+                .map(|asked| wished.max(answered + 1).min(asked));
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(super) struct Reading {
     pub record: Record,
@@ -70,6 +87,8 @@ pub(super) struct Reading {
     pub wake_after: bool,
     /// When somebody last asked for this computer.
     pub asked_at: Option<Millis>,
+    /// The older code put it to sleep by itself, after everybody who asked.
+    pub slept_after: Option<Millis>,
     /// The provider took the call of the operation in progress.
     pub effect_accepted: bool,
     /// The call was made, and what came of it is not known.
@@ -92,6 +111,7 @@ fn automatic(command: &str) -> bool {
         "backstop:",
         "reconcile:",
         "resume-failed:",
+        "repair-timeout:",
         "stale:",
     ]
     .iter()
@@ -158,6 +178,14 @@ impl Rows {
             reference: self.reference(),
             wake_after: self.config()["rustWakeAfterPause"].is_object(),
             asked_at: self.asked_at(),
+            slept_after: self.asked_at().filter(|asked| {
+                self.operation["action"] == "pause"
+                    && self.operation["phase"] == "paused"
+                    && automatic(self.operation["command_id"].as_str().unwrap_or(""))
+                    && self.operation["created_at"]
+                        .as_i64()
+                        .is_some_and(|at| *asked <= at)
+            }),
             effect_accepted: self.effect() == Some("accepted"),
             effect_lost: self.effect().is_some_and(|state| state != "accepted"),
             first_start: !self.operation_active(),
@@ -292,7 +320,7 @@ impl Rows {
             Some("paused") => Presence::Asleep,
             _ => Presence::Awake,
         };
-        let awake_until = match holds(&self.work(), &Limits::with_idle(idle_ms), now) {
+        let awake_until = match holds(&self.work(idle_ms, now), &Limits::with_idle(idle_ms), now) {
             Hold::Until(until, _) => until,
             Hold::None => now,
         };
@@ -326,18 +354,28 @@ impl Rows {
             .then(|| self.operation["updated_at"].as_i64())
             .flatten()
     }
-    fn work(&self) -> Work {
+    fn work(&self, idle_ms: Millis, now: Millis) -> Work {
         let at = |value: &Value| value.as_i64();
         let background = &self.config()["rustBackgroundWork"];
+        // A turn that waited asleep for its answer begins anew with the wake.
+        let turn = at(&self.commands["workingFrom"])
+            .zip(at(&self.commands["workingAt"]))
+            .map(|(started, progress)| Span {
+                started: self.woke_at().map_or(started, |woke| started.max(woke)),
+                progress,
+            });
+        // Every heartbeat of a turn also counts as activity of its computer.
+        // Past the turn's maximum only what somebody else did counts.
+        let too_long =
+            turn.is_some_and(|turn| now - turn.started >= Limits::with_idle(idle_ms).turn_max);
         Work {
             last_activity: at(&self.workspace["last_activity_at"])
+                .filter(|_| !too_long)
                 .max(at(&self.commands["lastAt"]))
                 .max(self.launch_at)
                 .max(self.woke_at())
                 .unwrap_or(0),
-            turn: at(&self.commands["workingFrom"])
-                .zip(at(&self.commands["workingAt"]))
-                .map(|(started, progress)| Span { started, progress }),
+            turn,
             background: (at(&background["tasks"]).unwrap_or(0) > 0).then(|| Span {
                 started: at(&background["since"]).unwrap_or(0),
                 progress: at(&background["progressAt"]).unwrap_or(0),

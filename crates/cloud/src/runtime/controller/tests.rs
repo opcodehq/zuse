@@ -875,6 +875,65 @@ async fn a_computer_that_cannot_be_read_or_decided_on_is_overdue() {
     w.close().await;
 }
 
+/// A panic ends a task, not the controller; stopping it stops the task too.
+#[tokio::test(start_paused = true)]
+async fn a_controller_task_that_panics_is_started_again() {
+    static STARTS: AtomicUsize = AtomicUsize::new(0);
+    let task = tokio::spawn(supervised("test", || async {
+        if STARTS.fetch_add(1, SeqCst) < 3 {
+            panic!("over one computer");
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            STARTS.fetch_add(100, SeqCst);
+        }
+    }));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let starts = STARTS.load(SeqCst);
+    assert!(starts % 100 == 4 && starts > 100, "{starts}");
+    task.abort();
+    let _ = task.await;
+    let stopped = STARTS.load(SeqCst);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(STARTS.load(SeqCst), stopped);
+}
+
+/// A rebuild that waits for a person may leave its machine running.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_held_computer_whose_machine_runs_is_reported() {
+    let w = World::new(3 * HOUR).await;
+    w.run("CREATE TABLE IF NOT EXISTS zuse_rust_operator_alerts(kind text,subject text,summary text,details jsonb,first_seen_at bigint,last_seen_at bigint,occurrences int DEFAULT 1,resolved_at bigint,PRIMARY KEY(kind,subject)); UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustRecreation\":{\"operationId\":\"r\",\"phase\":\"attention-required\"}}'").await;
+    w.mode(Mode::Controller).await;
+    w.turns().await;
+    assert_eq!(w.asked(), (0, 0));
+    let open = async |now: i64| -> Vec<String> {
+        w.runtime
+            .watch_controlled(&w.controller, now)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT kind FROM zuse_rust_operator_alerts WHERE resolved_at IS NULL ORDER BY kind",
+        )
+        .fetch_all(&w.pool)
+        .await
+        .unwrap()
+    };
+    let now = clock();
+    assert_eq!(open(now).await, Vec::<String>::new());
+    w.run("UPDATE zuse_rust_computers SET due_at=0").await;
+    assert_eq!(
+        open(now + HOUR + 60_000).await,
+        [
+            "computer-controller:left-running",
+            "computer-controller:overdue"
+        ]
+    );
+    w.run("DELETE FROM zuse_rust_computers").await;
+    assert_eq!(open(now + HOUR + 60_000).await, Vec::<String>::new());
+    w.close().await;
+}
+
 /// Whoever starts an operation on a computer has to leave a controlled one
 /// alone, or only carry out a wish or a step of the controller. A new file
 /// that starts one fails here until somebody has looked at that.

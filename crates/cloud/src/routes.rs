@@ -1093,10 +1093,16 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 }
 async fn ready(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     state.store.ready().await?;
+    let mut answer = json!({"status":"ready","mode":mode(&state)});
     if let Some(runtime) = &state.runtime {
         runtime.ready().await?;
+        // Says so, and stays ready: a worker's fault must not stop the API.
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Ok(overdue @ 1..) = runtime.computers_overdue(now).await {
+            answer["computersOverdue"] = overdue.into();
+        }
     }
-    Ok(Json(json!({"status":"ready","mode":mode(&state)})))
+    Ok(Json(answer))
 }
 fn mode(state: &AppState) -> &'static str {
     if state.runtime.is_some() {

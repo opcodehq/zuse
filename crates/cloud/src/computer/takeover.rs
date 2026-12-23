@@ -96,6 +96,12 @@ pub(super) fn decide(reading: &mut Reading, epoch: i64, now: Millis) -> (Decisio
         decision = step(&record.desired, &record.observed, now);
     }
     let hand = plan(reading, &decision);
+    if matches!(hand, Hand::Sleep(_))
+        && !wanted_awake(reading, now)
+        && reading.record.desired.presence == Presence::Awake
+    {
+        reading.record.observed.answered = reading.asked_at;
+    }
     if let Some(step) = &decision.step {
         // A step that nobody can start is not in progress.
         if hand != Hand::Rest || matches!(step, Step::GiveUp { .. }) {
@@ -109,6 +115,10 @@ pub(super) fn decide(reading: &mut Reading, epoch: i64, now: Millis) -> (Decisio
     (decision, hand)
 }
 
+fn wanted_awake(reading: &Reading, now: Millis) -> bool {
+    let record = &reading.record;
+    record.observed.wanted_awake(&record.desired, now)
+}
 fn plan(reading: &Reading, decision: &Decision) -> Hand {
     let would = meaning(decision);
     let failed = match decision.because {
@@ -183,7 +193,27 @@ fn failure_seen(reading: &Reading) -> bool {
 pub(super) fn remembered(reading: &mut Reading, wanted: Presence, before: &Observed, now: Millis) {
     let asked_at = reading.asked_at;
     let presence = reading.record.desired.presence;
+    // The first look after a takeover: whom the older code slept it on is not
+    // asking any more.
+    let answered = match before.machine {
+        None => reading.slept_after,
+        Some(_) => before.answered,
+    };
+    reading.without_answered(answered);
     let o = &mut reading.record.observed;
+    o.answered = answered;
+    o.silent_since = match o.runtime.as_ref().map(|seen| &seen.value) {
+        Some(Runtime::Unreachable) => before.silent_since.or(Some(now)),
+        _ => None,
+    };
+    if o.silent_since
+        .is_some_and(|since| now - since >= deadlines::RUNTIME_LOST)
+    {
+        o.runtime = Some(Seen {
+            value: Runtime::NotStarted,
+            at: now,
+        });
+    }
     o.unmet_since = before.unmet_since;
     // The first look after a takeover: what the older code gave up on stays
     // given up, with a reason that is still in the rows.
@@ -216,7 +246,10 @@ impl Controller {
         let Some(claimed) = self.claim(Mode::Controller, now).await? else {
             return Ok(None);
         };
-        let Some((rows, revision)) = self.rows(&claimed.computer, now).await? else {
+        let rows = self.rows(&claimed.computer, now).await.inspect_err(|error| {
+            tracing::error!(computer = %claimed.computer.0, code = error.code, "Computer not read; trying again");
+        })?;
+        let Some((rows, revision)) = rows else {
             self.forget(&claimed.computer.0).await?;
             return Ok(None);
         };
@@ -272,8 +305,8 @@ impl Controller {
     }
     /// Keeps the lease while a provider or guest call runs.
     pub(crate) async fn renew(&self, turn: &Turn, now: Millis) -> Result<bool, ApiError> {
-        Ok(sqlx::query("UPDATE zuse_rust_computers SET lease_expires_at=$4 WHERE workspace_id=$1 AND lease_token=$2 AND epoch=$3")
-            .bind(turn.computer()).bind(turn.token()).bind(turn.epoch()).bind(now + deadlines::LEASE)
+        Ok(sqlx::query("UPDATE zuse_rust_computers SET lease_expires_at=$4,updated_at=GREATEST(updated_at+1,$5) WHERE workspace_id=$1 AND lease_token=$2 AND epoch=$3")
+            .bind(turn.computer()).bind(turn.token()).bind(turn.epoch()).bind(now + deadlines::LEASE).bind(now)
             .execute(&self.pool).await?.rows_affected() == 1)
     }
     /// Stores what came of the turn and gives the computer back. `false`:
@@ -286,8 +319,14 @@ impl Controller {
     ) -> Result<bool, ApiError> {
         let due = match outcome {
             Outcome::Void => {
-                return Ok(sqlx::query("UPDATE zuse_rust_computers SET due_at=$4,lease_token=NULL,lease_expires_at=NULL WHERE workspace_id=$1 AND lease_token=$2 AND epoch=$3")
-                    .bind(turn.computer()).bind(turn.token()).bind(turn.epoch()).bind(now + 1_000)
+                // The rest of the lease is the wait: a computer whose rows
+                // changed is claimed before it is due. It stays due since
+                // now, so one that never gets a decision is `overdue`.
+                return Ok(sqlx::query("UPDATE zuse_rust_computers SET due_at=LEAST(due_at,$4),lease_expires_at=$5 WHERE workspace_id=$1 AND lease_token=$2 AND epoch=$3")
+                    .bind(turn.computer()).bind(turn.token()).bind(turn.epoch()).bind(now)
+                    // Losing a race is over in a moment; a missing marker
+                    // waits for the rollout.
+                    .bind(now + if turn.marked { 250 } else { 1_000 })
                     .execute(&self.pool).await?.rows_affected() == 1);
             }
             Outcome::Moved => now,
@@ -325,10 +364,19 @@ impl Controller {
             .execute(&self.pool).await?.rows_affected() == 1;
         Ok(saved)
     }
+    /// Computers whose machine runs an hour after it should have slept: held
+    /// for a person, or a sleep that does not happen. The controller's own
+    /// computers are not in the older code's warning.
+    pub async fn left_running(&self, now: Millis) -> Result<Vec<String>, ApiError> {
+        Ok(sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_computers WHERE mode='controller' AND machine_state IN ('starting','running','standby') AND awake_until<$1 ORDER BY workspace_id LIMIT 100")
+            .bind(now - deadlines::LEFT_RUNNING).fetch_all(&self.pool).await?)
+    }
     /// Computers in `controller` mode that nobody decided on for `late`: the
-    /// older code's safety nets do not see them, so this has to be loud.
+    /// older code's safety nets do not see them, so this has to be loud. A
+    /// lease says nothing here: whoever claims a computer and fails renews it.
+    /// Only a decision and a call that is still running move `updated_at`.
     pub async fn overdue(&self, late: Millis, now: Millis) -> Result<i64, ApiError> {
-        Ok(sqlx::query_scalar("SELECT count(*) FROM zuse_rust_computers WHERE mode='controller' AND due_at<$1 AND (lease_expires_at IS NULL OR lease_expires_at<$1)")
+        Ok(sqlx::query_scalar("SELECT count(*) FROM zuse_rust_computers WHERE mode='controller' AND due_at<$1 AND updated_at<$1")
             .bind(now - late).fetch_one(&self.pool).await?)
     }
 }

@@ -92,7 +92,8 @@ impl Controller {
             self.forget(&claimed.computer.0).await?;
             return Ok(None);
         };
-        let reading = rows.read(self.idle_ms, now);
+        let mut reading = rows.read(self.idle_ms, now);
+        reading.without_answered(reading.slept_after);
         let decision = step(&reading.record.desired, &reading.record.observed, now);
         self.keep(&claimed, &reading, &decision, revision, now)
             .await?;

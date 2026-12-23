@@ -30,6 +30,7 @@ pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 mod computer_updates;
 mod controller;
+pub use controller::supervised;
 pub mod creation;
 pub mod deletion;
 mod drive_cleanup;

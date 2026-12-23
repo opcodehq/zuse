@@ -18,13 +18,13 @@ use crate::error::ApiError;
 use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
 
 mod cause;
+#[cfg(test)]
+mod cycle_tests;
 mod deadlines;
 mod holds;
 mod legacy;
 mod policy;
 mod record;
-#[cfg(test)]
-mod cycle_tests;
 #[cfg(test)]
 mod replay_tests;
 mod rollout;
@@ -386,7 +386,10 @@ impl Controller {
         let Some(row) = row else { return Ok(None) };
         let ComputerView {
             desired, observed, ..
-        } = read(&row)?;
+        } = read(&row).inspect_err(|error| {
+            let computer: String = row.try_get("workspace_id").unwrap_or_default();
+            tracing::error!(computer, code = error.code, "Computer record not read");
+        })?;
         Ok(Some(Claimed {
             computer: ComputerId(row.try_get("workspace_id")?),
             epoch: row.try_get("epoch")?,

@@ -32,6 +32,8 @@ const SWITCH_EVERY: Duration = Duration::from_secs(5);
 const OVERDUE_EVERY_MS: i64 = 60_000;
 /// A computer in controller mode this long past its due time is an error.
 const LATE_MS: i64 = 5 * 60_000;
+/// Before a task that ended by itself is started again.
+const RESTART_AFTER: Duration = Duration::from_secs(1);
 /// Between two looks at a call whose outcome is unknown.
 const UNKNOWN_LOOK_MS: i64 = 5_000;
 /// Backing up an archived computer that may not be backed up here: not a
@@ -72,6 +74,22 @@ fn overtaken(code: &str) -> bool {
     )
 }
 
+/// Runs a task that must not end, and starts it again when it does: a panic
+/// over one computer must not leave the others without a controller. Dropping
+/// this stops the task.
+pub async fn supervised<F>(name: &'static str, start: impl Fn() -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    loop {
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(start());
+        let ended = task.join_next().await;
+        tracing::error!(name, ?ended, "A controller task ended; starting it again");
+        tokio::time::sleep(RESTART_AFTER).await;
+    }
+}
+
 impl RuntimeControl {
     /// Runs the computers in `controller` mode until the worker stops.
     pub async fn run_controller(
@@ -84,29 +102,15 @@ impl RuntimeControl {
         let (on, switched) = tokio::sync::watch::channel(false);
         for _ in 0..WORKERS {
             let (runtime, registry, kick) = (self.clone(), registry.clone(), kick.clone());
-            let mut switched = switched.clone();
-            workers.spawn(async move {
-                let controller = runtime.computer_controller();
-                loop {
-                    if switched.wait_for(|on| *on).await.is_err() {
-                        return;
-                    }
-                    match runtime
-                        .controller_once(&controller, &*registry, clock)
-                        .await
-                    {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(error) => {
-                            tracing::warn!(code = error.code, "Computer controller deferred");
-                        }
-                    }
-                    tokio::select! {
-                        () = kick.notified() => {}
-                        () = tokio::time::sleep(LOOK) => {}
-                    }
-                }
-            });
+            let switched = switched.clone();
+            workers.spawn(supervised("computer-controller-worker", move || {
+                runtime.clone().controller_worker(
+                    registry.clone(),
+                    kick.clone(),
+                    switched.clone(),
+                    clock,
+                )
+            }));
         }
         let controller = self.computer_controller();
         let mut overdue_at = clock() + OVERDUE_EVERY_MS;
@@ -122,16 +126,80 @@ impl RuntimeControl {
                 continue;
             }
             overdue_at = clock() + OVERDUE_EVERY_MS;
-            match controller.overdue(LATE_MS, clock()).await {
-                Ok(0) => {}
-                Ok(computers) => {
-                    tracing::error!(computers, "Computers in controller mode are not looked at");
-                }
-                Err(error) => {
-                    tracing::debug!(code = error.code, "Overdue computers not counted");
-                }
+            if let Err(error) = self.watch_controlled(&controller, clock()).await {
+                tracing::warn!(code = error.code, "Controlled computers not watched");
             }
         }
+    }
+
+    async fn controller_worker(
+        self: Arc<Self>,
+        registry: Arc<Registry>,
+        kick: Arc<tokio::sync::Notify>,
+        mut switched: tokio::sync::watch::Receiver<bool>,
+        clock: fn() -> i64,
+    ) {
+        let controller = self.computer_controller();
+        loop {
+            if switched.wait_for(|on| *on).await.is_err() {
+                return;
+            }
+            match self.controller_once(&controller, &*registry, clock).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(code = error.code, "Computer controller deferred");
+                }
+            }
+            tokio::select! {
+                () = kick.notified() => {}
+                () = tokio::time::sleep(LOOK) => {}
+            }
+        }
+    }
+
+    /// Reports what the older code's safety nets no longer see: computers
+    /// nobody decides on, and machines that run though they should sleep.
+    pub(super) async fn watch_controlled(
+        &self,
+        controller: &Controller,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        let overdue = controller.overdue(LATE_MS, now).await?;
+        let running = controller.left_running(now).await?;
+        for (kind, found, summary, details) in [
+            (
+                "computer-controller:overdue",
+                overdue > 0,
+                "Computers in controller mode are not looked at",
+                serde_json::json!({ "computers": overdue }),
+            ),
+            (
+                "computer-controller:left-running",
+                !running.is_empty(),
+                "Machines still run an hour after they should have slept",
+                serde_json::json!({ "computers": running }),
+            ),
+        ] {
+            if found {
+                tracing::error!(kind, %details, summary);
+                self.record_alert(kind, "computers", summary, details, now)
+                    .await?;
+            } else {
+                sqlx::query("UPDATE zuse_rust_operator_alerts SET resolved_at=$2 WHERE kind=$1 AND resolved_at IS NULL")
+                    .bind(kind).bind(now).execute(&self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+    /// Controlled computers nobody decides on, for the readiness answer: it
+    /// also tells when no worker is left to raise the alarm.
+    pub async fn computers_overdue(&self, now: i64) -> Result<i64, ApiError> {
+        let controller = self.computer_controller();
+        if !controller_on(&controller).await? {
+            return Ok(0);
+        }
+        controller.overdue(LATE_MS, now).await
     }
 
     /// One turn for one computer that is due. `false`: none is.

@@ -21,6 +21,11 @@ pub(super) const EFFECT_SETTLE: Millis = 90 * SECOND;
 pub(super) const MACHINE_FRESH: Millis = MINUTE;
 /// A serving runtime that said nothing for this long is looked at.
 pub(super) const RUNTIME_SILENT: Millis = 3 * MINUTE;
+/// A runtime whose credential ran out, and which still says nothing after we
+/// have watched for this long, is not running any more. Counted from our own
+/// first look, so that after an outage of ours every runtime has the time to
+/// come back.
+pub(super) const RUNTIME_LOST: Millis = 3 * MINUTE;
 /// From wanting a computer awake to a runtime that serves, all steps and
 /// retries included.
 pub(super) const AWAKE_WITHIN: Millis = 10 * MINUTE;
@@ -41,6 +46,8 @@ pub(super) const AWAKE_RECHECK: Millis = 10 * MINUTE;
 pub(super) const REST_RECHECK: Millis = 24 * HOUR;
 /// How long a new wish to be awake holds before activity facts take over.
 pub(super) const AWAKE_GRACE: Millis = HOUR;
+/// A machine that still runs this long after it should sleep is reported.
+pub(super) const LEFT_RUNNING: Millis = HOUR;
 /// Local health proof after a swap.
 pub(super) const PROOF_WITHIN: Millis = MINUTE;
 
