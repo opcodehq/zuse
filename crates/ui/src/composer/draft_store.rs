@@ -131,11 +131,15 @@ impl DraftTake {
     }
 
     /// A message out of the prompt it was sent as: the context items ahead of
-    /// its text are items again. `source` names the message, so one handed
+    /// its text and the review comments after it are themselves again. `source` names the message, so one handed
     /// back twice is staged once.
     pub(crate) fn from_prompt(prompt: &str, files: Vec<StagedAttachment>, source: &str) -> Self {
         let mut take = Self::detached(prompt.to_owned(), files);
         take.unfold(source);
+        if let Some((text, comments)) = crate::comments::extract_comments(&take.text) {
+            take.text = text;
+            take.comments = comments;
+        }
         take
     }
 

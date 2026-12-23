@@ -57,14 +57,10 @@ fn row(record: &MessageRecord) -> QueuedMessage {
     }
 }
 
-/// What the queue's header says while the server holds the first waiting
-/// message for a reason its rows can't show.
+/// What the queue's header says while its first message waits for the
+/// computer. A hold a person must act on has its own notice.
 fn hold_wording(reason: &str) -> Option<&'static str> {
-    Some(match reason {
-        held::PLAN_OR_CREDITS_NEEDED => "Waiting: this workspace needs a paid plan",
-        held::COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
-        _ => return None,
-    })
+    (reason == held::COMPUTER_ASLEEP).then_some("Waiting: sends when the computer wakes")
 }
 
 impl Composer {

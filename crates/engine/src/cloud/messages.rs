@@ -4,7 +4,7 @@
 //! ```text
 //! SubmitMessage ─▶ POST …/conversations/{session}/messages            ─▶ receipt | refusal
 //! ActOnMessage  ─▶ POST …/conversations/{session}/messages/{id}/act   ─▶ receipt | refusal
-//! ReadMessages  ─▶ GET  …/conversations/{session}/messages?since&ids&limit ─▶ records
+//! ReadMessages  ─▶ GET  …/conversations/{session}/messages?since&ids&limit ─▶ records | refusal
 //! ```
 //!
 //! Nothing is kept here and nothing is sent twice: each call is one request.
@@ -186,9 +186,15 @@ fn answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
     }
 }
 
-/// What a read is answered: the records as the server sent them.
+/// What a read is answered: the records as the server sent them, or
+/// `{refusal}`, which is final.
 fn read_answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
-    records_of(status, body).ok_or_else(|| RpcError::Capability(methods::MESSAGE_NO_ANSWER.into()))
+    match records_of(status, body) {
+        Some(records) => Ok(records),
+        // A receipt answers no read.
+        None if status == 200 => Err(RpcError::Capability(methods::MESSAGE_NO_ANSWER.into())),
+        None => answered(status, body),
+    }
 }
 
 /// Serve `SubmitMessage`, `ActOnMessage` and `ReadMessages`.
@@ -197,7 +203,8 @@ fn read_answered(status: u16, body: &[u8]) -> Result<Value, RpcError> {
 /// `{expectedAccountId, expectedOrganizationId?, workspaceId, sessionId}`.
 /// - `SubmitMessage {…, submit}` and `ActOnMessage {…, messageId, act}` answer
 ///   `{receipt}` or `{refusal}`.
-/// - `ReadMessages {…, since?, ids?, limit?}` answers the records.
+/// - `ReadMessages {…, since?, ids?, limit?}` answers the records, or
+///   `{refusal}`.
 /// - No answer is the error [`methods::MESSAGE_NO_ANSWER`]: send the same
 ///   call again. So is every other error of these calls.
 pub(crate) async fn handle(

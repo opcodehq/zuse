@@ -11497,7 +11497,9 @@ impl Composer {
             // A cloud computer coming up takes it as a local chat would: the
             // message shows in the chat now, with the working line, and the
             // server wakes the computer for it. Nothing says it is away.
-            Err(Refusal::EngineOffline) if self.send_while_away(text.clone(), keep_draft, cx) => {
+            Err(Refusal::EngineOffline)
+                if self.send_while_away(text.clone(), steer, keep_draft, cx) =>
+            {
                 return true;
             }
             Err(refusal) => {

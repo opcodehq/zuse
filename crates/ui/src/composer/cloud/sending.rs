@@ -271,11 +271,7 @@ impl Composer {
             files: Vec::new(),
             local: Vec::new(),
             settings: settings.ok(),
-            intent: match kind {
-                SendKind::Steer => Intent::JoinTurn,
-                SendKind::Queue => Intent::Queue,
-                SendKind::Run => Intent::Run,
-            },
+            intent: intent_of(kind),
             place: Place::default(),
         };
         if !alone {
@@ -311,6 +307,7 @@ impl Composer {
     pub(in crate::composer) fn send_while_away(
         &mut self,
         text: String,
+        steer: bool,
         alone: bool,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -341,8 +338,9 @@ impl Composer {
         // checks it: a refusal says why, and the draft stays.
         let outgoing = Outgoing {
             text: &text,
-            busy: false,
-            steer: false,
+            // A turn can run on while the link to its computer is away.
+            busy: self.run_live(cx),
+            steer,
             files: staged.len(),
             file_bytes: staged.iter().map(|file| file.bytes().len()).sum(),
             captures,
@@ -351,10 +349,13 @@ impl Composer {
             limit: AttachmentLimit::new(zuse_protocol::cloud_assets::MAX_ASSETS),
             queue_keeps_choice: true,
         };
-        if let Err(refusal) = send_plan::plan(&carries, &outgoing) {
-            self.refuse(refusal, cx);
-            return true;
-        }
+        let intent = match send_plan::plan(&carries, &outgoing) {
+            Ok(kind) => intent_of(kind),
+            Err(refusal) => {
+                self.refuse(refusal, cx);
+                return true;
+            }
+        };
         // The chat's own settings are read from its computer: until they are
         // known here the message carries none, and the chat's apply.
         let state = self.state.read(cx);
@@ -362,12 +363,6 @@ impl Composer {
         let settings = state
             .selected_chat_row()
             .map(|_| route.settings(self.pickers.read(cx).resolved(cx), cx));
-        // Behind a turn that still runs, or a message sent before it.
-        let intent = if self.run_live(cx) {
-            Intent::Queue
-        } else {
-            Intent::Run
-        };
         let id = uuid::Uuid::new_v4().to_string();
         let ahead = self.take_ahead(&target, &staged);
         let (prompt, take) = if alone {
@@ -387,7 +382,7 @@ impl Composer {
             (prompt, take)
         };
         // In the chat with its pictures, from what is staged here.
-        let shown = if intent == Intent::Run {
+        let shown = if intent != Intent::Queue {
             let devices = {
                 let state = self.state.read(cx);
                 let host = state.selected_chat_row().map(|row| row.device_id.clone());
@@ -1094,6 +1089,15 @@ impl Composer {
     }
 }
 
+/// What the server is asked to do with a message sent this way.
+fn intent_of(kind: SendKind) -> Intent {
+    match kind {
+        SendKind::Steer => Intent::JoinTurn,
+        SendKind::Queue => Intent::Queue,
+        SendKind::Run => Intent::Run,
+    }
+}
+
 /// Copies what a row says, with its code and reference, for support.
 fn copy_action(
     id: impl Into<gpui::SharedString>,
@@ -1115,14 +1119,14 @@ fn notice_wording(record: &MessageRecord) -> Wording {
         .and_then(|code| serde_json::from_value(json!(code)).ok());
     // "Didn't go through" is only for a message that never ran: a turn that
     // started and then failed is a failed turn, named by its code.
-    let ran = record.state == MessageState::Failed && record.started_at.is_some();
+    let ran = record.started_at.is_some();
     class.and_then(FailureClass::wording).unwrap_or(
         match (record.state == MessageState::Interrupted, record.can_retry) {
-            (false, true) if ran => Wording {
+            (_, true) if ran => Wording {
                 title: "The turn failed",
                 next: "It started and then stopped. Retry to run it again.",
             },
-            (false, false) if ran => Wording {
+            (_, false) if ran => Wording {
                 title: "The turn failed",
                 next: "It started and then stopped. Send it as a new message.",
             },
