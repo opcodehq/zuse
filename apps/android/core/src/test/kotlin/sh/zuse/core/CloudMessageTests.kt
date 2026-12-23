@@ -225,7 +225,40 @@ class CloudMessageTests {
                 WireJson.parseToJsonElement("""{"messageId":"m","state":"held","heldReason":"turn-running","input":{"text":"Look","computerFiles":["/home/zuse/uploads/a b.png"]}}""")
             )!!
         assertEquals(listOf<JsonElement>(obj("path" to "/home/zuse/uploads/a b.png".json(), "name" to "a b.png".json())), own.attachments)
-        assertEquals(own.attachments, CloudConversation().merged(CloudRecords.parse(WireJson.parseToJsonElement("""{"records":[{"messageId":"m","state":"held","heldReason":"turn-running","input":{"text":"Look","computerFiles":["/home/zuse/uploads/a b.png"]}}],"revision":1,"more":false}"""))).queue.rows.single().attachments)
+        assertEquals(own.attachments, CloudConversation().merged(CloudRecords.parse(WireJson.parseToJsonElement("""{"records":[{"messageId":"m","state":"held","heldReason":"turn-running","intent":"queue","input":{"text":"Look","computerFiles":["/home/zuse/uploads/a b.png"]}}],"revision":1,"more":false}"""))).queue.rows.single().attachments)
+    }
+
+    @Test
+    fun `the queue is what the server placed in it, and paused when the server says so`() {
+        for ((name, sent) in fixture("records")) {
+            val known = CloudConversation().merged(CloudRecords.parse(sent))
+            val placed = sent.array("records").filter { it.text("state") == "held" && it.text("intent") == "queue" }
+            assertEquals(placed.map { it.text("messageId") }.toSet(), known.queue.rows.map { it.messageId }.toSet(), name)
+            assertEquals("paused" in sent.jsonObject, known.queue.paused, name)
+            for ((wire, record) in sent.array("records").zip(CloudRecords.parse(sent).records)) assertEquals(wire.text("origin"), record.origin, name)
+        }
+        // Waiting for its computer, or about to run: no row, whatever holds it. Placed in the queue: a row, whatever holds it.
+        fun rows(record: String, more: String = "") = CloudConversation().merged(page("""{"records":[$record],"revision":1$more}""")).queue
+        assertTrue(rows("""{"messageId":"m","state":"held","heldReason":"turn-running","intent":"run"}""").rows.isEmpty())
+        assertTrue(rows("""{"messageId":"m","state":"held","heldReason":"computer-asleep","intent":"run"}""").rows.isEmpty())
+        assertEquals(1, rows("""{"messageId":"m","state":"held","heldReason":"computer-asleep","intent":"queue"}""").rows.size)
+        assertTrue(rows("""{"messageId":"m","state":"started","intent":"queue"}""").rows.isEmpty())
+        // A released app rewriting it holds nobody here back: it is acted on like any other.
+        val rewritten = rows("""{"messageId":"m","state":"held","heldReason":"being-edited","intent":"queue","origin":"moon-base"}""").rows.single()
+        assertEquals(false, rewritten.editing)
+        // A held reason alone never pauses the queue; the reply's own word does, also with nothing waiting.
+        assertEquals(false, rows("""{"messageId":"m","state":"held","heldReason":"paused-by-person","intent":"queue"}""").paused)
+        assertEquals(true, rows("", ""","paused":{}""").paused)
+        // Each read says it anew.
+        assertEquals(false, CloudConversation().merged(page("""{"records":[],"revision":1,"paused":{}}""")).merged(page("""{"records":[],"revision":2}""")).queue.paused)
+    }
+
+    @Test
+    fun `a refusal for missing files names them`() {
+        val body = fixture("refusals").values.first { it.field("body").array("missing").isNotEmpty() }
+        val refusal = assertNotNull(CloudMessages.refusal(body.long("status")!!.toInt(), body.field("body").toString()))
+        assertEquals(listOf("asset-1"), refusal.missing)
+        assertTrue(assertNotNull(CloudMessages.refusal(409, """{"reason":"invalid","code":"x"}""")).missing.isEmpty())
     }
 
     @Test
@@ -234,7 +267,7 @@ class CloudMessageTests {
             CloudConversation()
                 .merged(
                     page(
-                        """{"records":[{"messageId":"a","state":"started","acceptedAt":1},{"messageId":"b","state":"held","heldReason":"turn-running","queueId":"q-b","acceptedAt":2},{"messageId":"old","state":"finished"}],"revision":5,"more":false,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"""
+                        """{"records":[{"messageId":"a","state":"started","acceptedAt":1},{"messageId":"b","state":"held","heldReason":"turn-running","intent":"queue","queueId":"q-b","acceptedAt":2},{"messageId":"old","state":"finished"}],"revision":5,"more":false,"settings":{"settings":{"model":"opus"},"revision":41,"fixed":["access"]}}"""
                     )
                 )
         assertEquals(listOf("a", "b"), known.records.map { it.messageId })

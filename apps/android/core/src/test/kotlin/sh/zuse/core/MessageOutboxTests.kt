@@ -21,7 +21,7 @@ class MessageOutboxTests {
         /** Every id accepted, in order; an id is in it once however often it was sent. */
         val accepted = CopyOnWriteArrayList<String>()
         val states = java.util.concurrent.ConcurrentHashMap<String, String>()
-        /** "lose": nothing arrives. "drop": it arrives and the reply is lost. A status, "garbage", or "refuse:reason". */
+        /** "lose": nothing arrives. "drop": it arrives and the reply is lost. A status, "garbage", or "refuse:reason", with "/asset id" for a file it no longer has. */
         val script = java.util.concurrent.ConcurrentLinkedQueue<String>()
         @Volatile var down = false
 
@@ -43,7 +43,11 @@ class MessageOutboxTests {
                 step == "lose" -> return null
                 step == "garbage" -> return CloudAnswer(200, "<html>busy</html>")
                 step == "404" -> return CloudAnswer(404, "Not Found")
-                step.startsWith("refuse:") -> return CloudAnswer(422, """{"reason":"${step.removePrefix("refuse:")}","code":"refused_for_test"}""")
+                step.startsWith("refuse:") -> {
+                    val (reason, gone) = (step.removePrefix("refuse:") + "/").split("/")
+                    val missing = if (gone.isEmpty()) "" else ""","missing":["$gone"]"""
+                    return CloudAnswer(422, """{"reason":"$reason","code":"refused_for_test"$missing}""")
+                }
                 step.toIntOrNull() != null -> return CloudAnswer(step.toInt(), "{}")
             }
             // A cancel of what hasn't started stops it for good; a message that started stands.
@@ -356,6 +360,18 @@ class MessageOutboxTests {
         assertEquals(false, rows().single().cancelling)
         outbox.dismiss(key, "m3")
         assertTrue(rows().isEmpty())
+    }
+
+    @Test
+    fun `a file the server no longer has does not come back with the draft`() = runBlocking {
+        fun asset(id: String) = obj("asset" to obj("assetId" to id.json()), "name" to "$id.png".json())
+        val here = obj("path" to "/home/zuse/uploads/shot.png".json(), "name" to "shot.png".json())
+        server.script += "refuse:file-missing/asset-1"
+        outbox().send(key, row("m1", files = listOf(asset("asset-1"), asset("asset-2"), here)))
+        until("is refused") { rows().singleOrNull()?.refusal != null }
+        assertEquals("Text of m1", draft())
+        // Gone for good: sending it again would only be refused again.
+        assertEquals(listOf<JsonElement>(asset("asset-2"), here), store.read(key).attachments)
     }
 
     @Test
