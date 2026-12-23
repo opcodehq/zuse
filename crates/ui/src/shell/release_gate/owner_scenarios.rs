@@ -22,7 +22,7 @@
 //!
 //! At every step the window must not show "Cloud access ended", "Chat
 //! choices unavailable", "Couldn't send" or "The queue changed", and the
-//! working line must never read Not delivered, Not sent or Refused. Each
+//! working line must never read Not delivered or Refused. Each
 //! flow deletes what it made (chat computer or Intern), however it ends.
 //!
 //! Where a chat's model lives differs by surface. An Intern's computer keeps
@@ -47,10 +47,11 @@ ask your first question with your question tool, as you always do. After that, d
 each message asks, in as few words as possible, and never ask another question. Do not start any \
 work of your own.";
 
-/// The working line when it says a message did not go: Not delivered, Not
-/// sent or Refused.
+/// The working line when it says a message did not go: Not delivered or
+/// Refused. One that was not sent is back in the draft under "Couldn't send",
+/// a forbidden notice ([`Gate::forbidden`]).
 fn undelivered(screen: &Screen) -> Option<String> {
-    ["NotDelivered", "NotSent", "Refused"]
+    ["NotDelivered", "Refused"]
         .iter()
         .any(|kind| screen.line.starts_with(kind))
         .then(|| screen.line.clone())
@@ -164,7 +165,7 @@ impl Gate<'_> {
         let screen = self.screen();
         if let Some(line) = undelivered(&screen) {
             return Err(self.failure(
-                &format!("{step}, never Not delivered, Not sent or Refused"),
+                &format!("{step}, never Not delivered or Refused"),
                 &format!("working line {line}; {}", screen.brief()),
             ));
         }
@@ -557,12 +558,6 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
                 return Ok(Err(format!("working line {line}; {}", screen.brief())));
             }
             let (rows, held) = gate.queue();
-            if let Some(row) = rows
-                .iter()
-                .find(|row| row.text.contains(&code) && row.action.starts_with("Not sent"))
-            {
-                return Ok(Err(format!("queue row {:?}: {}", row.text, row.action)));
-            }
             let queued = rows.iter().any(|row| row.text.contains(&code));
             let shown = gate.sent().iter().any(|sent| sent.text.contains(&code));
             if !queued && shown {
@@ -584,10 +579,7 @@ fn steer(gate: &mut Gate) -> Result<(), String> {
     let (working, finished_first) = match outcome {
         Ok(seen) => seen,
         Err(seen) => {
-            return Err(gate.failure(
-                "the steer is accepted (never Not delivered or Not sent)",
-                &seen,
-            ));
+            return Err(gate.failure("the steer is accepted (never Not delivered)", &seen));
         }
     };
     gate.note(format!(

@@ -10,8 +10,6 @@ use crate::state::Indicator;
 
 /// The label of a turn waiting on the user.
 pub(crate) const NEEDS_INPUT: &str = "Agent needs your input";
-/// The label of messages held behind one whose outcome is unknown.
-pub(crate) const REVIEW_FIRST: &str = "Waiting for you to review the previous message";
 /// The label of a turn the agent is working on.
 pub(crate) const WORKING: &str = "Agent working…";
 /// The line while the computer starts under a message it hasn't answered.
@@ -31,10 +29,6 @@ pub(crate) struct Facts<'a> {
     pub local: Local,
     /// The outbox's stage for a message still on its way to the server.
     pub outbox: Option<&'a str>,
-    /// That message waits for the connection and is retried on its own.
-    pub waiting_for_connection: bool,
-    /// The server never took the newest messages.
-    pub not_sent: bool,
     /// A message its computer refused is back in the draft, whose tray says
     /// why.
     pub refused: bool,
@@ -47,15 +41,6 @@ pub(crate) struct Facts<'a> {
 /// and the latest message has no answer yet. It only shapes the line.
 pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
     let local = facts.local.activity();
-    if facts.not_sent {
-        // No turn starts for messages the server never took, whatever an
-        // older read of its records still says. Only the live session can
-        // still say its agent works.
-        return TurnActivity {
-            line: Line::NotSent,
-            turn: local.turn,
-        };
-    }
     let command = command(facts.admissions, facts.transcript);
     let turn = if local.turn == Turn::Running || command.as_ref().is_some_and(|c| c.busy) {
         Turn::Running
@@ -75,7 +60,7 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
         line if facts.local.indicator == Indicator::Working => line,
         line => {
             let agent = strongest([outbox(facts), command, session(facts.local.indicator)]);
-            stage(facts, agent.as_ref(), computer_starting)
+            stage(agent.as_ref(), computer_starting)
                 .map(Line::Stage)
                 .unwrap_or(line)
         }
@@ -90,15 +75,11 @@ pub(crate) fn activity(facts: &Facts, computer_starting: bool) -> TurnActivity {
 /// is not busy: a refused message's record never is one, its draft's tray
 /// says why.
 pub(crate) fn agent(facts: &Facts) -> Option<Report> {
-    let report = if facts.not_sent {
-        session(facts.local.indicator)
-    } else {
-        strongest([
-            outbox(facts),
-            command(facts.admissions, facts.transcript),
-            session(facts.local.indicator),
-        ])
-    };
+    let report = strongest([
+        outbox(facts),
+        command(facts.admissions, facts.transcript),
+        session(facts.local.indicator),
+    ]);
     report.filter(|report| !facts.refused || report.busy)
 }
 
@@ -129,16 +110,12 @@ fn session(indicator: Indicator) -> Option<Report> {
 }
 
 /// The stage the line shows when the live session isn't working.
-fn stage(facts: &Facts, agent: Option<&Report>, computer_starting: bool) -> Option<SharedString> {
-    // A message still on its way says so first: what the computer was last
-    // read doing is not news about it. Nothing runs before a held message is
-    // reviewed, however the computer is doing.
-    let held = agent.is_some_and(|agent| agent.label == REVIEW_FIRST);
-    if computer_starting && !facts.waiting_for_connection && !held {
+fn stage(agent: Option<&Report>, computer_starting: bool) -> Option<SharedString> {
+    if computer_starting {
         return Some(WAITING_FOR_COMPUTER.into());
     }
     agent
-        .filter(|agent| agent.busy || agent.label == REVIEW_FIRST)
+        .filter(|agent| agent.busy)
         .map(|agent| agent.label.clone().into())
 }
 
@@ -149,7 +126,7 @@ pub(crate) fn command(
     let rows = rows.as_array()?;
     // A held queue is not inference. These are execution records, not queue items.
     // A message with an unknown outcome is not progress either: the composer
-    // shows it with Retry and Discard instead.
+    // shows it with Retry and Dismiss instead.
     // A turn the transcript shows finished is over, whatever an older read
     // of its command row still says (a missed end event, an app restart).
     let eligible = |row: &&Value| {
@@ -187,23 +164,6 @@ pub(crate) fn command(
     else {
         return refused(rows, messages);
     };
-    // A message whose outcome is unknown holds every later one until it is
-    // reviewed: say so instead of a turn that never comes.
-    let held = matches!(
-        row["executionState"].as_str(),
-        Some("admitted" | "accepted" | "queued")
-    ) && rows.iter().any(|unknown| {
-        unknown["executionState"] == "outcome-unknown"
-            && unknown["unknownReviewed"] != true
-            && unknown["createdAt"].as_i64().unwrap_or_default()
-                <= row["createdAt"].as_i64().unwrap_or_default()
-    });
-    if held {
-        return Some(Report {
-            label: REVIEW_FIRST.into(),
-            busy: false,
-        });
-    }
     let (label, busy) = match row["executionState"].as_str()? {
         "starting" => ("Starting agent turn…", true),
         "running" => (WORKING, true),
@@ -319,60 +279,42 @@ mod tests {
         Facts {
             local: Local::default(),
             outbox: None,
-            waiting_for_connection: false,
-            not_sent: false,
             refused: false,
             admissions,
             transcript,
         }
     }
 
-    /// The owner's "you are stuck?" report (#415): a message the server never
-    /// took reads as waiting for the connection, then as not sent, and once
-    /// the renewed credential's lost turn comes back unknown, the message
-    /// behind it waits for review. Never "Starting agent turn…" from an older
-    /// read of a command row, and never running.
+    /// The owner's "you are stuck?" report (#415): a message still on its way
+    /// says so, whatever an older read of a command row claims, and a lost
+    /// earlier message never holds the one after it.
     #[test]
-    fn an_unadmitted_send_through_a_credential_renewal_never_reads_working() {
+    fn a_message_behind_a_lost_one_is_on_its_way_like_any_other() {
         let stale = json!([{"commandId":"earlier","messageId":"earlier-message",
-            "text":"what was the issue?","executionState":"starting","createdAt":1}]);
+            "text":"what was the issue?","executionState":"outcome-unknown","createdAt":1}]);
         let mut chat = facts(&stale, &[]);
-        chat.outbox = Some("Waiting for connection");
-        chat.waiting_for_connection = true;
+        chat.outbox = Some("Sending message…");
         assert_eq!(
-            activity(&chat, true).line,
-            Line::Stage("Waiting for connection".into()),
-            "the message on its way, not the computer or the stale row"
-        );
-        chat.not_sent = true;
-        assert_eq!(
-            activity(&chat, true),
+            activity(&chat, false),
             TurnActivity {
-                line: Line::NotSent,
-                turn: Turn::Idle,
+                line: Line::Stage("Sending message…".into()),
+                turn: Turn::Sending,
             }
         );
-        assert_eq!(agent(&chat), None, "no status line claims a turn either");
-        let renewed = json!([
+        let next = json!([
             {"commandId":"earlier","executionState":"outcome-unknown","unknownReviewed":false,
                 "messageId":"earlier-message","text":"what was the issue?","createdAt":1},
             {"commandId":"next","executionState":"queued","messageId":"next-message",
                 "text":"you are stuck?","createdAt":2}]);
-        let held = facts(&renewed, &[]);
         assert_eq!(
-            activity(&held, true),
-            TurnActivity {
-                line: Line::Stage(REVIEW_FIRST.into()),
-                turn: Turn::Idle,
-            },
-            "held for review, whatever the computer is doing"
+            activity(&facts(&next, &[]), false).line,
+            Line::Stage("Waiting for agent…".into())
         );
     }
 
     /// #587: a message its computer refused is back in the draft. The line
     /// under the chat points there and the status line keeps quiet; an agent
-    /// still working keeps its Stop, and a message the server never took
-    /// says so first.
+    /// still working keeps its Stop.
     #[test]
     fn a_refused_message_points_at_the_draft_without_ending_a_turn() {
         let refused = json!([{"commandId":"refused","messageId":"refused-message",
@@ -395,8 +337,6 @@ mod tests {
             }
         );
         assert!(agent(&busy).is_some_and(|report| report.busy));
-        busy.not_sent = true;
-        assert_eq!(activity(&busy, false).line, Line::NotSent);
     }
 
     /// 90558712: a turn split across reply segments keeps running until its
@@ -604,26 +544,6 @@ mod tests {
         messages[2].status = Some(MessageStatus::Complete);
         assert!(turn_ended(&messages, "admitted", Some("compare features")));
         assert!(super::command(&rows, &messages).is_none());
-    }
-    #[test]
-    fn messages_held_behind_an_unreviewed_unknown_say_review_it() {
-        let unknown = json!({"commandId":"lost","executionState":"outcome-unknown",
-            "unknownReviewed":false,"messageId":"m1","text":"what was the issue?","createdAt":1});
-        let queued = json!({"commandId":"next","executionState":"queued",
-            "messageId":"m2","text":"what?","createdAt":2});
-        let held = command(&json!([unknown, queued])).unwrap();
-        assert_eq!(
-            (held.label.as_str(), held.busy),
-            (REVIEW_FIRST, false),
-            "not a turn starting, and not running"
-        );
-        // Reviewed: the queued message is simply waiting for the agent again.
-        let mut reviewed = unknown.clone();
-        reviewed["unknownReviewed"] = json!(true);
-        assert_eq!(
-            command(&json!([reviewed, queued])).unwrap().label,
-            "Waiting for agent…"
-        );
     }
     fn entry(id: &str, role: &str, created_at: i64) -> zuse_model::SessionMessageEntry {
         serde_json::from_value(json!({"id":id,"role":role,"parts":[{"kind":"text","id":format!("text:{id}"),"text":"done"}],

@@ -49,9 +49,10 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use zuse_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use zuse_protocol::submit::{Intent, Place, Submission};
 use zuse_protocol::{
-    FileSearchMatch, HarnessId, RunRequest, SandboxLevel, SlashCommand, UserInputAnswer,
-    UserInputQuestion, capabilities,
+    FileSearchMatch, HarnessId, SandboxLevel, SlashCommand, UserInputAnswer, UserInputQuestion,
+    capabilities,
 };
 use zuse_rpc::{RpcError, methods};
 
@@ -62,6 +63,7 @@ use crate::motion;
 use crate::pickers::Pickers;
 use crate::settings::{ComposerSendBehavior, platform_combo};
 use crate::state::{AppState, Indicator};
+use crate::submit::{Route, file_ref};
 use crate::theme::Theme;
 use crate::uploads;
 
@@ -73,10 +75,10 @@ mod editing;
 mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
+mod away_send;
 mod project_creation;
 mod send_plan;
 pub(crate) mod tray;
-mod waiting_send;
 pub use chip::ChipKind;
 use chip::*;
 pub(crate) use chip::{
@@ -581,13 +583,6 @@ fn sent_message_entries(transcript: &[SessionMessageEntry]) -> Vec<editing::Reca
             })
         })
         .collect()
-}
-
-fn interrupt_params(chat_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "chatId": chat_id,
-        "command": { "kind": "interrupt" },
-    })
 }
 
 fn escape_dismisses_completion(key: &str, completion_open: bool) -> bool {
@@ -6847,6 +6842,8 @@ pub struct Composer {
     profile_scope: String,
     pub(crate) profile_epoch: u64,
     profile_drafts: HashMap<String, ProfileDrafts>,
+    /// Conversations whose unsent messages from an earlier run were taken up.
+    adopted: HashSet<zuse_protocol::submit::Conversation>,
     cloud: cloud::Launch,
     /// Commands the cloud chat in front asks to run on the owner's computers.
     computers: computers::State,
@@ -6948,13 +6945,6 @@ pub struct Composer {
     /// another computer's conversation an existing chat's held message is
     /// kept by that computer's source instead (see [`Self::held_in`]).
     pub(crate) held_send: Option<HeldSend>,
-    /// Messages sent to a cloud computer that is coming up (asleep, waking,
-    /// starting): already in the chat with the working line, they go, in
-    /// order, as soon as it is up (see [`waiting_send`]).
-    waiting_sends: std::collections::VecDeque<waiting_send::WaitingSend>,
-    /// The id the next send takes instead of a new one: a waiting message
-    /// keeps the id its shown copy already has.
-    next_message_id: Option<String>,
     /// Another computer's source, for this composer of its conversation:
     /// messages held for an existing chat are kept there, per `ChatRef`, and
     /// go when the computer is back even if the chat was left.
@@ -7771,7 +7761,6 @@ impl Composer {
         )
         .detach();
         let observe = cx.observe(&state, |this: &mut Self, _, cx| {
-            this.release_waiting_send(cx);
             this.release_held_send(cx);
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
@@ -7893,6 +7882,7 @@ impl Composer {
             profile_scope,
             profile_epoch: 0,
             profile_drafts: HashMap::new(),
+            adopted: Default::default(),
             state,
             input,
             pickers,
@@ -7953,8 +7943,6 @@ impl Composer {
             open_card_bounds: Default::default(),
             failure_key: None,
             held_send: None,
-            waiting_sends: Default::default(),
-            next_message_id: None,
             held_in: None,
             attachment_limit_note: None,
             action_task: None,
@@ -10656,9 +10644,6 @@ impl Composer {
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.input.read(cx).text().to_string());
                 self.drop_edited_held(&old_text, cx);
-                // Messages waiting for this chat's cloud computer go from
-                // its source now, whichever chat is in front.
-                self.hand_waiting_to_source(cx);
                 self.drafts.swap(&self.current_key, old_text, &key)
             } else {
                 self.drafts.text(&key).to_owned()
@@ -10666,6 +10651,7 @@ impl Composer {
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
+            self.adopt_outgoing(cx);
             self.intern_prompt = Default::default();
             self.recall.reset();
             self.escape_presses.reset();
@@ -11196,7 +11182,7 @@ impl Composer {
         if self.is_native_cloud() || self.cached_cloud() {
             return false;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return false;
         };
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
@@ -11218,18 +11204,16 @@ impl Composer {
             self.failure_key = Some(chat_id);
             return true;
         }
+        let message_id = uuid::Uuid::new_v4().to_string();
         let command = SessionCommandPayload::ChatCommand {
             name: name.to_owned(),
-            message_id: uuid::Uuid::new_v4().to_string(),
+            message_id: message_id.clone(),
             text: format!("/{name}"),
         };
-        let Ok(command) = serde_json::to_value(&command) else {
-            return false;
-        };
-        let params = serde_json::json!({ "chatId": chat_id, "command": command });
+        let verb = zuse_protocol::submit::Verb::Control { command };
         let failure_chat = chat_id.clone();
         self.action_task = Some(cx.spawn(async move |this, cx| {
-            if let Err(err) = engine.client().call(methods::QUEUE_COMMAND, params).await {
+            if let Err(err) = route.act(&chat_id, &message_id, verb).await {
                 this.update(cx, |composer, cx| {
                     composer.failure = Some(format!("Couldn't run /mcp: {err}").into());
                     composer.failure_key = Some(failure_chat);
@@ -11582,10 +11566,7 @@ impl Composer {
         let text = crate::comments::with_comments(&text, &take.comments);
         let text = crate::context_items::with_contexts(&text, &take.contexts);
         self.preview = None;
-        let message_id = self
-            .next_message_id
-            .take()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
         // A steer is queued and then taken into the running turn.
         let queue = kind != SendKind::Run;
@@ -11753,8 +11734,28 @@ impl Composer {
         let err_message_id = message_id.clone();
         let send_profile_epoch = self.profile_epoch;
         let send_profile_scope = self.profile_scope.clone();
-        let prompt_suggestions = crate::settings::current(cx).prompt_suggestions_enabled;
-        self.send_task = Some(cx.spawn(async move |this, cx| {
+        let settings = resolved
+            .clone()
+            .settings(crate::settings::current(cx).prompt_suggestions_enabled);
+        let route = Route::of_engine(&engine);
+        let is_cloud = route.is_cloud();
+        let task = cx.spawn(async move |this, cx| {
+            // Hand the message over and wait until it is taken. The composer
+            // takes the next one as soon as this one is saved.
+            let hand_over = async |message: &Submission, cx: &mut gpui::AsyncApp| {
+                let executor = cx.background_executor().clone();
+                let outgoing = route.hand_over(&executor, message).await?;
+                if route.is_cloud() {
+                    this.update(cx, |composer, cx| {
+                        if composer.profile_epoch == send_profile_epoch {
+                            composer.sending = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+                route.taken(&executor, outgoing).await
+            };
             let result: Result<Option<String>, String> = async {
                 // Attachments stage FIRST — before the chat row or anything
                 // else exists. Staging is chat-independent (keyed by
@@ -11773,7 +11774,7 @@ impl Composer {
                 // for minutes.
                 let mut content = text.clone();
                 let mut attachment_paths: Vec<String> = Vec::new();
-                let mut transfers: Vec<serde_json::Value> = Vec::new();
+                let mut transfers = Vec::new();
                 if !staged.is_empty() && queued_flow {
                     // Local staging is disk-speed; publish progress anyway so
                     // huge files still narrate.
@@ -11804,10 +11805,10 @@ impl Composer {
                             tracing::warn!(name = %att.name, error = %err, "local attachment stage failed");
                             return Err(format!("{} couldn't be uploaded: {err}", att.name));
                         }
-                        transfers.push(serde_json::json!({
-                            "uploadId": upload_id,
-                            "fileName": att.name,
-                        }));
+                        transfers.push(zuse_protocol::session_commands::AttachmentTransfer {
+                            upload_id: upload_id.clone(),
+                            file_name: att.name.clone(),
+                        });
                     }
                     // The echo refs ARE the persisted refs — no refresh pass.
                     attachment_paths = echo_paths.clone();
@@ -12072,261 +12073,79 @@ impl Composer {
                     } else {
                         queue_body.as_str()
                     };
-                    // A cloud computer's queue is the server's: send typed
-                    // CLOUD_TASK_COMMAND directly so Intern and Cloud Computer
-                    // turns never go through legacy normalize() and always
-                    // preserve their selected model/reasoning/options.
-                    let partition_cloud_attachments = |paths: &[String]| {
-                        use base64::Engine as _;
-                        let mut assets = Vec::new();
-                        let mut computer_files = Vec::new();
-                        for path in paths {
-                            if let Some(encoded) = path
-                                .strip_prefix("cloud-asset://")
-                                .and_then(|v| v.split('/').next())
-                                .filter(|v| !v.is_empty() && v.len() <= 4096)
-                                && let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                                    .decode(encoded)
-                                && let Ok(asset) =
-                                    serde_json::from_slice::<zuse_protocol::cloud_assets::Asset>(
-                                        &bytes,
-                                    )
-                            {
-                                assets.push(asset);
-                            } else if path.starts_with('/') {
-                                computer_files.push(path.clone());
-                            }
-                        }
-                        (assets, computer_files)
+                    let message = Submission {
+                        id: message_id.clone(),
+                        conversation: route.conversation(&chat_id),
+                        text: queue_text.to_string(),
+                        files: attachment_paths.iter().map(|path| file_ref(path)).collect(),
+                        settings: Some(settings),
+                        intent: Intent::Queue,
+                        place: Place::default(),
                     };
-                    if let Some(target) = engine.cloud_target() {
-                        let (assets, computer_files) =
-                            partition_cloud_attachments(&attachment_paths);
-                        let command_id = uuid::Uuid::new_v4().to_string();
-                        let run_selection =
-                            if let (Some(harness), Some(model)) =
-                                (resolved.harness, resolved.model.as_ref())
-                            {
-                                let mut model_options = resolved.model_options.clone();
-                                if prompt_suggestions {
-                                    model_options.insert(
-                                        zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
-                                        serde_json::Value::Bool(true),
-                                    );
-                                }
-                                Some(zuse_protocol::cloud_task_commands::RunSelection {
-                                    harness,
-                                    model: model.clone(),
-                                    reasoning: resolved.reasoning,
-                                    model_options,
-                                    sandbox: resolved.sandbox,
-                                    payer: None,
-                                    plan: None,
-                                })
-                            } else {
-                                None
-                            };
-                        let request = zuse_protocol::cloud_task_commands::Request {
-                            command_id: command_id.clone(),
-                            session_id: chat_id.clone(),
-                            wake: zuse_protocol::cloud_task_commands::WakePolicy::PreserveSleep,
-                            action: zuse_protocol::cloud_task_commands::Action::Queue {
-                                queue_id: command_id.clone(),
-                                message_id: message_id.clone(),
-                                hold_for_turn_end: true,
-                                join_turn: false,
-                                input: zuse_protocol::cloud_task_commands::Input {
-                                    run_selection,
-                                    text: queue_text.to_string(),
-                                    attachments: assets,
-                                    computer_files,
-                                    file_refs: Vec::new(),
-                                    skill_refs: Vec::new(),
-                                    annotations: Vec::new(),
-                                    as_goal: false,
-                                    source: None,
-                                },
-                            },
-                        };
-                        let reply = crate::cloud_delivery::send(
-                            &target,
-                            cx.background_executor(),
-                            methods::CLOUD_TASK_COMMAND,
-                            serde_json::json!({ "request": request }),
-                        )
+                    let taken = hand_over(&message, cx)
                         .await
                         .map_err(|e| format!("Send failed: {e}"))?;
-                        let queue_id = reply
-                            .get("id")
-                            .or_else(|| reply.get("queueId"))
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .unwrap_or(&command_id);
-                        // The server names the row's revision: Send next and
-                        // Steer act on it before any queue read lists the row
-                        // (ZAP-46), as a cloud chat's do.
-                        if let Some(revision) = reply
-                            .get("revision")
-                            .or_else(|| reply.pointer("/data/revision"))
-                            .and_then(serde_json::Value::as_i64)
-                        {
-                            let (chat, id) = (chat_id.clone(), queue_id.to_owned());
-                            let _ = this.update(cx, |composer, cx| {
-                                composer.state.update(cx, |state, _| {
-                                    state.remember_queued_revision(&chat, &id, revision)
-                                })
-                            });
-                        }
-                        return Ok(Some(queue_id.to_string()));
-                    }
-                    let params = serde_json::json!({
-                        "chatId": chat_id,
-                        "text": queue_text,
-                        "attachments": attachment_paths,
-                        "holdForTurnEnd": true,
-                    });
-                    let reply = engine
-                        .client()
-                        .call(methods::QUEUE_MESSAGE, params)
-                        .await
-                        .map_err(|e| format!("Send failed: {e}"))?;
-                    let queue_id = reply
-                        .get("id")
-                        .and_then(serde_json::Value::as_str)
+                    let queue_id = taken
+                        .queue_id
                         .filter(|id| !id.is_empty())
+                        .or_else(|| route.is_cloud().then(|| message_id.clone()))
                         .ok_or_else(|| "Send failed: queue did not return an id".to_string())?;
-                    return Ok(Some(queue_id.to_string()));
+                    // The server names the row's revision: Send next and
+                    // Steer act on it before any queue read lists the row
+                    // (ZAP-46).
+                    if let Some(revision) = taken.revision {
+                        let (chat, id) = (chat_id.clone(), queue_id.clone());
+                        let _ = this.update(cx, |composer, cx| {
+                            composer.state.update(cx, |state, _| {
+                                state.remember_queued_revision(&chat, &id, revision)
+                            })
+                        });
+                    }
+                    return Ok(Some(queue_id));
                 }
 
                 let expects_setup_handoff = run_worktree
                     .as_ref()
                     .and_then(|spec| spec.space_id.as_ref())
                     .is_some();
-                let mut model_options = resolved.model_options.clone();
-                if prompt_suggestions {
-                    model_options.insert(
-                        zuse_protocol::PROMPT_SUGGESTIONS_OPTION.into(),
-                        serde_json::Value::Bool(true),
-                    );
-                }
-                let queued = match engine.cloud_target() {
-                    Some(target) => {
-                        use base64::Engine as _;
-                        let mut assets = Vec::new();
-                        let mut computer_files = Vec::new();
-                        for path in &attachment_paths {
-                            if let Some(encoded) = path
-                                .strip_prefix("cloud-asset://")
-                                .and_then(|v| v.split('/').next())
-                                .filter(|v| !v.is_empty() && v.len() <= 4096)
-                                && let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                                    .decode(encoded)
-                                && let Ok(asset) =
-                                    serde_json::from_slice::<zuse_protocol::cloud_assets::Asset>(
-                                        &bytes,
-                                    )
-                            {
-                                assets.push(asset);
-                            } else if path.starts_with('/') {
-                                computer_files.push(path.clone());
-                            }
-                        }
-                        // The files go as assets and computer files beside
-                        // the prompt; the computer writes their trailer
-                        // itself. A trailer in the prompt too would show twice
-                        // and hide the images in the sent message.
-                        let prompt = if attachment_paths.is_empty() {
-                            content.clone()
-                        } else {
-                            let appshot_paths = staged.iter().zip(&attachment_paths)
-                                .map(|(attachment, path)| (attachment.id.clone(), path.clone())).collect();
-                            let body = appshots::with_appshots(&text, &staged_appshots, &appshot_paths);
-                            if body.trim().is_empty() {
-                                attachments::attachment_only_text(&attachment_paths).to_owned()
-                            } else {
-                                body
-                            }
-                        };
-                        let request = zuse_protocol::cloud_task_commands::Request {
-                            command_id: uuid::Uuid::new_v4().to_string(),
-                            session_id: chat_id.clone(),
-                            wake: zuse_protocol::cloud_task_commands::WakePolicy::ExplicitResume,
-                            action: zuse_protocol::cloud_task_commands::Action::Submit {
-                                message_id: message_id.clone(),
-                                payload: SessionCommandPayload::Run {
-                                    request: RunRequest {
-                                        plan: resolved.plan,
-                                        mcp: None,
-                                        prompt,
-                                        harness: resolved.harness,
-                                        model: resolved.model.clone(),
-                                        reasoning: resolved.reasoning,
-                                        model_options,
-                                        cwd: ".".to_string(),
-                                        sandbox: resolved.sandbox,
-                                        auto_approve: resolved.sandbox
-                                            == SandboxLevel::DangerFullAccess,
-                                        resume: None,
-                                        attachments: computer_files,
-                                        worktree: None,
-                                    },
-                                    message_id: message_id.clone(),
-                                },
-                                attachments: assets,
-                                based_on: None,
-                            },
-                        };
-                        crate::cloud_delivery::send(
-                            &target,
-                            cx.background_executor(),
-                            methods::CLOUD_TASK_COMMAND,
-                            serde_json::json!({ "request": request }),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())
+                // The files go beside the prompt to a cloud computer, which
+                // writes their trailer itself: one in the text too would show
+                // twice and hide the images in the sent message.
+                let written = if attachment_paths.is_empty() {
+                    content.clone()
+                } else {
+                    let appshot_paths = staged.iter().zip(&attachment_paths)
+                        .map(|(attachment, path)| (attachment.id.clone(), path.clone())).collect();
+                    let body = appshots::with_appshots(&text, &staged_appshots, &appshot_paths);
+                    if body.trim().is_empty() {
+                        attachments::attachment_only_text(&attachment_paths).to_owned()
+                    } else {
+                        body
                     }
-                    None => {
-                        let command = SessionCommandPayload::Run {
-                            request: RunRequest {
-                                plan: resolved.plan,
-                                mcp: None,
-                                prompt: content.clone(),
-                                harness: resolved.harness,
-                                model: resolved.model.clone(),
-                                reasoning: resolved.reasoning,
-                                model_options,
-                                cwd,
-                                sandbox: resolved.sandbox,
-                                auto_approve: resolved.sandbox == SandboxLevel::DangerFullAccess,
-                                resume: None,
-                                attachments: attachment_paths,
-                                worktree: run_worktree,
-                            },
-                            message_id: message_id.clone(),
-                        };
-                        let command = serde_json::to_value(&command)
-                            .map_err(|e| format!("Send failed: {e}"))?;
-                        let mut params =
-                            serde_json::json!({ "chatId": chat_id, "command": command });
-                        if !transfers.is_empty() {
-                            params["transfers"] = serde_json::Value::Array(transfers);
+                };
+                let message = Submission {
+                    id: message_id.clone(),
+                    conversation: route.conversation(&chat_id),
+                    text: written,
+                    files: attachment_paths.iter().map(|path| file_ref(path)).collect(),
+                    settings: Some(settings),
+                    intent: Intent::Run,
+                    place: if route.is_cloud() {
+                        Place::default()
+                    } else {
+                        Place {
+                            cwd,
+                            worktree: run_worktree,
+                            transfers,
+                            prompt: Some(content.clone()),
                         }
-                        attachments::call_with_timeout(
-                            &engine,
-                            cx.background_executor(),
-                            methods::QUEUE_COMMAND,
-                            params,
-                            std::time::Duration::from_secs(30),
-                        )
-                        .await
-                    }
-                }
-                .map_err(|e| format!("Send failed: {e}"))?;
+                    },
+                };
+                let taken = hand_over(&message, cx)
+                    .await
+                    .map_err(|e| format!("Send failed: {e}"))?;
                 if expects_setup_handoff
-                    && let Some(command_id) = queued
-                        .get("commandId")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string)
+                    && let Some(command_id) = taken.command_id
                 {
                     let poll_engine = engine.clone();
                     let poll_chat_id = chat_id.clone();
@@ -12520,7 +12339,13 @@ impl Composer {
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        if is_cloud {
+            // A message waiting for a connection must not end with the next send.
+            task.detach();
+        } else {
+            self.send_task = Some(task);
+        }
         true
     }
 
@@ -13662,27 +13487,29 @@ impl Composer {
         if computer_only {
             return;
         }
-        if self.interrupt_cloud_task(cx) {
-            return;
-        }
-        let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
+        let chat = match self.cloud_command_target() {
+            Some(target) => Some(target.initial_session),
+            None => self.state.read(cx).selected_chat.clone(),
+        };
+        let Some(chat_id) = chat else {
             return;
         };
         self.interrupt_chat(chat_id, cx);
     }
 
     pub(crate) fn interrupt_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         if !begin_interrupt(&mut self.interrupting, &chat_id) {
             return;
         }
-        let params = interrupt_params(&chat_id);
         let task_chat_id = chat_id.clone();
         let failure_chat = chat_id.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = engine.client().call(methods::QUEUE_COMMAND, params).await;
+            let result = route
+                .control(&task_chat_id, SessionCommandPayload::Interrupt {})
+                .await;
             if let Err(err) = result {
                 this.update(cx, |composer, cx| {
                     composer.interrupting.remove(&task_chat_id);
@@ -13935,43 +13762,24 @@ impl Composer {
             request_id: request_id.clone(),
             answers,
         };
-        let Ok(command) = serde_json::to_value(&command) else {
-            return;
-        };
-        // One answer, whichever computer asked: a cloud conversation's goes
-        // through the server's command queue like its every other command
-        // (it reaches the computer attached or not); any other chat's goes to
-        // the engine running it.
-        // A cloud Intern (and its threads) reads its computer through a relayed
-        // engine; its answer still goes to the server, which wakes a sleeping
-        // computer and hands it over (the relay is down while it sleeps).
-        let cloud_target = self.cloud_command_target().or_else(|| {
-            self.state
-                .read(cx)
-                .engine()
-                .and_then(|engine| engine.cloud_target())
-        });
-        let delivery = if let Some(target) = cloud_target {
-            InputAnswerDelivery::Cloud(target, input_answer_cloud_request(&chat_id, command))
-        } else if let Some(engine) = self.state.read(cx).engine().cloned() {
-            InputAnswerDelivery::Engine(
-                engine,
-                serde_json::json!({ "chatId": chat_id, "command": command }),
-            )
-        } else {
+        // Whichever computer asked: a cloud conversation's answer goes to the
+        // server, which wakes a sleeping computer and hands it over.
+        let Some(route) = self.route(cx) else {
             return;
         };
         self.answered_requests.insert(request_id.clone());
         let failure_chat = chat_id.clone();
         self.answers_in_flight
             .insert(request_id.clone(), failure_chat.clone());
-        let grace = delivery.grace();
+        // How long a delivered answer may take to resolve its question before
+        // the question is offered again: long enough for a sleeping cloud
+        // computer to wake (about two minutes) and take it.
+        let grace = Duration::from_secs(if route.is_cloud() { 300 } else { 2 });
         cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let executor = cx.background_executor().clone();
-            let result = delivery.send(executor).await;
+            let result = route.control(&chat_id, command).await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
             })
@@ -17012,13 +16820,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn interrupt_payload_keeps_the_captured_chat() {
-        let params = interrupt_params("chat-a");
-        assert_eq!(params["chatId"], "chat-a");
-        assert_eq!(params["command"]["kind"], "interrupt");
-    }
-
     #[gpui::test]
     fn wizard_restores_displaced_draft_after_submit_navigation_and_timeout(
         cx: &mut gpui::TestAppContext,
@@ -17403,112 +17204,5 @@ mod cloud_canvas_tests {
             assert_eq!(c.cloud.rejected_drafts[0].text(), "Original task");
             assert_eq!(c.cloud.rejected_drafts[0].files()[0].name, "notes.txt");
         });
-    }
-}
-
-/// How a question's answer reaches the computer that asked it.
-enum InputAnswerDelivery {
-    /// A chat this app reaches directly: its engine's command queue.
-    Engine(crate::state::EngineHandle, serde_json::Value),
-    /// A cloud conversation: the server's command queue, through this
-    /// computer's engine.
-    Cloud(crate::state::CloudTarget, serde_json::Value),
-}
-
-impl InputAnswerDelivery {
-    /// How long a delivered answer may take to resolve its question before
-    /// the question is offered again. The server queue may first wake the
-    /// cloud computer.
-    fn grace(&self) -> Duration {
-        match self {
-            Self::Engine(..) => Duration::from_secs(2),
-            // Long enough for a sleeping computer to wake (about two minutes
-            // on Boxd) and take the answer.
-            Self::Cloud(..) => Duration::from_secs(300),
-        }
-    }
-
-    async fn send(self, executor: gpui::BackgroundExecutor) -> Result<(), String> {
-        match self {
-            Self::Engine(engine, params) => engine
-                .client()
-                .call(methods::QUEUE_COMMAND, params)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Self::Cloud(target, request) => {
-                let command = request["commandId"].clone();
-                let params = serde_json::json!({"workspaceId": target.workspace,
-                    "expectedAccountId": target.subject,
-                    "expectedOrganizationId": target.organization,
-                    "request": request});
-                // Delivered like a message: the same command id until the
-                // server admits it, across a restart, a deploy or a new
-                // computer still registering the conversation.
-                let value = crate::cloud_delivery::deliver(
-                    || {
-                        let client = target.controller.client();
-                        let params = params.clone();
-                        async move {
-                            client
-                                .call_scoped(methods::CLOUD_TASK_COMMAND, params)
-                                .await
-                        }
-                    },
-                    |wait| executor.timer(wait),
-                    || executor.now(),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                let admitted = value["accountId"] == target.subject.as_str()
-                    && value["organizationId"].as_str() == target.organization.as_deref()
-                    && value["data"]["commandId"] == command
-                    && value["data"]["durablyAdmitted"] == true;
-                admitted
-                    .then_some(())
-                    .ok_or_else(|| "the server did not confirm it".to_owned())
-            }
-        }
-    }
-}
-
-/// A cloud conversation's answer as a server command: submitted to session
-/// `session` like a message, so the server delivers it to the computer.
-/// An answer is a foreground send: it wakes the computer. A computer sleeps
-/// with an unanswered question (waiting is not work), and the turn resumes
-/// where it stopped once the answer reaches it.
-fn input_answer_cloud_request(session: &str, command: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "commandId": uuid::Uuid::new_v4().to_string(),
-        "sessionId": session,
-        "wake": "explicit-resume",
-        "action": {"type": "submit", "messageId": uuid::Uuid::new_v4().to_string(), "payload": command},
-    })
-}
-
-#[cfg(test)]
-mod input_answer_tests {
-    /// The cloud answer is a well-formed server command the protocol reads
-    /// back as a RespondInput submit for the conversation's session.
-    #[test]
-    fn a_cloud_answer_is_a_respond_input_submit_for_its_session() {
-        use zuse_protocol::cloud_task_commands::{Action, Request};
-        use zuse_protocol::session_commands::SessionCommandPayload;
-        let command = serde_json::to_value(SessionCommandPayload::RespondInput {
-            request_id: "q1".into(),
-            answers: Vec::new(),
-        })
-        .unwrap();
-        let request: Request =
-            serde_json::from_value(super::input_answer_cloud_request("intern-x-0", command))
-                .unwrap();
-        assert_eq!(request.session_id, "intern-x-0");
-        assert!(matches!(
-            request.action,
-            Action::Submit { payload: SessionCommandPayload::RespondInput { ref request_id, .. }, .. }
-                if request_id == "q1"
-        ));
-        // The computer may sleep while the question waits: answering wakes it.
-        assert!(request.wake == zuse_protocol::cloud_task_commands::WakePolicy::ExplicitResume);
     }
 }

@@ -565,6 +565,15 @@ pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
 /// Explicit controller admission; never a guest RPC fallback.
 pub const CLOUD_TASK_COMMAND: &str = "CloudTaskCommand";
+/// Hand a message to its conversation, wherever it runs ([`crate::submit::Submission`]).
+pub const SUBMIT_MESSAGE: &str = "SubmitMessage";
+/// Act on a message ([`crate::submit::Act`]).
+pub const ACT_ON_MESSAGE: &str = "ActOnMessage";
+/// A conversation's messages the engine still holds ([`crate::submit::Outgoing`]).
+pub const WATCH_MESSAGES: &str = "WatchMessages";
+
+/// Change a cloud conversation's settings ([`crate::submit::PickSettings`]).
+pub const PICK_CONVERSATION_SETTINGS: &str = "PickConversationSettings";
 
 /// Scoped API-owned workspace asset transfer; does not acquire execution.
 pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";

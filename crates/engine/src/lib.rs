@@ -137,6 +137,7 @@ pub mod slack_links;
 pub mod source_control;
 mod source_control_refresh;
 pub mod spaces;
+mod submit;
 pub mod terminals;
 pub mod titles;
 mod transcript_history;
@@ -247,6 +248,7 @@ pub struct EngineCore {
     pub tailscale_access: tailscale_access::Owner,
     pub interns: interns::Interns,
     mcp_access: rpc::mcp_access::Access,
+    submit: submit::Shared,
     _intern_supervisor: Option<interns::InternSupervisor>,
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
@@ -413,6 +415,7 @@ impl EngineCore {
             DocsStore::open(profile.store_root())?
         });
         boot.mark("docs_store");
+        let submit = submit::Shared::new(store.clone());
         let interns = interns::Interns::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
         if let Some(thread) = automation_thread {
@@ -870,6 +873,7 @@ impl EngineCore {
             pull_request_links,
             interns,
             mcp_access,
+            submit,
             harness_models,
             model_connections,
             account: account.clone(),
@@ -1114,6 +1118,7 @@ impl EngineCore {
         .with_managed_access(self.managed_access.clone())
         .with_managed_host(self.managed_host.control())
         .with_auth(self.auth())
+        .with_submit(self.submit.clone())
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
         .with_previews(self.previews.clone())

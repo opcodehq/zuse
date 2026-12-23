@@ -1569,7 +1569,7 @@ impl Pickers {
         self.cloud
             .task_binding
             .as_ref()
-            .and_then(|binding| binding.choice.as_ref())
+            .and_then(|binding| binding.shown.as_ref())
             .or_else(|| self.automation.as_ref().map(|binding| &binding.choice))
     }
 
@@ -1680,7 +1680,7 @@ impl Pickers {
         } else if self.settings_model.defaults {
             Mode::DefaultModel
         } else if let Some(binding) = &self.cloud.task_binding {
-            Mode::CloudTask(binding.choice.as_ref())
+            Mode::CloudTask(binding.shown.as_ref())
         } else if state.selected_chat.is_none() {
             Mode::Composer(Chat::New)
         } else {
@@ -2803,10 +2803,7 @@ impl Pickers {
         }
         if self.cloud.task_binding.is_some() {
             if let Some(mut choice) = self
-                .cloud
-                .task_binding
-                .as_ref()
-                .and_then(|binding| binding.choice.clone())
+                .cloud_settings()
                 .or_else(|| self.resolved(cx).chat_config())
             {
                 change(&mut choice);

@@ -14,25 +14,19 @@
 
 use super::ChatRef;
 use crate::state::{AppState, EngineHandle};
+use crate::submit::Route;
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
 use std::collections::{BTreeMap, HashMap};
-use zuse_protocol::{capabilities, methods};
+use zuse_protocol::{
+    capabilities,
+    submit::{Intent, Place, Submission},
+};
 
 /// A message Send was pressed on in one of this computer's chats while it
 /// was offline. It goes once the computer is back, whichever chat is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HeldMessage {
     pub(crate) text: String,
-}
-
-/// A message already shown in one of this cloud computer's chats (its
-/// echo, under `message_id`, with the working line) that waits for the
-/// computer to be up. The composer hands it here when its chat is left, so
-/// it goes whichever chat is in front (see `composer::waiting_send`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WaitingMessage {
-    pub(crate) text: String,
-    pub(crate) message_id: String,
 }
 
 /// What happened to a held message the source sent itself (its chat was
@@ -64,10 +58,6 @@ pub(crate) struct RemoteComputerSource {
     held: BTreeMap<String, HeldMessage>,
     /// Held messages on their way to the engine.
     sending: HashMap<String, Task<()>>,
-    /// Shown messages waiting for this computer to be up, in order, by chat.
-    waiting: BTreeMap<String, std::collections::VecDeque<WaitingMessage>>,
-    /// The waiting message of a chat on its way to the computer.
-    waiting_sending: HashMap<String, Task<()>>,
     // Only a settled, connected transcript is eligible for coalescing.
     last_revision: Option<u64>,
     sidebar_refresh: Option<Task<()>>,
@@ -96,7 +86,6 @@ impl RemoteComputerSource {
                 this.open = None;
             }
             this.release_held(cx);
-            this.release_waiting(cx);
             // Transcript and composer observe the client directly. Only coalesce
             // the secondary fan-out to the window (alerts and merged sidebar).
             // Never restart a pending timer: the last revision must be seen.
@@ -123,8 +112,6 @@ impl RemoteComputerSource {
             open: None,
             held: BTreeMap::new(),
             sending: HashMap::new(),
-            waiting: BTreeMap::new(),
-            waiting_sending: HashMap::new(),
             _client: observation,
         }
     }
@@ -217,104 +204,6 @@ impl RemoteComputerSource {
         cx.notify();
     }
 
-    /// Keep `messages` (already shown in `chat`) until this computer is up,
-    /// then send them in order, whether or not their chat is in front.
-    pub(crate) fn wait(
-        &mut self,
-        chat: String,
-        messages: impl IntoIterator<Item = WaitingMessage>,
-        cx: &mut Context<Self>,
-    ) {
-        if chat.is_empty() {
-            return;
-        }
-        self.waiting.entry(chat).or_default().extend(messages);
-        if self.client.read(cx).computer_asleep() {
-            AppState::wake_computer(self.client.clone(), cx);
-        }
-        self.release_waiting(cx);
-        cx.notify();
-    }
-
-    /// The messages waiting for this computer in `chat`.
-    pub(crate) fn waiting(&self, chat: &str) -> usize {
-        self.waiting.get(chat).map_or(0, |queue| queue.len())
-    }
-
-    /// This computer is up: send each chat's first waiting message to the
-    /// chat's queue (the server's, for a cloud computer, through
-    /// `cloud_delivery`), which its host runs at once when idle. Once it is
-    /// taken, the shown copy gives way to the chat's own; a refusal is that
-    /// message's failure, as any send's is.
-    fn release_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.waiting.is_empty() || !self.back(cx) {
-            return;
-        }
-        let Some(engine) = self.engine(cx) else {
-            return;
-        };
-        let ready: Vec<(String, WaitingMessage)> = self
-            .waiting
-            .iter()
-            .filter(|(chat, _)| !self.waiting_sending.contains_key(chat.as_str()))
-            .filter_map(|(chat, queue)| queue.front().map(|m| (chat.clone(), m.clone())))
-            .collect();
-        for (chat, message) in ready {
-            let engine = engine.clone();
-            let params = serde_json::json!({
-                "chatId": chat,
-                "text": message.text,
-                "attachments": [],
-                "holdForTurnEnd": true,
-            });
-            let task_chat = chat.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let result = match engine.cloud_target() {
-                    Some(target) => {
-                        crate::cloud_delivery::send(
-                            &target,
-                            cx.background_executor(),
-                            methods::QUEUE_MESSAGE,
-                            params,
-                        )
-                        .await
-                    }
-                    None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
-                };
-                this.update(cx, |this, cx| {
-                    this.waiting_sending.remove(&task_chat);
-                    if let Some(queue) = this.waiting.get_mut(&task_chat)
-                        && queue.front() == Some(&message)
-                    {
-                        queue.pop_front();
-                        if queue.is_empty() {
-                            this.waiting.remove(&task_chat);
-                        }
-                    }
-                    let id = message.message_id.clone();
-                    let chat_id = task_chat.clone();
-                    this.client.update(cx, |client, cx| {
-                        client.remove_echo(&chat_id, &id);
-                        client.end_pending_send(&chat_id, &id);
-                        cx.notify();
-                    });
-                    if let Err(error) = result {
-                        tracing::warn!(%error, "waiting message refused");
-                        cx.emit(HeldEvent::Failed {
-                            chat: ChatRef::new(this.key.clone(), task_chat.clone()),
-                            text: message.text.clone(),
-                            error: format!("Send failed: {error}"),
-                        });
-                    }
-                    this.release_waiting(cx);
-                    cx.notify();
-                })
-                .ok();
-            });
-            self.waiting_sending.insert(chat, task);
-        }
-    }
-
     /// Don't send `chat`'s held message: it stays a draft.
     pub(crate) fn cancel_held(&mut self, chat: &str, cx: &mut Context<Self>) {
         self.sending.remove(chat);
@@ -375,29 +264,19 @@ impl RemoteComputerSource {
         };
         for (chat, held) in ready {
             let engine = engine.clone();
-            let params = serde_json::json!({
-                "chatId": chat,
-                "text": held.text,
-                "attachments": [],
-                "holdForTurnEnd": true,
-            });
+            let route = Route::of_engine(&engine);
+            let message = Submission {
+                id: uuid::Uuid::new_v4().to_string(),
+                conversation: route.conversation(&chat),
+                text: held.text.clone(),
+                files: Vec::new(),
+                settings: None,
+                intent: Intent::Queue,
+                place: Place::default(),
+            };
             let task_chat = chat.clone();
             let task = cx.spawn(async move |this, cx| {
-                // A cloud computer's queue is the server's: the message goes
-                // again under its own id while the computer's runtime
-                // restarts or the server deploys (see `cloud_delivery`).
-                let result = match engine.cloud_target() {
-                    Some(target) => {
-                        crate::cloud_delivery::send(
-                            &target,
-                            cx.background_executor(),
-                            methods::QUEUE_MESSAGE,
-                            params,
-                        )
-                        .await
-                    }
-                    None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
-                };
+                let result = route.send(cx.background_executor(), &message).await;
                 this.update(cx, |this, cx| {
                     this.sending.remove(&task_chat);
                     // Cancelled, edited or sent another way meanwhile.
@@ -434,84 +313,6 @@ mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
     use std::time::Duration;
-
-    /// A message shown in a cloud chat while its computer came up goes from
-    /// the source once the computer is up, whether or not its chat is in
-    /// front, and its shown copy gives way to the chat's own. (ZAP-27)
-    #[gpui::test]
-    fn a_waiting_message_goes_once_its_computer_is_up_whichever_chat_is_open(
-        cx: &mut TestAppContext,
-    ) {
-        struct Queue(std::sync::Mutex<Vec<serde_json::Value>>);
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Queue {
-            async fn handle(
-                &self,
-                method: &str,
-                params: serde_json::Value,
-            ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-                if method == methods::QUEUE_MESSAGE {
-                    self.0.lock().unwrap().push(params);
-                    return Ok(zuse_rpc::RpcReply::Value(serde_json::json!({"id": "q1"})));
-                }
-                Err(zuse_rpc::RpcError::UnknownMethod(method.into()))
-            }
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let queue = std::sync::Arc::new(Queue(Default::default()));
-        let client = cx.new(|_| {
-            let mut state = AppState::new();
-            state.selected_chat = Some("other".into());
-            state
-        });
-        let source = cx.new(|cx| RemoteComputerSource::new("peer".into(), client.clone(), cx));
-        client.update(cx, |state, _| {
-            let echo = state.user_echo("m1", "t0".into(), "yoo".into(), 1);
-            state.push_echo("intern", echo);
-            state.begin_pending_send("intern", "m1", chrono::Utc::now());
-        });
-        source.update(cx, |source, cx| {
-            source.wait(
-                "intern".into(),
-                [WaitingMessage {
-                    text: "yoo".into(),
-                    message_id: "m1".into(),
-                }],
-                cx,
-            )
-        });
-        assert_eq!(
-            source.read_with(cx, |s, _| s.waiting("intern")),
-            1,
-            "not up yet"
-        );
-        assert!(queue.0.lock().unwrap().is_empty());
-        // Up, with another chat in front.
-        client.update(cx, |state, cx| {
-            state.set_test_engine(EngineHandle::from_test_client(zuse_rpc::memory_client(
-                queue.clone(),
-            )));
-            state.connection = crate::state::ConnectionStatus::Ready;
-            cx.notify();
-        });
-        for _ in 0..8 {
-            cx.run_until_parked();
-            runtime.block_on(async { tokio::task::yield_now().await });
-        }
-        cx.run_until_parked();
-        let sent = queue.0.lock().unwrap().clone();
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0]["chatId"], "intern");
-        assert_eq!(sent[0]["text"], "yoo");
-        assert_eq!(source.read_with(cx, |s, _| s.waiting("intern")), 0);
-        client.read_with(cx, |state, _| {
-            assert!(!state.send_pending("intern", chrono::Utc::now()));
-        });
-    }
 
     #[gpui::test]
     fn stream_refresh_has_a_deadline_and_selection_loss_flushes_it(cx: &mut TestAppContext) {

@@ -246,9 +246,9 @@ impl Composer {
         // cloud computer still starting holds it the same way, until it is
         // up.
         // A cloud computer coming up takes it as a local chat would: the
-        // message shows in the chat now, with the working line, and goes
-        // once the computer is up. Nothing says the computer is away.
-        if refusal == Refusal::EngineOffline && self.wait_for_cloud_computer(cx) {
+        // message shows in the chat now, with the working line, and the
+        // server wakes the computer for it. Nothing says it is away.
+        if refusal == Refusal::EngineOffline && self.send_while_away(cx) {
             return;
         }
         let state = self.state.read(cx);

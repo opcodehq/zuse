@@ -11,8 +11,7 @@
 //!                                                                      ▼
 //!                     server storage (deleted once the computer has them)
 //!                       └─ message sent with the stored files
-//!                       └─ fails ─▶ the outbox retries the whole send under the
-//!                                   same ids, then shows it as not sent
+//!                       └─ fails ─▶ the message goes back to the draft
 //! ```
 //!
 //! The tray shows the upload's progress meanwhile. Files already stored stay
@@ -22,6 +21,7 @@ use super::launch_upload;
 use super::pre_upload;
 use super::*;
 use std::time::Duration;
+use zuse_protocol::submit::FileRef;
 
 /// Files going to a connected computer that make no progress for this long
 /// go to server storage instead.
@@ -58,53 +58,14 @@ pub(super) enum Failed {
     Gone,
     /// Neither the computer nor server storage took them.
     Unavailable(launch_upload::Failure),
-}
-
-/// Whether a message already carries its files: paths on its computer, or
-/// files in server storage.
-pub(super) fn delivered(request: &Value, files: usize) -> bool {
-    let queue = request["action"]["type"] == "queue";
-    let (paths, stored) = if queue {
-        (
-            &request["action"]["input"]["computerFiles"],
-            &request["action"]["input"]["attachments"],
-        )
-    } else {
-        (
-            &request["action"]["payload"]["request"]["attachments"],
-            &request["action"]["attachments"],
-        )
-    };
-    let count = |value: &Value| value.as_array().map_or(0, Vec::len);
-    files > 0 && (count(paths) == files || count(stored) == files)
-}
-
-/// Whether a message's files are in server storage.
-pub(super) fn stored_on_server(request: &Value) -> bool {
-    let stored = if request["action"]["type"] == "queue" {
-        &request["action"]["input"]["attachments"]
-    } else {
-        &request["action"]["attachments"]
-    };
-    stored.as_array().is_some_and(|stored| !stored.is_empty())
-}
-
-/// Record the files stored on the server for a message.
-pub(super) fn set_stored_files(request: &mut Value, assets: Vec<Value>) {
-    if request["action"]["type"] == "queue" {
-        request["action"]["input"]["attachments"] = json!(assets);
-    } else {
-        request["action"]["attachments"] = json!(assets);
-    }
+    /// Storage took them and described them in a way this app can't read.
+    Unreadable(String),
 }
 
 impl Composer {
     /// The tray's line while the message's files upload.
     pub(super) fn cloud_send_upload(&self) -> Option<&launch_upload::Progress> {
-        self.cloud.task.as_ref()?;
-        let upload = self.cloud.send_upload.as_ref()?;
-        let pending = self.cloud.pending_native.as_ref()?;
-        (pending["action"]["messageId"] == upload.message.as_str()).then_some(&upload.progress)
+        Some(&self.cloud.send_upload.as_ref()?.progress)
     }
     /// The progress for a new attempt of `message`'s files; to server storage
     /// it resumes the files an earlier attempt already stored.
@@ -142,22 +103,18 @@ impl Composer {
     }
 }
 
-/// Get `request`'s files where its computer can read them: straight to the
+/// Get a message's files where its computer can read them: straight to the
 /// computer while it is connected, else (or if that fails or stalls) to
-/// server storage. On success `request` carries them.
+/// server storage.
 pub(super) async fn deliver(
     this: &gpui::WeakEntity<Composer>,
     cx: &mut gpui::AsyncApp,
     target: &crate::state::CloudTarget,
-    request: &mut Value,
+    message: &str,
     staged: &[StagedAttachment],
     profile_epoch: u64,
     chat: &str,
-) -> Result<(), Failed> {
-    let message = request["action"]["messageId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+) -> Result<Vec<FileRef>, Failed> {
     // Files uploaded as they were attached: wait for any still going up.
     // When all are committed, only the message is left to send.
     let claimed = this
@@ -166,7 +123,7 @@ pub(super) async fn deliver(
     if !claimed.is_empty() {
         let progress = this
             .update(cx, |this, cx| {
-                let progress = this.start_send_upload(&message, staged, true);
+                let progress = this.start_send_upload(message, staged, true);
                 cx.notify();
                 progress
             })
@@ -176,8 +133,7 @@ pub(super) async fn deliver(
             .map_err(|_| Failed::Gone)?;
         let assets = progress.assets(staged);
         if assets.len() == staged.len() {
-            set_stored_files(request, assets);
-            return Ok(());
+            return stored(assets);
         }
         if assets.is_empty() {
             // None made it: the files go the usual way, as if just sent.
@@ -212,16 +168,13 @@ pub(super) async fn deliver(
         if let Some(engine) = connected_computer(this, cx, wait, profile_epoch, chat).await? {
             let progress = this
                 .update(cx, |this, cx| {
-                    let progress = this.start_send_upload(&message, staged, false);
+                    let progress = this.start_send_upload(message, staged, false);
                     cx.notify();
                     progress
                 })
                 .map_err(|_| Failed::Gone)?;
             match to_computer(this, cx, &engine, staged, &progress).await? {
-                Ok(paths) => {
-                    set_computer_files(request, paths);
-                    return Ok(());
-                }
+                Ok(paths) => return Ok(paths.into_iter().map(FileRef::Path).collect()),
                 Err(error) => {
                     tracing::warn!(%error, "a message's files go to server storage instead of its computer");
                 }
@@ -233,7 +186,7 @@ pub(super) async fn deliver(
             if this.profile_epoch != profile_epoch || this.current_key != chat {
                 return Err(Failed::Gone);
             }
-            let progress = this.start_send_upload(&message, staged, true);
+            let progress = this.start_send_upload(message, staged, true);
             cx.notify();
             Ok(progress)
         })
@@ -255,8 +208,16 @@ pub(super) async fn deliver(
     if let Err(failure) = painting(this, cx, upload).await? {
         return Err(Failed::Unavailable(failure));
     }
-    set_stored_files(request, progress.assets(staged));
-    Ok(())
+    stored(progress.assets(staged))
+}
+
+/// What storage recorded for each file, as the message names it.
+fn stored(assets: Vec<Value>) -> Result<Vec<FileRef>, Failed> {
+    assets
+        .into_iter()
+        .map(|asset| serde_json::from_value(asset).map(FileRef::Held))
+        .collect::<Result<_, _>>()
+        .map_err(|error| Failed::Unreadable(error.to_string()))
 }
 
 /// Put `staged` where cloud computer `target` can read it, for a message sent
@@ -435,6 +396,7 @@ async fn painting<T>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_chat::taken;
     use super::*;
     use base64::Engine as _;
     use sha2::Digest as _;
@@ -470,8 +432,7 @@ mod tests {
         storage: Received,
         /// Upload ids committed to storage, each time.
         stored: Mutex<Vec<String>>,
-        /// Every command attempt, and the admitted requests in order.
-        attempts: Mutex<Vec<String>>,
+        /// Messages handed over, in order.
         admitted: Mutex<Vec<Value>>,
     }
     impl World {
@@ -483,7 +444,6 @@ mod tests {
                 computer: Default::default(),
                 storage: Default::default(),
                 stored: Default::default(),
-                attempts: Default::default(),
                 admitted: Default::default(),
             })
         }
@@ -492,14 +452,6 @@ mod tests {
             chunks.sort_by_key(|(seq, _)| *seq);
             chunks.dedup_by_key(|(seq, _)| *seq);
             chunks.into_iter().flat_map(|(_, bytes)| bytes).collect()
-        }
-        fn admitted_ids(&self) -> Vec<String> {
-            self.admitted
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|request| request["commandId"].as_str().unwrap().to_owned())
-                .collect()
         }
     }
     fn chunk(params: &Value) -> (String, u64, Vec<u8>) {
@@ -546,20 +498,12 @@ mod tests {
                 let bytes = World::assemble(&world.storage.lock().unwrap()[&id]);
                 world.stored.lock().unwrap().push(id.clone());
                 return Ok(zuse_rpc::RpcReply::Value(json!({"data":{"asset":{
-                    "assetId":id,"sizeBytes":bytes.len(),"sha256":digest(&bytes)}}})));
+                    "assetId":id,"mimeType":"image/png","originalName":inner["fileName"],
+                    "sizeBytes":bytes.len(),"sha256":digest(&bytes)}}})));
             }
-            assert_eq!(method, methods::CLOUD_TASK_COMMAND);
-            let request = params["request"].clone();
-            let id = request["commandId"].as_str().unwrap().to_owned();
-            world.attempts.lock().unwrap().push(id.clone());
-            let mut admitted = world.admitted.lock().unwrap();
-            if !admitted.iter().any(|seen| seen["commandId"] == id.as_str()) {
-                admitted.push(request);
-            }
-            Ok(zuse_rpc::RpcReply::Value(
-                json!({"accountId":"owner","organizationId":null,
-                    "data":{"commandId":id,"durablyAdmitted":true}}),
-            ))
+            assert_eq!(method, methods::SUBMIT_MESSAGE);
+            world.admitted.lock().unwrap().push(params.clone());
+            Ok(zuse_rpc::RpcReply::Value(taken(&params)))
         }
     }
 
@@ -725,105 +669,63 @@ mod tests {
             f.upload_label(cx).as_deref(),
             Some("Uploading 3 files · 0%")
         );
-        assert!(f.world.attempts.lock().unwrap().is_empty());
+        assert!(f.world.admitted.lock().unwrap().is_empty());
         // No progress for STALL: the files go to server storage instead.
         f.wait(STALL + Duration::from_secs(1), cx);
         let admitted = f.world.admitted.lock().unwrap().clone();
         assert_eq!(admitted.len(), 1, "delivered once");
-        let stored = admitted[0]["action"]["attachments"]
-            .as_array()
-            .unwrap()
-            .clone();
+        let sent = admitted[0]["files"].as_array().unwrap().clone();
+        let stored: Vec<_> = sent.iter().map(|file| &file["held"]).collect();
         assert_eq!(stored.len(), 3);
         for (asset, file) in stored.iter().zip(&files) {
             assert_eq!(asset["assetId"], file.id.as_str(), "in their order");
             assert_eq!(asset["sha256"], digest(file.bytes()));
         }
-        assert_eq!(
-            admitted[0]["action"]["payload"]["request"]["attachments"],
-            json!([]),
-            "no computer paths"
-        );
         f.assert_intact(&files, true);
         assert_eq!(f.world.stored.lock().unwrap().len(), 3, "each stored once");
         f.composer.read_with(cx, |c, _| {
-            assert!(c.cloud.pending_native.is_none());
+            assert_eq!(c.cloud.sending.count(), 0);
             assert!(c.cloud_send_upload().is_none());
             assert!(c.failure.is_none());
         });
     }
 
     #[gpui::test]
-    fn a_long_failure_shows_not_sent_and_retry_neither_stores_nor_sends_twice(
+    fn files_that_reach_nowhere_bring_the_message_back_and_are_stored_once(
         cx: &mut gpui::TestAppContext,
     ) {
         let f = Fixture::new(Link::Dead, cx);
         f.world.server_online.store(false, Ordering::SeqCst);
         let files = images();
         f.send("look at these", &files, cx);
-        f.wait(outbox::OFFLINE_LIMIT + Duration::from_secs(60), cx);
-        f.composer.read_with(cx, |c, _| {
-            assert!(c.cloud_messages_not_sent(), "shown as not sent");
+        f.wait(Duration::from_secs(120), cx);
+        f.composer.read_with(cx, |c, cx| {
+            assert_eq!(c.cloud.sending.count(), 0);
             assert!(c.cloud_activity().is_none());
             assert!(c.cloud_send_upload().is_none());
-        });
-        assert!(f.world.admitted.lock().unwrap().is_empty());
-        // Retry once the server answers: stored and sent once.
-        f.world.server_online.store(true, Ordering::SeqCst);
-        {
-            let _entered = f.runtime.enter();
-            f.composer
-                .update(cx, |c, cx| c.retry_cloud_messages_not_sent(cx));
-        }
-        f.wait(Duration::from_secs(5), cx);
-        // A second Retry has nothing left to send.
-        {
-            let _entered = f.runtime.enter();
-            f.composer
-                .update(cx, |c, cx| c.retry_cloud_messages_not_sent(cx));
-        }
-        f.wait(Duration::from_secs(5), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(
-            admitted[0]["action"]["attachments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        let stored = f.world.stored.lock().unwrap().clone();
-        assert_eq!(stored.len(), 3, "each file committed once: {stored:?}");
-        f.assert_intact(&files, true);
-        f.composer.read_with(cx, |c, _| {
-            assert!(!c.cloud_messages_not_sent());
-            assert!(c.cloud.pending_native.is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn remove_takes_a_not_sent_message_back_to_the_draft_with_its_files(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let f = Fixture::new(Link::Dead, cx);
-        f.world.server_online.store(false, Ordering::SeqCst);
-        let files = images();
-        f.send("look at these", &files, cx);
-        f.wait(outbox::OFFLINE_LIMIT + Duration::from_secs(60), cx);
-        assert!(f.composer.read_with(cx, |c, _| c.cloud_messages_not_sent()));
-        {
-            let _entered = f.runtime.enter();
-            f.composer
-                .update(cx, |c, cx| c.remove_cloud_message_not_sent(cx));
-        }
-        f.composer.read_with(cx, |c, cx| {
-            assert!(!c.cloud_messages_not_sent());
-            assert!(c.cloud.pending_native.is_none());
+            assert!(c.failure.is_some(), "it says why");
             assert_eq!(c.input.read(cx).text(), "look at these");
             assert_eq!(c.staged().len(), 3);
         });
         f.state
             .read_with(cx, |state, _| assert!(state.pending_echoes().is_empty()));
+        assert!(f.world.admitted.lock().unwrap().is_empty());
+        // Sent again once the server answers.
+        f.world.server_online.store(true, Ordering::SeqCst);
+        {
+            let _entered = f.runtime.enter();
+            f.composer.update(cx, |c, cx| {
+                assert!(c.send_cloud_task("look at these".into(), false, cx));
+            });
+        }
+        f.wait(STALL + Duration::from_secs(5), cx);
+        let admitted = f.world.admitted.lock().unwrap().clone();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0]["files"].as_array().unwrap().len(), 3);
+        let stored = f.world.stored.lock().unwrap().clone();
+        assert_eq!(stored.len(), 3, "each file committed once: {stored:?}");
+        f.assert_intact(&files, true);
+        assert_eq!(f.composer.read_with(cx, |c, _| c.failure.clone()), None);
     }
 
     #[gpui::test]
@@ -837,20 +739,16 @@ mod tests {
         // A text message while the first one's files are stuck.
         f.send("hello?", &[], cx);
         f.settle(cx);
-        assert!(f.world.attempts.lock().unwrap().is_empty());
+        assert!(f.world.admitted.lock().unwrap().is_empty());
         f.wait(STALL + Duration::from_secs(2), cx);
         let admitted = f.world.admitted.lock().unwrap().clone();
         let prompts: Vec<_> = admitted
             .iter()
-            .map(|request| request["action"]["payload"]["request"]["prompt"].clone())
+            .map(|message| message["text"].clone())
             .collect();
         assert_eq!(prompts, [json!("look at these"), json!("hello?")]);
-        let attempts = f.world.attempts.lock().unwrap().clone();
-        assert_eq!(attempts, f.world.admitted_ids(), "each sent once");
-        f.composer.read_with(cx, |c, _| {
-            assert!(c.cloud.pending_native.is_none());
-            assert!(c.cloud.outbox.later.is_empty());
-        });
+        f.composer
+            .read_with(cx, |c, _| assert_eq!(c.cloud.sending.count(), 0));
     }
 
     /// This computer's engine for a cloud Intern: the Intern's computer is
@@ -876,16 +774,15 @@ mod tests {
             match method {
                 methods::CLOUD_ACCOUNT_STATUS => watch(json!({"user":{"id":"owner"}})),
                 methods::CLOUD_ENVIRONMENT => watch(json!({"state":"ready","epoch":1})),
+                methods::SUBMIT_MESSAGE => {
+                    self.world.admitted.lock().unwrap().push(params.clone());
+                    Ok(zuse_rpc::RpcReply::Value(taken(&params)))
+                }
                 methods::CLOUD_RPC => {
                     let id = params["requestId"].clone();
                     let (name, inner) = (params["method"].as_str().unwrap(), &params["params"]);
                     let reply = if name == methods::ENGINE_INFO {
                         json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}})
-                    } else if name == methods::CLOUD_TASK_COMMAND {
-                        let request = inner["request"].clone();
-                        let command = request["commandId"].clone();
-                        self.world.admitted.lock().unwrap().push(request);
-                        json!({"id":id,"ok":{"commandId":command,"durablyAdmitted":true}})
                     } else if name == methods::UPLOAD_CHUNK || name == methods::UPLOAD_COMMIT {
                         assert_eq!(inner["computer"], true, "never through the server");
                         if self.full {
@@ -993,8 +890,8 @@ mod tests {
         let admitted = world.admitted.lock().unwrap().clone();
         assert_eq!(admitted.len(), 1);
         assert_eq!(
-            admitted[0]["action"]["payload"]["request"]["attachments"],
-            json!([format!("/home/zuse/uploads/{}", image.id)])
+            admitted[0]["files"],
+            json!([{"path":format!("/home/zuse/uploads/{}", image.id)}])
         );
     }
 

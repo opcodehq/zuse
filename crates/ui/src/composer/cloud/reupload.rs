@@ -12,7 +12,7 @@
 //! Meanwhile the chat shows the message waiting for the agent, never refused.
 //! Nothing here survives a restart: after one, the chat explains and the
 //! files are attached again by hand.
-use super::runtime_update::{Held, Phase, message_id};
+use super::sending::Sent;
 use super::*;
 
 /// How many admitted messages keep their files at once; older ones let go.
@@ -28,7 +28,7 @@ pub(super) fn files_missing(code: &str) -> bool {
 
 /// An admitted message with files, until its computer takes it.
 struct Kept {
-    held: Held,
+    sent: Sent,
     /// Already sent again once: another refusal is final.
     resent: bool,
 }
@@ -48,22 +48,18 @@ impl State {
 
 impl Composer {
     /// Keep an admitted message's files until its computer takes it.
-    pub(super) fn keep_cloud_files(&mut self, request: &Value, take: DraftTake) {
-        if take.files().is_empty() {
+    pub(super) fn keep_cloud_files(&mut self, sent: Sent) {
+        if sent.take.files().is_empty() {
             return;
         }
-        let Some(id) = message_id(request) else {
-            return;
-        };
+        let id = &sent.message.id;
         let state = &mut self.cloud.reupload;
-        let resent = state.resent.iter().any(|resent| resent == id);
-        state
-            .kept
-            .retain(|kept| message_id(&kept.held.request) != Some(id));
+        let resent = state.resent.contains(id);
+        state.kept.retain(|kept| kept.sent.message.id != *id);
         state.kept.push(Kept {
-            held: Held {
-                request: request.clone(),
-                take: take.settled(),
+            sent: Sent {
+                take: sent.take.settled(),
+                message: sent.message,
             },
             resent,
         });
@@ -81,7 +77,7 @@ impl Composer {
         let mut again = Vec::new();
         let mut refused = Vec::new();
         self.cloud.reupload.kept.retain(|kept| {
-            let Some(row) = message_id(&kept.held.request).and_then(row) else {
+            let Some(row) = row(&kept.sent.message.id) else {
                 return true;
             };
             match row["executionState"].as_str() {
@@ -89,29 +85,28 @@ impl Composer {
                 Some("failed")
                     if !kept.resent && row["errorCode"].as_str().is_some_and(files_missing) =>
                 {
-                    again.push(kept.held.clone());
+                    again.push(kept.sent.clone());
                     false
                 }
                 // Refused for good: its files stay with the refusal, so
                 // Edit can put them back in the draft.
                 Some("failed") => {
-                    refused.push(kept.held.clone());
+                    refused.push(kept.sent.clone());
                     false
                 }
                 _ => false,
             }
         });
-        for held in refused {
-            self.keep_refused_files(held);
+        for sent in refused {
+            self.keep_refused_files(sent);
         }
-        for held in again {
+        for sent in again {
             // Its admission comes later and finds it marked as resent.
-            if let Some(id) = self.send_cloud_message_again(held, cx) {
-                let resent = &mut self.cloud.reupload.resent;
-                resent.push_back(id);
-                if resent.len() > KEPT * 2 {
-                    resent.pop_front();
-                }
+            let id = self.send_cloud_message_again(sent, cx);
+            let resent = &mut self.cloud.reupload.resent;
+            resent.push_back(id);
+            if resent.len() > KEPT * 2 {
+                resent.pop_front();
             }
         }
     }
@@ -121,8 +116,9 @@ impl Composer {
         messages: &[zuse_model::SessionMessageEntry],
     ) {
         self.cloud.reupload.kept.retain(|kept| {
-            message_id(&kept.held.request)
-                .is_none_or(|id| !messages.iter().any(|entry| entry.id == id))
+            !messages
+                .iter()
+                .any(|entry| entry.id == kept.sent.message.id)
         });
     }
     /// A message is on its way again because its files went missing, until
@@ -130,38 +126,23 @@ impl Composer {
     /// than refused.
     pub(super) fn cloud_reupload_in_flight(&self) -> bool {
         let cloud = &self.cloud;
-        // A message shown as not sent, or back in the draft with an error,
-        // is no longer on its way.
-        let waiting = !matches!(cloud.runtime.phase, Some(Phase::NotSent(_)));
         cloud.reupload.kept.iter().any(|kept| kept.resent)
-            || cloud.reupload.resent.iter().any(|id| {
-                (waiting && cloud.runtime.holds(id))
-                    || (cloud.task.is_some()
-                        && cloud.pending_native.as_ref().and_then(message_id) == Some(id.as_str()))
-            })
+            || cloud.reupload.resent.iter().any(|id| cloud.sending.has(id))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::runtime_update::tests::{
-        admit, composer_with_requests, echoed, next, reply, runtime, settle,
-    };
+    use super::super::test_chat::Chat;
     use super::*;
+    use zuse_protocol::submit::FileRef;
 
     /// Answer the computer's upload calls until the message itself goes out;
     /// returns it and how many files were uploaded.
-    fn deliver(
-        cx: &mut gpui::TestAppContext,
-        runtime: &tokio::runtime::Runtime,
-        requests: &mut tokio::sync::mpsc::Receiver<String>,
-        replies: &tokio::sync::mpsc::Sender<String>,
-        path: &str,
-    ) -> (Value, usize) {
+    fn deliver(chat: &mut Chat, cx: &mut gpui::TestAppContext, path: &str) -> (Value, usize) {
         let mut commits = 0;
         for _ in 0..16 {
-            settle(cx, runtime);
-            let Some(request) = next(requests) else {
+            let Some(request) = chat.next(cx) else {
                 continue;
             };
             match request["method"].as_str() {
@@ -170,82 +151,45 @@ mod tests {
                         request["params"]["computer"], true,
                         "straight to the computer"
                     );
-                    reply(
-                        runtime,
-                        replies,
-                        json!({"id":request["id"],"ok":{"ok":true}}),
-                    );
+                    chat.answer(&request, json!({"ok":true}), cx);
                 }
                 Some(methods::UPLOAD_COMMIT) => {
                     commits += 1;
-                    reply(
-                        runtime,
-                        replies,
-                        json!({"id":request["id"],"ok":{"path":path}}),
-                    );
+                    chat.answer(&request, json!({ "path": path }), cx);
                 }
-                Some(methods::CLOUD_TASK_COMMAND) => return (request, commits),
+                Some(methods::SUBMIT_MESSAGE) => return (request, commits),
                 other => panic!("unexpected request {other:?}"),
             }
         }
         panic!("the message never went out");
     }
-    /// The next request other than a file going up ahead of Send: a
-    /// message back in the draft uploads its files for the next Send.
-    fn next_send(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Option<Value> {
-        std::iter::from_fn(|| next(requests)).find(|request| {
-            !(request["method"] == methods::CLOUD_TASK_ASSET
-                && request["params"]["params"]["directOnly"] == true)
-        })
-    }
-    fn row(request: &Value, state: &str, code: Option<&str>) -> Value {
-        let request = &request["params"]["request"];
-        json!([{"commandId":request["commandId"],"messageId":request["action"]["messageId"],
-            "text":"Look at this","executionState":state,"errorCode":code,"createdAt":2}])
-    }
-    /// A cloud chat whose computer is connected sends one message with a file.
-    fn connected(
-        cx: &mut gpui::TestAppContext,
-    ) -> (
-        Entity<Composer>,
-        Entity<AppState>,
-        tokio::sync::mpsc::Receiver<String>,
-        tokio::sync::mpsc::Sender<String>,
-    ) {
-        let (composer, state, requests, replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            let engine = c.cloud.native.as_ref().unwrap().target.controller.engine();
-            c.state.update(cx, |state, _| {
-                state.set_test_engine(engine);
-                state.connection = crate::state::ConnectionStatus::Ready;
-            });
-            c.drafts.insert_files(
-                &c.current_key,
-                vec![StagedAttachment::from_file(
-                    "shot.png",
-                    b"png bytes".to_vec(),
-                )],
-            );
-            c.input
-                .update(cx, |input, cx| input.set_text("Look at this", cx));
-            assert!(c.send_cloud_task("Look at this".into(), false, cx));
-        });
-        (composer, state, requests, replies)
+    fn history(request: &Value, state: &str, code: Option<&str>) -> Value {
+        let id = &request["params"]["id"];
+        json!({"commandAdmissions":[{"commandId":id,"messageId":id,
+            "text":"Look at this","executionState":state,"errorCode":code,"createdAt":2}]})
     }
 
     #[gpui::test]
     fn a_message_whose_file_went_missing_uploads_it_again_and_resends_once(
         cx: &mut gpui::TestAppContext,
     ) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, state, mut requests, replies) = connected(cx);
-        let (first, uploads) = deliver(cx, &runtime, &mut requests, &replies, "/u/a-shot.png");
+        // A cloud chat whose computer is connected sends one with a file.
+        let mut chat = Chat::new(cx);
+        chat.composer.update(cx, |c, cx| {
+            let engine = c.cloud.native.as_ref().unwrap().target.controller.engine();
+            c.state.update(cx, |state, _| {
+                state.set_test_engine(engine);
+                state.connection = crate::state::ConnectionStatus::Ready;
+            });
+            let file = StagedAttachment::from_file("shot.png", b"png bytes".to_vec());
+            c.drafts.insert_files(&c.current_key, vec![file]);
+        });
+        chat.send("Look at this", false, cx);
+        let (first, uploads) = deliver(&mut chat, cx, "/u/a-shot.png");
         assert_eq!(uploads, 1);
-        admit(&runtime, &replies, &first);
-        settle(cx, &runtime);
-        composer.update(cx, |c, _| {
-            assert!(c.cloud.native_take.is_none());
+        chat.take(&first, cx);
+        chat.composer.update(cx, |c, _| {
+            assert_eq!(c.cloud.sending.count(), 0);
             assert_eq!(
                 c.cloud.reupload.kept.len(),
                 1,
@@ -254,9 +198,9 @@ mod tests {
         });
 
         // The computer's files were replaced: it refuses the message.
-        composer.update(cx, |c, cx| {
+        chat.composer.update(cx, |c, cx| {
             c.apply_cloud_admissions(
-                &row(&first, "failed", Some("cloud_command_upload_missing")),
+                &history(&first, "failed", Some("cloud_command_upload_missing")),
                 cx,
             );
             assert_eq!(
@@ -266,38 +210,23 @@ mod tests {
             );
             assert!(c.failure.is_none());
         });
-        let (again, uploads) = deliver(cx, &runtime, &mut requests, &replies, "/u/b-shot.png");
+        let (again, uploads) = deliver(&mut chat, cx, "/u/b-shot.png");
         assert_eq!(uploads, 1, "the file goes to the computer again");
-        let request = &again["params"]["request"];
-        let original = &first["params"]["request"];
-        assert_ne!(request["commandId"], original["commandId"]);
-        assert_ne!(
-            request["action"]["messageId"],
-            original["action"]["messageId"]
-        );
+        let message: Submission = serde_json::from_value(again["params"].clone()).unwrap();
+        assert_ne!(json!(message.id), first["params"]["id"]);
+        assert_eq!(message.text, "Look at this");
+        assert_eq!(message.files, [FileRef::Path("/u/b-shot.png".into())]);
         assert_eq!(
-            request["action"]["payload"]["request"]["prompt"],
-            "Look at this"
-        );
-        assert_eq!(
-            request["action"]["payload"]["request"]["attachments"],
-            json!(["/u/b-shot.png"])
-        );
-        assert_eq!(
-            echoed(&state, cx),
-            vec![(
-                request["action"]["messageId"].as_str().unwrap().to_owned(),
-                "Look at this".to_owned()
-            )],
+            chat.echoed(cx),
+            [(message.id, "Look at this".to_owned())],
             "the same message in the chat, under its new identity"
         );
-        admit(&runtime, &replies, &again);
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
+        chat.take(&again, cx);
+        chat.composer.update(cx, |c, cx| {
             assert_eq!(c.cloud_activity(), Some("Waiting for agent…"));
-            // Refused again: once is enough; the chat explains instead.
+            // Refused again: once is enough; the draft explains instead.
             c.apply_cloud_admissions(
-                &row(
+                &history(
                     &again,
                     "failed",
                     Some("cloud_command_upload_outside_uploads"),
@@ -307,7 +236,9 @@ mod tests {
             assert!(c.cloud.reupload.kept.is_empty());
             assert!(!c.cloud_reupload_in_flight());
         });
-        settle(cx, &runtime);
-        assert!(next_send(&mut requests).is_none(), "never a loop");
+        while let Some(request) = chat.next(cx) {
+            // Back in the draft, its file goes up ahead of the next Send.
+            assert_ne!(request["method"], methods::SUBMIT_MESSAGE, "never a loop");
+        }
     }
 }

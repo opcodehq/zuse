@@ -822,6 +822,7 @@ pub struct EngineRpc {
     workspace_account_profile: Option<(String, String)>,
     workspace_membership: Option<String>,
     auth: Option<Auth>,
+    submit: Option<crate::submit::Shared>,
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
@@ -911,6 +912,7 @@ impl EngineRpc {
             workspace_account_profile: None,
             workspace_membership: None,
             auth: None,
+            submit: None,
             links: None,
             updater: None,
             harness_updates: None,
@@ -1062,6 +1064,42 @@ impl EngineRpc {
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
         self
+    }
+    pub(crate) fn with_submit(mut self, submit: crate::submit::Shared) -> Self {
+        self.submit = Some(submit);
+        // What an earlier run left unsent goes now, not at the next send.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let _ = self.outbox();
+        }
+        self
+    }
+    fn outbox(&self) -> Result<&crate::submit::Submit, RpcError> {
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        self.submit
+            .as_ref()
+            .map(|submit| submit.get(auth))
+            .ok_or_else(|| RpcError::Failed("Messages can't be sent from here.".into()))
+    }
+    /// A message for a cloud computer. One for this engine is its own queue
+    /// call ([`zuse_protocol::submit::engine_call`]), counted and guarded as
+    /// every other caller's.
+    async fn submit(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
+        let target = zuse_protocol::AttentionTarget::CloudWorkspace {
+            workspace_id: params["conversation"]["cloud"]["workspaceId"]
+                .as_str()
+                .ok_or_else(|| RpcError::BadParams("Choose a cloud conversation.".into()))?
+                .to_owned(),
+        };
+        let reply = self.outbox()?.handle(method, params).await?;
+        // The person has spoken.
+        if method == methods::SUBMIT_MESSAGE && target.validate().is_ok() {
+            self.workspace.reopen_attention(&target);
+        }
+        Ok(reply)
     }
 
     pub fn with_direct_access(mut self, access: crate::direct_access::DirectAccess) -> Self {
@@ -2741,7 +2779,17 @@ impl EngineRpc {
                 | methods::MODEL_CANCEL_LOGIN
                 | methods::MODEL_COMPLETE_LOGIN
         );
+        // A message for a cloud computer is the account's, like every cloud
+        // call, and is saved without asking a server anything.
+        let cloud_message = matches!(
+            method,
+            methods::SUBMIT_MESSAGE
+                | methods::ACT_ON_MESSAGE
+                | methods::WATCH_MESSAGES
+                | methods::PICK_CONVERSATION_SETTINGS
+        );
         let private_profile = !AuthRpc::handles(method)
+            && !cloud_message
             && method != methods::ENGINE_INFO
             && method != methods::WATCH_WORKSPACE_CONTENT_ACCESS
             && !personal_connection_control;
@@ -3558,6 +3606,15 @@ impl EngineRpc {
             })?
             .map_err(|error| RpcError::Failed(error.to_string()))?;
             return RpcReply::value(&value);
+        }
+        if matches!(
+            method,
+            methods::SUBMIT_MESSAGE
+                | methods::ACT_ON_MESSAGE
+                | methods::WATCH_MESSAGES
+                | methods::PICK_CONVERSATION_SETTINGS
+        ) {
+            return self.submit(method, params).await;
         }
         if AuthRpc::handles(method) {
             let human_workspace = cloud_human_message_workspace(method, &params);

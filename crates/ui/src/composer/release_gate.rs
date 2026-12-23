@@ -29,6 +29,11 @@ impl Composer {
         (!self.run_live(cx)).then_some(message)
     }
 
+    /// What the row about a message that ended badly says.
+    pub(crate) fn gate_outcome(&self) -> Option<String> {
+        self.cloud_outcome_title().map(str::to_owned)
+    }
+
     /// Attach `paths` as the paperclip and a drop do.
     pub(crate) fn gate_attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.add_paths(paths, cx);

@@ -116,17 +116,14 @@ impl zuse_rpc::RpcService for Server {
                 .unwrap()
                 .push((workspace, upload.clone(), None));
             return Ok(zuse_rpc::RpcReply::Value(json!({"data":{"asset":{
-                "assetId":format!("asset_{upload}"),"originalName":inner["fileName"],
+                "assetId":format!("asset_{upload}"),"mimeType":"image/png","originalName":inner["fileName"],
                 "sizeBytes":bytes.len(),"sha256":digest(&bytes)}}})));
         }
-        assert_eq!(method, methods::CLOUD_TASK_COMMAND);
-        let request = params["request"].clone();
-        let id = request["commandId"].clone();
-        world.admitted.lock().unwrap().push(request);
-        Ok(zuse_rpc::RpcReply::Value(
-            json!({"accountId":"owner","organizationId":null,
-                "data":{"commandId":id,"durablyAdmitted":true}}),
-        ))
+        assert_eq!(method, methods::SUBMIT_MESSAGE);
+        world.admitted.lock().unwrap().push(params.clone());
+        Ok(zuse_rpc::RpcReply::Value(super::super::test_chat::taken(
+            &params,
+        )))
     }
 }
 
@@ -273,9 +270,11 @@ fn files(count: u8, chunks: usize) -> Vec<StagedAttachment> {
 
 /// The message's stored files match `files`, in order.
 fn assert_stored(world: &World, request: &Value, files: &[StagedAttachment]) {
-    let stored = request["action"]["attachments"].as_array().unwrap();
+    let stored = request["files"].as_array().unwrap();
     assert_eq!(stored.len(), files.len());
-    for (asset, file) in stored.iter().zip(files) {
+    for (stored, file) in stored.iter().zip(files) {
+        // Held by the server, never a path on the computer.
+        let asset = &stored["held"];
         assert_eq!(asset["sha256"], digest(file.bytes()), "in their order");
         let upload = asset["assetId"]
             .as_str()
@@ -284,11 +283,6 @@ fn assert_stored(world: &World, request: &Value, files: &[StagedAttachment]) {
         assert_ne!(upload, file.id, "each upload has its own id");
         assert_eq!(digest(&world.assembled(upload)), digest(file.bytes()));
     }
-    assert_eq!(
-        request["action"]["payload"]["request"]["attachments"],
-        json!([]),
-        "nothing straight to the computer"
-    );
 }
 
 #[gpui::test]
@@ -333,11 +327,8 @@ fn a_failed_upload_goes_the_usual_way_at_send(cx: &mut gpui::TestAppContext) {
     let admitted = f.admitted();
     assert_eq!(admitted.len(), 1);
     assert_eq!(
-        admitted[0]["action"]["payload"]["request"]["attachments"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        admitted[0]["files"][0]["path"],
+        json!(format!("/home/zuse/uploads/{}", files[0].id))
     );
     assert_eq!(*f.world.computer.lock().unwrap(), vec![files[0].id.clone()]);
 }

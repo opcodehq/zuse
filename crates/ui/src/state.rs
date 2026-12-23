@@ -1300,8 +1300,6 @@ pub(crate) enum OptimisticState {
     Sending,
     /// Saved by the server at this time (epoch ms).
     Saved(i64),
-    /// Not sent; the row offers Retry and Remove.
-    Failed(String),
 }
 
 /// Registry frames arrive in order and never lag for good: a change holds
@@ -2077,18 +2075,6 @@ impl AppState {
             if list.is_empty() {
                 self.context_items.remove(key);
             }
-        }
-    }
-
-    /// Unstage the item `source` staged on `key`'s draft.
-    pub(crate) fn remove_context_source(&mut self, key: &str, source: &str) {
-        let staged = self.context_items(key);
-        if let Some(id) = staged
-            .iter()
-            .find(|item| item.source_key == source)
-            .map(|item| item.id.clone())
-        {
-            self.remove_context_item(key, &id);
         }
     }
 
@@ -3957,33 +3943,6 @@ impl AppState {
                 away_since,
             },
         );
-    }
-
-    /// Hand a waiting message's overlay to its real send. The overlay is
-    /// the message's own, not a turn running: left in place it made the
-    /// chat read busy, so the message went to the queue, held for a turn
-    /// that never came (prod 2026-12-21). `None` when another send owns it.
-    pub(crate) fn take_pending_send(
-        &mut self,
-        chat_id: &str,
-        message_id: &str,
-    ) -> Option<PendingSend> {
-        if self
-            .pending_sends
-            .get(chat_id)
-            .is_none_or(|p| p.message_id != message_id)
-        {
-            return None;
-        }
-        self.pending_sends.remove(chat_id)
-    }
-
-    /// Put back an overlay [`Self::take_pending_send`] took, when its send
-    /// did not go after all. Never over a newer send's.
-    pub(crate) fn restore_pending_send(&mut self, chat_id: &str, pending: PendingSend) {
-        self.pending_sends
-            .entry(chat_id.to_owned())
-            .or_insert(pending);
     }
 
     /// Stop every waiting send's delivery clock while its computer is coming
@@ -6104,6 +6063,23 @@ impl AppState {
         if let Some(previous) = std::mem::replace(&mut self.boot_attempt.wake_hold, hold) {
             Tokio::spawn(cx, async move { drop(previous) }).detach();
         }
+    }
+
+    /// The cloud computer this state reads, connected or not. `None` for any
+    /// other computer.
+    pub(crate) fn cloud_target(&self, cx: &App) -> Option<CloudTarget> {
+        if let Some(target) = self.engine.as_ref().and_then(EngineHandle::cloud_target) {
+            return Some(target);
+        }
+        let Some(RemoteTarget::Cloud(mut target)) =
+            self.boot_attempt.cloud.as_ref()?.target.clone()
+        else {
+            return None;
+        };
+        if let Some(local) = crate::computers::local_controller(cx) {
+            target.controller = local;
+        }
+        Some(target)
     }
 
     pub(crate) fn computer_wake_error(&self) -> Option<&str> {
@@ -9552,31 +9528,6 @@ mod tests {
 
     fn queue_ids(state: &AppState) -> Vec<&str> {
         state.queue.iter().map(|row| row.id.as_str()).collect()
-    }
-
-    /// A message the server refused stays in the queue, marked not sent,
-    /// through every frame, until the user retries or removes it.
-    #[test]
-    fn a_queued_message_the_server_refused_stays_as_not_sent() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        state.set_optimistic_queued("session", "q1", OptimisticState::Failed("not sent".into()));
-        state.apply_queue(vec![]);
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert!(matches!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(OptimisticState::Failed(_))
-        ));
-        // Retry: sending again, same row.
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        assert_eq!(
-            state.optimistic_queued("q1").map(|row| &row.state),
-            Some(&OptimisticState::Sending)
-        );
-        state.drop_optimistic_queued("session", "q1");
-        assert!(state.queue.is_empty());
     }
 
     /// A row removed here doesn't come back from a frame read before the

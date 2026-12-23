@@ -63,7 +63,9 @@ impl CloudTarget {
     /// admits it on the server. It never rides this computer's relayed
     /// connection, which ends whenever the computer's gateway reconnects (a
     /// runtime restart for an update, a server deploy) although admission
-    /// never needs the computer. [`crate::cloud_delivery`] repeats it.
+    /// never needs the computer. Only a queued
+    /// message's edit lease still uses it; messages and their verbs go through
+    /// [`crate::submit::Route`].
     pub(crate) async fn command(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let client = self.controller.client();
         let mut reply = client

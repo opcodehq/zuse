@@ -123,13 +123,13 @@ mod tests {
         // One operation, or one open panel of the workspace on screen.
         ("dictation.rs", "Native"),
         ("files/client.rs", "EngineFilesTransport"),
-        ("queue.rs", "QueueRoute"),
         ("shell/agent_usage.rs", "AgentUsage"),
         // Hands the next engine to calls made during a switch; keeps none.
         ("state/foreground.rs", "Foreground"),
         ("shell/cloud_conversation/monitor.rs", "Transport"),
         ("shell/computer_rows.rs", "ComputerRows"),
         ("simulator.rs", "SimulatorPane"),
+        ("submit.rs", "Route"),
         ("tool_images.rs", "Loader"),
     ];
 

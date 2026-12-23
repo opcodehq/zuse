@@ -78,6 +78,10 @@ mod hosted_controller_tests {
         let (scope, receiver) = watch::channel((None, None));
         let auth = CloudIdentity::hosted(account.clone(), receiver);
         Arc::new(Controller {
+            submit: crate::submit::Submit::new(
+                Arc::new(crate::submit::relayed::Relayed::new(None, auth.clone())),
+                None,
+            ),
             account,
             api: Arc::new(CloudApi::hosted(origin).unwrap()),
             auth,

@@ -22,6 +22,7 @@ use crate::composer::Composer;
 use crate::icons::{self, icon};
 use crate::motion::{self, AnimationExt as _, TAB_SLIDE};
 use crate::settings::shortcuts::modifier_send_label;
+use crate::submit::Route;
 use crate::terminal::panel::{drop_index, slide_offset};
 use crate::theme::Theme;
 
@@ -104,57 +105,20 @@ impl Composer {
     }
 }
 
-/// Where a queue verb goes: a conversation on a computer in Cloud (a cloud
-/// chat, a cloud Intern) sends it to the server through this computer's
-/// controller (`CloudTarget::command`, repeated by `cloud_delivery`), the one
-/// write path both share, whether or not the computer's own engine is
-/// attached; any other chat's goes to its host's engine (ZAP-49).
-#[derive(Clone)]
-pub(crate) enum QueueRoute {
-    Cloud(crate::state::CloudTarget),
-    Engine(crate::state::EngineHandle),
-}
-
-impl QueueRoute {
-    pub(crate) fn is_cloud(&self) -> bool {
-        matches!(self, Self::Cloud(_))
-    }
-
-    pub(crate) async fn call(
-        &self,
-        executor: &gpui::BackgroundExecutor,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
-        match self {
-            Self::Cloud(target) => {
-                crate::cloud_delivery::send(target, executor, method, params).await
-            }
-            Self::Engine(engine) => engine.client().call(method, params).await,
-        }
-    }
-}
-
 impl Composer {
-    /// The route of this composer's queue verbs ([`QueueRoute`]): a cloud
-    /// chat's bound task, else the cloud target of the computer this state
-    /// reads (a cloud Intern's, its threads'; the same target `Composer::send`
-    /// admits its sends through), else the host's engine.
-    pub(crate) fn queue_route(&self, cx: &gpui::App) -> Option<QueueRoute> {
-        if let Some(target) = self.cloud_command_target() {
-            return Some(QueueRoute::Cloud(target));
+    /// Where this conversation takes messages, queue verbs, answers and Stop:
+    /// a cloud chat's bound task, else its computer ([`Route::of`]).
+    pub(crate) fn route(&self, cx: &gpui::App) -> Option<Route> {
+        match self.cloud_command_target() {
+            Some(target) => Some(Route::Cloud(target)),
+            None => Route::of(self.state.read(cx), cx),
         }
-        let engine = self.state.read(cx).engine().cloned()?;
-        Some(match engine.cloud_target() {
-            Some(target) => QueueRoute::Cloud(target),
-            None => QueueRoute::Engine(engine),
-        })
     }
 
     /// The server takes this conversation's queue verbs, whatever its
     /// computer runs.
     fn queue_goes_to_server(&self, cx: &gpui::App) -> bool {
-        self.queue_route(cx).is_some_and(|route| route.is_cloud())
+        self.route(cx).is_some_and(|route| route.is_cloud())
     }
 }
 
@@ -657,18 +621,13 @@ impl Composer {
         let being_edited = editing.as_deref() == Some(item.id.as_str());
         let being_removed = self.queue_removing.contains(&item.id);
         let delivery_blocked = item.delivery_gate.is_some();
-        // A cloud message this app just queued: inert until the server has
-        // it, or not sent, with Retry and Remove.
+        // A cloud message this app just queued: inert until the server has it.
         let optimistic = self
             .state
             .read(cx)
             .optimistic_queued(&item.id)
             .map(|row| row.state.clone());
         let sending = optimistic == Some(crate::state::OptimisticState::Sending);
-        let not_sent = matches!(optimistic, Some(crate::state::OptimisticState::Failed(_)));
-        if not_sent && !lifted {
-            return self.not_sent_queue_row(&key, item, theme, cx);
-        }
         let interaction_blocked = delivery_blocked || being_removed || sending;
         let (text, chips) = match &item.delivery_gate {
             Some(QueueDeliveryGate::Editing {
@@ -933,82 +892,6 @@ impl Composer {
                 ("queue-row-slide", (ix as u64) | ((epoch as u64) << 32)),
                 TAB_SLIDE.animation(),
                 move |el, t| el.relative().top(px(motion::lerp(start, target, t))),
-            )
-            .into_any_element()
-    }
-
-    /// A queued cloud message the server didn't take: its text, a quiet
-    /// "Not sent", Remove (back to the draft) and Retry.
-    fn not_sent_queue_row(
-        &self,
-        key: &SharedString,
-        item: &QueuedMessage,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (text, chips) = queue_row_text(&item.text, &item.attachments);
-        let discard_id = item.id.clone();
-        let discard = self.queue_action(
-            key,
-            "drop",
-            "Remove",
-            icons::TRASH_BIN_MINIMALISTIC,
-            true,
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                this.discard_unsent_cloud_queued(&discard_id, cx);
-            }),
-        );
-        let retry_id = item.id.clone();
-        let retry = self.queue_action(
-            key,
-            "retry",
-            "Retry",
-            icons::REFRESH,
-            true,
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                this.retry_unsent_cloud_queued(&retry_id, cx);
-            }),
-        );
-        div()
-            .id(SharedString::from(format!("{key}-row")))
-            .debug_selector(|| "message-queue-not-sent".into())
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .px(px(ROW_PAD_X - PANEL_PAD_X))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .rounded(px(ROW_RADIUS))
-            .child(div().w(px(14.0)).flex_none())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(QUEUE_TEXT_SIZE))
-                    .line_height(px(16.0))
-                    .text_color(theme.text_muted)
-                    .child(crate::composer::chip_text(text, chips, theme)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.0))
-                    .text_color(theme.danger)
-                    .child("Not sent"),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.0))
-                    .child(discard)
-                    .child(retry),
             )
             .into_any_element()
     }
@@ -1516,7 +1399,7 @@ impl Composer {
         if self.queue_removing.contains(&id) {
             return;
         }
-        let Some(route) = self.queue_route(cx) else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let (chat_id, host_device_id, supported) = {
@@ -1556,11 +1439,7 @@ impl Composer {
         });
         cx.spawn(async move |this, cx| {
             let result = route
-                .call(
-                    cx.background_executor(),
-                    methods::REMOVE_QUEUED_MESSAGE,
-                    params,
-                )
+                .queue_verb(methods::REMOVE_QUEUED_MESSAGE, params)
                 .await;
             this.update(cx, |composer, cx| {
                 composer.queue_removing.remove(&id);
@@ -2376,7 +2255,7 @@ impl Composer {
             cx.notify();
             return;
         }
-        let Some(route) = self.queue_route(cx) else {
+        let Some(route) = self.route(cx) else {
             return;
         };
         let (chat_id, host_device_id, host_supports_action) = {
@@ -2440,7 +2319,7 @@ impl Composer {
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
         cx.spawn(async move |this, cx| {
-            match route.call(cx.background_executor(), method, params).await {
+            match route.queue_verb(method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.
@@ -2565,12 +2444,9 @@ impl Composer {
             .queue
             .iter()
             .map(|item| {
-                let action = match state.optimistic_queued(&item.id).map(|row| &row.state) {
-                    Some(crate::state::OptimisticState::Failed(why)) => format!("Not sent: {why}"),
-                    _ => match self.gate_primary_action(item, cx) {
-                        Some(action) => action.label().to_owned(),
-                        None => "waiting".to_owned(),
-                    },
+                let action = match self.gate_primary_action(item, cx) {
+                    Some(action) => action.label().to_owned(),
+                    None => "waiting".to_owned(),
                 };
                 GateQueueRow {
                     id: item.id.clone(),
