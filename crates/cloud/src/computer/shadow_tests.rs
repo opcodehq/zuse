@@ -276,6 +276,48 @@ fn a_failed_update_is_restored_for_the_same_reasons_only() {
 }
 
 /// Whatever the rows say, reading them neither panics nor invents work.
+/// Giving up on a wake is no reason not to archive; giving up on the archive
+/// is final until somebody asks again.
+#[test]
+fn an_archive_given_up_on_is_not_tried_for_ever() {
+    use super::takeover::{Hand, decide, remembered};
+    use zuse_protocol::computer_control::Cause;
+    let mut rows = serving();
+    set(
+        &mut rows,
+        json!({"state": "archived", "desired_state": "archived", "runtime_state": "offline", "machine_delete_due_at": NOW - 1}),
+    );
+    let gave_up = Observed {
+        failure: Some(super::record::Failure {
+            cause: Cause::ProviderUnavailable,
+            count: 5,
+            first_at: NOW - 60 * MINUTE,
+            at: NOW - 30 * MINUTE,
+            repaired: false,
+            given_up: true,
+        }),
+        ..Observed::default()
+    };
+    let hand = |wanted, before: &Observed| {
+        let mut reading = rows.read(IDLE, NOW);
+        remembered(&mut reading, wanted, before, NOW);
+        let (_, hand) = decide(&mut reading, 1, NOW);
+        (hand, reading.record.desired.presence)
+    };
+    assert_eq!(
+        hand(Presence::Asleep, &gave_up),
+        (Hand::Capture, Presence::Archived)
+    );
+    assert_eq!(
+        hand(Presence::Archived, &gave_up),
+        (Hand::Rest, Presence::Archived)
+    );
+    // The turn that gives up does not make the next one see a new wish.
+    let mut last_try = gave_up;
+    last_try.failure.as_mut().unwrap().given_up = false;
+    assert_eq!(hand(Presence::Archived, &last_try).1, Presence::Archived);
+}
+
 #[test]
 fn any_row_can_be_read() {
     for state in [

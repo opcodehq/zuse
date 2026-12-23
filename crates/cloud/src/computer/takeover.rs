@@ -96,7 +96,11 @@ pub(super) fn decide(reading: &mut Reading, epoch: i64, now: Millis) -> (Decisio
     if let Some(step) = &decision.step {
         // A step that nobody can start is not in progress.
         if hand != Hand::Rest || matches!(step, Step::GiveUp { .. }) {
+            let wanted = reading.record.desired.presence;
             reading.record.begin(format!("{epoch}"), step, now);
+            // What is wanted stands in the rows, also after giving up:
+            // reading it there again must not look like a new wish.
+            reading.record.desired.presence = wanted;
         }
     }
     (decision, hand)
