@@ -293,7 +293,6 @@ impl RuntimeControl {
         Ok(accepted)
     }
 
-    /// What keeps any message to this conversation waiting now.
     /// A message that names an agent or model this computer does not offer is
     /// refused, whether it would be sent at once, wait or join the turn:
     /// nothing it could wait for brings the model. Asked before anything of
@@ -334,6 +333,7 @@ impl RuntimeControl {
             .map(drop)
     }
 
+    /// What keeps any message to this conversation waiting now.
     pub(super) async fn not_now_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -478,6 +478,18 @@ impl RuntimeControl {
             attempt.rollback().await?;
             return Ok(None);
         };
+        // With no turn to join it was sealed as the next run, which would run
+        // with the settings it names.
+        let joined: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q JOIN zuse_rust_mailbox_commands c ON c.workspace_id=q.workspace_id AND c.command_id=q.claimed_command_id WHERE q.workspace_id=$1 AND q.session_id=$2 AND q.message_id=$3 AND c.envelope->>'kind'='zuse.session.steer')")
+            .bind(required(row, "workspace_id")?)
+            .bind(&request.session_id)
+            .bind(message_id)
+            .fetch_one(&mut *attempt)
+            .await?;
+        if !joined {
+            attempt.rollback().await?;
+            return Ok(None);
+        }
         sqlx::query("UPDATE zuse_rust_task_command_queue SET settings_kept=$4 WHERE workspace_id=$1 AND session_id=$2 AND message_id=$3")
             .bind(required(row, "workspace_id")?)
             .bind(&request.session_id)
