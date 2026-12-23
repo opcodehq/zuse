@@ -155,8 +155,6 @@ impl Rows {
         Reading {
             operation_failed,
             doing,
-            reference: self.reference(),
-            wake_after: self.config()["rustWakeAfterPause"].is_object(),
             asked_at: self.asked_at(),
             effect_accepted: self.effect() == Some("accepted"),
             effect_lost: self.effect().is_some_and(|state| state != "accepted"),
@@ -190,26 +188,6 @@ impl Rows {
         self.launch_at
             .max(self.commands["askedAt"].as_i64())
             .max(resumed)
-    }
-    fn reference(&self) -> String {
-        for id in [
-            &self.config()["rustRecreation"]["operationId"],
-            &self.config()["rustRuntimeRepair"]["operationId"],
-        ] {
-            if let Some(id) = id.as_str()
-                && (self.rebuilding() || self.repairing())
-            {
-                return id.into();
-            }
-        }
-        match self.operation["operation_id"].as_str() {
-            Some(id) => id.into(),
-            None => format!(
-                "{}:{}",
-                self.workspace["state"].as_str().unwrap_or("unknown"),
-                self.config()["runtimeGeneration"].as_i64().unwrap_or(1)
-            ),
-        }
     }
     fn repairing(&self) -> bool {
         active(
@@ -477,52 +455,4 @@ pub(super) fn meaning(decision: &Decision) -> Doing {
         (Some(Step::Remove), Because::Wanted(Presence::Archived)) => Doing::Archiving,
         (Some(Step::Remove), _) => Doing::Removing,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Verdict {
-    Same,
-    /// They differ, and the design says they should.
-    Expected,
-    Different,
-}
-impl Verdict {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Same => "same",
-            Self::Expected => "expected",
-            Self::Different => "different",
-        }
-    }
-}
-/// Compares what the older code is doing with what the controller would.
-pub(super) fn compare(reading: &Reading, decision: &Decision) -> (Doing, Verdict) {
-    let mut would = meaning(decision);
-    let legacy = reading.doing;
-    // Archiving here includes its sleep; in the older code that is a step of
-    // its own.
-    if legacy == Doing::Sleeping
-        && reading.record.desired.presence == Presence::Archived
-        && would == Doing::Archiving
-    {
-        would = Doing::Sleeping;
-    }
-    let verdict = match (legacy, would) {
-        _ if legacy == would => Verdict::Same,
-        // Both are in it; this one waits before its next try.
-        (_, Doing::Waiting) if legacy != Doing::Nothing => Verdict::Same,
-        // A repair stops the runtime and starts it again.
-        (Doing::Repairing, Doing::Sleeping | Doing::Starting) => Verdict::Same,
-        // A message came during the sleep. The older code remembers it in a
-        // marker; here the computer is simply wanted awake.
-        (Doing::Sleeping, _) if reading.wake_after => Verdict::Expected,
-        // This one stops trying after ten minutes, whatever went wrong.
-        (Doing::Waking | Doing::Starting | Doing::Creating, Doing::Sleeping | Doing::GivingUp)
-            if matches!(decision.because, Because::Failed(_)) =>
-        {
-            Verdict::Expected
-        }
-        _ => Verdict::Different,
-    };
-    (would, verdict)
 }

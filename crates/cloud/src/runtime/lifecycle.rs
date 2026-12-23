@@ -18,7 +18,6 @@ pub(super) mod memory_authority;
 mod memory_recovery;
 mod reconciliation_pause;
 pub mod scheduling;
-pub mod stale;
 pub mod wakeup;
 pub(super) use memory_recovery::{memory_recovery_for, valid_memory_recovery};
 pub(super) use reconciliation_pause::PauseAdmission;

@@ -10,23 +10,21 @@
 //! ```
 //! Design and phases: `internal-docs/foundation/one-computer-controller.md`.
 //!
-//! [`Mode`] says who runs a computer. In `shadow` ([`Controller::shadow_once`])
-//! this module reads the older code's rows, decides, and stores where the two
-//! differ; it does nothing to the computer. `zuse_rust_computer_rollout` and
-//! [`Switch`] choose the mode.
+//! Every computer is run by it, from a few seconds after it was created
+//! ([`Controller::apply_rollout`]).
 use crate::error::ApiError;
 use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
 
 mod cause;
 mod deadlines;
+mod enroll;
 mod holds;
 mod legacy;
 mod policy;
 mod record;
 mod rollout;
-mod shadow;
 #[cfg(test)]
-mod shadow_tests;
+mod rows_tests;
 mod step;
 #[cfg(test)]
 mod store_tests;
@@ -41,7 +39,6 @@ pub use record::{
     Desired, Effect, Fact, Failure, GuestAbility, InProgress, Machine, Millis, Observed, Presence,
     Runtime, Seen, Sha256, Sighting, Source, Step, StepKind, Storage, Subject, SwapSafety, Version,
 };
-pub use rollout::{Difference, Report, Scope, Switch};
 pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
 pub(crate) use takeover::{Hand, Outcome, Turn};

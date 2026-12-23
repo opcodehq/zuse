@@ -302,25 +302,6 @@ enum Command {
             value_parser = clap::value_parser!(u64).range(250..=60_000))]
         poll_interval_ms: u64,
     },
-    /// Choose who runs computers: the older code (`legacy`), the older code with the
-    /// controller comparing (`shadow`), or the controller. Takes effect within seconds.
-    ComputerMode {
-        /// Everybody, one account or team, or one computer.
-        #[arg(long, conflicts_with_all = ["account", "computer"], required_unless_present_any = ["account", "computer"])]
-        all: bool,
-        #[arg(long, conflicts_with = "computer")]
-        account: Option<String>,
-        #[arg(long)]
-        computer: Option<String>,
-        /// legacy, shadow or controller; `unset` lets the wider scope decide.
-        #[arg(long)]
-        mode: String,
-    },
-    /// What the controller would have done differently, by kind.
-    ComputerDifferences {
-        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(i64).range(1..=720))]
-        hours: i64,
-    },
     /// Reconcile allocations and retained-machine lifecycle independently of API viewers.
     Worker {
         #[arg(long, default_value_t = false)]
@@ -1285,42 +1266,6 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::ComputerMode {
-            all: _,
-            account,
-            computer,
-            mode,
-        } => {
-            use zuse_cloud::computer::{Controller, Mode, Scope};
-            let config = Config::from_env()?;
-            let db = process_db(&config.database_url, Role::Operator).await?;
-            let scope = match (account, computer) {
-                (Some(account), _) => Scope::Account(account),
-                (_, Some(computer)) => Scope::Workspace(computer),
-                _ => Scope::All,
-            };
-            let wanted = match mode.as_str() {
-                "unset" => None,
-                word => Some(
-                    Mode::parse(word)
-                        .context("mode must be legacy, shadow, controller or unset")?,
-                ),
-            };
-            Controller::new(db.pool.clone())
-                .set_mode(&scope, wanted, now_ms())
-                .await
-                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
-            println!("{}", serde_json::json!({"mode":mode,"saved":true}));
-        }
-        Command::ComputerDifferences { hours } => {
-            let config = Config::from_env()?;
-            let db = process_db(&config.database_url, Role::Operator).await?;
-            let report = zuse_cloud::computer::Controller::new(db.pool.clone())
-                .report(now_ms() - hours * 60 * 60 * 1000)
-                .await
-                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        }
         Command::AutomationWorker { once } => {
             let (runtime, db) = writable_runtime(Role::Worker).await?;
             if env::var("ZUSE_WORKSPACE_AUTOMATIONS").as_deref() == Ok("1") {
@@ -1551,12 +1496,10 @@ async fn main() -> Result<()> {
                 })),
                 _ => None,
             };
-            // Compares the one controller per computer with this worker's own
-            // decisions, for computers put in shadow mode. Changes no computer.
-            let switch = zuse_cloud::computer::Switch::from_env()?;
-            let controller_task = (!once)
-                .then(|| tokio::spawn(runtime.computer_controller().run_shadow(switch, now_ms)));
-            // Runs the computers that are in controller mode. Every round of
+            // Brings new computers under the controller.
+            let controller_task =
+                (!once).then(|| tokio::spawn(runtime.computer_controller().run_rollout(now_ms)));
+            // Runs the computers. Every round of
             // the loop below may have been woken for one of them.
             let controller_kick = Arc::new(tokio::sync::Notify::new());
             let takeover_task = (!once).then(|| {
@@ -1628,7 +1571,6 @@ async fn main() -> Result<()> {
                 };
             let mut grant_cleanup_at = 0;
             let mut runtime_update_expiry_at = 0;
-            let mut stale_lifecycle_at = 0;
             let allocation_cancel = tokio_util::sync::CancellationToken::new();
             let allocation_kick = Arc::new(tokio::sync::Notify::new());
             let allocation_task = if once {
@@ -1765,23 +1707,8 @@ async fn main() -> Result<()> {
                     runtime_update_expiry_at =
                         now_ms() + zuse_cloud::runtime::runtime_updates::EXPIRY_SWEEP_MS;
                 }
-                if now_ms() >= stale_lifecycle_at {
-                    // Deadline for lifecycle operations a paused computer was
-                    // left with: they must never block Archive or Resume.
-                    match runtime.settle_stale_lifecycle(now_ms()).await {
-                        Ok(0) => {}
-                        Ok(settled) => {
-                            lifecycle_priority = true;
-                            tracing::warn!(settled, "Unfinished lifecycle operations settled");
-                        }
-                        Err(error) => {
-                            tracing::warn!(code = error.code, "Lifecycle settlement sweep deferred")
-                        }
-                    }
-                    stale_lifecycle_at = now_ms() + zuse_cloud::runtime::lifecycle::stale::SWEEP_MS;
-                }
                 if now_ms() >= idle_sleep_at {
-                    match runtime.idle_sleep_once(now_ms()).await {
+                    match runtime.enforced_sleep_once(now_ms()).await {
                         Ok(true) => {
                             idle_sleep_at = 0;
                             lifecycle_priority = true;
@@ -1793,7 +1720,7 @@ async fn main() -> Result<()> {
                         // timeout away, which the bounded sweep never misses.
                         Ok(false) => {
                             let now = now_ms();
-                            idle_sleep_at = match runtime.idle_sleep_due(now).await {
+                            idle_sleep_at = match runtime.enforced_sleep_due(now).await {
                                 Ok(due) => zuse_cloud::runtime::lifecycle::idle::next_check(
                                     now,
                                     due,
@@ -2017,7 +1944,6 @@ async fn main() -> Result<()> {
                         Some(idle_stages_at),
                         Some(grant_cleanup_at),
                         Some(runtime_update_expiry_at),
-                        Some(stale_lifecycle_at),
                         Some(idle_sleep_at),
                         Some(asset_cleanup_at),
                         Some(intern_reports_at),

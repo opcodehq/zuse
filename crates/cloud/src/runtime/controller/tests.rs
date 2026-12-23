@@ -2,7 +2,7 @@
 //! lose answers: who acts on it, and what the machine is asked for.
 use super::*;
 use crate::{
-    computer::{MARKER, Mode, Scope, Switch},
+    computer::MARKER,
     providers::{
         ExecResult, Machine, ProviderError,
         contract::{Allocation, OperationState, Provider, ProviderOperation},
@@ -160,16 +160,9 @@ impl World {
             }),
         }
     }
-    async fn mode(&self, mode: Mode) {
-        let one = Scope::Workspace("ws-bob".into());
-        self.controller
-            .set_mode(&one, Some(mode), clock())
-            .await
-            .unwrap();
-        self.controller
-            .apply_rollout(Switch::On, clock())
-            .await
-            .unwrap();
+    /// Brings it under the controller.
+    async fn enroll(&self) {
+        self.controller.apply_rollout(clock()).await.unwrap();
     }
     async fn run(&self, sql: &str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
@@ -203,8 +196,7 @@ impl World {
             .await;
         let adapter = provider::RuntimeProvider::new(self.machine.clone(), "default".into());
         let r = &self.runtime;
-        let _ = r.idle_sleep_once(clock()).await.unwrap();
-        r.settle_stale_lifecycle(clock()).await.unwrap();
+        let _ = r.enforced_sleep_once(clock()).await.unwrap();
         r.recreation_once(clock()).await.unwrap();
         r.runtime_repair_once(&adapter, clock()).await.unwrap();
         // A backup that starts gets no further with this machine.
@@ -298,7 +290,7 @@ const HOUR: i64 = 60 * 60_000;
 #[ignore = "requires isolated localhost PostgreSQL"]
 async fn a_computer_is_slept_and_woken_by_the_controller_alone() {
     let w = World::new(2 * HOUR).await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     assert_eq!(w.row().await["request_config"][MARKER], true);
     let before = w.rows().await;
     w.older_round().await;
@@ -339,38 +331,9 @@ async fn a_computer_is_slept_and_woken_by_the_controller_alone() {
 
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn a_computer_moves_back_in_the_middle_of_a_wake() {
-    let w = World::new(2 * HOUR).await;
-    w.mode(Mode::Controller).await;
-    w.asleep().await;
-    w.message("one").await;
-    // The kill switch, while the wake waits for its machine.
-    w.controller
-        .apply_rollout(Switch::Off, clock())
-        .await
-        .unwrap();
-    assert!(w.row().await["request_config"][MARKER].is_null());
-    w.run("UPDATE zuse_rust_computers SET due_at=0").await;
-    assert!(
-        !w.runtime
-            .controller_once(&w.controller, &w.machine, clock)
-            .await
-            .unwrap()
-    );
-    w.older_round().await;
-    w.older_round().await;
-    assert_eq!(w.asked(), (1, 1), "the older code finishes the same wake");
-    w.guest("ready").await;
-    w.older_round().await;
-    assert_eq!(w.row().await["state"], "ready");
-    w.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated localhost PostgreSQL"]
 async fn a_turn_that_lost_its_computer_changes_nothing() {
     let w = World::new(2 * HOUR).await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     w.run("UPDATE zuse_rust_computers SET due_at=0").await;
     let turn = w.controller.take(clock()).await.unwrap().unwrap();
     assert!(matches!(turn.hand, Hand::Sleep(None)));
@@ -417,7 +380,7 @@ async fn a_turn_that_lost_its_computer_changes_nothing() {
 #[ignore = "requires isolated localhost PostgreSQL"]
 async fn a_wake_whose_answer_was_lost_is_not_asked_for_again_until_it_was_looked_at() {
     let w = World::new(2 * HOUR).await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     w.asleep().await;
     w.machine.lose_wake.store(true, SeqCst);
     w.message("one").await;
@@ -439,7 +402,7 @@ async fn a_wake_whose_answer_was_lost_is_not_asked_for_again_until_it_was_looked
 #[ignore = "requires isolated localhost PostgreSQL"]
 async fn a_computer_that_does_not_come_up_is_put_to_sleep_and_tried_for_the_next_message() {
     let w = World::new(2 * HOUR).await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     w.asleep().await;
     w.machine.launch_exit.store(3, SeqCst);
     w.message("one").await;
@@ -463,25 +426,6 @@ async fn a_computer_that_does_not_come_up_is_put_to_sleep_and_tried_for_the_next
     w.message("two").await;
     w.turns().await;
     assert_eq!(w.asked(), (2, 2));
-    w.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires isolated localhost PostgreSQL"]
-async fn an_older_supervisor_leaves_its_computer_with_the_older_code() {
-    let w = World::new(2 * HOUR).await;
-    w.run("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',(request_config#>'{rustStorageEnrollment,capabilities}')-'rust-computer-controller-v1')").await;
-    w.mode(Mode::Controller).await;
-    assert!(w.row().await["request_config"][MARKER].is_null());
-    let report = w.controller.report(0).await.unwrap();
-    assert_eq!(report.modes, [("shadow".to_owned(), 1)]);
-    assert_eq!(report.waiting_for_new_base, 1);
-    assert!(
-        !w.runtime
-            .controller_once(&w.controller, &w.machine, clock)
-            .await
-            .unwrap()
-    );
     w.close().await;
 }
 
@@ -522,7 +466,7 @@ async fn a_delete_is_carried_out_by_the_controller_alone() {
     w.run("CREATE TABLE IF NOT EXISTS api_machines(machine_id text,state text)")
         .await;
     w.runtime.transcript_objects = Some(Arc::new(Bucket));
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     w.runtime
         .delete_workspace("ws-bob", &bob(), None, clock())
         .await
@@ -552,7 +496,7 @@ async fn an_archived_computer_is_backed_up_when_its_retention_ends() {
     let w = World::new(2 * HOUR).await;
     w.run("ALTER TABLE api_cloud_workspaces ADD COLUMN IF NOT EXISTS machine_delete_due_at bigint")
         .await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     w.asleep().await;
     let backups = async || -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM zuse_rust_recovery_operations")
@@ -584,12 +528,12 @@ async fn an_archived_computer_is_backed_up_when_its_retention_ends() {
 }
 
 /// A rebuild and a repair run their own phases. Only the controller moves
-/// them on, and a computer goes back to the older code in the middle of one.
+/// them on.
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
+async fn a_rebuild_goes_on_under_the_controller_alone() {
     let w = World::new(0).await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     let phase = async || -> String {
         sqlx::query_scalar("SELECT phase FROM zuse_rust_computer_recreations")
             .fetch_one(&w.pool)
@@ -621,37 +565,17 @@ async fn a_rebuild_goes_on_under_whoever_runs_the_computer() {
         w.why().await
     );
     assert_eq!(phase().await, "capturing");
-    w.controller
-        .apply_rollout(Switch::Off, clock())
-        .await
-        .unwrap();
-    // The backup's job is tried again, now by the older worker.
-    let tried = async || -> i64 {
-        sqlx::query_scalar(
-            "SELECT sum(attempts)::bigint FROM zuse_rust_jobs WHERE kind='workspace-recovery'",
-        )
-        .fetch_one(&w.pool)
-        .await
-        .unwrap()
-    };
-    let before = tried().await;
-    w.older_round().await;
-    assert!(
-        tried().await > before,
-        "nobody goes on with it: {:#}",
-        w.why().await
-    );
     w.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn a_repair_goes_on_under_whoever_runs_the_computer() {
+async fn a_repair_goes_on_under_the_controller_alone() {
     let w = World::new(0).await;
     w.run(include_str!("../../../migrations/0021_runtime_repairs.sql"))
         .await;
     w.run("UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustRuntimeRepairVersion\":1,\"rustRuntimeSupervisorVersion\":1}'").await;
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     let mut tx = w.pool.begin().await.unwrap();
     let (row, generation, _) = locked_workspace(&mut tx, "ws-bob").await.unwrap();
     w.runtime
@@ -684,18 +608,6 @@ async fn a_repair_goes_on_under_whoever_runs_the_computer() {
     assert!(taken().await, "{:#}", w.why().await);
     // It was neither idled nor woken around the repair.
     assert_eq!(w.asked(), (0, 0));
-    w.controller
-        .apply_rollout(Switch::Off, clock())
-        .await
-        .unwrap();
-    let _ = w
-        .runtime
-        .runtime_repair_once(
-            &provider::RuntimeProvider::new(w.machine.clone(), "default".into()),
-            clock(),
-        )
-        .await;
-    assert!(taken().await, "nobody goes on with it");
     w.close().await;
 }
 
@@ -716,7 +628,7 @@ async fn an_update_carries_its_standing_order_only_where_the_controller_runs() {
             .unwrap()
     };
     assert!(order().await.is_none());
-    w.mode(Mode::Controller).await;
+    w.enroll().await;
     let frame = order().await.unwrap();
     assert_eq!(
         (frame.step_id.as_str(), frame.epoch >= 1),
@@ -737,8 +649,6 @@ async fn an_update_carries_its_standing_order_only_where_the_controller_runs() {
         .await;
     assert!(order().await.is_none());
     w.run("UPDATE zuse_rust_runtime_updates SET target_sha256=repeat('b',64); UPDATE api_cloud_workspaces SET request_config=request_config-'runtimeRelease'-'initialRuntimeBootstrap'").await;
-    assert!(order().await.is_none());
-    w.mode(Mode::Legacy).await;
     assert!(order().await.is_none());
     w.close().await;
 }
@@ -791,8 +701,8 @@ fn every_place_that_starts_an_operation_knows_about_the_controller() {
     const KNOWN: &[(&str, &str)] = &[
         ("lifecycle.rs", "a person's pause or resume; next phases"),
         ("lifecycle/admission_intent.rs", "a message"),
-        ("lifecycle/backstop.rs", "skips it in awake.sql"),
-        ("lifecycle/idle.rs", "skips it in idle_candidates.sql"),
+        ("lifecycle/backstop.rs", "carries out a forced sleep"),
+        ("lifecycle/idle.rs", "the account ran out of credit"),
         ("lifecycle/reconciliation_pause.rs", "asks `controlled`"),
         (
             "lifecycle/task_wake.rs",

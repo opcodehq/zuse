@@ -1,4 +1,5 @@
-//! Admit idle sleep through the same retained lifecycle as an explicit Sleep.
+//! Sleeps that the account's limits ask for, and turns that went silent. When
+//! a computer sleeps for being idle is the controller's decision.
 //! Provider effects still require guest quiescence and the durable worker lease.
 use super::*;
 
@@ -39,18 +40,6 @@ pub fn next_check(now: i64, due: Option<i64>, sweep_ms: i64) -> i64 {
     }
 }
 
-/// Locked recheck of idle_candidates.sql's busy predicate. A working command
-/// (queued, starting, running) or any command write inside the idle window
-/// keeps the computer awake. A command waiting for the user's answer is not
-/// working: the computer sleeps with the question in memory and the answer
-/// wakes it (2026-12-16: an unanswered question kept a computer up 15 h).
-/// `outcome-unknown` is not live: it is terminal (a runtime report can never
-/// move it, see task_commands::progress), so it holds the computer for one
-/// idle window from when it was recorded, like a completed turn. Counting it
-/// as live kept computers whose turn was cut off awake until someone paused
-/// them by hand.
-const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running') OR updated_at>$2))";
-
 const MEMBER_HOLD: &str = "EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}')";
 
 /// Longest idle-sleep sweep interval.
@@ -61,24 +50,11 @@ impl RuntimeControl {
     pub fn idle_sweep_ms(&self) -> i64 {
         (self.idle_ms / 2).clamp(500, MAX_SWEEP_MS)
     }
-    /// The earliest idle-sleep or billing-hold sleep deadline, in one or two
-    /// statements, using the same eligibility as admission.
-    pub async fn idle_sleep_due(&self, now: i64) -> Result<Option<i64>, ApiError> {
+    /// The earliest billing-hold sleep or silent turn.
+    pub async fn enforced_sleep_due(&self, now: i64) -> Result<Option<i64>, ApiError> {
         if self.creation_accounts.is_empty() || !self.task_command_delivery_available().await? {
             return Ok(None);
         }
-        let quiet = self
-            .idle_ms
-            .saturating_add(crate::runtime::activity::COALESCE_MS);
-        let background = crate::runtime::background_work::Bounds::current();
-        let idle: Option<i64> = sqlx::query_scalar(include_str!("idle_deadline.sql"))
-            .bind(self.creation_accounts.filter())
-            .bind(quiet)
-            .bind(zuse_protocol::cloud_task_commands::MODE)
-            .bind(background.stall_ms)
-            .bind(background.max_ms)
-            .fetch_one(&self.pool)
-            .await?;
         let credit: Option<i64> = if let Some((hold, _)) = self.hold_condition().await? {
             sqlx::query_scalar(&include_str!("credit_deadline.sql").replace("/*HOLD*/", &hold))
                 .bind(self.creation_accounts.filter())
@@ -89,13 +65,12 @@ impl RuntimeControl {
         } else {
             None
         };
-        let backstop = self.backstop_due(now).await?;
         let stalled = self.turn_liveness_due().await?;
-        Ok(crate::db::wake::earliest([idle, credit, backstop, stalled]))
+        Ok(crate::db::wake::earliest([credit, stalled]))
     }
     /// Admit at most one due computer per worker round. Empty scans are paced
     /// by the worker; an open event subscription is not user activity.
-    pub async fn idle_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
+    pub async fn enforced_sleep_once(&self, now: i64) -> Result<bool, ApiError> {
         if self.creation_accounts.is_empty() || !self.task_command_delivery_available().await? {
             return Ok(false);
         }
@@ -107,64 +82,7 @@ impl RuntimeControl {
         if self.credit_sleep_once(now).await? {
             return Ok(true);
         }
-        // Coalesced terminal writes must each receive at least the full idle
-        // interval. Older guests already have durable command timestamps, so
-        // upgrading the API cannot mistake a recent completed turn for idle.
-        let cutoff = now
-            .saturating_sub(self.idle_ms)
-            .saturating_sub(crate::runtime::activity::COALESCE_MS);
-        let background = crate::runtime::background_work::Bounds::current();
-        let candidate: Option<String> = sqlx::query_scalar(include_str!("idle_candidates.sql"))
-            .bind(self.creation_accounts.filter())
-            .bind(cutoff)
-            .bind(now)
-            .bind(zuse_protocol::cloud_task_commands::MODE)
-            .bind(background.stall_ms)
-            .bind(background.max_ms)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(id) = candidate else {
-            // Nothing passed the normal eligibility: let the independent
-            // max-quiet-awake backstop look for computers it missed.
-            return self.backstop_sleep_once(now).await;
-        };
-        let mut tx = self.pool.begin().await?;
-        let (row, generation, _) = locking::workspace(&mut tx, &id, true).await?;
-        if !eligible(&row)
-            || !row["account_id"]
-                .as_str()
-                .is_some_and(|owner| self.creation_accounts.contains(owner))
-            || row["last_activity_at"]
-                .as_i64()
-                .is_none_or(|at| at > cutoff)
-            || row["next_action_at"].as_i64().is_none_or(|at| at > now)
-        {
-            return Ok(false);
-        }
-        let busy: bool = sqlx::query_scalar(BUSY)
-            .bind(&id)
-            .bind(cutoff)
-            .fetch_one(&mut *tx)
-            .await?;
-        if busy {
-            return Ok(false);
-        }
-        // Live background work that still shows progress holds it; work past
-        // a bound no longer does, and the sleep says which bound.
-        let hold = crate::runtime::background_work::hold(&row["request_config"], now, background);
-        if matches!(hold, crate::runtime::background_work::Hold::Live { .. }) {
-            return Ok(false);
-        }
-        if hold != crate::runtime::background_work::Hold::None {
-            tracing::warn!(
-                workspace = %id,
-                reason = hold.sleep_reason(),
-                tasks = row["request_config"]["rustBackgroundWork"]["tasks"].as_i64().unwrap_or(0),
-                "Cloud computer sleeping with background work still reported"
-            );
-        }
-        self.admit_credit_or_idle_sleep(tx, row, generation, now, hold.sleep_reason())
-            .await
+        Ok(false)
     }
     /// The billing hold condition over period `p` and computer `w` for this
     /// schema: the plan usage hold (migration 0054), which pauses every
@@ -219,10 +137,10 @@ impl RuntimeControl {
         } else {
             "credits-exhausted"
         };
-        self.admit_credit_or_idle_sleep(tx, row, generation, now, reason)
+        self.admit_credit_sleep(tx, row, generation, now, reason)
             .await
     }
-    async fn admit_credit_or_idle_sleep(
+    async fn admit_credit_sleep(
         &self,
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         row: Value,
@@ -237,11 +155,7 @@ impl RuntimeControl {
         config["rustLifecycleOperation"]["reason"] = json!(reason);
         let command = format!(
             "{}:{generation}:{}",
-            if matches!(reason, "credits-exhausted" | "member-limit") {
-                "credit"
-            } else {
-                "idle"
-            },
+            "credit",
             row["next_action_at"].as_i64().unwrap_or(0)
         );
         sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pause','quiescing',$7,$7)")
@@ -268,6 +182,3 @@ impl RuntimeControl {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests;
