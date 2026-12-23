@@ -368,7 +368,11 @@ impl PullRequestWork {
     ) -> Result<Restack, EngineError> {
         let stack = self.stack(&request.url).await?;
         let (url, repository, _) = parts(&request.url).map_err(other)?;
-        let Some(lowest) = stack.entries.iter().rposition(|p| p.needs_restack.is_some()) else {
+        let Some(lowest) = stack
+            .entries
+            .iter()
+            .rposition(|p| p.needs_restack.is_some())
+        else {
             return Err(other("This stack is up to date."));
         };
         let restack = Restack {
@@ -595,13 +599,15 @@ impl PullRequestWork {
         let head = checkout
             .fetch(&[format!("refs/heads/{}", pr.head_ref_name)])
             .await?;
-        Ok(match checkout.check_owner(&pr.head_ref_name, &head[0]).await {
-            Ok(()) => None,
-            Err(Blocked::Unpushed) => Some(format!(
-                "#{} has changes on this computer that aren't pushed. Push or discard them first.",
-                pr.number
-            )),
-        })
+        Ok(
+            match checkout.check_owner(&pr.head_ref_name, &head[0]).await {
+                Ok(()) => None,
+                Err(Blocked::Unpushed) => Some(format!(
+                    "#{} has changes on this computer that aren't pushed. Push or discard them first.",
+                    pr.number
+                )),
+            },
+        )
     }
 
     /// Put one pull request where it belongs: rebase its own commits, push
@@ -615,7 +621,9 @@ impl PullRequestWork {
         current: bool,
     ) -> Result<Placed, EngineError> {
         let _one = self.inner.rebasing.lock().await;
-        let placed = self.place_now(checkout, repository, pr, below, current).await;
+        let placed = self
+            .place_now(checkout, repository, pr, below, current)
+            .await;
         checkout.finish().await;
         placed
     }
@@ -662,7 +670,12 @@ impl PullRequestWork {
             Some(parent) => checkout.merge_base(head, parent).await,
             None => checkout.merge_base(head, onto).await,
         }
-        .ok_or_else(|| other(format!("#{} shares no history with {}.", pr.number, below.base)))?;
+        .ok_or_else(|| {
+            other(format!(
+                "#{} shares no history with {}.",
+                pr.number, below.base
+            ))
+        })?;
         if let Some(link) = link
             && checkout.contains(head, &link.sha).await
             && checkout.contains(&link.sha, &old_base).await
@@ -689,7 +702,11 @@ impl PullRequestWork {
                 .push(&pr.head_ref_name, head, &new_head)
                 .await
                 .map_err(|error| {
-                    other(format!("Couldn't push #{}: {}", pr.number, first_line(&error)))
+                    other(format!(
+                        "Couldn't push #{}: {}",
+                        pr.number,
+                        first_line(&error)
+                    ))
                 })?;
         }
         self.retarget(repository, pr, below).await?;
@@ -794,12 +811,7 @@ impl PullRequestWork {
             Some(parent) => format!("#{parent}"),
             None => below.base.clone(),
         };
-        let mut shown = files
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         if files.len() > 3 {
             shown.push_str(&format!(" and {} more", files.len() - 3));
         }
@@ -819,10 +831,7 @@ impl PullRequestWork {
             ),
             Err(error) => {
                 tracing::info!(%error, "conflict not handed over");
-                (
-                    format!("{conflict} “{}” can't take it.", chat.title),
-                    None,
-                )
+                (format!("{conflict} “{}” can't take it.", chat.title), None)
             }
         }
     }
@@ -851,6 +860,10 @@ fn conflict_prompt(
         url = pr.url,
         branch = json(&pr.head_ref_name),
         base = json(&below.base),
-        files = files.iter().map(|file| json(file)).collect::<Vec<_>>().join(", "),
+        files = files
+            .iter()
+            .map(|file| json(file))
+            .collect::<Vec<_>>()
+            .join(", "),
     )
 }

@@ -51,9 +51,7 @@ impl Schedule {
 
     fn failed(&mut self, id: &str) {
         let failures = self.0.get(id).map_or(0, |(_, n)| *n).saturating_add(1);
-        let delay = POLL
-            .saturating_mul(1 << failures.min(5))
-            .min(MAX_BACKOFF);
+        let delay = POLL.saturating_mul(1 << failures.min(5)).min(MAX_BACKOFF);
         self.0
             .insert(id.to_owned(), (Instant::now() + delay, failures));
     }
@@ -92,9 +90,14 @@ fn failed_checks(detail: &ChangeRequestDetail) -> String {
 /// GitHub refused because something moved, not because it can't merge.
 fn moved(reason: &str) -> bool {
     let reason = reason.to_ascii_lowercase();
-    ["base branch was modified", "head branch was modified", "head sha", "still merging"]
-        .iter()
-        .any(|part| reason.contains(part))
+    [
+        "base branch was modified",
+        "head branch was modified",
+        "head sha",
+        "still merging",
+    ]
+    .iter()
+    .any(|part| reason.contains(part))
 }
 
 impl PullRequestWork {
@@ -159,9 +162,7 @@ impl PullRequestWork {
             return Err(other("Mark it ready for review first."));
         }
         let mut entry = self.entry(&detail, &request, self.service(&url).await?)?;
-        let below = self
-            .below(&repository, &stack_entry(&detail), &[])
-            .await?;
+        let below = self.below(&repository, &stack_entry(&detail), &[]).await?;
         if let Some(closed) = below.closed {
             return Err(other(format!(
                 "Its base branch belongs to #{closed}, which was closed."
@@ -229,9 +230,11 @@ impl PullRequestWork {
         }
         self.change(|state| {
             for entry in entries {
-                if let Some(queued) = state.queue.iter_mut().find(|q| {
-                    q.active() && q.view.url == entry.view.url
-                }) {
+                if let Some(queued) = state
+                    .queue
+                    .iter_mut()
+                    .find(|q| q.active() && q.view.url == entry.view.url)
+                {
                     queued.view.stack = entry.view.stack;
                     continue;
                 }
@@ -405,7 +408,9 @@ impl PullRequestWork {
             entry.head = detail.head_ref_oid.clone();
             entry.head_since = now;
             entry.updating = None;
-            entry.merging = entry.merging.filter(|_| entry.view.service == MergeService::Github);
+            entry.merging = entry
+                .merging
+                .filter(|_| entry.view.service == MergeService::Github);
         }
         entry.had_checks |= has_checks(&detail);
         entry.view.title = detail.title.clone();
@@ -483,9 +488,7 @@ impl PullRequestWork {
             CiState::NoChecks | CiState::Unknown => {
                 let age = now - entry.head_since;
                 if entry.had_checks && age >= NO_CHECKS_MS {
-                    return Ok(
-                        self.drop_out(&entry, "No checks started for its latest commit.")
-                    );
+                    return Ok(self.drop_out(&entry, "No checks started for its latest commit."));
                 }
                 if entry.had_checks || age < SETTLE_MS {
                     self.show(&entry, State::WaitingForChecks, None);
@@ -526,14 +529,10 @@ impl PullRequestWork {
             }
             Ok(Some(reason)) => Ok(self.drop_out(entry, reason)),
             // Accepted, or no receipt: what GitHub shows next decides.
-            Ok(None) | Err(_) => {
-                match github.flow_detail(&entry.view.url).await {
-                    Ok(detail) if detail.state.eq_ignore_ascii_case("merged") => {
-                        Ok(self.landed(entry))
-                    }
-                    _ => Ok(Next::Hold(SOON)),
-                }
-            }
+            Ok(None) | Err(_) => match github.flow_detail(&entry.view.url).await {
+                Ok(detail) if detail.state.eq_ignore_ascii_case("merged") => Ok(self.landed(entry)),
+                _ => Ok(Next::Hold(SOON)),
+            },
         }
     }
 
@@ -603,10 +602,7 @@ impl PullRequestWork {
             Ok(checkout) => checkout,
             Err(error) => return Ok(self.drop_out(entry, error.to_string())),
         };
-        match self
-            .place(&checkout, repository, own, &below, true)
-            .await?
-        {
+        match self.place(&checkout, repository, own, &below, true).await? {
             Placed::Unchanged | Placed::Moved => {
                 github.flow_forget(repository).await;
                 Ok(Next::Hold(SOON))
@@ -667,9 +663,7 @@ impl PullRequestWork {
                 let misses = entry.missing + 1;
                 // It leaves the queue a moment before it shows as merged.
                 if misses >= 3 && (entry.entered || crate::now_ms() - sent > SETTLE_MS) {
-                    return Ok(
-                        self.drop_out(entry, "GitHub took it out of its merge queue.")
-                    );
+                    return Ok(self.drop_out(entry, "GitHub took it out of its merge queue."));
                 }
                 self.update(entry, |saved| saved.missing = misses);
                 return Ok(Next::Pass(SOON));

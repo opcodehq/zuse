@@ -61,10 +61,7 @@ fn pull(value: &Value) -> Option<Pull> {
 
 impl GitHubCli {
     async fn flow_get(&self, endpoint: String) -> Result<Value> {
-        match self
-            .stack_api(vec![endpoint], None, GITHUB_TIMEOUT)
-            .await?
-        {
+        match self.stack_api(vec![endpoint], None, GITHUB_TIMEOUT).await? {
             (true, value) => Ok(value),
             (false, _) => Err(ChangeRequestError::CommandFailed),
         }

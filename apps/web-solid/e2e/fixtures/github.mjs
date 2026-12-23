@@ -169,6 +169,8 @@ export async function startGithub(root) {
     return [false, "", `unexpected gh ${args.join(" ")}`];
   };
 
+  const checkout = (branch) => git(work, "worktree", "list", "--porcelain").split("\n\n").find((entry) => entry.split("\n").includes(`branch refs/heads/${branch}`))?.split("\n")[0].slice("worktree ".length);
+
   function add(pr) {
     const row = { state: "OPEN", updated: Date.now(), ...pr };
     world.prs.set(row.number, row);
@@ -212,19 +214,23 @@ process.exitCode = reply.ok ? 0 : 1;
   writeFileSync(join(bin, "package.json"), '{"type":"module"}');
 
   return {
-    world, work, add, git, head, url,
+    world, work, add, git, head, url, checkout,
     /** For the engine: this GitHub instead of the real one, and no way out for anything else. */
     env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture", GITHUB_TOKEN: "fixture", ZUSE_GITHUB_API_URL: base, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_SYSTEM: "/dev/null", HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
     /** Commit `files` on `branch`, made from `from`, and push it. */
     push(branch, from, message, files) {
       if (tryGit(work, "rev-parse", "--verify", `refs/heads/${branch}`) === null) git(work, "branch", branch, from);
-      const dir = join(root, "author");
-      git(work, "worktree", "add", "--quiet", "--force", dir, branch);
+      const dir = checkout(branch) ?? this.worktree(branch);
       for (const [path, content] of Object.entries(files)) { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), content); }
       git(dir, "add", "--all");
       git(dir, "commit", "--quiet", "-m", message);
       git(dir, "push", "--quiet", "-u", "origin", branch);
-      git(work, "worktree", "remove", "--force", dir);
+    },
+    /** A checkout of `branch` for a chat to work in. */
+    worktree(branch) {
+      const dir = join(root, "worktrees", branch);
+      git(work, "worktree", "add", "--quiet", dir, branch);
+      return dir;
     },
     close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }),
   };

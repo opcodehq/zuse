@@ -2,7 +2,9 @@
 //! sections for the description, checks, feedback and folded agent tools.
 use super::*;
 use crate::localization::message as tr;
+use crate::pull_request_flows::PullRequestFlowControl;
 use zuse_i18n::messages as msg;
+use zuse_protocol::pull_request_flows::MergeService;
 
 /// Width of the property rows' label column (icon and name).
 /// A description this long starts clamped behind Show more.
@@ -47,6 +49,8 @@ pub(super) enum MergeMenu {
     WhenReady,
     /// Ask GitHub to merge before checks pass.
     Anyway,
+    /// Join the merge queue.
+    Queue,
 }
 
 /// The lifecycle state's glyph, tint and word.
@@ -509,7 +513,7 @@ impl PullRequestDetailPage {
             // Waiting or forcing only means something while Merge can't
             // go straight through.
             let can_defer = can_defer_merge(detail) && !live;
-            let mode = if can_defer {
+            let mode = if can_defer || self.merge_menu == MergeMenu::Queue {
                 self.merge_menu
             } else {
                 MergeMenu::Now
@@ -625,6 +629,10 @@ impl PullRequestDetailPage {
                         el.on_click(cx.listener(move |page, _, _, cx| {
                             let update = if mode == MergeMenu::WhenReady {
                                 Update::EnableAutoMerge { method }
+                            } else if mode == MergeMenu::Queue {
+                                page.merge_menu = MergeMenu::Closed;
+                                page.flows.update(cx, |flows, cx| flows.queue(method, cx));
+                                return cx.notify();
                             } else {
                                 Update::Merge { method }
                             };
@@ -637,8 +645,20 @@ impl PullRequestDetailPage {
             let mut body: Vec<AnyElement> = Vec::new();
             let mut footer: Vec<AnyElement> = Vec::new();
             match mode {
-                MergeMenu::WhenReady | MergeMenu::Anyway => {
-                    let (title, about) = if mode == MergeMenu::WhenReady {
+                MergeMenu::WhenReady | MergeMenu::Anyway | MergeMenu::Queue => {
+                    let (title, about) = if mode == MergeMenu::Queue {
+                        (
+                            "Merge when ready",
+                            match self.flows.read(cx).service() {
+                                MergeService::Github => {
+                                    "Adds it to GitHub's merge queue, which picks the method."
+                                }
+                                MergeService::Zuse => {
+                                    "Zuse updates it and merges it when its turn comes."
+                                }
+                            },
+                        )
+                    } else if mode == MergeMenu::WhenReady {
                         (
                             "Enable auto-merge",
                             "Merges once checks pass and GitHub's requirements are met.",
@@ -707,6 +727,25 @@ impl PullRequestDetailPage {
                             )
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.update_pr(Update::DisableAutoMerge, cx)
+                            }))
+                            .into_any_element(),
+                        );
+                    }
+                    if self.flows.read(cx).can_queue() {
+                        footer.push(
+                            choice(
+                                "pr-merge-queue",
+                                "Merge when ready",
+                                match self.flows.read(cx).service() {
+                                    MergeService::Github => "Add to GitHub's merge queue".into(),
+                                    MergeService::Zuse => "Add to the merge queue".into(),
+                                },
+                                true,
+                                true,
+                            )
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.merge_menu = MergeMenu::Queue;
+                                cx.notify();
                             }))
                             .into_any_element(),
                         );
@@ -1670,6 +1709,7 @@ impl PullRequestDetailPage {
             })
             .children(description)
             .children(self.stack_section(detail, theme, cx))
+            .children(PullRequestFlowControl::footer(&self.flows, theme, cx))
             .children(self.zuse_review.clone())
             .children(activity_section)
             .children(composer);
@@ -2047,6 +2087,23 @@ impl PullRequestDetailPage {
             }
         };
 
+        let queue_row = self.flows.read(cx).queue_line().map(|(text, tone, reason)| {
+            status_row(
+                "pr-merge-queue-status",
+                mark(crate::icons::CLOCK_CIRCLE, tone.color(theme)),
+                theme,
+            )
+            .aria_label(text.clone())
+            .when_some(reason, |el, reason| el.tip(reason))
+            .child(label(text))
+            .child(div().flex_1())
+            .children(PullRequestFlowControl::remove_button(
+                &self.flows,
+                theme,
+                cx,
+            ))
+        });
+
         let divider = || crate::card::card_divider(STATUS_PAD_X, theme);
         crate::card::card_base(theme)
             .id("pr-properties")
@@ -2061,6 +2118,7 @@ impl PullRequestDetailPage {
             .child(divider())
             .child(checks_row)
             .when_some(merge_row, |el, row| el.child(divider()).child(row))
+            .when_some(queue_row, |el, row| el.child(divider()).child(row))
             // Auto-fix acts on the rows above: last, as what happens next.
             .when_some(self.watch_control.clone(), |el, control| {
                 el.child(divider()).child(
@@ -2355,8 +2413,14 @@ impl PullRequestDetailPage {
                         .flex_none()
                         .pt(px(2.0))
                         .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(format!("{}/{count}", count - ix)),
+                        .map(|el| match self.flows.read(cx).status(&entry.url) {
+                            Some((label, tone)) => {
+                                el.text_color(tone.color(theme)).child(label)
+                            }
+                            None => el
+                                .text_color(theme.text_muted)
+                                .child(format!("{}/{count}", count - ix)),
+                        }),
                 )
         });
         Some(
@@ -2376,12 +2440,19 @@ impl PullRequestDetailPage {
                         .justify_between()
                         .text_size(crate::typography::text_sm())
                         .text_color(theme.text_muted)
+                        .gap(px(8.0))
                         .child("Stack")
                         .child(
                             div()
+                                .flex_1()
                                 .text_size(crate::typography::text_xs())
                                 .child(format!("{} of {count}", count - position)),
-                        ),
+                        )
+                        .child(PullRequestFlowControl::stack_actions(
+                            &self.flows,
+                            theme,
+                            cx,
+                        )),
                 )
                 .children(rows)
                 .child(

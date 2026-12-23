@@ -376,6 +376,8 @@ pub struct PullRequestsPage {
     /// The results render through `board_list` this frame (not an empty,
     /// error or skeleton state), so the rail reads the list's geometry.
     board_list_active: bool,
+    /// The repository's merge queue, above the results.
+    merge_queue: Entity<crate::pull_request_flows::MergeQueueList>,
     _search_events: Subscription,
     /// `None` keeps local calls direct; a value is forwarded by the relay.
     target_device: Option<String>,
@@ -607,8 +609,11 @@ impl PullRequestsPage {
                 cx.notify();
             }
         });
+        let merge_queue =
+            cx.new(|_| crate::pull_request_flows::MergeQueueList::new(state.clone()));
         let mut page = Self {
             header_inset: 0.0,
+            merge_queue,
             state,
             search,
             query: String::new(),
@@ -2833,6 +2838,9 @@ impl Render for PullRequestsPage {
                         )
                     }),
             );
+        self.merge_queue.update(cx, |queue, cx| {
+            queue.show(self.target_device.clone(), self.repository.clone(), cx)
+        });
         // Results render through the virtualized list; every other state is
         // a short page in an ordinary scroll view.
         let board_list_active = !initial_loading && !self.items.is_empty() && !items.is_empty();
@@ -2938,6 +2946,14 @@ impl Render for PullRequestsPage {
             .flex_col()
             .pt(px(26.0))
             .child(header)
+            .child(
+                widgets::page_column()
+                    .max_w(px(PR_PAGE_MAX_WIDTH))
+                    .px(px(PR_PAGE_HORIZONTAL_PADDING))
+                    .py_0()
+                    .flex_none()
+                    .child(self.merge_queue.clone()),
+            )
             .child(
                 div()
                     .id("pull-requests-scroll-host")

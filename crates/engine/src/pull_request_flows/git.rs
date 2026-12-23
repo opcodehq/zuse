@@ -117,7 +117,9 @@ impl Repository {
                 if files.is_empty() {
                     Err(error)
                 } else {
-                    Ok(Rebased::Conflict(files.lines().map(str::to_owned).collect()))
+                    Ok(Rebased::Conflict(
+                        files.lines().map(str::to_owned).collect(),
+                    ))
                 }
             }
         };
@@ -181,7 +183,9 @@ impl Repository {
     /// refuses rather than lose an edit made since [`Self::check_owner`].
     pub async fn follow(&self, branch: &str, new: &str) -> Result<(), EngineError> {
         if let Some(owner) = self.owner(branch).await {
-            return git(&owner, &["reset", "--keep", new], &[]).await.map(|_| ());
+            return git(&owner, &["reset", "--keep", new], &[])
+                .await
+                .map(|_| ());
         }
         let local = format!("refs/heads/{branch}");
         if let Ok(old) = text(&self.root, &["rev-parse", "--verify", "--quiet", &local]).await {

@@ -143,7 +143,8 @@ impl FakeGithub {
             let head = self.head(&pr);
             let state = github.checks.get(&head).copied().unwrap_or("SUCCESS");
             let conclusion = if state == "PENDING" { "" } else { state };
-            return Ok(json!({ "data": { "viewer": { "login": "me" }, "repository": {
+            return Ok(
+                json!({ "data": { "viewer": { "login": "me" }, "repository": {
                 "defaultBranchRef": { "name": "main" },
                 "pullRequests": {
                     "pageInfo": { "hasNextPage": false },
@@ -163,7 +164,8 @@ impl FakeGithub {
                         },
                     },
                 },
-            } } }));
+            } } }),
+            );
         }
         let method = args
             .iter()
@@ -231,7 +233,8 @@ impl FakeGithub {
             let pr = github.prs.iter().find(|p| p.number == number).unwrap();
             return Ok(self.rest(github, pr));
         }
-        let numbers = || -> Vec<u64> { serde_json::from_value(body["pull_requests"].clone()).unwrap() };
+        let numbers =
+            || -> Vec<u64> { serde_json::from_value(body["pull_requests"].clone()).unwrap() };
         if path == "/stacks" {
             github.stacks.push(numbers());
             return Ok(json!({ "number": 899 + github.stacks.len() }));
@@ -285,7 +288,10 @@ impl FakeGithub {
             .ok_or("X Cannot update PR branch due to conflicts")?;
         let message = format!("Change {number}");
         if args[0] == "merge" {
-            assert!(args.contains(&head), "merges pin the commit they were checked at");
+            assert!(
+                args.contains(&head),
+                "merges pin the commit they were checked at"
+            );
             let squashed = sh(
                 &self.bare,
                 &["commit-tree", &tree, "-p", &base_sha, "-m", &message],
@@ -381,7 +387,14 @@ impl Host for FakeHost {
         sh(root, &["fetch", "--quiet", "origin"]);
         sh(
             root,
-            &["worktree", "add", "-b", "zuse/on-top", path.to_str().unwrap(), base],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "zuse/on-top",
+                path.to_str().unwrap(),
+                base,
+            ],
         );
         Ok(Worktree {
             repo_path: root.to_string_lossy().into(),
@@ -436,7 +449,10 @@ impl World {
         let temp = tempfile::tempdir().unwrap();
         let bare = temp.path().join("remote.git");
         let clone = temp.path().join("app");
-        sh(temp.path(), &["init", "--quiet", "--bare", "-b", "main", "remote.git"]);
+        sh(
+            temp.path(),
+            &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+        );
         sh(temp.path(), &["init", "--quiet", "-b", "main", "app"]);
         for (key, value) in [
             ("user.name", "Test"),
@@ -448,7 +464,10 @@ impl World {
             sh(&clone, &["config", key, value]);
         }
         let rewrite = format!("url.{}.insteadOf", bare.display());
-        sh(&clone, &["config", &rewrite, "https://github.com/acme/app.git"]);
+        sh(
+            &clone,
+            &["config", &rewrite, "https://github.com/acme/app.git"],
+        );
         write(&clone, "shared.txt", "one\n");
         sh(&clone, &["commit", "--quiet", "-m", "Start"]);
         sh(&clone, &["push", "--quiet", "origin", "main"]);
@@ -487,7 +506,10 @@ impl World {
         let branch = format!("change-{number}");
         sh(root, &["checkout", "--quiet", "-b", &branch, base]);
         write(root, file, text);
-        sh(root, &["commit", "--quiet", "-m", &format!("Change {number}")]);
+        sh(
+            root,
+            &["commit", "--quiet", "-m", &format!("Change {number}")],
+        );
         sh(root, &["push", "--quiet", "origin", &branch]);
         sh(root, &["checkout", "--quiet", "main"]);
         self.github().prs.push(Pr {
@@ -524,7 +546,10 @@ impl World {
     }
 
     fn head(&self, branch: &str) -> String {
-        sh(&self.github.bare, &["rev-parse", &format!("refs/heads/{branch}")])
+        sh(
+            &self.github.bare,
+            &["rev-parse", &format!("refs/heads/{branch}")],
+        )
     }
 
     /// Subjects of the commits `branch` adds to `base`, newest first.
@@ -666,11 +691,7 @@ async fn a_conflict_with_the_new_base_removes_it_with_the_reason() {
     assert_eq!(shown(&work, 1).0, State::Merged);
     assert_eq!(
         shown(&work, 2),
-        (
-            State::Removed,
-            None,
-            Some("It conflicts with main.".into())
-        )
+        (State::Removed, None, Some("It conflicts with main.".into()))
     );
     assert_eq!(world.merges(), ["merge 1"]);
 }
@@ -788,10 +809,7 @@ async fn githubs_own_queue_is_used_where_the_repository_has_one() {
     queue(&work, 2).await.unwrap();
     settle(&work).await;
     // Both are GitHub's to order; it reports its own place.
-    assert_eq!(
-        shown(&work, 1),
-        (State::WaitingForChecks, Some(4), None)
-    );
+    assert_eq!(shown(&work, 1), (State::WaitingForChecks, Some(4), None));
     assert_eq!(shown(&work, 2).0, State::WaitingForChecks);
     assert_eq!(world.merges(), ["merge 1", "merge 2"], "each is sent once");
 
@@ -823,12 +841,18 @@ async fn a_change_below_needs_a_restack_that_keeps_each_ones_own_commits() {
     let root = &world.host.root;
     sh(root, &["checkout", "--quiet", "change-1"]);
     write(root, "a.txt", "a, reviewed\n");
-    sh(root, &["commit", "--quiet", "--amend", "-m", "Change 1 again"]);
+    sh(
+        root,
+        &["commit", "--quiet", "--amend", "-m", "Change 1 again"],
+    );
     sh(root, &["push", "--quiet", "--force", "origin", "change-1"]);
     sh(root, &["checkout", "--quiet", "main"]);
     // One of them is checked out in its own chat's worktree.
     let chat = world.temp.path().join("chat-3");
-    sh(root, &["worktree", "add", chat.to_str().unwrap(), "change-3"]);
+    sh(
+        root,
+        &["worktree", "add", chat.to_str().unwrap(), "change-3"],
+    );
 
     let stack = work.stack(&url(2)).await.unwrap();
     assert_eq!(stack.entries[0].needs_restack, None);
@@ -1145,7 +1169,10 @@ async fn a_pull_request_on_top_gets_its_own_branch_and_chat() {
     assert_eq!(started.chat_id, "new");
     assert_eq!(world.base_of(2), "change-1");
     assert!(world.github().prs[1].draft);
-    assert_eq!(world.commits("change-1", &started.branch), ["The next step"]);
+    assert_eq!(
+        world.commits("change-1", &started.branch),
+        ["The next step"]
+    );
     assert_eq!(world.github().stacks, [vec![1, 2]]);
     let stack = work.stack(&started.url).await.unwrap();
     assert_eq!(stack.number, Some(900));

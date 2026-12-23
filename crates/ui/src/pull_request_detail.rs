@@ -712,6 +712,9 @@ pub struct PullRequestDetailPage {
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
     zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
+    /// The stack's work and this pull request's place in the merge queue.
+    flows: Entity<crate::pull_request_flows::PullRequestFlowControl>,
+    flows_subscription: Option<Subscription>,
     /// A clicked review finding waiting for the diff to load.
     pending_finding: bool,
     pub url: String,
@@ -846,6 +849,16 @@ impl PullRequestDetailPage {
             watch_chat: None,
             link_control: None,
             zuse_review: None,
+            flows: cx.new(|cx| {
+                crate::pull_request_flows::PullRequestFlowControl::new(
+                    state.clone(),
+                    url.clone(),
+                    target.clone(),
+                    None,
+                    cx,
+                )
+            }),
+            flows_subscription: None,
             pending_finding: false,
             state,
             url,
@@ -996,6 +1009,7 @@ impl PullRequestDetailPage {
                 cx.notify();
             },
         ));
+        page.watch_flows(cx);
         cx.on_release(|page: &mut Self, cx| {
             crate::markdown::render::clear_selection_surface(&page.selection_prefix);
             page.close_diagram_zoom(cx);
@@ -1173,6 +1187,8 @@ impl PullRequestDetailPage {
             )
         }));
         self.offer_head_to_link(cx);
+        self.flows
+            .update(cx, |flows, _| flows.set_chat(chat_id.clone()));
         self.watch_control = Some(cx.new(|cx| {
             crate::pr_watch::PrWatchControl::new(
                 self.state.clone(),
@@ -1206,12 +1222,45 @@ impl PullRequestDetailPage {
             page.ensure_diff(cx);
             cx.notify();
         }));
+        self.flows = cx.new(|cx| {
+            crate::pull_request_flows::PullRequestFlowControl::new(
+                self.state.clone(),
+                self.url.clone(),
+                self.target.clone(),
+                None,
+                cx,
+            )
+        });
+        self.watch_flows(cx);
         if let Some(chat) = self.watch_chat.clone() {
             self.watch_in_chat(chat, cx);
         }
         self.ensure_watch(cx);
         self.ensure_diff(cx);
         cx.notify();
+    }
+
+    fn watch_flows(&mut self, cx: &mut Context<Self>) {
+        self.flows_subscription = Some(cx.observe(&self.flows, |page, _, cx| {
+            page.offer_detail_to_flows(cx);
+            cx.notify();
+        }));
+        self.offer_detail_to_flows(cx);
+    }
+
+    /// A new head, base or state means the stack may have changed.
+    fn offer_detail_to_flows(&self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail {
+            let key = format!(
+                "{} {} {} {}",
+                detail.state,
+                detail.head_ref_oid,
+                detail.base_ref_name,
+                detail.stack.len()
+            );
+            self.flows
+                .update(cx, |flows, cx| flows.read_stack(Some(key), cx));
+        }
     }
 
     /// Hand the chat's link control the pull request's head branch, so it
@@ -1467,6 +1516,25 @@ impl PullRequestDetailPage {
                                 }),
                             ),
                         )
+                        .when(
+                            is_open && self.flows.read(cx).available(),
+                            |el| {
+                                el.child(
+                                    row(
+                                        "pr-menu-stack-start",
+                                        crate::icons::GIT_BRANCH,
+                                        "Start a pull request on top",
+                                    )
+                                    .on_click(cx.listener(|page, _, window, cx| {
+                                        page.more_open = false;
+                                        page.select_tab(Tab::Summary, cx);
+                                        page.flows.update(cx, |flows, cx| {
+                                            flows.begin_start(window, cx)
+                                        });
+                                    })),
+                                )
+                            },
+                        )
                         .child(crate::popover::menu_separator())
                     })
                     .child(
@@ -1550,6 +1618,7 @@ impl PullRequestDetailPage {
                             cx.listener(|page, _, _, cx| {
                                 page.more_open = false;
                                 page.refresh(cx);
+                                page.flows.update(cx, |flows, cx| flows.refresh(cx));
                             }),
                         ),
                     )
@@ -2232,6 +2301,7 @@ impl PullRequestDetailPage {
                 self.activity_bodies = snapshot.activity.clone();
                 self.detail = Some(snapshot.detail.clone());
                 self.offer_head_to_link(cx);
+                self.offer_detail_to_flows(cx);
                 self.cache
                     .borrow_mut()
                     .put(self.target.clone(), self.url.clone(), snapshot);

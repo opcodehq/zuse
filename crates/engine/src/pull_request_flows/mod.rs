@@ -85,11 +85,7 @@ impl PullRequestWork {
         )
     }
 
-    fn with_host(
-        root: &Path,
-        github: GitHubCli,
-        host: Box<dyn Host>,
-    ) -> Result<Self, EngineError> {
+    fn with_host(root: &Path, github: GitHubCli, host: Box<dyn Host>) -> Result<Self, EngineError> {
         let store = Store::open(&root.join("pull-request-flows.sqlite"))?;
         let updates = watch::channel(published(&store.state)).0;
         Ok(Self {
@@ -154,9 +150,10 @@ impl PullRequestWork {
             serde_json::to_value(value).map_err(other)
         }
         match method {
-            methods::GET_PULL_REQUEST_STACK => {
-                reply(self.stack(&parse::<PullRequestRequest>(params)?.url).await?)
-            }
+            methods::GET_PULL_REQUEST_STACK => reply(
+                self.stack(&parse::<PullRequestRequest>(params)?.url)
+                    .await?,
+            ),
             methods::START_STACKED_PULL_REQUEST => {
                 let request: StartStackedPullRequest = parse(params)?;
                 // A lost caller must not leave a branch without its chat.
@@ -168,9 +165,10 @@ impl PullRequestWork {
                 )
             }
             methods::RESTACK_PULL_REQUESTS => reply(self.restack(parse(params)?).await?),
-            methods::MERGE_PULL_REQUEST_STACK => {
-                reply(self.merge_stack(parse::<MergeQueueRequest>(params)?).await?)
-            }
+            methods::MERGE_PULL_REQUEST_STACK => reply(
+                self.merge_stack(parse::<MergeQueueRequest>(params)?)
+                    .await?,
+            ),
             methods::ADD_TO_MERGE_QUEUE => {
                 reply(self.enqueue(parse::<MergeQueueRequest>(params)?).await?)
             }

@@ -157,9 +157,7 @@ impl Host for EngineHost {
             .and_then(|chat| chat.config)
             .or_else(|| {
                 let mut chats = self.workspace.read_chats().ok()?;
-                chats.retain(|c| {
-                    c.space_id.as_deref() == Some(project) && c.config.is_some()
-                });
+                chats.retain(|c| c.space_id.as_deref() == Some(project) && c.config.is_some());
                 chats.into_iter().max_by_key(|c| c.created_at)?.config
             })
             .map(|mut config| {
@@ -167,8 +165,13 @@ impl Host for EngineHost {
                 config
             });
         let id = crate::new_id();
-        self.workspace
-            .create_chat(&id, Some(project), None, config, Some(worktree.path.clone()))?;
+        self.workspace.create_chat(
+            &id,
+            Some(project),
+            None,
+            config,
+            Some(worktree.path.clone()),
+        )?;
         self.workspace.rename_chat(&id, title)?;
         self.workspace.set_chat_branch(&id, branch)?;
         if let Err(error) = self.watches.adopt(&id, url, true) {
