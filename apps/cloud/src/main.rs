@@ -316,6 +316,15 @@ enum Command {
         #[arg(long)]
         mode: String,
     },
+    /// The word over every computer: `off` (also when never set) leaves all of
+    /// them to the older code, `shadow` only compares, `on` lets
+    /// `computer-mode` decide. `off` gives the computers back itself, without a
+    /// worker, and fails while one is left. Run it before going back to a
+    /// server that does not know the controller.
+    ComputerSwitch {
+        #[arg(long)]
+        set: String,
+    },
     /// What the controller would have done differently, by kind.
     ComputerDifferences {
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(i64).range(1..=720))]
@@ -1316,6 +1325,26 @@ async fn main() -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("{}", error.code))?;
             println!("{}", serde_json::json!({"mode":mode,"saved":true}));
         }
+        Command::ComputerSwitch { set } => {
+            use zuse_cloud::computer::{Controller, Switch};
+            let switch = Switch::parse(&set).context("set must be off, shadow or on")?;
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            let controller = Controller::new(db.pool.clone());
+            let (held, moved) = controller
+                .throw_switch(switch, now_ms, std::time::Duration::from_secs(30))
+                .await
+                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!(
+                "{}",
+                serde_json::json!({"switch":set,"saved":true,"moved":moved,"held":held})
+            );
+            anyhow::ensure!(
+                switch == Switch::On || held.is_empty(),
+                "The controller still has {} computers",
+                held.len()
+            );
+        }
         Command::ComputerDifferences { hours } => {
             let config = Config::from_env()?;
             let db = process_db(&config.database_url, Role::Operator).await?;
@@ -1557,9 +1586,8 @@ async fn main() -> Result<()> {
             };
             // Compares the one controller per computer with this worker's own
             // decisions, for computers put in shadow mode. Changes no computer.
-            let switch = zuse_cloud::computer::Switch::from_env()?;
-            let controller_task = (!once)
-                .then(|| tokio::spawn(runtime.computer_controller().run_shadow(switch, now_ms)));
+            let controller_task =
+                (!once).then(|| tokio::spawn(runtime.computer_controller().run_shadow(now_ms)));
             // Runs the computers that are in controller mode. Every round of
             // the loop below may have been woken for one of them.
             let controller_kick = Arc::new(tokio::sync::Notify::new());

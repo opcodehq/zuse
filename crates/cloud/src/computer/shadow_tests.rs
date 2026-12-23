@@ -360,14 +360,6 @@ fn any_row_can_be_read() {
     );
 }
 
-#[test]
-fn the_switch_only_takes_away_and_never_guesses() {
-    assert_eq!(Switch::parse(None).unwrap(), Switch::On);
-    assert_eq!(Switch::parse(Some("shadow")).unwrap(), Switch::Shadow);
-    assert_eq!(Switch::parse(Some("off")).unwrap(), Switch::Off);
-    assert!(Switch::parse(Some("false")).is_err());
-}
-
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
 async fn the_narrowest_scope_and_the_switch_choose_the_mode() {
@@ -387,18 +379,19 @@ async fn the_narrowest_scope_and_the_switch_choose_the_mode() {
             .await
             .unwrap()
     };
-    controller.apply_rollout(Switch::On, NOW).await.unwrap();
+    controller.apply_rollout(NOW).await.unwrap();
     assert!(modes().await.is_empty(), "nobody asked");
     let set = async |scope: Scope, mode| controller.set_mode(&scope, mode, NOW).await.unwrap();
     set(Scope::Account("team".into()), Some(Mode::Shadow)).await;
     set(Scope::Workspace("c".into()), Some(Mode::Legacy)).await;
-    assert_eq!(controller.apply_rollout(Switch::On, NOW).await.unwrap(), 1);
+    assert_eq!(controller.apply_rollout(NOW).await.unwrap().moved, 1);
     assert_eq!(modes().await, [("b".into(), "shadow".into())]);
     set(Scope::All, Some(Mode::Shadow)).await;
     set(Scope::Workspace("c".into()), None).await;
-    assert_eq!(controller.apply_rollout(Switch::On, NOW).await.unwrap(), 3);
-    assert_eq!(controller.apply_rollout(Switch::On, NOW).await.unwrap(), 0);
-    controller.apply_rollout(Switch::Off, NOW).await.unwrap();
+    assert_eq!(controller.apply_rollout(NOW).await.unwrap().moved, 3);
+    assert_eq!(controller.apply_rollout(NOW).await.unwrap().moved, 0);
+    controller.set_switch(Switch::Off, NOW).await.unwrap();
+    controller.apply_rollout(NOW).await.unwrap();
     assert!(modes().await.iter().all(|(_, mode)| mode == "legacy"));
     assert_eq!(controller.shadow_once(NOW + 1).await.unwrap(), None);
     f.close().await;
@@ -414,7 +407,7 @@ async fn differences_are_stored_once_per_operation_and_nothing_else_is_written()
         .set_mode(&Scope::All, Some(Mode::Shadow), NOW)
         .await
         .unwrap();
-    controller.apply_rollout(Switch::On, NOW).await.unwrap();
+    controller.apply_rollout(NOW).await.unwrap();
     let before = f.older_rows().await;
     let first = controller.shadow_once(NOW).await.unwrap().unwrap();
     assert_eq!(first.decision.because, Because::Met);
@@ -427,7 +420,7 @@ async fn differences_are_stored_once_per_operation_and_nothing_else_is_written()
     let before = f.older_rows().await;
     for look in 1..=3 {
         let now = NOW + look * 10_000;
-        controller.apply_rollout(Switch::On, now).await.unwrap();
+        controller.apply_rollout(now).await.unwrap();
         f.run(&format!("UPDATE zuse_rust_computers SET due_at={now}"))
             .await
             .unwrap();
@@ -461,5 +454,141 @@ async fn differences_are_stored_once_per_operation_and_nothing_else_is_written()
         .await
         .unwrap();
     assert_eq!(controller.report(0).await.unwrap().operations, 0);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn without_a_word_or_with_an_unknown_one_the_switch_is_off() {
+    let f = Fixture::with_older_tables().await;
+    f.workspace("one", "somebody").await;
+    let controller = Controller::new(f.pool.clone());
+    controller
+        .set_mode(&Scope::All, Some(Mode::Shadow), NOW)
+        .await
+        .unwrap();
+    for word in [
+        "DELETE FROM zuse_rust_computer_switch",
+        "INSERT INTO zuse_rust_computer_switch VALUES(true,'true',1)",
+    ] {
+        f.run(word).await.unwrap();
+        assert_eq!(controller.switch().await.unwrap(), Switch::Off);
+        assert_eq!(
+            controller.apply_rollout(NOW).await.unwrap(),
+            Moved::default()
+        );
+    }
+    f.close().await;
+}
+
+/// Off, it does not even look at the workspaces.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn off_or_with_nobody_asked_for_no_workspace_is_read() {
+    let f = Fixture::with_older_tables().await;
+    f.workspace("one", "somebody").await;
+    let controller = Controller::new(f.pool.clone());
+    // Any read of the table fails now.
+    f.run("ALTER TABLE api_cloud_workspaces RENAME TO hidden")
+        .await
+        .unwrap();
+    controller.apply_rollout(NOW).await.unwrap();
+    controller
+        .set_mode(&Scope::All, Some(Mode::Controller), NOW)
+        .await
+        .unwrap();
+    assert!(controller.apply_rollout(NOW).await.is_err());
+    controller.set_switch(Switch::Off, NOW).await.unwrap();
+    controller.apply_rollout(NOW).await.unwrap();
+    f.close().await;
+}
+
+/// A switch that was thrown counts for every process at its next claim, also
+/// before the computers were given back.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_thrown_switch_stops_every_worker_at_once() {
+    let f = Fixture::with_older_tables().await;
+    f.workspace("one", "somebody").await;
+    let [here, there] = [(); 2].map(|()| Controller::new(f.pool.clone()));
+    here.set_mode(&Scope::All, Some(Mode::Shadow), NOW)
+        .await
+        .unwrap();
+    here.apply_rollout(NOW).await.unwrap();
+    f.run("UPDATE zuse_rust_computers SET mode='controller'")
+        .await
+        .unwrap();
+    here.set_switch(Switch::Shadow, NOW).await.unwrap();
+    assert!(there.take(NOW + 1).await.unwrap().is_none());
+    here.set_switch(Switch::On, NOW).await.unwrap();
+    assert!(there.take(NOW + 1).await.unwrap().is_some());
+    f.close().await;
+}
+
+/// Bad rows, a busy one and one without a workspace: all others change, and
+/// nothing keeps a computer from going back.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn a_row_that_cannot_change_holds_up_no_other() {
+    let f = Fixture::with_older_tables().await;
+    for id in ["a", "b", "c", "d", "e"] {
+        f.workspace(id, "somebody").await;
+    }
+    f.run("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeGeneration}','0') WHERE workspace_id='b'; UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeGeneration}','\"x\"') WHERE workspace_id='c'").await.unwrap();
+    let controller = Controller::new(f.pool.clone());
+    controller
+        .set_mode(&Scope::All, Some(Mode::Shadow), NOW)
+        .await
+        .unwrap();
+    let mut busy = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM api_cloud_workspaces WHERE workspace_id='d' FOR UPDATE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let done = controller.apply_rollout(NOW).await.unwrap();
+    let bad = "computer_generation_invalid";
+    assert_eq!((done.moved, done.busy), (2, 1));
+    assert_eq!(done.failed, [("b".into(), bad), ("c".into(), bad)]);
+    busy.rollback().await.unwrap();
+
+    // Now all are the controller's, and their rows are as bad as they get.
+    controller.apply_rollout(NOW).await.unwrap();
+    f.run("INSERT INTO zuse_rust_computers(workspace_id,generation,mode,desired_presence,desired_reason,due_at,created_at,updated_at) VALUES('b',1,'shadow','asleep','x',1,1,1),('c',1,'shadow','asleep','x',1,1,1),('gone',1,'shadow','asleep','x',1,1,1); UPDATE zuse_rust_computers SET mode='controller'; UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustComputerController\":true}'; DELETE FROM zuse_rust_computers WHERE workspace_id='e'").await.unwrap();
+    let clock = || NOW;
+    let (held, moved) = controller
+        .throw_switch(Switch::Off, clock, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    // `gone` is dropped, and the marker of `e` had no record.
+    assert_eq!((held, moved), (vec![], 6));
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM api_cloud_workspaces WHERE request_config ? 'rustComputerController'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    f.close().await;
+}
+
+/// The migration runs on a live database: it must neither wait for a writer
+/// of the workspaces nor hold one up.
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn the_migration_does_not_wait_for_a_writer() {
+    let f = Fixture::with_older_tables().await;
+    f.workspace("one", "somebody").await;
+    f.run("DROP TABLE zuse_rust_computers, zuse_rust_computer_steps, zuse_rust_computer_rollout, zuse_rust_computer_switch, zuse_rust_computer_comparisons").await.unwrap();
+    let mut writer = f.pool.begin().await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET revision=revision+1")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    f.run(&format!(
+        "BEGIN; SET LOCAL lock_timeout='1s'; {MIGRATION} COMMIT;"
+    ))
+    .await
+    .unwrap();
+    writer.rollback().await.unwrap();
     f.close().await;
 }

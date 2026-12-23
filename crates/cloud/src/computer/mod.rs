@@ -45,7 +45,7 @@ pub use record::{
 };
 #[cfg(test)]
 pub(crate) use replay_tests::merge;
-pub use rollout::{Difference, Report, Scope, Switch};
+pub use rollout::{Difference, Moved, Report, Scope, Switch};
 pub(crate) use step::standing_order;
 pub use step::{Because, Decision, step};
 pub(crate) use takeover::{Hand, Outcome, Turn};
@@ -368,11 +368,17 @@ impl Controller {
             }
             _ => "",
         };
-        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode=$4 AND (due_at<=$3{changed}) AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
+        // Read with the claim, so a switch that was thrown counts at once.
+        let allowed: &[&str] = match mode {
+            Mode::Controller => &["on"],
+            _ => &["on", "shadow"],
+        };
+        let row = sqlx::query(&format!("UPDATE zuse_rust_computers SET epoch=epoch+1,lease_token=$1,lease_expires_at=$2 WHERE workspace_id=(SELECT workspace_id FROM zuse_rust_computers WHERE mode=$4 AND EXISTS(SELECT 1 FROM zuse_rust_computer_switch s WHERE s.value=ANY($5)) AND (due_at<=$3{changed}) AND (lease_expires_at IS NULL OR lease_expires_at<=$3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING workspace_id,epoch,updated_at,{COLUMNS}"))
             .bind(&token)
             .bind(now + deadlines::LEASE)
             .bind(now)
             .bind(mode.word())
+            .bind(allowed)
             .fetch_optional(&self.pool)
             .await?;
         let Some(row) = row else { return Ok(None) };

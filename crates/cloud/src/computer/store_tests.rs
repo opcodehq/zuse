@@ -61,6 +61,10 @@ impl Fixture {
         for sql in tables.iter().chain(&[MIGRATION]) {
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         }
+        Controller::new(pool.clone())
+            .set_switch(Switch::On, NOW)
+            .await
+            .unwrap();
         Self {
             admin,
             pool,

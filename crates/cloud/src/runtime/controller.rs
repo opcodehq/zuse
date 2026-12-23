@@ -6,7 +6,7 @@
 //! workspace lock, that the decision still stands.
 use super::*;
 use crate::{
-    computer::{Controller, Doing, Hand, Outcome, Turn},
+    computer::{Controller, Doing, Hand, Outcome, Switch, Turn},
     jobs,
     providers::registry::Registry,
 };
@@ -27,6 +27,9 @@ const JOB_LEASE_MS: i64 = 120_000;
 const WORKERS: usize = 8;
 /// Without a kick, how often due computers are looked for.
 const LOOK: Duration = Duration::from_secs(1);
+/// How often the switch is read.
+const SWITCH_EVERY: Duration = Duration::from_secs(5);
+const OVERDUE_EVERY_MS: i64 = 60_000;
 /// A computer in controller mode this long past its due time is an error.
 const LATE_MS: i64 = 5 * 60_000;
 /// Between two looks at a call whose outcome is unknown.
@@ -55,6 +58,9 @@ impl Adapters for Registry {
     }
 }
 
+async fn controller_on(controller: &Controller) -> Result<bool, ApiError> {
+    Ok(controller.installed().await? && controller.switch().await? == Switch::On)
+}
 /// Lost a race for the computer or its operation: nothing failed.
 fn overtaken(code: &str) -> bool {
     matches!(
@@ -75,11 +81,16 @@ impl RuntimeControl {
         clock: fn() -> i64,
     ) {
         let mut workers = tokio::task::JoinSet::new();
+        let (on, switched) = tokio::sync::watch::channel(false);
         for _ in 0..WORKERS {
             let (runtime, registry, kick) = (self.clone(), registry.clone(), kick.clone());
+            let mut switched = switched.clone();
             workers.spawn(async move {
                 let controller = runtime.computer_controller();
                 loop {
+                    if switched.wait_for(|on| *on).await.is_err() {
+                        return;
+                    }
                     match runtime
                         .controller_once(&controller, &*registry, clock)
                         .await
@@ -98,8 +109,19 @@ impl RuntimeControl {
             });
         }
         let controller = self.computer_controller();
+        let mut overdue_at = clock() + OVERDUE_EVERY_MS;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            // Off, this one read is all that happens.
+            let running = controller_on(&controller).await.unwrap_or_else(|error| {
+                tracing::warn!(code = error.code, "Computer controller switch not read");
+                *on.borrow()
+            });
+            on.send_if_modified(|on| std::mem::replace(on, running) != running);
+            tokio::time::sleep(SWITCH_EVERY).await;
+            if !running || clock() < overdue_at {
+                continue;
+            }
+            overdue_at = clock() + OVERDUE_EVERY_MS;
             match controller.overdue(LATE_MS, clock()).await {
                 Ok(0) => {}
                 Ok(computers) => {

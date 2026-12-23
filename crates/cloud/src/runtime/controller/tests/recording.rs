@@ -406,8 +406,8 @@ impl Lab {
             }
             Who::Controller => {
                 // The rollout is read every few seconds, whatever goes on.
-                let moved = self.w.controller.apply_rollout(Switch::On, clock());
-                assert_eq!(moved.await.unwrap(), 0, "handed back half way");
+                let moved = self.w.controller.apply_rollout(clock());
+                assert_eq!(moved.await.unwrap().moved, 0, "handed back half way");
                 assert!(
                     self.controller_turn().await,
                     "no turn: {}",

@@ -48,8 +48,12 @@ async fn the_older_code_finishes_a_rebuild_after_the_kill_switch() {
     let lab = Lab::new(Who::Controller, true).await;
     lab.recreate().await;
     lab.work().await;
-    let off = lab.w.controller.apply_rollout(Switch::Off, clock()).await;
-    assert_eq!(off.unwrap(), 1);
+    let off = lab
+        .w
+        .controller
+        .throw_switch(Switch::Off, clock, std::time::Duration::ZERO)
+        .await;
+    assert_eq!(off.unwrap(), (vec![], 1));
     *lab.who.lock().unwrap() = Who::Legacy;
     lab.finish_rebuild().await;
     assert_eq!(lab.hw.calls(), Story::Rebuild.calls());
@@ -101,13 +105,13 @@ async fn a_computer_whose_supervisor_became_older_goes_back() {
                 "UPDATE api_cloud_workspaces SET request_config={prepared}"
             ))
             .await;
-        let moved = lab.w.controller.apply_rollout(Switch::On, clock()).await;
-        assert_eq!(moved.unwrap(), 0, "{prepared}");
+        let moved = lab.w.controller.apply_rollout(clock()).await;
+        assert_eq!(moved.unwrap().moved, 0, "{prepared}");
         lab.w.run("UPDATE api_cloud_workspaces SET request_config=(SELECT request_config FROM kept); DROP TABLE kept").await;
     }
     lab.w.run("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,capabilities}',(request_config#>'{rustStorageEnrollment,capabilities}')-'rust-computer-controller-v1')").await;
-    let moved = lab.w.controller.apply_rollout(Switch::On, clock()).await;
-    assert_eq!(moved.unwrap(), 1);
+    let moved = lab.w.controller.apply_rollout(clock()).await;
+    assert_eq!(moved.unwrap().moved, 1);
     assert!(lab.w.row().await["request_config"][MARKER].is_null());
     *lab.who.lock().unwrap() = Who::Legacy;
     lab.message("again").await;
