@@ -10,8 +10,7 @@ import kotlinx.serialization.json.*
 /**
  * The outbox against a server that answers from this file: what it asks, in which order, and what
  * is left on the phone afterwards. The shared sender suite (crates/protocol/fixtures/messages/
- * sender-suite, against the `fake-messages` binary) gets its driver here once that contract is out;
- * [Server] stands in for it until then.
+ * sender-suite, against the `fake-messages` binary) is driven through the app in SenderSuiteTests.
  */
 class MessageOutboxTests {
     /** The three message routes, with a log of what was accepted. Each request takes the next of [script]. */
@@ -244,6 +243,60 @@ class MessageOutboxTests {
         outbox().start("somebody-else|")
         delay(50)
         assertTrue(server.asked.isEmpty())
+    }
+
+    @Test
+    fun `a message the server has is taken back through the outbox, saved first`() = runBlocking {
+        val outbox = outbox()
+        // Waiting on the server: cancelled there, its text is a draft again.
+        server.states["m1"] = "held"
+        server.accepted += "m1"
+        server.script += listOf("lose", "drop")
+        outbox.takeBack(key, "m1", "w", "s", "Text of m1", null)
+        assertEquals(listOf(true), rows().map { it.cancelling }, "saved before the server is asked")
+        until("is given back") { rows().isEmpty() }
+        assertEquals("Text of m1", draft())
+        assertTrue(server.asked.none { it.startsWith("POST") })
+        // Started by then: it stands, and nothing comes back.
+        server.states["m2"] = "started"
+        outbox.takeBack(key, "m2", "w", "s", "Text of m2", null)
+        until("is answered") { rows().isEmpty() }
+        assertEquals("Text of m1", draft())
+        // Refused: what the server has stands, and nothing is sent in its place.
+        server.script += "refuse:message-changed"
+        outbox.takeBack(key, "m3", "w", "s", "Text of m3", null)
+        until("is refused") { rows().isEmpty() }
+        assertEquals("Text of m1", draft())
+        assertTrue(server.asked.none { it.startsWith("POST") })
+    }
+
+    @Test
+    fun `a reply that takes too long is not waited for, and each attempt is logged by reference`() = runBlocking {
+        val said = CopyOnWriteArrayList<String>()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val outbox =
+            MessageOutbox(
+                store,
+                { _, method, path, body ->
+                    val answer = server.answer(method, path, body)
+                    // The first reply never comes.
+                    if (calls.incrementAndGet() == 1) awaitCancellation()
+                    answer
+                },
+                log = { said += it },
+            )
+        outbox.attemptMs = 50
+        outbox.backoffMs = listOf(1, 2)
+        val sent = row("m1")
+        outbox.send(key, sent)
+        until("is answered") { rows().isEmpty() }
+        assertEquals(listOf(sent.body, sent.body), server.bodies.toList())
+        assertEquals(listOf("m1"), server.accepted.toList())
+        val reference = CloudMessages.reference("m1")
+        assertEquals(
+            listOf("event=submit_sent message_id=m1 ref=$reference attempt=1", "event=submit_sent message_id=m1 ref=$reference attempt=2"),
+            said.filter { it.startsWith("event=submit_sent") },
+        )
     }
 
     /** Runs [script] with the app killed at request [at]: before it left (`false`) or after it arrived. */

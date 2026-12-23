@@ -1,6 +1,7 @@
 package sh.zuse.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -66,15 +67,27 @@ class CloudClient(
      * status, or null when nothing answered within 20 seconds.
      */
     suspend fun answer(method: String, path: String, body: String? = null): CloudAnswer? {
-        val request = prepared(path, method, body)
-        return withContext(Dispatchers.IO) {
-            try {
-                val call = http.newCall(request)
-                call.timeout().timeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                call.execute().use { CloudAnswer(it.code, it.body?.string().orEmpty()) }
-            } catch (_: java.io.IOException) {
-                null
-            }
+        val call = http.newCall(prepared(path, method, body))
+        call.timeout().timeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        // Whoever stops waiting for it ends the request too.
+        return suspendCancellableCoroutine { waiting ->
+            waiting.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = waiting.resumeWith(Result.success(null))
+
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) =
+                        waiting.resumeWith(
+                            Result.success(
+                                try {
+                                    response.use { CloudAnswer(it.code, it.body?.string().orEmpty()) }
+                                } catch (_: java.io.IOException) {
+                                    null
+                                }
+                            )
+                        )
+                }
+            )
         }
     }
 

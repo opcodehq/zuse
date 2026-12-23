@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonElement
 /**
  * One message of a cloud chat on its way to the server, saved before anything is sent. [body] is
  * the request, built once when the person sent it and sent as those very bytes until the server
- * answers.
+ * answers. A row without a body takes back a message the server already has.
  */
 @Serializable
 data class OutboxRow(
@@ -32,6 +32,10 @@ data class OutboxRow(
 
     val notSent: String?
         get() = refusal?.let { "Not sent · ${CloudMessages.Refusal(it.reason, it.code).words}" }
+
+    /** What support asks for: the server's code and the message's short name in every log. */
+    val detail: String
+        get() = listOfNotNull(refusal?.code, "Reference: ${CloudMessages.reference(messageId)}").joinToString(" · ")
 }
 
 /** Where rows are kept: beside each chat's draft, so that a row and its draft change in one write. */
@@ -76,6 +80,11 @@ class MessageOutbox(
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val log: (String) -> Unit = {},
 ) {
+    /** How long one attempt may take before the same bytes go again. */
+    @Volatile var attemptMs = 20_000L
+    /** The waits between attempts; the last one repeats. */
+    @Volatile var backoffMs = listOf(500L, 1_000, 2_000, 4_000, 5_000)
+
     private val scope = CoroutineScope(SupervisorJob() + context)
     private val lanes = HashMap<String, Job>()
     private val wanted = HashSet<String>()
@@ -129,6 +138,19 @@ class MessageOutbox(
         kick(conversation)
     }
 
+    /**
+     * Takes back a message the server already has, saved first like a message: once the server says
+     * it is cancelled its text is a draft again, however often the app died meanwhile.
+     */
+    suspend fun takeBack(conversation: String, messageId: String, workspaceId: String, sessionId: String, text: String, organizationId: String?) {
+        store.remember(conversation)
+        val row = OutboxRow(messageId, workspaceId, sessionId, "", text, organizationId = organizationId, cancelling = true)
+        val saved = store.update(conversation) { held -> if (held.outbox.any { it.messageId == row.messageId }) held else held.copy(outbox = held.outbox + row) }
+        log("outbox ${row.messageId} cancelling")
+        changes.tryEmit(OutboxEvent.Changed(conversation, saved))
+        kick(conversation)
+    }
+
     /** Stops saying that a message was refused. */
     suspend fun dismiss(conversation: String, messageId: String) {
         changed(conversation) { row -> row.takeUnless { it.messageId == messageId && it.refusal != null } }
@@ -141,7 +163,8 @@ class MessageOutbox(
             val state = states[row.messageId] ?: continue
             if (row.refusal != null) continue
             if (state == MessageRecord.State.Cancelled) giveBack(conversation, row, null)
-            else if (!row.cancelling) remove(conversation, row)
+            // Not one the person is taking back, even since this read.
+            else changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && !it.cancelling && it.refusal == null } }
         }
     }
 
@@ -149,9 +172,6 @@ class MessageOutbox(
         val saved = store.update(conversation) { it.copy(outbox = it.outbox.mapNotNull(change)) }
         changes.tryEmit(OutboxEvent.Changed(conversation, saved))
     }
-
-    private suspend fun remove(conversation: String, row: OutboxRow) =
-        changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId } }
 
     /**
      * One write: the row goes, or with [refusal] stays to say why, and its text and files are at
@@ -218,7 +238,7 @@ class MessageOutbox(
 
     private suspend fun ask(row: OutboxRow, method: String, path: String, body: String?): CloudAnswer? =
         try {
-            transport(row, method, path, body)
+            withTimeoutOrNull(attemptMs) { transport(row, method, path, body) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -238,13 +258,18 @@ class MessageOutbox(
 
     /** Sends the conversation's rows in order, each until it is answered, before the next. */
     private suspend fun drain(conversation: String) {
-        var wait = 500L
+        var attempt = 0
         while (true) {
             val row = store.read(conversation).outbox.firstOrNull { it.refusal == null } ?: return
+            val trace = "message_id=${row.messageId} ref=${CloudMessages.reference(row.messageId)} attempt=${attempt + 1}"
             val answer =
-                if (row.cancelling)
+                if (row.cancelling) {
+                    log("event=cancel_sent $trace")
                     ask(row, "POST", CloudMessages.actPath(row.workspaceId, row.sessionId, row.messageId), CloudMessages.act(CloudMessages.Verb.Cancel))
-                else ask(row, "POST", CloudMessages.path(row.workspaceId, row.sessionId), row.body)
+                } else {
+                    log("event=submit_sent $trace")
+                    ask(row, "POST", CloudMessages.path(row.workspaceId, row.sessionId), row.body)
+                }
             val receipt = answer?.let { CloudMessages.receipt(it.status, it.body) }?.takeIf { it.messageId == row.messageId }
             val refusal = answer?.let { CloudMessages.refusal(it.status, it.body) }
             when {
@@ -255,9 +280,9 @@ class MessageOutbox(
                     else changed(conversation) { old -> old.takeUnless { it.messageId == row.messageId && it.cancelling == row.cancelling } }
                     changes.tryEmit(OutboxEvent.Answered(conversation))
                 }
-                // The server won't cancel it: it goes as it was sent.
+                // The server won't cancel it: it goes as it was sent, and what the server has stands.
                 refusal != null && row.cancelling ->
-                    changed(conversation) { old -> if (old.messageId == row.messageId) old.copy(cancelling = false) else old }
+                    changed(conversation) { old -> if (old.messageId != row.messageId) old else old.copy(cancelling = false).takeIf { it.body.isNotEmpty() } }
                 refusal != null -> {
                     log("outbox ${row.messageId} refused code=${refusal.code}")
                     giveBack(conversation, row, refusal)
@@ -265,12 +290,12 @@ class MessageOutbox(
                 }
                 else -> {
                     log("outbox ${row.messageId} unanswered code=no-answer status=${answer?.status ?: 0}")
-                    pause(wait)
-                    wait = minOf(wait * 2, 5_000)
+                    pause(backoffMs[minOf(attempt, backoffMs.lastIndex)])
+                    attempt++
                     continue
                 }
             }
-            wait = 500L
+            attempt = 0
         }
     }
 }
