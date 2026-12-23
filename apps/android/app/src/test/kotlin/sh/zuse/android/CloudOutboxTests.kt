@@ -42,6 +42,8 @@ class CloudOutboxTests {
     private val acts = CopyOnWriteArrayList<String>()
     private val states = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val texts = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Why a held message needs a person, for those that do. */
+    private val needs = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Whether the cloud answers messages; otherwise it is out of order. */
     @Volatile private var takes = true
     /** It takes a message and loses the reply. */
@@ -53,7 +55,13 @@ class CloudOutboxTests {
 
     private fun record(id: String): String {
         val state = states[id]
-        val held = if (state == "held") ""","heldReason":"turn-running","intent":"queue"""" else ""","intent":"run""""
+        val held =
+            when {
+                // Held for a person, though about to run: placed `run`.
+                state == "held" && id in needs -> ""","heldReason":"${needs[id]}","intent":"run""""
+                state == "held" -> ""","heldReason":"turn-running","intent":"queue""""
+                else -> ""","intent":"run""""
+            }
         return """{"messageId":"$id","sessionId":"s","state":"$state"$held,"queueId":"$id","revision":4,"acceptedAt":1,"input":{"text":${texts[id].orEmpty().json()}}}"""
     }
 
@@ -398,6 +406,26 @@ class CloudOutboxTests {
         states["m2"] = "interrupted"
         until("reads on") { model.queue.rows.size == 1 && model.recordedMessages.isEmpty() }
         assertFalse(model.queue.rows.any { it.messageId == "m9" })
+    }
+
+    @Test
+    fun aMessageThatNeedsAPersonSaysSoUnderItsBubbleWhereverTheServerPlacedIt() {
+        states["m1"] = "held"
+        texts["m1"] = "Run this"
+        needs["m1"] = "plan-or-credits-needed"
+        open()
+        until("shows it") { model.recordedMessages.map { it.messageId } == listOf("m1") }
+        // About to run, so no queue row; but never only a thinking indicator.
+        assertTrue(model.queue.rows.isEmpty())
+        assertEquals(
+            "A plan or more credits are needed to run this. (plan-or-credits-needed) Reference: ${CloudMessages.reference("m1")}",
+            model.recordedMessages.single().personNotice,
+        )
+        // Waiting for nothing but its computer, it says nothing.
+        needs["m1"] = "computer-asleep"
+        states["m2"] = "accepted"
+        until("reads on") { model.recordedMessages.size == 2 }
+        until("says nothing") { model.recordedMessages.all { it.personNotice == null } }
     }
 
     @Test

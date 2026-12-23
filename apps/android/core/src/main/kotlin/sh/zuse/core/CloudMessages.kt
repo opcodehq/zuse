@@ -209,6 +209,10 @@ data class MessageRecord(
     val onItsWay: Boolean
         get() = state == State.Accepted || (state == State.Held && !queued) || state == State.Delivered || state == State.Started
 
+    /** What it says under its bubble while only a person can let it go on: the reason, its code and reference. */
+    val personNotice: String?
+        get() = null
+
     /** What to say when it waits for a person. */
     val waitText: String?
         get() =
